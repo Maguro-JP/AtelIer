@@ -103,6 +103,9 @@ FIELDS = [
      "7 日より古い物は消す。落ちたとき・描けなかったときは理由の全文を窓で出す"),
     ("debug_dev", "AtelIer Dev を使う", "デバッグ", "bool", 0,
      "本体の開発中の描画経路や絵画モデルを試す。デバッグモードがオンのときだけ有効。通常の描画は変えない"),
+    ("debug_fast", "高速モード", "デバッグ", "bool", 0,
+     "Pro と Plus の描く様子を、どの工程も直しも人の手の 16 倍の速さで描く（試すときに待たないため）。オフなら工程と直しの回数の"
+     "速さ（Pro は 2・4・8 倍、Plus は 4・6・8 倍）。描いている途中で切り替えたら、次の工程から効く"),
     ("debug_labs", "AtelIer Labs を使う", "デバッグ", "bool", 0,
      "Designer連携など、Labsに対応した試験用の拡張を使う。デバッグモードがオンのときだけ有効。既存の拡張は変えない"),
 ] + [(f"notice_{k}", label, "通知", "notice", _notice_default(k),
@@ -368,6 +371,10 @@ class SettingsDialog(QDialog):
 
 
 def apply_debug(settings: Settings) -> None:
-    """設定のデバッグモードと外す制限を、裏の処理（atelier/app/debug_log.py）に渡す"""
+    """設定のデバッグモードと外す制限を、裏の処理（atelier/app/debug_log.py）に渡す。高速モードは描く様子の速さ（tool_motion.FAST）に渡す"""
     debuglog.configure(bool(settings.get("debug")),
                        [k for k, *_ in debuglog.LIFTS if settings.get(f"debug_{k}")])
+    from atelier.paint import tool_motion
+    import os
+    # 高速モード（描く様子の速さ。tool_motion.stage_speed が読む）。試験の ATELIER_FAST=1 も残す
+    tool_motion.FAST = bool(settings.get("debug_fast")) or os.environ.get("ATELIER_FAST") == "1"

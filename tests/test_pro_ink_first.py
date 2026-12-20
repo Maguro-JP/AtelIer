@@ -8,6 +8,9 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tests import fast_mode  # noqa: E402
+fast_mode.use()   # 描く様子は高速モード（16 倍）で流す。見るのは筆の動き・レイヤー・出来た絵で、速さではない
+
 from PIL import Image, ImageDraw
 from atelier.ai import phases
 from tests.test_phase_tools import Clean

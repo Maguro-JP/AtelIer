@@ -51,7 +51,10 @@ class ToolJob:
     並びの順に描く。無ければ全部を tool で描く。工程の目安の秒と丁寧さは tool（工程の画材）で決める"""
 
     def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None, erase: bool = True, parts=None,
-                 plan=None):
+                 plan=None, pace_x=None):
+        # pace_x は描く様子の速さ（人の手の何倍か。tool_motion.stage_speed の工程と回数の表から窓が入れる）。無ければ PRO_SPEED
+        self.pace_x = pace_x
+        self.line_x = None   # 線の工程で人の手の速さ（LINE_SPEED）に掛ける倍率（tool_motion.line_ratio）。窓が入れる。無ければ 1
         # plan は描く側のストロークから作った初めの操作（pro_layers.stroke_ops）。あれば手本の絵をなぞり直さず、その順に引く
         self.plan = list(plan) if plan else None
         # 作るのは画面のスレッド（工程を描き始めるとき）なので、ここでは軽い写しだけをする。塗りの手本をならす・塗る所を決める
@@ -634,8 +637,15 @@ class ToolPlayer:
         return op.length / t.speed_px(self.px_mm)
 
     def _paper_speed(self) -> float:
-        """紙に付けて線を引く速さの上限（人の手の何倍か）。線の工程は LINE_SPEED、ほかは tool_motion.PRO_SPEED"""
-        return self.LINE_SPEED if getattr(self.job, "kind", None) == "line" else tool_motion.PRO_SPEED
+        """紙に付けて線を引く速さの上限（人の手の何倍か）。線の工程は LINE_SPEED、ほかは tool_motion.PRO_SPEED。
+        頼みに速さの表の値があれば、色の工程はその値（job.pace_x）、線の工程は LINE_SPEED × job.line_x（tool_motion.line_ratio。
+        Pro の表の 2・4・8 倍、高速モードは 16 倍）"""
+        # 窓が速さを入れていない頼み（描き終わりの絵をそろえる回、道具だけを動かす所）は、高速モードなら FAST_SPEED、ほかは前のまま
+        fast = tool_motion.FAST_SPEED if tool_motion.FAST else None
+        if getattr(self.job, "kind", None) == "line":
+            return self.LINE_SPEED * float(getattr(self.job, "line_x", None) or fast or 1.0)
+        x = getattr(self.job, "pace_x", None)
+        return float(x) if x is not None else fast or tool_motion.PRO_SPEED
 
     def _paper_seconds(self, op) -> float:
         """op を紙に付けて引く時間を、このコマの予算の単位（人の手の秒 × pace）で返す。線を引く速さは、pace がいくら大きくても
@@ -759,7 +769,8 @@ class ToolPlayer:
                 self.canvas.tool_stroke_end()
                 self.strokes_done += 1
                 self._next()
-                if self.pace <= tool_motion.PRO_SPEED and not (self.phase == "travel" and self.rest_t >= budget > 0):
+                # 速さの表で速めた回（直し・アタリ）も、その速さまでは 1 コマに 1 本のまま（跳ばない）
+                if self.pace <= max(tool_motion.PRO_SPEED, self._paper_speed()) and not (self.phase == "travel" and self.rest_t >= budget > 0):
                     break   # 1 コマで進むストロークは 1 本まで（Pro の一番遅い速さ PRO_SPEED までは）。次のストロークは次のコマから
                 # 線画・清書の線の間の間（rest_t）がこのコマの残りより長いときは、残りを間に使う（道具は引き終えた所で止まったままで、
                 # 次の線はこのコマでは始まらない）。残りを捨てると、コマの間の揺れで捨てる秒が変わり、再生の長さが 4% 揺れた。

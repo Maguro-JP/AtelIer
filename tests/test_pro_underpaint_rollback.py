@@ -1,6 +1,6 @@
 """Rejected Pro pigment must not replace the accepted ink while Pro returns to the underpaint.
 
-崩れた下塗りは採らずに採用済みの清書へ戻し、下塗りの中で崩れの所を直してから先へ進む（保留にも、回数での打ち切りにもしない。B-395）"""
+崩れた下塗りは採らずに採用済みの清書へ戻し、下塗りの中で崩れの所を直してから先へ進む（保留にも、回数での打ち切りにもしない。B-396）"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest

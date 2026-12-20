@@ -1,8 +1,8 @@
 """Plus の描く様子の筆の速さと、筆の大きさの円の試験。
 
 確かめること:
-- Plus の再生（plus_reveal の InkTraceReplay・ColorReplay）は、どの工程も、工程の画材の人の手の速さ × tool_motion.PLUS_SPEED の
-  筆の道のりで進む（brush_reveal.Player._paced_step）。前は 1 コマに 1 区切りで、区切りの大きい線の工程は速すぎ、
+- Plus の再生（plus_reveal の InkTraceReplay・ColorReplay）は、どの工程も、工程の画材の人の手の速さ × 工程と直しの回数の
+  速さの表（tool_motion.stage_speed）の筆の道のりで進む（brush_reveal.Player._paced_step）。前は 1 コマに 1 区切りで、区切りの大きい線の工程は速すぎ、
   区切りの小さい塗りの工程は遅すぎた
 - 道のりで進めても、描き終わりの絵は採用した絵と 1 画素も違わない（Plus の確定は、見せた絵と採用した絵が同じことを確かめる）
 - Plus の再生の間は、太い筆・広い塗りでも筆の大きさの円が出る（Pro の再生は前のまま、細かい所だけ）
@@ -82,6 +82,14 @@ def play(replay, pace):
 
 
 class PlusPaceTest(unittest.TestCase):
+    def setUp(self):
+        from atelier.paint import tool_motion
+        self._fast, tool_motion.FAST = tool_motion.FAST, False   # 速さを測る試験は、高速モード（ATELIER_FAST）でも表の倍率で流す
+
+    def tearDown(self):
+        from atelier.paint import tool_motion
+        tool_motion.FAST = self._fast
+
     @classmethod
     def setUpClass(cls):
         app()
@@ -95,13 +103,26 @@ class PlusPaceTest(unittest.TestCase):
                               on_stage=lambda im, row: cls.rows.append((im.convert("RGB"), row)))
 
     def test_plus_is_paced_relative_to_the_human_hand_and_not_slower_than_pro(self):
-        from atelier.paint.tool_motion import PLUS_SPEED, PRO_SPEED, TOOLS, plus_pace_px_s, px_per_mm
+        from atelier.paint.tool_motion import (PLUS_SPEED, PRO_SPEED, TOOLS, plus_pace_px_s, plus_travel_px_s, px_per_mm,
+                                               stage_speed)
         self.assertGreaterEqual(PLUS_SPEED, PRO_SPEED, "Plus の筆が Pro の一番遅い速さより遅い")
         self.assertLessEqual(PLUS_SPEED, 2 * PRO_SPEED, "Plus の筆が Pro とつり合わないほど速い")
         size = (570, 700)
         for key in ("pencil", "color_pencil", "pen", "gpen", "brush"):
             mm_s = plus_pace_px_s(key, size) / px_per_mm(size)
             self.assertAlmostEqual(mm_s / TOOLS[key].speed_mm_s, PLUS_SPEED)
+        # Plus の速さの表（2026-12-20 の利用者の指定）: 初回 4 倍・直しの 1 回目 6 倍・直しの 2 回目から 8 倍。Pro とは別の表。
+        # Plus の筆は工程の画材の人の手の速さ × この表で進み、上げて移る筆も同じ倍率
+        for kind in ("構図ラフ", "アタリ", "線画", "清書", "塗り", "仕上げ"):
+            for rounds, x in enumerate((4, 6, 8, 8)):
+                with self.subTest(kind=kind, rounds=rounds):
+                    self.assertEqual(stage_speed(kind, rounds, plus=True), x)
+                    mm_s = plus_pace_px_s("pen", size, kind, rounds) / px_per_mm(size)
+                    self.assertAlmostEqual(mm_s / TOOLS["pen"].speed_mm_s, x)
+                    self.assertAlmostEqual(plus_travel_px_s(size, kind, rounds) / plus_travel_px_s(size), x / PLUS_SPEED)
+            # 直しは初回より遅くならず、回を重ねても遅くならない
+            self.assertLessEqual(stage_speed(kind, 0, plus=True), stage_speed(kind, 1, plus=True))
+            self.assertLessEqual(stage_speed(kind, 1, plus=True), stage_speed(kind, 2, plus=True))
 
     def test_every_stage_moves_at_its_pace_and_ends_on_the_accepted_picture(self):
         """構図ラフから仕上げまでの工程を、窓と同じ再生で流す。どの工程も、筆が通った道のり ÷ 筆を下ろしていた時間が工程の速さの
@@ -121,9 +142,10 @@ class PlusPaceTest(unittest.TestCase):
                 replay = ColorReplay(before, after)
             else:
                 replay = InkTraceReplay(before, after, row["drawing_strokes"], image.size)
-            pace = plus_pace_px_s(tool, after.size)
+            # 窓と同じく、Plus の速さの表の初回の値で進める
+            pace = plus_pace_px_s(tool, after.size, layer, 0)
             replay.pace_px_s = pace
-            replay.travel_px_s = plus_travel_px_s(after.size)
+            replay.travel_px_s = plus_travel_px_s(after.size, layer, 0)
             frames, path, last = play(replay, pace)
             with self.subTest(layer=layer):
                 self.assertEqual(last.tobytes(), after.tobytes(), "描き終わりの絵が採用した絵と違う")
@@ -181,6 +203,14 @@ class PlusPaceTest(unittest.TestCase):
 
 
 class PlusRingTest(unittest.TestCase):
+    def setUp(self):
+        from atelier.paint import tool_motion
+        self._fast, tool_motion.FAST = tool_motion.FAST, False   # 速さを測る試験は、高速モード（ATELIER_FAST）でも表の倍率で流す
+
+    def tearDown(self):
+        from atelier.paint import tool_motion
+        tool_motion.FAST = self._fast
+
     def test_plus_replay_shows_the_brush_ring_on_a_thick_brush(self):
         """Plus の塗りの筆（太い筆）でも、描いている間は筆の大きさの円が出る。枠と小窓は細かい所だけ"""
         from tests.test_detail_inset import make_canvas
@@ -191,6 +221,10 @@ class PlusRingTest(unittest.TestCase):
         after = sample()
         replay = ColorReplay(Image.new("RGB", after.size, "white"), after)
         replay.pace_px_s = plus_pace_px_s("brush", after.size)
+        # 色のまとめは裏の糸で動き、終わるまで筆は上げたまま待つ（#437）。窓では 16 ミリ秒ごとのコマの間に裏の糸が進むが、
+        # この試験は間を空けずに _tick を呼ぶので、画面の糸が GIL を取り続けてまとめが 15 秒ほどに延び、20000 コマを
+        # 待つだけで使い切って太い筆の所まで来なかった。見るのは筆の円なので、まとめが終わってから流す
+        self.assertTrue(replay._ready.wait(60), "色のまとめが 60 秒で終わらない")
         p = Player(c)
         p.timer.stop()
         p._start_replay = replay

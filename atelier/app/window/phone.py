@@ -16,6 +16,12 @@ from atelier.app.phone_server import lan_address
 TOKEN_KEY = "phone/token"   # 前の版が合言葉を置いていた QSettings の鍵。今は phone.json に移し、読むのは引き継ぎのときだけ
 RECENT_IMAGES = 30   # スマホに出す出来た絵の数（新しい順）。多いとスマホの通信が重くなる
 QR_SIZE = 320   # QR を出す大きさ（画素）。スマホのカメラで 30〜50 cm 離れても読める大きさ（私の推測）
+# スマホに渡す写しを作り直す間隔（ミリ秒）。描いている間は詰め、描いていない間は前の 1 秒に戻す。
+# 写しは筆が進んだとき（レイヤーの絵が替わったとき）だけ作り、PNG に書くのは裏の糸（NowWriter）。測った数字は
+# docs/knowledge/remote-refresh.md
+STATUS_BUSY_MS = 250
+STATUS_IDLE_MS = 1000
+NOW_SIDE = 640   # スマホに渡す今の絵の長い辺の上限（画素）。前の写し（タイムラプスの記録 MAX_SIDE）と同じ大きさにし、取り直しを詰めても 1 回に送る量を増やさない
 
 
 class PhoneAsks(QObject):
@@ -38,6 +44,7 @@ class NowWriter:
         self._done = threading.Event()
         self._done.set()
         self._ok = False
+        self._rev = 0   # 書き終えた回数。スマホは、この印が替わったときだけ絵を読み直す
 
     def offer(self, frame):
         with self._lock:
@@ -62,18 +69,30 @@ class NowWriter:
                     return
             tmp = self.path.with_name(self.path.name + ".part")
             try:
-                frame.save(tmp, format="PNG")
+                if hasattr(frame, "save") and hasattr(frame, "scaled"):   # キャンバスの見え方（QImage）。縮めるのもこの糸で行う
+                    from PySide6.QtCore import Qt
+                    if max(frame.width(), frame.height()) > NOW_SIDE:
+                        frame = frame.scaled(NOW_SIDE, NOW_SIDE, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                    if not frame.save(str(tmp), "PNG"):
+                        raise OSError("PNG に書けませんでした")
+                else:
+                    frame.save(tmp, format="PNG")
                 os.replace(tmp, self.path)
                 ok = True
             except (OSError, ValueError):
                 ok = False   # 書けなければ前の写しのまま（次のコマでまた書く）
             with self._lock:
                 self._ok = self._ok or ok
+                self._rev += ok
 
     def written(self) -> str | None:
         """書き終えた写しの置き場所。まだ 1 枚も書けていなければ None"""
         with self._lock:
             return str(self.path) if self._ok else None
+
+    def revision(self) -> int:
+        with self._lock:
+            return self._rev
 
     def wait(self, timeout: float | None = None) -> bool:
         """裏の糸が書き終えるまで待つ（試験と、閉じるときだけ。画面の糸の普段の流れでは呼ばない）"""
@@ -128,7 +147,7 @@ class PhoneMixin:
             self._phone_bridge.asked.connect(self._phone_asked, Qt.QueuedConnection)
             self._phone_bridge.stopped.connect(self._phone_stopped, Qt.QueuedConnection)
             self._phone_timer = QTimer(self)
-            self._phone_timer.setInterval(1000)
+            self._phone_timer.setInterval(STATUS_IDLE_MS)
             self._phone_timer.timeout.connect(self._phone_status)
         info = self.phone_info()
         self._phone = PhoneServer(self._phone_bridge.asked.emit, info["token"], port=int(info.get("port") or 0) or 8771,
@@ -226,21 +245,51 @@ class PhoneMixin:
         self.stop()
         self._phone_status()
 
-    def _phone_now_path(self) -> str | None:
-        """描いている最中の絵の写しを、スマホに出すためのファイルに置く。
-        記録（タイムラプス）の最新のコマが「今描いている絵」そのもの。コマが替わったときだけ書き直す。
-        PNG に書くのは裏の糸（NowWriter）。画面の糸で書くと、コマが替わるたびに画面と筆が止まった（#424）。
-        画面の糸はコマを渡すだけで、写しの中身を比べる（ハッシュ）こともしない。記録が無い・止めてあるときは出さない"""
-        frames = getattr(getattr(self, "recorder", None), "frames", None)
-        if not frames:
-            return None
+    def _phone_now_writer_get(self) -> NowWriter:
         writer = getattr(self, "_phone_now_writer", None)
         if writer is None:
             import tempfile
             from pathlib import Path
             writer = self._phone_now_writer = NowWriter(Path(tempfile.gettempdir()) / "atelier-remote-now.png")
+        return writer
+
+    def _phone_now_path(self) -> str | None:
+        """描いている最中の絵の写しを、スマホに出すためのファイルに置く。
+        写すのは PC のキャンバスに今見えている絵（筆の途中も含む）。前はタイムラプスの記録の最新のコマを写していたが、
+        Pro・Plus の記録は工程を描き終えたときだけ足すので、筆が動いている間（1 工程で数十秒〜数分）スマホの絵が
+        前の工程のまま止まった（B-395）。キャンバスの無い窓（試験の代わりの窓）は前のとおり記録の最新のコマを写す。
+        写しを作るのは、レイヤーの絵・見え方が替わったときだけ（同じ絵を何度も重ね直さない）。
+        PNG に書くのは裏の糸（NowWriter）。画面の糸で書くと、コマが替わるたびに画面と筆が止まった（#424）"""
+        canvas = getattr(self, "canvas", None)
+        if canvas is not None and getattr(canvas, "layers", None):
+            stamp = self._phone_view_stamp(canvas)
+            writer = self._phone_now_writer_get()
+            if stamp != getattr(self, "_phone_view_last", None):
+                self._phone_view_last = stamp
+                writer.offer(self._phone_view(canvas))
+            return writer.written()
+        frames = getattr(getattr(self, "recorder", None), "frames", None)
+        if not frames:
+            return None
+        writer = self._phone_now_writer_get()
         writer.offer(frames[-1])   # 記録は同じ写しを足さず、足したコマを書き換えないので、同じ物かは id で分かる
         return writer.written()
+
+    @staticmethod
+    def _phone_overlay(canvas):
+        overlay = getattr(canvas, "overlay", None)
+        return overlay.pixmap() if overlay is not None and overlay.isVisible() else None
+
+    def _phone_view_stamp(self, canvas) -> tuple:
+        """キャンバスの見え方が替わったかの印。筆はレイヤーの絵に描き込むので、絵の cacheKey が替わる"""
+        overlay = self._phone_overlay(canvas)
+        return (tuple((id(item), item.image.cacheKey(), item.visible, item.opacity) for item in canvas.layers),
+                overlay.cacheKey() if overlay is not None else None)
+
+    def _phone_view(self, canvas):
+        """キャンバスに今見えている絵（QImage）。重ね絵を見せている間は、その絵（ナビゲーターと同じ見方）"""
+        overlay = self._phone_overlay(canvas)
+        return overlay.toImage() if overlay is not None else canvas.flatten()
 
     def remote_snapshot(self) -> tuple[str, str, bool, list[str]]:
         """画面の糸で今の進み具合と出来た絵を読む。スマホと Company の口に同じ写しを置く（口の糸は Qt に触らない）"""
@@ -266,8 +315,14 @@ class PhoneMixin:
         title, text, busy, paths = self.remote_snapshot()
         # 今の頼みは、PC から入れた物でもスマホで追えるように写しへ足す（頼みの言葉は last_text が持っている）
         current = str(getattr(self, "last_text", "") or "") if busy else ""
-        server.put_status(title, text, busy, paths,
-                          now=self._phone_now_path() if busy else None, current=current)
+        now = self._phone_now_path() if busy else None
+        writer = getattr(self, "_phone_now_writer", None)
+        server.put_status(title, text, busy, paths, now=now, current=current,
+                          now_rev=writer.revision() if now and writer is not None else 0)
+        timer = getattr(self, "_phone_timer", None)
+        want = STATUS_BUSY_MS if busy else STATUS_IDLE_MS
+        if timer is not None and timer.interval() != want:
+            timer.setInterval(want)   # 描いている間だけ詰める（描いていない間は前の間隔で、PC の負荷を増やさない）
         if not busy and not getattr(self, "asking", False):
             # 描いていないときに並んだ頼みがあれば、先頭の 1 件を描き始める（このタイマーが既存の回転の仕組み）
             nxt = server.pop_queued()
