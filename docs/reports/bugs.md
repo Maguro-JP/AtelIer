@@ -2586,3 +2586,9 @@
 - 直し: 色の差 16 以内の区分をまとめて数える（phase_tools.color_count）。phases の coat_colors と posterize_base が同じ物差しを使う
 - 確かめ: 試験の流れの下塗りの色の数 20 → 9、色の差の崩れ 1 → 0。本当に散った 16 色は 14 を超えて数える／試験: tests/test_posterize_clean.py の ColorCountTest、tests/test_quiet_check.py（前の数え方に戻すと落ちる）
 
+
+## B-411 細部のレイヤーが、細部の工程が描き足していない線の上に面の色を置く
+- 重さ: 軽い／状態: 直した（claude/FIX-fill-finish3）／見つけた日: 2026-12-20／知った所: tests/test_quiet_check.py の assert_detail_layer_only_adds（main の 0.1.455 でも落ちていた）
+- 原因: 道具で描く細部の手本は、描き足した所だけを工程の絵にし、ほかは下の見え方のまま残す（pro.layer_target）。そのあとの fill_under_lines が、描き足していない所の線の芯まで面の色で埋めていた
+- 直し: 細部では、layer_target が下の見え方のまま残した画素を、線の芯を埋めたあとも下の見え方に戻す（pro_tool_draw._tool_prepare）
+- 確かめ: 試験の流れ（64×96）の細部のレイヤーが描き足した所の外に置いた画素 49 → 0／試験: tests/test_quiet_check.py
