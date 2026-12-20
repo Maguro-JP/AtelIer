@@ -204,7 +204,12 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             left = np.union1d(left, _step_pixels(comp @ lum8, glum, h, w))
         if stuck and len(left) >= len(pending):
             break   # 値ごとの色でも減らない（丸めの外れ）。同じ運びを繰り返さない
-        stuck = rnd >= PASSES_MAX and len(left) >= len(pending)
+        # 色を選ぶ回（PASSES_MAX）を終えた残りは、値ごとの色で合わせ切る（仕上げだけがここに来る）。前は残りが 1 画素でも
+        # 減る間は色を選ぶ回を続け、残りの値がばらばらで選んだ色に近いのは 1〜3% だけのため、1 回に数画素しか減らなかった。
+        # 768×512 の仕上げが 30 分を超えても終わらず（回は 20 秒に 1 回の速さで 26 回を超えた）、192×128 でも 343 回・
+        # 筆の運び 108 万で、描き終わりの手本との差の平均 3.66・段 606 画素。値ごとに合わせると 3 回・15 万・1.87・463 画素
+        # （docs/knowledge/accuracy.md「仕上げの色を選ぶ回を、値ごとの色で終える」）。回数で切るのではなく、合わせ切る手に移る
+        stuck = rnd + 1 >= PASSES_MAX
         pending = left
         rnd += 1
 
