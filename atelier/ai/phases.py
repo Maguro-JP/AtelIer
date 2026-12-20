@@ -5425,6 +5425,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             st["layers"] = dict(snapshot["layers"])
             got = drawer[k](visits[k])
             drawn = got.get("lines") if k == 2 else got.get("image")   # アタリは色鉛筆の線（作れなければ None）
+            # 描き直した工程の絵を、その工程の検品でもう一度測る（その工程の入口の状態のまま測る。工程の検品は工程の絵を測る物なので）。
+            # 前は測り直さず、持ち越した崩れ（remaining）が残ったままになり、最後の検品が毎回同じ崩れを出して、
+            # 同じレイヤーの描き直しと数画素の線の戻しを 1 回の直しとして足し続けた（B-408）
+            stage_pic = got.get("image")
+            relooked = measurer[k](stage_pic) if stage_pic is not None else None
         except (Stopped, pausekeep.Paused, pausekeep.PhaseInstallFailed):
             st.clear()
             st.update(kept)
@@ -5453,7 +5458,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except OSError as e:
             say(f"描き直した{lay}のレイヤーを保存できませんでした（{e}）")
         say(f"最終検品の崩れ（{'、'.join(flaws[:2])}）を受けて、「{names[k]}」の{lay}のレイヤーだけを描き直しました。塗った絵とほかのレイヤーは残します")
+        relook_stage(k, relooked)
         return True
+
+    def relook_stage(k, res):
+        """描き直した工程 k の検品の結果で、その工程から持ち越した崩れ（remaining の「工程名: 崩れ」）を測り直した値に置き換える。
+        消えた崩れは外し、残った崩れは今の数字で残す。読めなかったときは置き換えない（読めないのに直ったとは言わない）"""
+        if not res or not res.get("readable"):
+            return
+        head = f"{names[k]}: "
+        by_item = items.split(list(res.get("flaws", [])))
+        for it in list(remaining):
+            own = [f for f in remaining[it] if f.startswith(head)]
+            if not own or it not in covers[k]:
+                continue
+            others = [f for f in remaining[it] if not f.startswith(head)]
+            now = [head + f for f in by_item.get(it, [])]
+            if now or others:
+                remaining[it] = others + now
+            else:
+                remaining.pop(it, None)
+            if not now:
+                say(f"描き直した「{names[k]}」を測り直すと、「{it}」の崩れは消えていました: " + "、".join(own[:2]))
 
     def again():
         """全部の工程が済んだ。検品を通っていなければ、直しの工程を足して続ける（True を返して描く輪を続ける）。

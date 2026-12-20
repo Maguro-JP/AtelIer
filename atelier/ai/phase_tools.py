@@ -1579,6 +1579,14 @@ def detached(image) -> dict:
         if grown.sum() == joined.sum():
             break
         joined = grown
+    # 鉛筆の輪郭は 1 本の閉じた線にならず、薄い所が抜けて数本の塊に分かれる。一番大きい塊だけで内側を埋めると、頭の中の目まで
+    # 「体から離れた物」と数え、どの工程でも直らない崩れとして最後の検品まで持ち越した（B-408。試験の流れのアタリで、
+    # 頭の輪郭の中の両目 (54,24)-(60,32)・(67,24)-(73,32) を 2 個と数えた）。塊の中心から上下左右に伸ばした 4 本が
+    # どれも主役の線（つながっている物とみなした塊）に当たる物は、輪郭の中にあるとみなす
+    def enclosed(k):
+        ys, xs = np.nonzero(lab == k)
+        cy, cx = int(ys.mean()), int(xs.mean())
+        return bool(joined[cy, :cx].any() and joined[cy, cx + 1:].any() and joined[:cy, cx].any() and joined[cy + 1:, cx].any())
     boxes = []
     for k, sl in enumerate(objs, 1):
         if k == big or sl is None:
@@ -1587,7 +1595,7 @@ def detached(image) -> dict:
         if (sizes[k - 1] <= DUST_MAX_PIXELS
                 and max(box[3] - box[1], box[2] - box[0]) <= max(3, min(h, w) * DUST_SIZE_MOST)):
             continue   # ゴミの大きさの物は、ゴミの方で扱う
-        if filled[sl][lab[sl] == k].all():
+        if filled[sl][lab[sl] == k].all() or enclosed(k):
             continue   # 主役の輪郭の内側の線は、離れた物ではない
         if box[2] - box[0] >= w * DETACH_SPAN_MOST or box[3] - box[1] >= h * DETACH_SPAN_MOST:
             continue   # 絵の端から端まで渡る線は背景（床・壁・扉の線）で、体から離れた部位ではない
