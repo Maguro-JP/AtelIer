@@ -32,6 +32,7 @@ MEND = 0.3                 # 縁の筆の半径（基の半径に掛ける）。
 REACH = 3.0                # 直しのストロークは、次の残りが筆の半径のこの倍より近ければ筆を上げずにそこまで運ぶ
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
 FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
+SMOOTH_FIT = 2             # 仕上げで、粒をならした手本の値と選んだ色の差の上限。なめらかな色の変化の段の高さがこれの倍ほどに収まる（私の推測）
 SHARP = 24                 # 1 画素の差がこれを超える所は、ならした差によらず塗る（模型の絵の粒より大きい差。私の推測）
 PAPER = 250                # 紙の白とみる明るさ（各色の最小）
 
@@ -69,11 +70,12 @@ def _flow(ref: np.ndarray, r: float):
     return np.cos(theta), np.sin(theta), strength
 
 
-def todo_of(cur, goal, allow_white=False):
-    """塗る所: ならした見え方の差が NEED を超える画素。色の上に紙の白を置く画素は入れない（allow_white の工程だけ置く）"""
+def todo_of(cur, goal, allow_white=False, smooth=False):
+    """塗る所: ならした見え方の差が NEED を超える画素。色の上に紙の白を置く画素は入れない（allow_white の工程だけ置く）。
+    smooth（仕上げ）は、ならした見え方の差が SMOOTH_FIT を超える所も塗る（なめらかな色の変化を段にしない。plan の注）"""
     diff = np.abs(_blur(cur, 1) - _blur(goal, 1)).max(axis=2)
     # ならすと細い角や 1 画素の色の境目の違いが薄まるので、1 画素で SHARP より違う所も塗る（粒の揺れはこれより小さい）
-    todo = (diff > NEED) | (np.abs(cur - goal).max(axis=2) > SHARP)
+    todo = (diff > (SMOOTH_FIT if smooth else NEED)) | (np.abs(cur - goal).max(axis=2) > SHARP)
     # 1 画素で FINISH より違う画素も塗る（描き終わりが手本と見分けられないように）。離れた点は、細い筆が形の流れに沿って
     # 長く伸ばすストロークの通り道で一緒に拾う（点ごとに筆を置き直さない）
     todo |= np.abs(cur - goal).max(axis=2) > FINISH
@@ -83,7 +85,7 @@ def todo_of(cur, goal, allow_white=False):
 
 
 def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None, values=None, below=None,
-         exact: bool = False):
+         exact: bool = False, cover: bool = False, smooth: bool | None = None):
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
     ("lift",)  筆を上げる
     ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）。
@@ -92,6 +94,8 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     under は上のレイヤーの線に隠れる所（bool の配列）。筆は線の下を越えて運んでよい。
     below はレイヤーの下の見え方（h, w, 3）。半透明の色は、下の見え方に重ねた結果で手本との差を測る（無ければ before）。
     exact は手本と見分けられない所まで合わせる工程（仕上げ）。重ねた結果が FINISH より違う画素が無くなるまで色を足す。
+    smooth はなめらかな所（_smooth_area）を、さらに SMOOTH_FIT の細かさで合わせるか（色の変化を段にしない）。無ければ exact と同じ。
+    cover は塗りの工程の不透明な面。色の上にも白を置いてよい（白い面の下の線を覆う）。
 
     運びは人の塗り方にする（色を選んで、その色の面を塗る）:
     1. 色を選ぶ: 塗る所の values を、色の数を増やしながら k 平均で分け（PALETTE_ERR に収まるまで）、色ごとの面にする
@@ -103,11 +107,27 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     goal = np.asarray(target, np.int16)
     h, w = goal.shape[:2]
     rng = np.random.default_rng(seed)
-    todo = todo_of(cur, goal, allow_white)
+    smooth = exact if smooth is None else smooth
+    # cover（塗りの工程の不透明な面）は、白い面の下の線も面の色で覆う。色の上に白を置かない決まりのままだと、白にまとめた面
+    # （白い星・白い鎧）の下で清書の線が塗り残しになって透け、境がひび割れのように見えた（剣士 570×700 で 50 画素）。
+    # 人物の外の線は、手本（layer_target）が下の見え方のままにするので塗らない
+    todo = todo_of(cur, goal, allow_white or cover, smooth=smooth)
     if values is None:
         values = np.concatenate([np.clip(goal, 0, 255), np.full((h, w, 1), 255, np.int16)], axis=2)
     values = np.asarray(values, np.float32)
     feat = _features(values.reshape(-1, 4))
+    fit, fit_tol = feat, np.full(h * w, float(FINISH), np.float32)
+    if smooth:
+        # 仕上げと明暗の膜は、色を選ぶ・合ったかを見る値を、模型の絵の粒（1〜2 画素の揺れ）をならした値にし、SMOOTH_FIT の細かさで合わせる。
+        # 1 画素ずつの値を FINISH の細かさで合わせると、肌や地の色のなめらかな変化が FINISH の倍の高さの段の付いた斑になり、
+        # 面の境が線のように見えた（立った人物・雪女の描き終わりで、手本に無い段が 1,078・6,937 画素。明暗の黒い膜も、濃さを
+        # FINISH の刻みで選ぶと肌のグラデーションが段になった）。1 画素ずつの値を細かく合わせると、
+        # 粒まで追って筆の数が 25 倍になった。ならした値と FINISH より違う画素（形の縁・細い線）は、1 画素の値のまま合わせる（縁はならさない）
+        soft = _features(_blur(np.asarray(values, np.float32), 1).reshape(-1, 4))
+        near = np.abs(soft - feat).max(axis=1) <= FINISH
+        flat_px = _smooth_area(goal).reshape(-1)
+        fit = np.where((near & flat_px)[:, None], soft, feat).astype(np.float32)
+        fit_tol[flat_px] = SMOOTH_FIT
     under = np.zeros((h, w), bool) if under is None or np.shape(under) != (h, w) else np.asarray(under, bool)
     base = (cur if below is None or np.shape(below)[:2] != (h, w) else np.asarray(below)[..., :3]).reshape(-1, 3)
     base = base.astype(np.float32)
@@ -121,12 +141,12 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             uniq, inv = np.unique(np.round(feat[pending]).astype(np.int32), axis=0, return_inverse=True)
             centers, labels = uniq.astype(np.float32), inv.reshape(-1)
         else:
-            centers, labels = _palette(feat[pending], rng)
+            centers, labels = _palette(fit[pending], rng, fit_tol[pending])
         if rnd == 0:
-            labels = _settle(labels, pending, feat, centers, h, w)
+            labels = _settle(labels, pending, fit, centers, h, w)
             # ならしたあとの面の色は、その面の画素の平均にする（ならしで移った画素の分だけ、面の色を選び直す）
             sums = np.zeros_like(centers)
-            np.add.at(sums, labels, feat[pending])
+            np.add.at(sums, labels, fit[pending])
             n = np.bincount(labels, minlength=len(centers))[:, None]
             centers = np.where(n > 0, sums / np.maximum(n, 1), centers).astype(np.float32)
         # 差は、レイヤーに置く色（_value_of で丸めた値）で測る。膜の値の近さ（色×不透明度と不透明度）だけで測ると、下の見え方の
@@ -134,8 +154,20 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         # 重ねた結果の差と膜の値の差の大きい方を取る（膜の値の差で色を足していた所は、前と同じく足す）
         chosen = [_paint_value(c, allow_white) for c in centers]
         placed = _features(np.array(chosen, np.float32))
-        err = np.maximum(np.abs(feat[pending] - placed[labels]).max(axis=1),
-                         _composite_err(feat[pending], placed[labels], base[pending]))
+        err = np.maximum(np.abs(fit[pending] - placed[labels]).max(axis=1),
+                         _composite_err(fit[pending], placed[labels], base[pending]))
+        if smooth:
+            # ならした値に SMOOTH_FIT の内でも、1 画素の値と REDO より違う画素は残す（描き終わりの 1 画素の差を FINISH の内に収める）
+            raw = np.maximum(np.abs(feat[pending] - placed[labels]).max(axis=1),
+                             _composite_err(feat[pending], placed[labels], base[pending]))
+            # なめらかな所の差は、まわり（半径 1 のならし）の差で見る。段は面の大きさで見えるが、1 画素だけ SMOOTH_FIT を少し
+            # 超える点は見分けられない。1 画素ずつ見ると、模型の絵の粒の点が回ごとに散って残り、点ごとの細い筆が雪女 512×768 で
+            # 69 万本を超えた（前の 17 万本の 4 倍。60 分で描き終わらなかった）
+            spread = np.zeros(h * w, np.float32)
+            spread[pending] = err
+            spread = _blur(spread.reshape(h, w), 1).reshape(-1)[pending]
+            err = np.where(flat_px[pending], spread, err)
+            err = np.where(raw > REDO, np.maximum(err, raw), err * (REDO / fit_tol[pending]))
         order = np.argsort(-np.bincount(labels, minlength=len(centers)), kind="stable")
         # 色を足す回（2 回目から）は細い筆だけで塗る（残りは選んだ色と違う所の小さな集まり）
         sizes = SIZES if rnd == 0 else ()
@@ -165,6 +197,23 @@ PASSES_MAX = 3       # 色を選ぶ回の数（1 回目と、色を足す 2 回�
                      # ストロークが 3,979 → 10,224 本に増えた（剣士 877×620。細部の差は 4.47 → 4.21 だけ）
 REDO = FINISH        # 選んだ色とこれより違う画素だけ、次の回で色を足す（細部の色を手本に近づける。剣士の塗りで細部の差 3.46 → 2.45）
 SETTLE = 2 * FINISH  # 面をならすとき、まわりの多い色に移してよい色の差（私の推測）
+
+
+SMOOTH_RANGE = 12   # 仕上げで、手本の粒をならした明るさの、上下左右 2 画素までの十字の幅（一番明るい所と暗い所の差）がこれ以下の所を、なめらかな色の変化とみる（私の推測）
+
+
+def _smooth_area(goal: np.ndarray) -> np.ndarray:
+    """なめらかな色の変化の所（肌・地の色・空のグラデーション。bool の (h, w)）。形の縁・線・柄・髪の筋のように明るさが急に変わる所は入れない。
+    なめらかな所の段は面の境が線に見えるが、細かく変わる所の FINISH の内の差は見分けられない"""
+    lum = _blur(np.asarray(goal, np.float32) @ np.array([0.299, 0.587, 0.114], np.float32), 1)
+    h, w = lum.shape
+    pad = np.pad(lum, 2, mode="edge")   # 絵の端で反対の端の画素と比べない（np.roll は回り込む）
+    hi, lo = lum.copy(), lum.copy()
+    for dy, dx in ((-2, 0), (-1, 0), (1, 0), (2, 0), (0, -2), (0, -1), (0, 1), (0, 2)):
+        r = pad[2 + dy:2 + dy + h, 2 + dx:2 + dx + w]
+        hi = np.maximum(hi, r)
+        lo = np.minimum(lo, r)
+    return (hi - lo) <= SMOOTH_RANGE
 
 
 def _settle(labels, pending, feat, centers, h, w):
@@ -264,8 +313,9 @@ def _kmeans(x: np.ndarray, k: int, rng, iters: int = 8) -> np.ndarray:
     return c
 
 
-def _palette(x: np.ndarray, rng):
-    """x（画素の _features）から選ぶ色と、画素ごとの色の番号。値の種類が少なければ、値ごとに 1 色にする"""
+def _palette(x: np.ndarray, rng, tol: float = FINISH):
+    """x（画素の _features）から選ぶ色と、画素ごとの色の番号。値の種類が少なければ、値ごとに 1 色にする。
+    色の数は、選んだ色と tol より違う画素が PALETTE_ERR 以下になるまで増やす"""
     uniq, inv = np.unique(np.round(x).astype(np.int32), axis=0, return_inverse=True)
     inv = inv.reshape(-1)
     if len(uniq) <= PALETTE_K[0]:
@@ -277,7 +327,7 @@ def _palette(x: np.ndarray, rng):
         c = _kmeans(x, k, rng)
         lab = _assign(x, c)
         best = (c, lab)
-        if (np.abs(x - c[lab]).max(axis=1) > FINISH).mean() <= PALETTE_ERR:
+        if (np.abs(x - c[lab]).max(axis=1) > tol).mean() <= PALETTE_ERR:
             break
     return best
 
