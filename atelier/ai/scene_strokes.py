@@ -894,6 +894,17 @@ TOUCH_SIDE = 1216
 TOUCH_STEP = 40
 
 
+_flat_color_body = flat_color   # unshaded が使う本体。flat_color を差し替えた試験でも、物差しは本物の塗り分けで作る
+
+
+def unshaded(reference, size, *, stop, parts=None, figure=False):
+    """影と光を除いた手本。手本そのものを下塗りと同じ塗り分け（面に分ける）で塗った絵で、下塗りの出口の検品が
+    「下塗りに求めてよい物」を決める物差しにする。眼鏡の光・赤い目・尖った耳のように陰と光でしか読めない語は、
+    手本では読めてもこの絵では読めない。それを下塗りに求めると、どう直しても同じ崩れが出続けた（B-396 の原因）。
+    描いた下塗りが崩れていても物差しは変わらないよう、手本からだけ作る"""
+    return _flat_color_body(reference, size, stop=stop, parts=parts, figure=figure)[0]
+
+
 def _snap_regions(regions, pigments, full, size):
     """Spread area numbers from the reduced segmentation to the full size.
     Each pixel chooses among the four nearest reduced areas the one whose pigment

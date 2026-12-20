@@ -976,7 +976,8 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         from atelier.paint import pro_layers
         base=steps["塗り"].convert("RGB")
         filled=np.asarray(pro_layers.reach_rim(base,source))
-        rim=(filled!=np.asarray(base)).any(axis=2)
+        # 外の縁で紙のまま残した画素（pro_layers._rim_closer）も、ほかの色の段を塗りの段と同じ色にそろえる（pro_layers.rim_band）
+        rim=(filled!=np.asarray(base)).any(axis=2)|pro_layers.rim_band(base,source)
         if rim.any():
             def reach(v):
                 a=np.asarray(v.convert("RGB").resize(base.size)).copy()

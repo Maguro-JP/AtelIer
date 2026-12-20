@@ -49,7 +49,7 @@ class Unfinished(Flow):
         self.assertIs(panel.tabs.currentWidget(), panel.works)
         self.assertEqual(panel.works.currentItem().data(Qt.UserRole + 1), path)
         w.new_blank(*w.canvas.size_px())
-        panel.works.itemDoubleClicked.emit(panel.works.currentItem())
+        panel.place_item(panel.works.currentItem())   # キャンバスに置く（ダブルクリックは見る窓）
         from PySide6.QtWidgets import QApplication
         from tests.test_draw import wait_bg
         wait_bg(QApplication.instance(), w)
@@ -149,7 +149,7 @@ for path in sys.argv[2:]:
         w.library_panel.show_unfinished()
         before = qimage_to_pil(w.canvas.flatten()).tobytes()
         works = w.library_panel.works
-        works.itemDoubleClicked.emit(works.currentItem())
+        w.library_panel.place_item(works.currentItem())
         wait_bg(QApplication.instance(), w)
         self.assertEqual(notices[-1], "開けませんでした")
         self.assertEqual(qimage_to_pil(w.canvas.flatten()).tobytes(), before)

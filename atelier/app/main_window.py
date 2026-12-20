@@ -523,6 +523,11 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         edit.addAction(S["layer_cut"])
         edit.addAction(S["layer_copy"])
         edit.addAction(S["layer_paste"])
+        edit.addSeparator()
+        edit.addAction(QAction("色を置き換える…", self, triggered=self.recolor_dialog,
+                               toolTip="今のレイヤーの 1 色だけ（服の基本色など）を別の色にします。ほかのレイヤーは変えません"))
+        edit.addAction(QAction("余白を足す…", self, triggered=self.margin_dialog,
+                               toolTip="絵の周りに余白を足します。元の絵の画素は変えません"))
 
         # 左端: 道具
         tools = QToolBar("道具", self)
@@ -684,6 +689,23 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.stabilizer.setToolTip(f"手ぶれ補正の強さ（0〜{STABILIZER_MAX}）。大きいほど線がカーソルに遅れてついてきて、なめらかになる（0 で切る）")
         self.stabilizer.valueChanged.connect(lambda v: setattr(self.canvas, "stabilizer", v))
         bform.addRow("手ぶれ補正", self.stabilizer)
+        # 筆圧の曲線: ペンタブレットの押す力と、太さ・濃さの効き方の対応。手の力と機械の読み取りの癖に合わせて選ぶ
+        from atelier.paint.canvas import PRESSURE_CURVES
+        self.pressure_curve = QComboBox()
+        for label, value in PRESSURE_CURVES:
+            self.pressure_curve.addItem(label, value)
+        self.pressure_curve.setCurrentIndex([v for _l, v in PRESSURE_CURVES].index(1.0))
+        self.pressure_curve.setToolTip("ペンタブレットの筆圧の効き方。柔らかいほど軽い力で太く濃くなり、"
+                                       "硬いほど強く押すまで細く薄い線になります（マウスには効きません）")
+        self.pressure_curve.currentIndexChanged.connect(
+            lambda _i: setattr(self.canvas, "pressure_curve", float(self.pressure_curve.currentData())))
+        bform.addRow("筆圧の曲線", self.pressure_curve)
+        self.mouse_taper = QCheckBox("マウスでも抜きを付ける")
+        self.mouse_taper.setChecked(self.canvas.mouse_taper)
+        self.mouse_taper.setToolTip("Gペン・筆ペンのような入りのある筆で、マウスで引いた線の終わりも細く抜きます。"
+                                    "ペンタブレットは筆圧を抜いて自分で抜きを作ります")
+        self.mouse_taper.toggled.connect(lambda on: setattr(self.canvas, "mouse_taper", on))
+        bform.addRow(self.mouse_taper)
         # 対称: 線対称（左右・上下・上下左右）と点対称。表示のメニューの「対称定規」と同じ設定
         from atelier.paint.canvas import SYMMETRY
         self.symmetry = QComboBox()
@@ -904,6 +926,9 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         layer_menu.addAction(QAction("画像をレイヤーとして読み込む…", self, triggered=self.import_layer))
         layer_menu.addAction(QAction("レイヤーを PNG で保存…", self, triggered=self.save_layer_png))
         layer_menu.addAction(QAction("全部のレイヤーを PNG で書き出す…", self, triggered=self.export_layers_png))
+        layer_menu.addSeparator()
+        layer_menu.addAction(S["group_layers"])
+        layer_menu.addAction(S["ungroup_layers"])
         layer_menu.addSeparator()
         layer_menu.addAction(S["merge_down"])
         layer_menu.addAction(QAction("見えているレイヤーを結合", self, shortcut="Ctrl+Shift+E", triggered=self.canvas.merge_visible))

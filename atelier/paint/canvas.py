@@ -18,6 +18,8 @@ from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPath
 
 from atelier.paint import brush as brush_media
 from atelier.paint.brush import PRESETS, Brush, Dabs, apply_tooth, pressure_width, stamp
+from atelier.paint import layer_groups as groups
+from atelier.paint.group_ops import GroupOps
 
 UNDO_BYTES = 1_500_000_000   # 元に戻すに使うメモリの上限（約 1.5GB）
 TOOL_NAMES = {"redpen": "赤ペン", "eraser": "消しゴム", "blur": "ぼかし", "fill": "塗りつぶし", "gradient": "グラデーション", "line": "直線",
@@ -35,6 +37,27 @@ AXIS_GRIP = 7   # 軸をつかむ丸の半径（画面の画素）
 STABILIZER_MAX = 100   # 手ぶれ補正の強さの上限
 QUICKSHAPE_MS = 500    # 描いて止めてから形を整えるまでの時間（ミリ秒）
 TRAIL_WAIT_MS = 40     # 入力が止まってから、待っていた最後の区切りを描くまでの時間（ミリ秒）
+# 筆圧の曲線（読んだ筆圧の何乗を使うか）。1 で読んだまま、1 より小さいと軽い力で太く濃く、大きいと強く押すまで細く薄い。
+# 道具の欄で選ぶ。値は作画ソフトの「柔らかい〜硬い」の段に合わせた私の推測（docs/knowledge/paint-quality.md）
+PRESSURE_CURVES = (("とても柔らかい", 0.4), ("柔らかい", 0.65), ("普通", 1.0), ("硬い", 1.5), ("とても硬い", 2.2))
+# 読んだ筆圧の揺れを均す強さ（新しい値をどれだけ取るか）。安いペンは同じ力でも 1 点ごとに ±0.1 ほど揺れ、線の縁が波打った。
+# 1 秒に 100〜200 点届くので、半分ずつ寄せても筆圧の上げ下げの遅れは 1〜2 点（10 ミリ秒ほど）で目に見えない
+PRESSURE_SMOOTH = 0.5
+STABILIZER_PX = 0.6    # 手ぶれ補正の強さ 1 あたりの、追いつく長さ（画面の画素）
+
+
+def _color_diff(arr, ref):
+    """色（4 つの値）ごとの差のいちばん大きい物。np.abs(arr - ref).max(axis=2) と同じ値を、4 つの面に分けて求める
+    （最後の軸でまとめると、1200×1600 で 1 回 60 ミリ秒かかった）"""
+    import numpy as np
+    out = np.abs(arr[..., 0] - ref[0])
+    for i in range(1, arr.shape[-1]):
+        np.maximum(out, np.abs(arr[..., i] - ref[i]), out=out)
+    return out
+
+
+def _near_color(arr, ref, tolerance: int):
+    return _color_diff(arr, ref) <= tolerance
 
 
 def _rgba(img: QImage):
@@ -61,16 +84,18 @@ class Layer:
     # レイヤーそのものを見分ける番号。元に戻すの控え（share）は同じ番号を持ち、写し（copy）は新しい番号を持つ。
     # 名前で追うと、同じ名前のレイヤーが 2 枚あるときに、元に戻すでピックアップが先頭の同名のレイヤーへ移った（#575）
     uid: int = field(default_factory=lambda: next(_LAYER_UID), compare=False, repr=False)
+    group: groups.LayerGroup | None = None   # 入っているグループ（atelier/paint/layer_groups.py）。None はグループの外
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
-                     dict(self.tone) if self.tone else None)
+                     dict(self.tone) if self.tone else None, group=self.group.copy() if self.group else None)
 
     def share(self) -> "Layer":
         """元に戻すに積む控え。絵は Qt の暗黙の共有で持ち、どちらかに描いたときに初めて写す（同じ画素を 2 度持たない）。
         深い写しで積むと、レイヤーを 1 枚足すたびに全部の写しが増え、2480x3508 の 10 枚で履歴が 1.4GB になった"""
         return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path,
-                     dict(self.tone) if self.tone else None, self.uid)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
+                     dict(self.tone) if self.tone else None, self.uid,
+                     group=self.group.copy() if self.group else None)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
 
 
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
@@ -142,17 +167,17 @@ class LayerItem(QGraphicsItem):
         return self._rect
 
     def paint(self, p: QPainter, option, widget=None):
-        if not self.layer.visible and not self.front:
+        if not groups.shown(self.layer) and not self.front:
             return
         r = option.exposedRect.toAlignedRect().intersected(self.layer.image.rect())
-        p.setOpacity(self.layer.opacity)
+        p.setOpacity(groups.alpha(self.layer))
         if self.buffer is not None and self.buffer_blend != "normal":
             # 掛け算の線は、このレイヤーの絵とだけ掛ける（下のレイヤーまで掛けると、手を離したときと色が変わった）
             p.drawImage(r.topLeft(), with_buffer(self.layer.image, self.buffer, r, self.buffer_opacity, self.buffer_blend))
             return
         p.drawImage(r.topLeft(), self.layer.image, r)
         if self.buffer is not None:
-            p.setOpacity(self.layer.opacity * self.buffer_opacity)
+            p.setOpacity(groups.alpha(self.layer) * self.buffer_opacity)
             p.drawImage(r.topLeft(), self.buffer, r)
 
 
@@ -172,7 +197,7 @@ def with_buffer(image: QImage, buffer: QImage, r: QRect, opacity: float, blend: 
     return out
 
 
-class Canvas(QGraphicsView):
+class Canvas(GroupOps, QGraphicsView):
     changed = Signal()          # レイヤーの並びや中身が変わった（レイヤーの欄を描き直す）
     document_leaving = Signal()   # 元の絵に結び付いた一時操作を、入れ替え前に片付ける
     document_epoch = 0
@@ -293,6 +318,10 @@ class Canvas(QGraphicsView):
         self.angle = 0.0
         self.stabilizer = 0           # 手ぶれ補正（0 で無し、大きいほど線が遅れてなめらかになる）
         self.steady: QPointF | None = None
+        self.pressure_curve = 1.0     # 筆圧の曲線（PRESSURE_CURVES の値）。ペンタブレットの筆圧にだけ掛ける
+        self.mouse_taper = True       # マウスで引いた線にも、入りのある筆（Gペン・筆ペン）なら抜きを付ける
+        self._pen_input = False       # 今の線をペンタブレットで描いているか（マウスなら False）
+        self._tail: list | None = None   # 今の線の区切りの控え（抜きを付けるとき、離したあとに終わりを描き直す）
         self.symmetry = ""            # 対称の形（SYMMETRY の鍵）。"" は切る。描いた線・図形を軸の反対側にも描く
         self.sym_center: QPointF | None = None   # 対称の軸の中心（絵の座標）。None は絵の真ん中
         self._axis_drag = False
@@ -570,8 +599,8 @@ class Canvas(QGraphicsView):
         # 隠した・ロックしたレイヤーへ結合すると、見えている線が消えたり、ロックした絵が変わったりした。
         # 隠した上のレイヤーを結合すると、その絵が黙って捨てられた。どれも結合せずに理由を出す
         for layer, where in ((upper, "選んでいるレイヤー"), (lower, "下のレイヤー")):
-            if not layer.visible or layer.locked:
-                self.refused.emit(f"{where}「{layer.name}」を{'隠して' if not layer.visible else 'ロックして'}いるので結合できません")
+            if not groups.shown(layer) or groups.held(layer):
+                self.refused.emit(f"{where}「{layer.name}」を{'隠して' if not groups.shown(layer) else 'ロックして'}いるので結合できません")
                 return False
         self.snapshot_all()
         # 下の濃さが 100% でないとき、結合した絵の全体に下の濃さが掛かり、上の線まで薄くなった（#504）。
@@ -586,7 +615,9 @@ class Canvas(QGraphicsView):
             img = QImage(lower.image)
             p = QPainter(img)
         if upper.visible:
-            p.setOpacity(upper.opacity)
+            # 結合したレイヤーには下のグループの不透明度が掛かるので、上は見えていた濃さをその値で割って重ねる（見え方を変えない）
+            under = lower.group.opacity if lower.group is not None else 1.0
+            p.setOpacity(min(1.0, groups.alpha(upper) / under) if under > 0 else upper.opacity)
             p.drawImage(0, 0, upper.image)
         p.end()
         lower.image = img
@@ -603,13 +634,18 @@ class Canvas(QGraphicsView):
         if not self.layers:
             return False
         layer = self.layers[self.current if i is None else i]
-        if layer.locked or not layer.visible:
-            self.refused.emit(f"「{layer.name}」は{'ロックして' if layer.locked else '隠して'}いるので変えられません。"
+        if groups.held(layer) or not groups.shown(layer):
+            # グループを隠した・ロックしたときも、中のレイヤーには描かない（グループの値は合成のときに掛かる）
+            where = f"グループ「{layer.group.name}」" if layer.group is not None and (layer.group.locked or not layer.group.visible) \
+                else f"「{layer.name}」"
+            self.refused.emit(f"{where}は{'ロックして' if groups.held(layer) else '隠して'}いるので変えられません。"
                               "レイヤーの欄で出すか、ロックを外してください")
             return False
         return True
 
     def _insert_above(self, layer: Layer):
+        if self.layers and 0 <= self.current < len(self.layers):
+            layer.group = self.layers[self.current].group   # グループの中で足したレイヤーは、同じグループに入れる
         self.layers.insert(self.current + 1, layer)
         self.current += 1
         self.rebuild()
@@ -742,15 +778,15 @@ class Canvas(QGraphicsView):
         painting = self._paint_index() if self.buffer is not None else -1
         skip = without if isinstance(without, (list, tuple)) else (without,)   # レイヤー 1 つか、その並び
         for i, layer in enumerate(self.layers):
-            if layer.visible and not any(layer is x for x in skip):
-                p.setOpacity(layer.opacity)
+            if groups.shown(layer) and not any(layer is x for x in skip):
+                p.setOpacity(groups.alpha(layer))
                 blend = self._stroke_blend()
                 if self.buffer is not None and i == painting and blend != "normal":
                     p.drawImage(rect.topLeft(), with_buffer(layer.image, self.buffer, rect, self.paint_opacity(), blend))
                     continue
                 p.drawImage(0, 0, layer.image)
                 if self.buffer is not None and i == painting:
-                    p.setOpacity(layer.opacity * self.paint_opacity())
+                    p.setOpacity(groups.alpha(layer) * self.paint_opacity())
                     p.drawImage(0, 0, self.buffer)
         p.end()
         return out
@@ -760,6 +796,7 @@ class Canvas(QGraphicsView):
         for it in self.items:
             self.scene().removeItem(it)
         self.items = []
+        groups.link(self.layers)   # 元に戻すで戻した控えはグループが写しなので、同じ id の物を 1 つにまとめ直す
         for z, layer in enumerate(self.layers):
             it = LayerItem(layer)
             it.setZValue(z)
@@ -801,7 +838,8 @@ class Canvas(QGraphicsView):
             return
         w, h = self.size_px()
         self.snapshot_all()
-        self.layers.insert(self.current + 1, Layer(self._new_name(), blank(w, h)))
+        cur = self.layers[self.current] if 0 <= self.current < len(self.layers) else None
+        self.layers.insert(self.current + 1, Layer(self._new_name(), blank(w, h), group=cur.group if cur is not None else None))
         self.current += 1
         self.rebuild()
 
@@ -830,18 +868,28 @@ class Canvas(QGraphicsView):
     def move_layer(self, step: int):
         j = self.current + step
         if 0 <= j < len(self.layers):
+            here, there = self.layers[self.current].group, self.layers[j].group
             self.snapshot_all()
+            if here is not there:
+                # グループの端を越えるときは、並びを入れ替えずにグループから出る・入る（作画ソフトと同じ 1 手。
+                # 入れ替えると、出たつもりのレイヤーが隣のグループの間に挟まって、そのグループに入ってしまう）
+                self.layers[self.current].group = None if here is not None else there
+                self.rebuild()
+                return
             self.layers[self.current], self.layers[j] = self.layers[j], self.layers[self.current]
             self.current = j
             self.rebuild()
 
-    def move_layer_to(self, i: int, j: int):
-        """レイヤー i を j の位置へ動かす（ドラッグでの並べ替え）。元に戻すで戻せる"""
+    def move_layer_to(self, i: int, j: int, group=...):
+        """レイヤー i を j の位置へ動かす（ドラッグでの並べ替え）。元に戻すで戻せる。
+        group を渡すと、動かした先でそのグループに入れる（None はグループの外へ出す。省けば今のまま）"""
         n = len(self.layers)
-        if not (0 <= i < n and 0 <= j < n) or i == j:
+        new_group = self.layers[i].group if group is ... or not 0 <= i < n else group
+        if not (0 <= i < n and 0 <= j < n) or (i == j and new_group is self.layers[i].group):
             return
         self.snapshot_all()
         layer = self.layers.pop(i)
+        layer.group = new_group
         self.layers.insert(j, layer)
         self.current = j
         self.rebuild()
@@ -889,10 +937,95 @@ class Canvas(QGraphicsView):
                 it.setZValue(n if on else z)
                 it.update()
 
-    def set_visible(self, i: int, on: bool):
+    def set_visible(self, i: int, on: bool, record: bool = False):
+        """レイヤー i を出す・隠す。record なら元に戻すに 1 手積む（人がレイヤーの欄で切り替えたとき。
+        AI の工程が裏で切り替える分まで積むと、元に戻すが見えない切り替えで埋まる）"""
         if 0 <= i < len(self.layers):
+            if record and self.layers[i].visible != on:
+                self._push(("vis", i, self.layers[i].visible))
             self.layers[i].visible = on
             self.items[i].update()
+
+    # ---- 色を置き換える・余白を足す ----
+    def recolor_layer(self, old: QColor, new: QColor, tolerance: int = 24, i: int | None = None) -> int:
+        """レイヤー i（既定は今のレイヤー）の、old に近い色（色ごとの差が tolerance 以下）の画素だけを new の色にする。
+        透明度はそのまま残す（塗りの縁のアンチエイリアスの薄さが変わらない）。選択範囲があれば、その中だけ。
+        ほかのレイヤーと、色の離れた画素（線・影・顔）は 1 画素も変えない。元に戻すに 1 手積む。変えた画素の数を返す"""
+        import numpy as np
+        i = self.current if i is None else i
+        if not (0 <= i < len(self.layers)) or not self.editable(i):
+            return 0
+        img = self.layers[i].image
+        w, h = img.width(), img.height()
+        rgba = _rgba(img)
+        ref = np.array([old.red(), old.green(), old.blue()], np.int16)
+        hit = (rgba[..., 3] > 0) & (_color_diff(rgba[..., :3].astype(np.int16), ref) <= max(0, int(tolerance)))
+        sel = self.selection_mask()
+        if sel is not None:
+            hit &= np.frombuffer(sel.constBits(), np.uint8).reshape(h, sel.bytesPerLine())[:, :w] > 127
+        n = int(hit.sum())
+        if not n:
+            return 0
+        if i == self.current:
+            self.snapshot()
+        else:
+            self._push(("one", i, QImage(img)))
+        self.undo_names[-1] = "色を置き換える"
+        self.history_changed.emit()
+        rgba[hit, 0], rgba[hit, 1], rgba[hit, 2] = new.red(), new.green(), new.blue()
+        out = QImage(np.ascontiguousarray(rgba).data, w, h, w * 4, QImage.Format_RGBA8888)
+        self.layers[i].image = out.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        self.items[i].layer = self.layers[i]
+        self.items[i].sync()
+        self.changed.emit()
+        return n
+
+    def add_margin(self, left: int, top: int, right: int, bottom: int) -> bool:
+        """絵の周りに余白を足す（全部のレイヤーを広げ、元の画素は左上へ left・top だけずらしてそのまま写す）。
+        足した所は透明で、いちばん下のレイヤーが不透明な紙なら、その四隅の色で埋める（紙の色の続き）。
+        赤ペンの印と選択範囲も同じだけずらす。元に戻すで前の大きさに戻る"""
+        import numpy as np
+        left, top, right, bottom = (max(0, int(v)) for v in (left, top, right, bottom))
+        if not self.layers or not (left or top or right or bottom):
+            return False
+        w, h = self.size_px()
+        nw, nh = w + left + right, h + top + bottom
+        pen = self.redpen
+        marks = [[QPointF(q.x() + left, q.y() + top) for q in pts] for pts in pen.marks]
+        shapes = [None if sh is None else sh.translated(left, top) for sh in pen.shapes]
+        texts, hidden = list(pen.texts), list(pen.hidden)
+        sel_rect = None if self.selection is None else self.selection.translated(left, top)
+        sel_shape = None if self.selection_shape is None else self.selection_shape.translated(left, top)
+        self.snapshot_all(whole=True)
+        self.undo_names[-1] = "余白を足す"
+        self.history_changed.emit()
+        paper = None
+        base = _rgba(self.layers[0].image)
+        corners = base[[0, 0, -1, -1], [0, -1, 0, -1]]
+        if (corners[:, 3] == 255).all() and (corners == corners[0]).all():
+            paper = QColor(int(corners[0, 0]), int(corners[0, 1]), int(corners[0, 2]))
+        for k, layer in enumerate(self.layers):
+            img = blank(nw, nh, paper if k == 0 else None)
+            p = QPainter(img)
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.drawImage(left, top, layer.image)
+            p.end()
+            layer.image = img
+            if layer.tone and isinstance(layer.tone.get("region"), np.ndarray):
+                layer.tone = dict(layer.tone, region=np.pad(layer.tone["region"], ((top, bottom), (left, right))))
+        self.rebuild()          # 大きさが変わると印を消すので、ずらした印をあとで置く
+        pen.marks.extend(marks)
+        pen.shapes.extend(shapes)
+        pen.texts.extend(texts)
+        pen.hidden.extend(hidden)
+        pen.update()
+        pen._changed()
+        if sel_rect is not None:
+            self.set_selection(sel_rect, sel_shape)
+        if self.sym_center is not None:
+            self.sym_center = QPointF(self.sym_center.x() + left, self.sym_center.y() + top)
+        self.view_changed.emit()
+        return True
 
     def set_locked(self, i: int, on: bool):
         if 0 <= i < len(self.layers):
@@ -1033,6 +1166,10 @@ class Canvas(QGraphicsView):
         """操作の履歴に出す名前。並びを変えた操作はレイヤー、ほかは今の道具の名前"""
         if entry[0] == "all":
             return "レイヤー"
+        if entry[0] == "sel":
+            return "選択範囲"
+        if entry[0] == "vis":
+            return "レイヤーの表示"
         if self.tool in SELECT_TOOLS:
             return "選択範囲の中を変える"   # 選ぶ道具はレイヤーを変えない。変えたのは消す・塗る
         return TOOL_NAMES.get(self.tool, "描く") if self.tool != "pen" else self.brush.name
@@ -1041,17 +1178,34 @@ class Canvas(QGraphicsView):
         """履歴が持つ画素のバイト数。共有している絵（cacheKey が同じ）は 1 回だけ数える"""
         seen: dict[int, int] = {}
         for e in self.undo_stack:
+            if e[0] in ("sel", "vis"):
+                continue   # 選択範囲と表示の切り替えは画素を持たない
             for img in ([e[2]] if e[0] == "one" else [layer.image for layer in e[1]]):
                 seen[img.cacheKey()] = img.sizeInBytes()
         return sum(seen.values())
 
     @staticmethod
     def _bytes(entry) -> int:
+        if entry[0] in ("sel", "vis"):
+            return 0
         if entry[0] == "one":
             return entry[2].sizeInBytes()
         return sum(layer.image.sizeInBytes() for layer in entry[1])
 
     def _apply(self, entry, other: list):
+        if entry[0] == "sel":
+            other.append(("sel", None if self.selection is None else QRect(self.selection),
+                          None if self.selection_shape is None else QPainterPath(self.selection_shape)))
+            self.set_selection(entry[1], entry[2])
+            return
+        if entry[0] == "vis":
+            _, i, on = entry
+            if 0 <= i < len(self.layers):
+                other.append(("vis", i, self.layers[i].visible))
+                self.layers[i].visible = on
+                self.items[i].update()
+                self.changed.emit()
+            return
         if entry[0] == "one":
             _, i, img = entry
             other.append(("one", i, QImage(self.layers[i].image)))
@@ -1604,6 +1758,7 @@ class Canvas(QGraphicsView):
     def end_stroke(self):
         """手を離したら、下書きの線を濃さを掛けてレイヤーへ重ねる"""
         self._stroke_pressure = None
+        self._tail = None
         if self.buffer is not None:
             # 線を描いた四角が分かっていれば、そこだけを重ねる（大きな絵で全面を重ねると、離すたびに数十ミリ秒止まった）
             area, self._buffer_rect = self._buffer_rect, None
@@ -1669,6 +1824,8 @@ class Canvas(QGraphicsView):
             self.begin_stroke()
         carry = self.carry
         before = pressure if self._stroke_pressure is None else self._stroke_pressure
+        if self._tail is not None and not alone:
+            self._tail.append((QPointF(a), QPointF(b), before, pressure, self.stroke_len, carry))
         for i, (a2, b2) in enumerate(self._mirrored(a, b)):
             if i:
                 self.carry = carry   # 折り返した線も同じ間隔で点を置く
@@ -1682,6 +1839,64 @@ class Canvas(QGraphicsView):
         self.stroke_len += ((b.x() - a.x()) ** 2 + (b.y() - a.y()) ** 2) ** 0.5
         if alone:
             self.end_stroke()
+
+    # ---- 抜き（マウスの線の終わりを細くする） ----
+    def _wants_exit(self) -> bool:
+        """今の線に、離したあとで抜きを付けるか。マウスで、入りのある筆（Gペン・筆ペン）で、人の手で描いているときだけ。
+        ペンタブレットは筆圧を抜いて自分で抜きを作る。下の色を取る・こする・混ぜる筆は、描き直すとレイヤーの色が二度変わるので外す"""
+        m = self._media
+        return (self.tool == "pen" and self.mouse_taper and not self._pen_input and m is not None and m.taper > 0
+                and m.pickup <= 0 and m.smear <= 0 and m.mix <= 0 and getattr(self, "_tool_live", None) is None)
+
+    def _apply_exit(self):
+        """離したとき、線の終わりの taper × 太さの長さを、細くなる形に描き直す。
+        描きながらでは線がどこで終わるか分からないので、作画ソフトの「抜き」と同じく離したあとに直す。
+        描き直すのは、終わりの区切りが触る四角に掛かる区切りだけ。その区切りの前の間隔の端数と線の長さも控えから戻すので、
+        四角の中の点は、抜きの無い所では前と同じ所に置かれる"""
+        tail, self._tail = self._tail, None
+        media = self._media
+        if not tail or media is None or self.buffer is None or self.qs_shape is not None:
+            return
+        total = self.stroke_len
+        size = float(self.size)
+        reach = media.taper * size
+        if total <= 1.0 or reach <= 0:
+            return
+        pad = size + 4
+
+        def boxes(rec):
+            a, b = rec[0], rec[1]
+            return [QRectF(a2, b2).normalized().adjusted(-pad, -pad, pad, pad) for a2, b2 in self._mirrored(a, b)]
+        start = total - reach
+        area = QRectF()
+        for rec in tail:
+            if rec[4] + math.hypot(rec[1].x() - rec[0].x(), rec[1].y() - rec[0].y()) >= start:
+                for r in boxes(rec):
+                    area = area.united(r)
+        if area.isEmpty():
+            return
+        first = next(i for i, rec in enumerate(tail) if any(r.intersects(area) for r in boxes(rec)))
+        box = area.toAlignedRect().intersected(self.buffer.rect())
+        keep, scratch = self.buffer, blank(self.buffer.width(), self.buffer.height())
+        self.buffer = scratch
+        try:
+            for a, b, p0, p1, length, carry in tail[first:]:
+                seg = math.hypot(b.x() - a.x(), b.y() - a.y())
+                g0 = brush_media.taper_gain(total - length, size, media.taper)
+                g1 = brush_media.taper_gain(total - length - seg, size, media.taper)
+                self.carry, self.stroke_len = carry, length
+                self._stroke_pressure = p0 * g0
+                self.stroke(a, b, max(0.0, p1 * g1))
+        finally:
+            self.buffer = keep
+            self.stroke_len = total
+        p = QPainter(keep)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.drawImage(box.topLeft(), scratch, box)
+        p.end()
+        if self._buffer_rect is not None:
+            self._buffer_rect = self._buffer_rect.united(QRectF(box))
+        self.items[self._paint_index()].update(QRectF(box))
 
     # ---- 入力の点の間を曲線でつなぐ ----
     def _trail_begin(self, pos: QPointF, pressure: float):
@@ -2018,9 +2233,14 @@ class Canvas(QGraphicsView):
         """手ぶれ補正。カーソルに少し遅れてついていく点を返す（強さ n で 1/(n+1) ずつ近づく）"""
         if self.stabilizer <= 0 or self.steady is None:
             self.steady = QPointF(pos)
+            self._steady_in = QPointF(pos)
             return pos
-        # 強さ 0〜100。前の 0〜20 の段と同じ効き（100 で前の 20 と同じ遅れ）になるよう 1/5 にして使う
-        k = 1.0 / (self.stabilizer / 5 + 1)
+        # 入力が進んだ長さ（画面の画素）だけ寄せる。前は入力の 1 点ごとに同じ割合で寄せたので、点の多いペンタブレットと
+        # 点の少ないマウスで遅れが 10 倍以上違い、強さ 50 の円はマウスで半径が 21 画素縮んだ（ペンタブレットでは 2 画素）
+        prev = getattr(self, "_steady_in", None) or self.steady
+        ds = math.hypot(pos.x() - prev.x(), pos.y() - prev.y()) * max(0.01, self.zoom())
+        self._steady_in = QPointF(pos)
+        k = 1.0 - math.exp(-ds / (self.stabilizer * STABILIZER_PX))
         self.steady = QPointF(self.steady.x() + (pos.x() - self.steady.x()) * k, self.steady.y() + (pos.y() - self.steady.y()) * k)
         return QPointF(self.steady)
 
@@ -2153,6 +2373,8 @@ class Canvas(QGraphicsView):
         if self.qs_shape is None:
             self._trail_flush()
         self._trail_drop()
+        if self._tail is not None:
+            self._apply_exit()
         if self.qs_shape is not None and self.qs_raw is not None and self.undo_stack and self.undo_stack[-1][0] == "one":
             before = self.undo_stack[-1][2]
             shaped, self.buffer = self.buffer, self.qs_raw
@@ -2228,20 +2450,19 @@ class Canvas(QGraphicsView):
             return
         src = self.flatten().convertToFormat(QImage.Format_RGBA8888)
         arr = np.frombuffer(src.constBits(), np.uint8).reshape(h, src.bytesPerLine() // 4, 4)[:, :w].astype(np.int16)
-        near = (np.abs(arr - arr[y, x]).max(axis=2) <= tolerance)
+        near = _near_color(arr, arr[y, x], tolerance)
         mask = np.zeros((h, w), bool)
         stack = [(x, y)]
         while stack:
             cx, cy = stack.pop()
             if mask[cy, cx] or not near[cy, cx]:
                 continue
-            # 1 行ずつ左右へ広げる（点ごとより速い）
-            lx = cx
-            while lx > 0 and near[cy, lx - 1] and not mask[cy, lx - 1]:
-                lx -= 1
-            rx = cx
-            while rx < w - 1 and near[cy, rx + 1] and not mask[cy, rx + 1]:
-                rx += 1
+            # 1 行ずつ左右へ広げる。続きの端は配列で探す（1 画素ずつ Python で進めると、1200×1600 の白い絵で 0.8 秒かかった）
+            open_row = near[cy] & ~mask[cy]
+            stop = np.flatnonzero(~open_row[:cx][::-1])
+            lx = cx - int(stop[0]) if stop.size else 0
+            stop = np.flatnonzero(~open_row[cx + 1:])
+            rx = cx + int(stop[0]) if stop.size else w - 1
             mask[cy, lx:rx + 1] = True
             for ny in (cy - 1, cy + 1):
                 if 0 <= ny < h:
@@ -2280,7 +2501,7 @@ class Canvas(QGraphicsView):
             return np.zeros_like(mask), np.zeros(mask.shape, np.float32)
         k = self.FILL_EDGE
         y0, y1, x0, x1 = max(0, ys.min() - k - 1), min(h, ys.max() + k + 2), max(0, xs.min() - k - 1), min(w, xs.max() + k + 2)
-        diff = np.abs(arr[y0:y1, x0:x1] - arr[seed[1], seed[0]]).max(axis=2)   # 押した所の色との差（透明度も見る）
+        diff = _color_diff(arr[y0:y1, x0:x1], arr[seed[1], seed[0]])   # 押した所の色との差（透明度も見る）
         far = np.int16(32767)
 
         def around(a, fill, pick):
@@ -2398,6 +2619,18 @@ class Canvas(QGraphicsView):
         if rect is not None and shape is not None:
             self.sel_path_item.setPath(shape)
 
+    def change_selection(self, rect: QRect | None, shape: QPainterPath | None = None):
+        """人が選択範囲を変えた（選ぶ道具・全部を選ぶ・選択を解除）。元に戻すに 1 手積んでから変える。
+        前は選択範囲が元に戻すに入らず、選び直すと前の選択に戻れなかった"""
+        before = (None if self.selection is None else QRect(self.selection),
+                  None if self.selection_shape is None else QPainterPath(self.selection_shape))
+        self.set_selection(rect, shape)
+        after = (self.selection, self.selection_shape)
+        same = before[0] == after[0] and (before[1] is None) == (after[1] is None) and \
+            (before[1] is None or before[1] == after[1])
+        if not same:
+            self._push(("sel",) + before)
+
     def selection_path(self) -> QPainterPath:
         """選択範囲の形。四角でも投げなわでも、描く道具はこの形で切り抜く"""
         if self.selection_shape is not None:
@@ -2423,7 +2656,7 @@ class Canvas(QGraphicsView):
         if shape is None:
             self.set_selection(self.selection, self.selection_shape)   # 前の選択の見た目に戻す
             return False
-        self.set_selection(None, shape)
+        self.change_selection(None, shape)
         self.stroke_done.emit()
         return self.selection is not None
 
@@ -2453,7 +2686,7 @@ class Canvas(QGraphicsView):
 
     def select_all(self):
         w, h = self.size_px()
-        self.set_selection(QRect(0, 0, w, h))
+        self.change_selection(QRect(0, 0, w, h))
 
     # ---- 赤ペンの丸・四角・全体、自動選択 ----
     def set_redpen_shape(self, shape: str):
@@ -2519,7 +2752,7 @@ class Canvas(QGraphicsView):
                 self.marked.emit()
                 self.note_wanted.emit(n)
         else:
-            self.set_selection(None, path)
+            self.change_selection(None, path)
             self.stroke_done.emit()
         return count
 
@@ -2649,7 +2882,7 @@ class Canvas(QGraphicsView):
             self.changed.emit()
             return
         if self.tool == "select":
-            self.set_selection(QRectF(a, b).toAlignedRect())
+            self.change_selection(QRectF(a, b).toAlignedRect())
             return
         if self.tool == "lasso":
             pts = self.poly_points + [QPointF(b)]
@@ -2657,9 +2890,9 @@ class Canvas(QGraphicsView):
             shape = self._points_shape(pts)
             # 押しただけ（なぞっていない）は、四角の選択と同じく選択を外す
             if shape is None:
-                self.set_selection(None)
+                self.change_selection(None)
             else:
-                self.set_selection(None, shape)
+                self.change_selection(None, shape)
             return
         self.end_stroke()
 
@@ -2759,7 +2992,9 @@ class Canvas(QGraphicsView):
             self.stroke_start, self.ruler_dir = QPointF(pos), None
             self.qs_points, self.qs_shape, self.qs_raw = [(pos.x(), pos.y())], None, None
             self.steady = QPointF(pos)
+            self._steady_in = QPointF(pos)
             self.last = pos
+            self._tail = [] if self._wants_exit() else None
             self.stroke(pos, pos, pressure)
             self._trail_begin(pos, pressure)
             return True
@@ -2785,8 +3020,13 @@ class Canvas(QGraphicsView):
         self.zoom_out = bool(e.modifiers() & Qt.ShiftModifier) or e.button() == Qt.RightButton and self.tool == "zoom"
         if self.tool == "zoom" and e.button() == Qt.RightButton and self._press(self._scene_pos(e), 1.0):
             return
-        if e.button() == Qt.LeftButton and self._press(self._scene_pos(e), 1.0):
-            return
+        if e.button() == Qt.LeftButton:
+            # マウスは筆圧を持たない。前はペンタブレットの離す知らせの筆圧（0.05）が残り、ペンのあとにマウスで引いた線が
+            # 太さ 0.3 画素・濃さ 1 割になってほとんど見えなかった
+            self.pressure = 1.0
+            self._pen_input = False
+            if self._press(self._scene_pos(e), 1.0):
+                return
         super().mousePressEvent(e)
 
     def enterEvent(self, e):
@@ -2926,9 +3166,15 @@ class Canvas(QGraphicsView):
     def tabletEvent(self, e):
         # ペンタブレットの筆圧で太さと濃さを変える
         pos = self._scene_pos(e)
-        self.pressure = max(0.05, e.pressure())
-        self._ring(pos)
         t = e.type()
+        raw = max(0.0, min(1.0, e.pressure())) ** self.pressure_curve
+        if t == e.Type.TabletMove and self.last is not None:
+            # 線の途中は読んだ筆圧の揺れを均す（PRESSURE_SMOOTH）
+            raw = self.pressure + (raw - self.pressure) * PRESSURE_SMOOTH
+        self.pressure = max(0.05, raw)
+        if t == e.Type.TabletPress:
+            self._pen_input = True
+        self._ring(pos)
         # ペンでも軸の丸をつかめるようにする（マウスと同じ働き）
         if t == e.Type.TabletPress and self.on_axis_handle(e.position().toPoint()):
             self._axis_drag = True

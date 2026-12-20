@@ -49,7 +49,11 @@ class ProSeishoRedoTest(unittest.TestCase):
             return img
 
         def is_first(image):
-            return image is not None and first.get("bytes") is not None and image.tobytes() == first["bytes"]
+            # 1 回目の清書（ゴミの線を混ぜた絵）。清書の中の直し（線の強弱を付ける等）で画素が変わっても、ゴミの線が残っていれば同じ崩れ
+            if image is None or first.get("bytes") is None or image.size != ref.size:
+                return False
+            gray = image.convert("L")
+            return min(gray.getpixel((int(x), int(y))) for x, y in STRAY) < 200   # ゴミの線の頂点（G ペンの線で 163〜249。線の無い紙は 223 以上）
 
         def line_like(image, *a, **kw):
             # 1 回目の清書の絵だけを「線の絵でない」と読ませ、形・数の門が土台と比べて崩れを見つける道に乗せる

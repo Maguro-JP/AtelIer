@@ -63,7 +63,7 @@ class OpenImageUndoTest(unittest.TestCase):
             self.w.shared["open"].trigger()   # メニューの「開く…」と Ctrl+O と同じ操作
         self.check_back()
 
-    def test_library_double_click_keeps_drawn_picture_in_undo(self):
+    def test_library_place_on_canvas_keeps_drawn_picture_in_undo(self):
         from PySide6.QtCore import Qt
         lp = self.w.library_panel
         self.w.library.add_work(str(self.png), {})
@@ -71,7 +71,7 @@ class OpenImageUndoTest(unittest.TestCase):
         self.app.processEvents()
         item = next(lp.works.item(i) for i in range(lp.works.count())
                     if Path(str(lp.works.item(i).data(Qt.UserRole + 1))) == self.png)
-        lp.works.itemDoubleClicked.emit(item)
+        lp.place_item(item)   # 右クリックの「キャンバスに置く」と同じ（ダブルクリックは見る窓）
         self.check_back()
 
 
