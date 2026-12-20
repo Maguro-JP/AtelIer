@@ -1301,6 +1301,9 @@ def new_blotch_mask(image, ref, protect_boxes=()):
     return Image.fromarray((keep * 255).astype("uint8")), count
 
 
+LINE_WIDE = 3   # area_fill: 暗い所のうち、半径 LINE_WIDE の正方形が入らない細い所を線とみる（幅 7 画素未満。私の推測）
+
+
 def area_fill(image, mask):
     """囲みの中を、周りの面の色で埋める。erase_fill と違い、種は主役の範囲にある
     線でない色だけにする。輪郭や線の黒を種にすると、一番近いのが線というだけで
@@ -1313,10 +1316,15 @@ def area_fill(image, mask):
     if not m.any():
         return im
     lum = luminance(im)
-    seeds = ~m & silhouette(im) & (lum >= 80)
+    # 種にしないのは線（細い暗い所）だけにし、面の広さのある暗い色（黒い毛・暗い服・夜の空）は種にする。前は暗い画素を
+    # すべて種から外したので、暗い毛の動物の斑点を、近くの明るい面の色や輪郭の外の光で埋め、下塗りに白い塊を置いた
+    # （capybara 384×256 の下塗りで、斑点の所の土台の明るさ 86 に対して埋めた色が 174。直しが新しい斑点を作った）
+    dark = lum < 80
+    ink = dark & ~_dilate(_erode(dark, LINE_WIDE), LINE_WIDE)
+    seeds = ~m & silhouette(im) & ~ink
     # 線のすぐ隣の画素（線の縁のぼけた灰色）も種にしない。線の黒を除いても、縁の灰色が一番近い種になって
     # 灰色が内側に広がった（色の付いた絵から抜いた線は縁がなだらかで、縁の灰色が残る）
-    clear = seeds & ~_dilate(lum < 80, 1)
+    clear = seeds & ~_dilate(ink, 1)
     if clear.any():
         seeds = clear
     if not seeds.any():

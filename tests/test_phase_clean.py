@@ -91,6 +91,22 @@ class NewMarksTest(unittest.TestCase):
         self.assertEqual(repaired.getpixel((28, 23)), img.getpixel((28, 23)))
         self.assertEqual(repaired.getpixel((48, 58)), img.getpixel((48, 70)))
 
+    def test_blotch_in_dark_fur_is_filled_with_the_fur_not_a_light_area(self):
+        """B-424: 暗い毛（明るさ 80 未満の広い面）の中の斑点は、その毛の色で埋める。前は暗い画素をすべて種から外したので、
+        近くの明るい面の色で埋め、下塗りに明るい塊を置いた。細い黒い線は前のまま種にしない"""
+        from atelier.ai import phase_tools as pt
+
+        img = Image.new("RGB", (80, 80), "white")
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((10, 10, 70, 70), fill=(70, 45, 30))       # 暗い毛の体
+        draw.rectangle((10, 10, 70, 18), fill=(225, 160, 90))     # 明るい毛（頭の上）
+        draw.line((10, 40, 70, 40), fill=(0, 0, 0), width=1)      # 細い線
+        draw.rectangle((40, 28, 47, 35), fill=(40, 105, 170))     # 斑点
+        mask, count = pt.blotch_mask(img)
+        self.assertEqual(count, 1)
+        repaired = pt.area_fill(img, mask)
+        self.assertEqual(repaired.getpixel((43, 31)), (70, 45, 30))
+
 
 if __name__ == "__main__":
     unittest.main()
