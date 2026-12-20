@@ -24,6 +24,8 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
                                QSlider, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget)
 
+from atelier.panels import layer_group_rows as group_rows
+
 THUMB = 40
 ROLE_INDEX = Qt.UserRole
 ROLE_FRONT = Qt.UserRole + 1   # ピックアップしているレイヤーの行
@@ -69,6 +71,7 @@ class FrontDelegate(QStyledItemDelegate):
             super().paint(p, option, index)
             return
         from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton, QStyleOptionViewItem
+        option = group_rows.paint_member(p, option, index)   # グループの中の行は字下げする
         r = front_rect(option.rect, option.font)
         current, drawing = bool(index.data(ROLE_CURRENT)), bool(index.data(ROLE_DRAWING))
         # 行の地は、選んだ印を Qt の選択の色ではなく自前のオレンジで塗る（テーマの選択の色は暗い画面で赤ペンの行や印と見分けにくい）
@@ -209,7 +212,8 @@ class LayerPanel(QWidget):
         self.opacity = QSlider(Qt.Horizontal)
         self.opacity.setRange(0, 100)
         self.opacity.setToolTip("レイヤーの不透明度")
-        self.opacity.valueChanged.connect(lambda v: self.canvas.set_opacity(v / 100))
+        self.opacity.valueChanged.connect(lambda v: group_rows.opacity_moved(self, v) or self.canvas.set_opacity(v / 100))
+        self.opacity.sliderReleased.connect(lambda: setattr(self, "_group_drag", False))
         # よく使う「足す・消す」だけをボタンにし、並べ替え・ロック・名前は「…」のプルダウンにまとめる（欄を狭く保つ）
         from PySide6.QtGui import QAction
         from PySide6.QtWidgets import QMenu, QToolButton
@@ -219,8 +223,8 @@ class LayerPanel(QWidget):
         for key, label, tip, fn in (
                 ("add", "＋", "新しいレイヤーを選んでいるレイヤーの上に足します（Ctrl+Shift+N）", canvas.add_layer),
                 ("delete", "－", "選んでいるレイヤーを消します（Delete。元に戻すで戻せます）", self._delete),
-                ("up_b", "▲", "選んでいるレイヤーを 1 つ上へ（ドラッグでも並べ替えられます）", lambda: canvas.move_layer(1)),
-                ("down_b", "▼", "選んでいるレイヤーを 1 つ下へ", lambda: canvas.move_layer(-1))):
+                ("up_b", "▲", "選んでいるレイヤーを 1 つ上へ（ドラッグでも並べ替えられます）", lambda: self.step(1)),
+                ("down_b", "▼", "選んでいるレイヤーを 1 つ下へ", lambda: self.step(-1))):
             bt = QPushButton(label)
             bt.setFixedWidth(34)
             bt.setToolTip(tip)
@@ -232,8 +236,8 @@ class LayerPanel(QWidget):
         self.more.setToolTip("並べ替え・ロック・名前を変える")
         self.more.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(self.more)
-        for key, label, fn in (("up", "1 つ上へ", lambda: canvas.move_layer(1)),
-                               ("down", "1 つ下へ", lambda: canvas.move_layer(-1)),
+        for key, label, fn in (("up", "1 つ上へ", lambda: self.step(1)),
+                               ("down", "1 つ下へ", lambda: self.step(-1)),
                                ("lock", "ロックする（描けなくする）", self.toggle_lock),
                                ("rename", "名前を変える", self.rename_current)):
             act = QAction(label, menu)
@@ -243,6 +247,7 @@ class LayerPanel(QWidget):
         self.buttons["lock"].setCheckable(True)
         self.more.setMenu(menu)
         row.addWidget(self.more)
+        group_rows.add_buttons(self, row)
         row.addStretch()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
@@ -369,6 +374,11 @@ class LayerPanel(QWidget):
         self.list.viewport().update(self.list.visualItemRect(item))
 
     def row_of(self, index: int) -> int:
+        # グループの見出しの行（atelier/panels/layer_group_rows.py）が間に入ると数えた行がずれるので、一覧にあればその行を返す
+        for r in range(self.list.count()):
+            item = self.list.item(r)
+            if item.data(ROLE_INDEX) == index and item.data(group_rows.ROLE_GROUP) is None:
+                return r
         pen = getattr(self.canvas, "redpen", None)
         return len(self.canvas.layers) - 1 - index + (len(pen.marks) if pen is not None else 0)
 
@@ -453,6 +463,7 @@ class LayerPanel(QWidget):
         self.buttons["up_b"].setEnabled(c.current < len(c.layers) - 1)
         self.buttons["down_b"].setEnabled(c.current > 0)
         self.buttons["down"].setEnabled(c.current > 0)
+        group_rows.decorate(self)
         self.list.blockSignals(False)
         if drawing >= 0 and not self.glow.isActive():
             self.glow.start()
@@ -498,6 +509,8 @@ class LayerPanel(QWidget):
 
     def _moved(self, _parent, start, _end, _dest, row):
         """ドラッグで並べ替えたとき。一覧の行（上が一番上のレイヤー）をキャンバスの順に直す"""
+        if group_rows.moved(self, start, row):   # グループの見出し・グループへの出し入れ
+            return
         item_rows = [self.list.item(r).data(ROLE_INDEX) for r in range(self.list.count())]
         layer_rows = [i for i in item_rows if i is not None and i >= 0]
         n = len(self.canvas.layers)
@@ -520,6 +533,8 @@ class LayerPanel(QWidget):
         m = QMenu(self)
         m.setToolTipsVisible(True)
         m.addAction("新しいレイヤー", self.canvas.add_layer)
+        if item is not None and group_rows.menu_items(self, m, item):
+            item = None   # グループの見出しの行。レイヤーの項目は出さない
         if item is not None:
             if item.data(ROLE_INDEX) < 0:
                 n = -item.data(ROLE_INDEX)
@@ -556,6 +571,7 @@ class LayerPanel(QWidget):
                 pick.toggled.connect(lambda on: self.canvas.set_front(i if on else None))
                 m.addAction("名前を変える", self.rename_current)
                 m.addAction("ロックを切り替える", self.toggle_lock)
+                group_rows.layer_menu_items(self, m)
         m.addAction("見えているレイヤーを結合", self.canvas.merge_visible)
         w = self.window()   # 欄は窓の中の dock にあるので、上の窓が Window
         if hasattr(w, "edit_context_menu"):   # 項目を出す・隠す・並べ替える（atelier/ui/menu_editor.py）
@@ -567,8 +583,15 @@ class LayerPanel(QWidget):
         """行の右端の「ピックアップ」のチェックボックス。入れるとピックアップし、外すと元の見え方に戻す（選んでいるレイヤーは変えない）"""
         self.canvas.toggle_front(i)
 
+    def step(self, n: int):
+        """▲▼。グループの見出しを選んでいればグループを丸ごと、ほかは選んでいるレイヤーを動かす"""
+        if not group_rows.step(self, n):
+            self.canvas.move_layer(n)
+
     def _delete(self):
-        """「－」。赤ペンの行を選んでいればその印だけを消し、ほかは選んでいるレイヤーを消す"""
+        """「－」。赤ペンの行を選んでいればその印だけを消し、グループの見出しならグループを、ほかは選んでいるレイヤーを消す"""
+        if group_rows.delete(self):
+            return
         item = self.list.currentItem()
         if item is not None and item.data(ROLE_INDEX) is not None and item.data(ROLE_INDEX) < 0:
             self.canvas.redpen.remove(-item.data(ROLE_INDEX))
@@ -582,6 +605,8 @@ class LayerPanel(QWidget):
 
     def toggle_lock(self):
         c = self.canvas
+        if group_rows.toggle_lock(self):
+            return
         if c.layers:
             c.set_locked(c.current, not c.layers[c.current].locked)
             self.refresh()
