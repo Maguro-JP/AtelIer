@@ -31,8 +31,15 @@ body { margin:0; padding:16px; padding-top:max(16px, env(safe-area-inset-top)); 
 .head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 12px; }
 h1 { font-size:20px; margin:0; letter-spacing:.02em; }
 h1 b { color:var(--accent); font-weight:700; }
-#theme { width:auto; margin:0; padding:8px 10px; font-size:13px; border:1px solid var(--line); border-radius:8px;
+.tools { display:flex; gap:6px; }
+#theme, #refresh { width:auto; margin:0; padding:8px 10px; font-size:13px; border:1px solid var(--line); border-radius:8px;
          background:var(--card); color:var(--sub); }
+#refresh { color:var(--accent); border-color:var(--accent); font-weight:700; }
+#updated { font-size:12px; color:var(--sub); margin-top:4px; }
+/* 下に引いて更新（ホーム画面から開いたときだけ。ブラウザで開いたときはブラウザ自身の引いて読み直すに任せる） */
+#pull { position:fixed; left:0; right:0; top:0; z-index:5; text-align:center; font-size:13px; color:var(--sub);
+        padding:calc(env(safe-area-inset-top) + 6px) 0 6px; background:var(--bg); transform:translateY(-100%); transition:transform .15s; }
+#pull.show { transform:translateY(0); }
 textarea { width:100%; min-height:96px; padding:12px; font-size:16px; border:1px solid var(--line);
            border-radius:10px; background:var(--card); color:var(--fg); resize:vertical; }
 button { width:100%; margin-top:8px; padding:14px; font-size:17px; border:0; border-radius:10px;
@@ -72,13 +79,14 @@ button:disabled { opacity:.5; }
 </style>
 </head>
 <body>
-<div class="head"><h1><b>A</b>tel<b>I</b>er-Remote</h1><button id="theme" type="button">テーマ: 自動</button></div>
+<div id="pull" aria-hidden="true">下に引いて更新</div>
+<div class="head"><h1><b>A</b>tel<b>I</b>er-Remote</h1><div class="tools"><button id="refresh" type="button" title="PC の AtelIer から、今の進み具合と絵を取り直します（画面を下に引いても更新できます）">更新</button><button id="theme" type="button">テーマ: 自動</button></div></div>
 <textarea id="ask" placeholder="描いてほしい絵を書きます（例: 海辺で麦わら帽子の女の子）"></textarea>
 <button id="go">描く</button>
 <button id="stop" hidden>止める</button>
 <p id="msg" aria-live="polite"></p>
 <p id="home" hidden>ホーム画面に入れると、アプリのように開けます（iPhone は Safari の共有から「ホーム画面に追加」、Android はメニューから「ホーム画面に追加」）。</p>
-<div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div>
+<div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div><div id="updated"></div>
 <div id="current" hidden>今の頼み: <span id="currentText"></span></div>
 <div id="queueBox" hidden><h3>待ちの頼み（終わると順に描きます）</h3><ol id="queue"></ol></div>
 <img id="now" alt="今描いている絵" hidden><div id="nowCap" hidden>今描いている絵（描きかけ）</div></div>
@@ -208,9 +216,60 @@ themeBtn.onclick = () => {
 };
 themeApply();
 // ---- 進み具合の取り直し ----
-async function poll() {
-  try {
-    const s = await (await fetch("/status" + q)).json();
+// 描いている間は詰めて取り直し、描いていない間は前の 3 秒に戻す（スマホの通信と PC の負荷を増やさない）。
+// 前は 3 秒ごとに今の絵の読み込みを始め直し、読み終わる前に次を始めると前の読み込みが打ち切られた（遅い Wi-Fi で、
+// 絵がいつまでも替わらなかった）。今の絵は裏で読み終えてから差し替え、読んでいる間は次を始めない。
+// 取り直しは前の回が終わってから次を予約する（返事の来ない回が重なって止まらないように、回ごとに時間で打ち切る）
+const POLL_BUSY_MS = 1000, POLL_IDLE_MS = 3000, FETCH_TIMEOUT_MS = 8000;
+let pollTimer = 0, polling = null, again = false, lastOk = 0;
+let nowImg = document.getElementById("now");
+let nowRev = "", nowWant = "", nowLoading = false;
+function schedule(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(() => poll(), ms); }
+function hhmmss(t) { const d = new Date(t); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, "0")).join(":"); }
+function loadNow(rev, force) {
+  if (!force && rev === nowRev && !nowLoading) return;
+  nowWant = force ? rev + "#" + Date.now() : rev;
+  if (nowLoading) return;   // 読み終えたら、待っている一番新しい物を読む
+  nowLoading = true;
+  const want = nowWant;
+  const img = new Image();
+  img.id = "now"; img.alt = "今描いている絵";
+  const done = (ok) => {
+    nowLoading = false;
+    if (ok) {
+      img.hidden = nowImg.hidden;
+      nowImg.replaceWith(img); nowImg = img;   // 読み終えた絵と入れ替える（読みかけの絵や壊れた絵の印を出さない）
+      nowRev = want.split("#")[0];
+    }
+    if (nowWant !== want) loadNow(nowWant.split("#")[0], nowWant.includes("#"));
+  };
+  img.onload = () => done(true);
+  img.onerror = () => done(false);   // 読めなかった回は前の絵のまま。次の取り直しでまた読む
+  img.src = "/now" + q + "&rev=" + encodeURIComponent(want) + "&t=" + Date.now();
+}
+function poll(force) {
+  if (polling) { if (force) again = true; return polling; }
+  polling = (async () => {
+    const ctl = new AbortController();
+    const cut = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const s = await (await fetch("/status" + q, {cache: "no-store", signal: ctl.signal})).json();
+      show(s, !!force);
+      lastOk = Date.now();
+      document.getElementById("updated").textContent = "最終更新 " + hhmmss(lastOk);
+    } catch (e) {
+      document.getElementById("title").textContent = "PC の AtelIer に届きません";
+      document.getElementById("text").textContent = "同じ Wi-Fi か、PC の AtelIer で「スマホから頼む」が入っているか確かめてください";
+      if (lastOk) document.getElementById("updated").textContent = "最後に届いたのは " + hhmmss(lastOk);
+    } finally {
+      clearTimeout(cut);
+      polling = null;
+      if (again) { again = false; poll(true); } else schedule(busy ? POLL_BUSY_MS : POLL_IDLE_MS);
+    }
+  })();
+  return polling;
+}
+function show(s, force) {
     busy = !!s.busy;
     document.getElementById("title").textContent = s.title || (busy ? "描いています" : "待っています");
     document.getElementById("text").textContent = s.text || "";
@@ -224,37 +283,70 @@ async function poll() {
     qBox.hidden = !queue.length;
     qList.innerHTML = "";
     for (const t of queue) { const li = document.createElement("li"); li.textContent = t; qList.appendChild(li); }
-    const nowImg = document.getElementById("now"), nowCap = document.getElementById("nowCap");
-    if (busy && s.now) {   // 描いている最中の絵そのもの（PC 側の記録の最新のコマ）
+    const nowCap = document.getElementById("nowCap");
+    if (busy && s.now) {   // 描いている最中の絵そのもの（PC のキャンバスに今見えている絵）。替わったときだけ読み直す
       nowImg.hidden = false; nowCap.hidden = false;
-      nowImg.src = "/now" + q + "&t=" + Date.now();
-    } else { nowImg.hidden = true; nowCap.hidden = true; }
+      loadNow(String(s.now_rev || ""), force);
+    } else { nowImg.hidden = true; nowCap.hidden = true; nowRev = ""; }
     const ids = s.ids || [];
     const key = ids.join("|");
-    if (key !== shown) {
+    if (key !== shown || force) {
       shown = key;
       order = []; index = {};
       ids.forEach((id, i) => { index[id] = i; });
       const grid = document.getElementById("grid"); grid.innerHTML = "";
+      const bust = force ? "&r=" + Date.now() : "";   // 手で更新したときは、出来た絵も読み直す
       for (let i = s.names.length - 1; i >= 0; i--) {
         const id = ids[i];
         order.push(id);
         const a = document.createElement("a"); a.href = imageUrl(id);
         a.onclick = (ev) => { ev.preventDefault(); openViewer(id); };
-        const img = document.createElement("img"); img.src = a.href; img.alt = s.names[i]; img.loading = "lazy";
+        const img = document.createElement("img"); img.src = a.href + bust; img.alt = s.names[i]; img.loading = "lazy";
         a.appendChild(img); grid.appendChild(a);
       }
       document.getElementById("empty").style.display = s.names.length ? "none" : "block";
       if (!viewer.hidden && cur) showCur();   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない。外れたら知らせる）
     }
-  } catch (e) {
-    document.getElementById("title").textContent = "PC の AtelIer に届きません";
-    document.getElementById("text").textContent = "同じ Wi-Fi か、PC の AtelIer で「スマホから頼む」が入っているか確かめてください";
-  }
 }
+// ---- 手で更新する。「更新」のボタンと、画面を下に引く操作 ----
+const refreshBtn = document.getElementById("refresh");
+async function refreshNow() {
+  refreshBtn.disabled = true; refreshBtn.textContent = "更新中";
+  await poll(true);
+  while (polling) await polling;   // 打ち切った回のあとに続けた回も待つ
+  refreshBtn.disabled = false; refreshBtn.textContent = "更新";
+  msg.textContent = lastOk && Date.now() - lastOk < 2000 ? "更新しました（" + hhmmss(lastOk) + "）" : "PC の AtelIer に届きませんでした";
+}
+refreshBtn.onclick = refreshNow;
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const pull = document.getElementById("pull");
+const PULL_PX = 70;
+let pullFrom = null, pullDy = 0;
+if (standalone) {   // ブラウザで開いたときはブラウザの引いて読み直すと重ならないよう、ホーム画面から開いたときだけ
+  document.addEventListener("touchstart", (e) => {
+    pullFrom = (window.scrollY <= 0 && viewer.hidden && e.touches.length === 1 && e.target.tagName !== "TEXTAREA") ? e.touches[0].clientY : null;
+    pullDy = 0;
+  }, {passive: true});
+  document.addEventListener("touchmove", (e) => {
+    if (pullFrom === null) return;
+    pullDy = e.touches[0].clientY - pullFrom;
+    pull.classList.toggle("show", pullDy > 10);
+    pull.textContent = pullDy > PULL_PX ? "離すと更新します" : "下に引いて更新";
+  }, {passive: true});
+  document.addEventListener("touchend", () => {
+    if (pullFrom !== null && pullDy > PULL_PX) { pull.textContent = "更新しています"; refreshNow().then(() => pull.classList.remove("show")); }
+    else pull.classList.remove("show");
+    pullFrom = null; pullDy = 0;
+  });
+}
+// 画面に戻ったとき（別のアプリから戻った、画面を点けた、戻るで開き直した）は、待たずにすぐ取り直す。
+// スマホは裏に回ったページのタイマーを止めるので、戻ってから次の回までの間、古い絵のまま見えた
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") poll(true); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) poll(true); });
+window.addEventListener("online", () => poll(true));
 // ホーム画面から開いたとき（全画面）は、入れ方の案内を出さない
-document.getElementById("home").hidden = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-poll(); setInterval(poll, 3000);
+document.getElementById("home").hidden = standalone;
+poll();
 </script>
 </body>
 </html>
