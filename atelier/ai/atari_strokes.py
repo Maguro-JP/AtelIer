@@ -991,6 +991,78 @@ def _with_skin(base, m):
     return m | np.isin(lab, touch[touch > 0])
 
 
+def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom):
+    """胴に付いて紙とのすき間の無い腕（figure_guess.trace_arms の読めない腕）を、肌の色の塊でたどる。返すのは (肘, 手首) か None。
+    袖の無い腕・袖から出た前腕と手は肌の色で、服を着た胴と色で分かれる。肩の側の、肩の下から始まる縦に長い肌の塊を腕とみて、
+    行ごとの真ん中の線を上からたどり、手首は先（手）から上へ ANKLE_SEARCH 頭の間で一番細い行、肘は肩と手首を結ぶ直線から
+    一番離れた点（曲げた肘）か、離れが小さければ肩と手首の真ん中の高さの線の上の点。
+    前は紙とのすき間だけで腕を探したので、体の横に下ろして胴やスカートに触れた腕に肘と手首の印が無かった（手本の 4 体の右腕）"""
+    import math
+    import numpy as np
+    try:
+        from scipy import ndimage
+        from atelier.ai import figure_guess as fg
+    except Exception:   # noqa: BLE001
+        return None
+    h, w = m.shape
+    y0, y1 = int(max(0, chin + 0.3 * H)), int(min(h, bottom))
+    if y1 - y0 < H:
+        return None
+    sk = np.zeros_like(m)
+    sk[y0:y1] = fg.skin(base.crop((0, y0, w, y1))) & m[y0:y1]
+    sk = ndimage.binary_opening(sk, iterations=1)
+    lab, n = ndimage.label(sk)
+    best = None
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        if sl is None:
+            continue
+        bh, bw = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        mid = (sl[1].start + sl[1].stop) / 2
+        # 腕の塊: 縦に長く（頭 0.8 個より高く、幅は高さより狭い）、その側の肩より外寄りにあり（胴の真ん中の肌ではない）、
+        # 上の端が肩の近く（頭 1.5 個の内）から始まる
+        if bh < 0.8 * H or bw > max(0.8 * H, 0.9 * bh) or sign * (mid - cx) < 0.5 * abs(shoulder[0] - cx):
+            continue
+        if sl[0].start - shoulder[1] > 1.5 * H or abs(mid - shoulder[0]) > 1.0 * H:
+            continue
+        if best is None or sl[0].start < best[1][0].start:
+            best = (k, sl)
+    if best is None:
+        return None
+    k, sl = best
+    blob = lab[sl] == k
+    line = []
+    for i in range(blob.shape[0]):
+        runs = _runs(blob[i])
+        if not runs:
+            continue
+        prev = line[-1][0] - sl[1].start if line else (blob.shape[1] / 2)
+        r = min(runs, key=lambda r: abs((r[0] + r[1]) / 2 - prev))
+        line.append((sl[1].start + (r[0] + r[1]) / 2, float(sl[0].start + i), r[1] - r[0]))
+    if len(line) < 3:
+        return None
+    end = line[-1][1]
+    zone = [p for p in line if end - ANKLE_SEARCH * H <= p[1] <= end - 0.15 * H]
+    if not zone:
+        return None
+    least = min(p[2] for p in zone)
+    wr = max((p for p in zone if p[2] <= least + max(1.0, ANKLE_SAME * least)), key=lambda p: p[1])
+    wrist = (float(wr[0]), float(wr[1]))
+    dx, dy = wrist[0] - shoulder[0], wrist[1] - shoulder[1]
+    ln = math.hypot(dx, dy) or 1.0
+    inner = [p for p in line if p[1] <= wrist[1] - 0.3 * H]
+    if inner:
+        far = max(inner, key=lambda p: abs((p[0] - shoulder[0]) * dy - (p[1] - shoulder[1]) * dx) / ln)
+        if abs((far[0] - shoulder[0]) * dy - (far[1] - shoulder[1]) * dx) / ln >= KNEE_BEND * H:
+            return (float(far[0]), float(far[1])), wrist
+    ey = (shoulder[1] + wrist[1]) / 2
+    on = [p for p in line if p[1] <= wrist[1]]
+    p = min(on, key=lambda p: abs(p[1] - ey))
+    if abs(p[1] - ey) > 0.3 * H:   # 肘の高さが袖の中で、肌の線の上に無い。袖の下の端（肌の塊の上の端）と肩を結ぶ線の上に置く
+        t_ = (ey - shoulder[1]) / max(1.0, line[0][1] - shoulder[1])
+        return (float(shoulder[0] + t_ * (line[0][0] - shoulder[0])), float(ey)), wrist
+    return (float(p[0]), float(p[1])), wrist
+
+
 def mask_frame(base, frame):
     """主役の形（マスク）から測った人物の目印（_figure が引く形）。体の点の見当（figure_guess）の目印か、塊の目印から作る。
     見当の点は顔の肌と立った人の比で置いた物なので、頭から下は使わずに主役の形で測り直す:
@@ -1214,6 +1286,11 @@ def mask_frame(base, frame):
         if side in arms:
             elbows[s], wrists[s] = (float(arms[side][0][0]), float(arms[side][0][1])), (float(arms[side][1][0]), float(arms[side][1][1]))
             src["腕"] = "mask"
+        else:
+            got_ = _skin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, chin, H, knee_y if foot is not None else bottom)
+            if got_ is not None:
+                elbows[s], wrists[s] = got_
+                src["腕"] = "skin"
     src["points"] = "mask"
     return {"kind": "figure", "size": (w, h), "head_box": (float(x0), float(t), float(x1), float(chin)), "head_h": H,
             "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hips,
