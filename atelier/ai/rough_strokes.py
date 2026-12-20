@@ -1141,6 +1141,7 @@ def _atari_lines(subject, k, w, h, lw, tidy=True):
     return out
 
 
+PRO_SMOOTH_SHARE = 0.005   # Pro のラフ画の形の線から、画素の段だけを落とす幅（絵の長い辺の倍。700 画素で 3.5 画素。私の推測）
 SMOOTH_SHARE = 0.012   # 形の線をならす幅（絵の長い辺の倍）。境目の細かい凹凸（袖の縁・髪の毛先のギザギザ）を拾わない（私の推測）
 SKETCH_SHIFT = 0.0045  # 探りの線のずれ（絵の長い辺の倍）。重ね描きの幅（私の推測）
 SKETCH_PRESSURE = (0.15, 0.4)   # 探りの線の筆圧（形の線より軽い。私の推測）
@@ -1210,19 +1211,18 @@ def _restroke(st, pts, what=None, lo=None, hi=None):
 
 def _sketch_passes(forms, w, h, rng, tidy=True):
     """形の線をならし、少しずらした軽い探りの線を重ねる（輪郭を 1 本の固い線にしない）。
-    tidy でないとき（Pro）は形の線をならさずにそのまま返す。Pro のラフ画は窓で見せる鉛筆の線で、線画は元絵をなぞるので、
-    ラフ画の線を整えるのは時間の無駄になる（線を整えるのは清書の役目）。Pro でない描き方は、ラフ画の絵を模型の描き重ねに
+    tidy でないとき（Pro）は、画素の段だけを落とす狭い幅（PRO_SMOOTH_SHARE）でならし、形は整えない。Pro のラフ画は窓で見せる鉛筆の線で、
+    線画は元絵をなぞるので、ラフ画の形を整えるのは時間の無駄になる（線を整えるのは清書の役目）。Pro でない描き方は、ラフ画の絵を模型の描き重ねに
     渡すので前のままならす（ならさないと、線画の模型の絵に線の途切れが出て直しの呼び出しが増えた）"""
     L0 = max(w, h)
     win = SMOOTH_SHARE * L0
     smooth, extra = [], []
     for st in forms:
-        if tidy:
-            pts = sh.clip_to(_smooth(st["points"], win), w, h)
-            one = _restroke(st, pts)
-            one["points"] = [(x, y, p) for x, y, p in one["points"]]
-        else:
-            pts, one = [tuple(p[:2]) for p in st["points"]], st
+        # Pro（tidy でない）も、画素の境目をなぞった 1 画素の段だけは落とす（幅 PRO_SMOOTH_SHARE。形は変えない）。ならさずに渡すと、
+        # 1.6 画素おきの点が 1 点ごとに平均 10 度、95% で 28 度向きを変え、窓の鉛筆の線がガタガタに見えた（B-400）
+        pts = sh.clip_to(_smooth(st["points"], win if tidy else PRO_SMOOTH_SHARE * L0), w, h)
+        one = _restroke(st, pts)
+        one["points"] = [(x, y, p) for x, y, p in one["points"]]
         smooth.append(one)
         if len(pts) < 3:
             continue
@@ -1317,8 +1317,10 @@ def _detail_lines(base, drawn, subject_full, lw, tidy=True):
         in_face = face[min(eh - 1, int(q[0][1])), min(ew - 1, int(q[0][0]))] if what == "細部" else False
         if Ln < (FACE_LEAST if in_face else least) * L0:
             continue
-        if tidy:   # Pro（tidy でない）は細部の線もならさない（_sketch_passes の注）
+        if tidy:
             pts = _smooth(rf.chaikin_open(pts, 1), win)
+        else:   # Pro は折れ線の角だけを狭い幅で丸める（形は整えない。_sketch_passes の注）
+            pts = _smooth(pts, PRO_SMOOTH_SHARE * L0)
         one = sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=press[0], high=press[1])
         if len(one["points"]) >= 2:
             out.append((Ln, one))

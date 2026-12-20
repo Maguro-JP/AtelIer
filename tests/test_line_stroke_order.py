@@ -35,8 +35,9 @@ class LineStrokeOrder(unittest.TestCase):
         ops = pro.stroke_ops(tag, (100, 200), (400, 400), "pencil")
         self.assertEqual(len(ops), len(STROKES))                       # 1 本を升ごとの切れに分けない
         self.assertEqual([op.tool for op in ops], ["pencil", "pencil", "pencil", "pen"])
-        # 縦横比を保って真ん中に置く（fit と同じ）: 倍率 2、横のずらし 100
-        self.assertEqual(tuple(ops[0].points[1]), (200.0, 40.0))
+        # 縦横比を保って真ん中に置く（fit と同じ）: 倍率 2、横のずらし 100。操作の点は画素の番号なので、道具が足す画素の真ん中
+        # （tool_player.PIXEL_CENTER）を引いた所（足さないと窓の線が手本より半画素右下へずれた。B-400）
+        self.assertEqual(tuple(ops[0].points[1]), (199.5, 39.5))
         self.assertEqual([round(op.points[0][1]) for op in ops], [360, 300, 80, 120])   # 印の順のまま（上から下へ並べ替えない）
 
     def test_tool_job_draws_the_given_strokes_first(self):
