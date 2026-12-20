@@ -557,6 +557,7 @@ SKIN_HUE = 20.0           # 絵から学んだ肌の色: 色相が顔の色か�
 SKIN_SAT = 0.5            # 彩度・明るさが顔の色のこの倍より上（灰の服、暗い髪と影を入れない。私の推測）
 SKIN_HAIR = 30.0          # 顔の色と頭のてっぺんの髪の色の色相の差がこれより小さければ、顔の見えない頭（後ろ姿）とみて学ばない（私の推測）
 ARM_MERGE = 0.3           # 肌の腕をたどる区間の体の側の端が、0.1 頭の行の間に体の方へこの頭より跳んだら、腕の先で止める（私の推測）
+LEG_CROSS = 0.25          # 2 本の脚が同じ区間に入る前の頭 0.3 個の行で、横へこの頭より動いた脚は、もう片方の後ろへ入った脚（私の推測）
 ARM_THICK = 0.5           # 細い所（腕）とみる太さ。頭の高さのこの倍より細い所（胴・頭は太い。私の推測）
 ARM_GROW = 1.6            # 太い所を広げる倍（私の推測）
 ARM_REACH = 0.8           # 細い所の腕は、肩の印からこの頭の内に始まる（私の推測）
@@ -959,11 +960,14 @@ def _part_legs(traces, H):
     def drift(t, i):
         p, q = t[max(0, i - back)][1], t[i][1]
         return abs((p[0] + p[1]) / 2 - (q[0] + q[1]) / 2)
-    if drift(a, meet) >= drift(b, j):
+    # 切った脚が横へ大きく動いてきた（LEG_CROSS 頭より）ときだけ、もう片方の脚の後ろへ入ったとみて返す。揃えて立った脚は先が触れて
+    # 同じ区間に入るだけで、先は足の裏のまま（足首を切った所に置くと、膝と足首が上へずれる）
+    da, db = drift(a, meet), drift(b, j)
+    if da >= db:
         del a[meet:]
-        return "右"
+        return "右" if da >= LEG_CROSS * H else None
     del b[j:]
-    return "左"
+    return "左" if db >= LEG_CROSS * H else None
 
 
 def _leg_joints(trace, hip, H, hidden=False):
@@ -1365,7 +1369,7 @@ def mask_frame(base, frame):
     for s, sign in (("右", -1), ("左", 1)):
         x = sx + sign * half
         xi = int(round(min(w - 1, max(0, x))))
-        if not m[jy, xi]:
+        if not profile and not m[jy, xi]:   # 横向きは肩の区間から幅を決めているので寄せない（寄せると肩の線が短く、引かれなかった）
             step = -sign
             while 0 <= xi < w and not m[jy, xi] and (xi - sx) * sign > 0:
                 xi += step
