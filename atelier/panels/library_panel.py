@@ -6,11 +6,13 @@
 """
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QInputDialog, QListView,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListView,
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QStyledItemDelegate,
                                QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget, QWidgetAction)
 
@@ -22,6 +24,46 @@ STAMP = {LIKE: "❤️", DISLIKE: "😐", HATE: "👎", UNPLEASANT: "🤢"}
 RATING_WORD = {LIKE: "好き", DISLIKE: "いまいち", HATE: "嫌い", UNPLEASANT: "不快"}
 FLAG_STAMP = {BROKEN: "💥"}
 STAMPS_ROLE = Qt.UserRole + 2   # 一覧の項目に持たせる [(スタンプ, 意味), ...]
+PENDING_ROLE = Qt.UserRole + 3   # 小さな絵をまだ読んでいない項目（見える所に来たときに読む）
+
+# 作品の一覧に出す期間。作品が何百枚もあると、全部の小さな絵を読む間、起動が待たされた。
+# 既定は 1 週間にし、ほかは利用者が選ぶ（選んだ物は覚える）。隠すだけで、索引からもファイルからも消さない
+PERIODS = (("week", "1 週間", 7), ("month", "1 か月", 31), ("all", "全部", None))
+PERIOD_KEY = "library_period"
+HIDDEN_KEY = "library_hidden_folders"
+
+
+def folder_key(path: str) -> str:
+    """作品の入っているフォルダを見分ける鍵（大文字と小文字・区切りの違いをそろえる）"""
+    return os.path.normcase(os.path.abspath(os.path.dirname(str(path))))
+
+
+def changed_at(it: dict) -> float:
+    """作品を作った・変えた時刻。ファイルの時刻と、索引に入れた時刻の新しい方"""
+    try:
+        t = Path(it["path"]).stat().st_mtime
+    except (OSError, ValueError):
+        t = 0.0
+    try:
+        t = max(t, time.mktime(time.strptime(str(it.get("added", ""))[:16], "%Y-%m-%d %H:%M")))
+    except (ValueError, OverflowError):
+        pass
+    return t
+
+
+def visible_works(rows: list[dict], period: str, hidden, now: float | None = None) -> list[dict]:
+    """一覧に出す作品。期間の外と、隠したフォルダの作品は出さない（ファイルの無い項目は期間によらず出して気づけるようにする）"""
+    days = dict((k, d) for k, _w, d in PERIODS).get(period, 7)
+    since = None if days is None else (now or time.time()) - days * 86400
+    hidden = set(hidden or ())
+    out = []
+    for it in rows:
+        if hidden and folder_key(it["path"]) in hidden:
+            continue
+        if since is not None and exists(it) and changed_at(it) < since:
+            continue
+        out.append(it)
+    return out
 
 
 def stamps(it: dict) -> list[tuple[str, str]]:
@@ -263,6 +305,7 @@ class LibraryPanel(QWidget):
         lay.setContentsMargins(6, 4, 6, 6)
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs)
+        lay.addWidget(self._make_filter_bar())
         lay.addWidget(self._make_stamp_bar())
         check = QPushButton("ライブラリーを確かめる")
         check.setToolTip("一覧の絵が本当にあるか、無い物の道がどこを指しているかを確かめます（絵は読みません）")
@@ -275,9 +318,9 @@ class LibraryPanel(QWidget):
         self.works.setItemDelegate(StampDelegate(self.works))
         self.works.itemSelectionChanged.connect(self._sync_stamp_bar)
         self.works.customContextMenuRequested.connect(lambda pos: self._menu(self.works, pos))
-        # ダブルクリックは開くだけ（レイヤーに足すと勝手に増えた）。重ねるのは右クリックの「今の絵に重ねる」
-        self.works.itemDoubleClicked.connect(lambda it: self._need(it.data(Qt.UserRole), it.data(Qt.UserRole + 1),
-                                                                   lambda: self.w.open_library_work(it.data(Qt.UserRole + 1))))
+        # ダブルクリックは見る窓で見るだけ（キャンバスに出すと、描いている途中の絵が入れ替わって邪魔になった）。
+        # キャンバスに出すのは、見る窓か右クリックの「キャンバスに置く」を選んだときだけ
+        self.works.itemDoubleClicked.connect(self.view_item)
         self.tabs.addTab(self.works, "作品")
 
         docs_page = QWidget()
@@ -286,6 +329,7 @@ class LibraryPanel(QWidget):
         self.docs = _grid()
         self.docs.setToolTip("置いた資料。右クリックで言葉を付けたり、参考画像にしたりできます")
         self.docs.customContextMenuRequested.connect(lambda pos: self._menu(self.docs, pos))
+        self.docs.itemDoubleClicked.connect(self.view_item)
         add = QPushButton("資料を足す")
         add.setToolTip("好きな絵柄の絵やメモの画像を置きます。言葉を付けると、裏で好みに入ります")
         add.clicked.connect(self.add_doc)
@@ -302,7 +346,196 @@ class LibraryPanel(QWidget):
             act = QAction("消す（ごみ箱へ）", view, shortcut="Delete", shortcutContext=Qt.WidgetWithChildrenShortcut)
             act.triggered.connect(lambda _=False, v=view: self.w.delete_images([it.data(Qt.UserRole + 1) for it in v.selectedItems()]))
             view.addAction(act)
+        # 小さな絵は、見える所に来た項目だけを読む（全部を先に読むと、何百枚で起動が数秒待たされた）
+        self.icon_reads = 0   # 読んだ小さな絵の数（測るため）
+        self._lazy = QTimer(self)
+        self._lazy.setSingleShot(True)
+        self._lazy.setInterval(15)
+        self._lazy.timeout.connect(self.load_visible_icons)
+        for view in (self.works, self.docs):
+            view.verticalScrollBar().valueChanged.connect(self._lazy.start)
+            view.verticalScrollBar().rangeChanged.connect(self._lazy.start)
+            view.viewport().installEventFilter(self)
         self.refresh()
+
+    # ---- 一覧の絞り込み（期間とフォルダ） ----
+    def _make_filter_bar(self) -> QWidget:
+        bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.period = QComboBox()
+        for key, word, _days in PERIODS:
+            self.period.addItem(word, key)
+        self.period.setToolTip("作品の一覧に出す期間です。この期間に作った・変えた作品だけを出します（ほかの作品は隠すだけで消しません）")
+        store = self.w.settings.store
+        got = self.period.findData(str(store.value(PERIOD_KEY, "week") or "week"))
+        self.period.setCurrentIndex(got if got >= 0 else 0)
+        self.period.currentIndexChanged.connect(self._period_changed)
+        row.addWidget(self.period)
+        self.folder_button = QToolButton()
+        self.folder_button.setText("フォルダ")
+        self.folder_button.setToolTip("フォルダごとに、作品の一覧へ出す・隠すを選びます（隠すだけで消しません）")
+        self.folder_button.setPopupMode(QToolButton.InstantPopup)
+        self.folder_menu = QMenu(self.folder_button)
+        self.folder_menu.aboutToShow.connect(self._fill_folder_menu)
+        self.folder_button.setMenu(self.folder_menu)
+        row.addWidget(self.folder_button)
+        row.addStretch(1)
+        self.shown_label = QLabel()
+        self.shown_label.setStyleSheet("color: palette(mid);")
+        row.addWidget(self.shown_label)
+        self.filter_bar = bar
+        return bar
+
+    def period_key(self) -> str:
+        return self.period.currentData() or "week"
+
+    def hidden_folders(self) -> set[str]:
+        raw = self.w.settings.store.value(HIDDEN_KEY, [])
+        if isinstance(raw, str):   # QSettings は 1 つだけの一覧を文字で返すことがある
+            raw = [raw] if raw else []
+        return {str(x) for x in (raw or [])}
+
+    def _save_hidden(self, hidden):
+        store = self.w.settings.store
+        if hidden:
+            store.setValue(HIDDEN_KEY, sorted(hidden))
+        else:
+            store.remove(HIDDEN_KEY)
+
+    def set_period(self, key: str):
+        got = self.period.findData(key)
+        if got >= 0:
+            self.period.setCurrentIndex(got)
+
+    def _period_changed(self, _i):
+        self.w.settings.store.setValue(PERIOD_KEY, self.period_key())
+        self.refresh_works()
+
+    def set_folder_hidden(self, folder: str, hide: bool):
+        """folder（作品の入っているフォルダ。folder_key の形）を一覧から隠す・出す"""
+        hidden = self.hidden_folders()
+        (hidden.add if hide else hidden.discard)(folder)
+        self._save_hidden(hidden)
+        self.refresh_works()
+
+    def show_all_folders(self):
+        self._save_hidden(set())
+        self.refresh_works()
+
+    def folder_word(self, key: str) -> str:
+        """フォルダの見出し。保存先の中なら保存先からの道、外なら道そのもの"""
+        out = self.w.settings.get("output_dir")
+        if out:
+            base = os.path.normcase(os.path.abspath(str(out)))
+            if key == base:
+                return "保存先"
+            if key.startswith(base + os.sep):
+                return key[len(base) + 1:]
+        return key
+
+    def _fill_folder_menu(self):
+        m = self.folder_menu
+        m.clear()
+        m.setToolTipsVisible(True)
+        hidden = self.hidden_folders()
+        keys = sorted({folder_key(it["path"]) for it in self.w.library.listing()} | hidden, reverse=True)
+        if not keys:
+            m.addAction("作品がありません").setEnabled(False)
+            return
+        for key in keys:
+            act = m.addAction(self.folder_word(key))
+            act.setCheckable(True)
+            act.setChecked(key not in hidden)
+            act.setToolTip(("チェックを外すと、このフォルダの作品を一覧から隠します" if key not in hidden else
+                            "隠しています。チェックを付けると一覧に戻します") + "（ファイルは消しません）")
+            act.toggled.connect(lambda on, k=key: self.set_folder_hidden(k, not on))
+        m.addSeparator()
+        every = m.addAction("全部のフォルダを出す", self.show_all_folders)
+        every.setEnabled(bool(hidden))
+
+    def _shown_works(self) -> list[dict]:
+        return visible_works(self.w.library.listing(), self.period_key(), self.hidden_folders())
+
+    def refresh_works(self):
+        """作品の一覧だけを並べ直す（絞り込みを変えたとき。読んだ小さな絵は使い回す）"""
+        rows = self.w.library.listing()
+        shown = visible_works(rows, self.period_key(), self.hidden_folders())
+        self.works.clear()
+        for it in shown:
+            self.works.addItem(self._item(it))
+        self._count_shown(len(shown), len(rows))
+        self._lazy.start()
+
+    def _count_shown(self, shown: int, total: int):
+        self.shown_label.setText(f"{shown} / {total} 枚" if shown != total else f"{total} 枚")
+        self.shown_label.setToolTip(f"作品 {total} 枚のうち、{shown} 枚を出しています。期間とフォルダで隠した作品は消えていません"
+                                    if shown != total else f"作品 {total} 枚を全部出しています")
+
+    # ---- 小さな絵を見える所だけ読む ----
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Show, QEvent.Resize) and obj in (self.works.viewport(), self.docs.viewport()):
+            self._lazy.start()
+        return super().eventFilter(obj, event)
+
+    def load_visible_icons(self):
+        for view in (self.works, self.docs):
+            port = view.viewport()
+            if not port.isVisible():
+                continue
+            area = port.rect()
+            for i in range(view.count()):
+                item = view.item(i)
+                if not item.data(PENDING_ROLE) or not view.visualItemRect(item).intersects(area):
+                    continue
+                item.setData(PENDING_ROLE, False)
+                icon = self._icon(item.data(Qt.UserRole + 1))
+                if icon is not None:
+                    item.setIcon(icon)
+
+    def _blank_icon(self) -> QIcon:
+        """まだ読んでいない小さな絵の代わり（薄い灰色の板）"""
+        if getattr(self, "_wait_icon", None) is None:
+            pm = QPixmap(176, 240)
+            pm.fill(QColor("#eeeeee"))
+            self._wait_icon = QIcon(pm)
+        return self._wait_icon
+
+    # ---- 見る窓 ----
+    def view_item(self, item: QListWidgetItem):
+        """見る窓で見る（キャンバス・レイヤー・履歴・作業の保存には触らない）。前と次は今の一覧の並びで動く"""
+        view = item.listWidget()
+        path = item.data(Qt.UserRole + 1)
+        entry = self.w.library.get(item.data(Qt.UserRole))
+        if entry is None or not exists(entry):
+            self._need(item.data(Qt.UserRole), path, lambda: None)
+            return None
+        paths = [view.item(i).data(Qt.UserRole + 1) for i in range(view.count())]
+        paths = [p for p in paths if Path(p).is_file()]
+        from atelier.panels.image_viewer import viewer_of
+        v = viewer_of(self.w)
+        v.show_paths(paths, paths.index(path) if path in paths else 0, self.place_path)
+        return v
+
+    def place_item(self, item: QListWidgetItem):
+        """キャンバスに置く（利用者が選んだときだけ。前のダブルクリックの開き方と同じ）"""
+        self._need(item.data(Qt.UserRole), item.data(Qt.UserRole + 1), lambda: self._place(item.data(Qt.UserRole + 1)))
+
+    def place_path(self, path: str):
+        """見る窓の「キャンバスに置く」。作品はレイヤーごと戻し、資料は絵 1 枚を開く"""
+        entry = next((e for e in self.w.library.items if e["path"] == str(path)), None)
+        if entry is None:
+            self.w.open_path(str(path))
+            return
+        self._need(entry["id"], entry["path"], lambda: self._place(entry["path"]))
+
+    def _place(self, path: str):
+        entry = next((e for e in self.w.library.items if e["path"] == str(path)), None)
+        if entry is not None and entry["kind"] == "work":
+            self.w.open_library_work(path)
+        else:
+            self.w.open_path(str(path))
 
     # ---- スタンプの帯 ----
     def _make_stamp_bar(self) -> QWidget:
@@ -358,10 +591,23 @@ class LibraryPanel(QWidget):
 
     def _tab_changed(self, _index):
         self._sync_stamp_bar()
+        self.filter_bar.setVisible(self.tabs.currentWidget() is self.works)
+        self._lazy.start()
         if self.tabs.currentWidget() is self.folder_images:
             self.folder_images.activate()
 
     # ---- 見せる ----
+    def _cached_icon(self, path: str) -> QIcon | None:
+        """前に読んだ小さな絵（ファイルの時刻と大きさが同じときだけ）。無ければ読まずに None"""
+        hit = self._icons.get(path)
+        if hit is None:
+            return None
+        try:
+            st = Path(path).stat()
+        except OSError:
+            return None
+        return hit[1] if hit[0] == (st.st_mtime_ns, st.st_size) else None
+
     def _icon(self, path: str) -> QIcon | None:
         """小さな絵。絵のファイルの時刻と大きさが同じなら、前に縮めた物を使い回す。
         前は評価を 1 つ付けるたびに一覧を作り直し、全部の絵（832×1216 の PNG）を画面の糸で読み直して、
@@ -377,6 +623,7 @@ class LibraryPanel(QWidget):
             return hit[1]
         from PySide6.QtGui import QImageReader
         from atelier.files import project_file as project
+        self.icon_reads += 1
         if path.lower().endswith(project.READABLE):   # 絵の無い作業ファイルの項目は、見えているレイヤーを重ねて縮める
             img = project.preview(path)
             img = img.scaled(176, 240, Qt.KeepAspectRatio, Qt.SmoothTransformation) if not img.isNull() else img
@@ -429,7 +676,10 @@ class LibraryPanel(QWidget):
     def _item(self, it: dict) -> QListWidgetItem:
         item = QListWidgetItem(self._label(it))
         gone = not exists(it)
-        icon = self._missing_icon() if gone else self._icon(it["path"])
+        icon = self._missing_icon() if gone else self._cached_icon(it["path"])
+        if icon is None and not gone:
+            icon = self._blank_icon()
+            item.setData(PENDING_ROLE, True)   # 見える所に来たら load_visible_icons が読む
         if icon is not None:
             item.setIcon(icon)
         item.setData(Qt.UserRole, it["id"])
@@ -452,29 +702,41 @@ class LibraryPanel(QWidget):
         view = self.works if item["kind"] == "work" else self.docs
         if any(view.item(i).data(Qt.UserRole) == item["id"] for i in range(view.count())):
             return
+        if view is self.works and not visible_works([item], self.period_key(), self.hidden_folders()):
+            return   # 隠したフォルダの絵は並べない（索引には入っている）
         view.insertItem(0, self._item(item))
+        if view is self.works:
+            self._count_shown(self.works.count(), len(self.w.library.listing()))
+        self._lazy.start()
 
     def reicon(self, path: str):
         """絵のファイルを書き直した作品の小さな絵を作り直す（並びは変えない）"""
         self._icons.pop(str(path), None)
+        items = [view.item(i) for view in (self.works, self.docs) for i in range(view.count())
+                 if view.item(i).data(Qt.UserRole + 1) == str(path)]
+        if not items:
+            return   # 並べていない絵（隠した物）は読まない
         icon = self._icon(str(path))
         if icon is None:
             return
-        for view in (self.works, self.docs):
-            for i in range(view.count()):
-                if view.item(i).data(Qt.UserRole + 1) == str(path):
-                    view.item(i).setIcon(icon)
+        for item in items:
+            item.setIcon(icon)
+            item.setData(PENDING_ROLE, False)
 
     def show_unfinished(self):
         """未完成の絵を見せる。未完成は作品の一覧に印付きで並んでいるので、作品のタブを出して先頭の未完成を選ぶ"""
         if not self.w.panel_in_front("library"):
             self.w.toggle_panel("library")
         self.tabs.setCurrentWidget(self.works)
-        for i in range(self.works.count()):
-            entry = self.w.library.get(self.works.item(i).data(Qt.UserRole))
-            if entry and entry.get("unfinished"):
-                self.works.setCurrentRow(i)
-                break
+        for attempt in range(2):
+            for i in range(self.works.count()):
+                entry = self.w.library.get(self.works.item(i).data(Qt.UserRole))
+                if entry and entry.get("unfinished"):
+                    self.works.setCurrentRow(i)
+                    return
+            if attempt or self.period_key() == "all" or not self.w.library.unfinished():
+                return
+            self.set_period("all")   # 期間の外にしか未完成が無いときは、全部を出して見せる
 
     def refresh(self):
         from atelier.ai.own_style import favorites
@@ -482,10 +744,14 @@ class LibraryPanel(QWidget):
         lib = self.w.library
         # 保存先のファイルを正とする。ファイルの無くなった作品の行は索引から外す（「ファイルが無い」で並べて残さない）
         lib.apply({"gone": [i["id"] for i in lib.listing() if not exists(i)]})
-        for view, rows in ((self.works, lib.listing()), (self.docs, lib.docs())):
+        rows = lib.listing()
+        shown = visible_works(rows, self.period_key(), self.hidden_folders())
+        for view, got in ((self.works, shown), (self.docs, lib.docs())):
             view.clear()
-            for it in rows:
+            for it in got:
                 view.addItem(self._item(it))
+        self._count_shown(len(shown), len(rows))
+        self._lazy.start()
         live = {it["path"] for it in lib.items}
         for gone in [p for p in self._icons if p not in live]:   # 消した絵の小さな絵は持ち続けない
             self._icons.pop(gone, None)
@@ -549,6 +815,7 @@ class LibraryPanel(QWidget):
         lib, item_id, path = self.w.library, it.data(Qt.UserRole), it.data(Qt.UserRole + 1)
         entry = lib.get(item_id)
         m = QMenu(self)
+        m.setToolTipsVisible(True)
         if entry is None or not exists(entry):
             # 絵が無いので、開く・置く・参考にするは出さず、外すか探すかだけを選べるようにする
             head = m.addAction("ファイルが見つかりません")
@@ -562,7 +829,14 @@ class LibraryPanel(QWidget):
         if entry["kind"] == "work":
             # 評価と印は、縦に 6 行並べると長かったので、スタンプを横 1 列に並べる。名前はツールチップに出す。
             # 好みは 1 つだけ選べ、選んでいる物をもう一度押すと外れる（「評価を外す」の行はこれと同じなので置かない）
-            m.addAction(self._stamp_row_action(m, item_id, entry))
+            m.addAction(self._stamp_row_action(m, item_id, entry))   # キーの下 1 回で届くよう、スタンプの列を一番上に置く
+            m.addSeparator()
+            m.addAction("見る", lambda: self.view_item(it)).setToolTip(
+                "別の窓で見ます。キャンバス・レイヤー・履歴には触らないので、描いている途中でも開けます")
+            m.addAction("キャンバスに置く", lambda: self.place_item(it)).setToolTip(
+                "この絵をキャンバスに開きます。今の絵は元に戻すで戻せます")
+            m.addAction("このフォルダを隠す", lambda: self.set_folder_hidden(folder_key(path), True)).setToolTip(
+                "このフォルダの作品を一覧から隠します（消しません）。「フォルダ」から戻せます")
             m.addSeparator()
             from atelier.ai import own_style as ownstyle
             m.addAction("★ お気に入りを外す" if ownstyle.is_favorite(path) else "★ お気に入りにする",
@@ -580,6 +854,11 @@ class LibraryPanel(QWidget):
                 m.addAction(f"キャラクター「{name}」の名前を直す…", lambda n=name: self.rename_character(n))
                 m.addAction(f"キャラクター「{name}」の登録を外す", lambda n=name: self.unregister_character(n, path))
         else:
+            m.addAction("見る", lambda: self.view_item(it)).setToolTip(
+                "別の窓で見ます。キャンバス・レイヤー・履歴には触らないので、描いている途中でも開けます")
+            m.addAction("キャンバスに置く", lambda: self.place_item(it)).setToolTip(
+                "この絵をキャンバスに開きます。今の絵は元に戻すで戻せます")
+            m.addSeparator()
             m.addAction("参考画像にする", lambda: (self.w.reference.load(path), self.w.ai_panel.use_ref.setChecked(True)))
         m.addAction("今の絵に重ねる", lambda: self.w.layer_from_file(path, "ライブラリーの絵"))
         m.addAction("編集する（囲んで直す）", lambda: self.w.edit_image(path))
