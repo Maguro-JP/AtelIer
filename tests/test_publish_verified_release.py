@@ -39,12 +39,13 @@ TAG = "v0.1.169"
 @unittest.skipUnless(os.name == "posix" and all(shutil.which(x) for x in ("bash", "jq", "sha256sum")),
                      "requires the release runner's shell tools")
 class ReleasePublishingTest(unittest.TestCase):
-    def run_publish(self, records, tag=SOURCE, api_fail=False):
+    def run_publish(self, records, tag=SOURCE, api_fail=False, apk=True):
         self.setup = ROOT / "scripts" / "check-release-tag.sh"
         self.apk = ROOT / "scripts" / "release-notes.sh"
+        notes = str(self.apk)
         result = subprocess.run(
             ["bash", "-c", MOCK + PUBLISH.read_text(), "--", TAG, SOURCE,
-             str(self.setup), str(self.apk), str(self.apk)],
+             str(self.setup), str(self.apk) if apk else "", notes],
             env={**os.environ, "GITHUB_REPOSITORY": "test/AtelIer",
                  "STUB_TAG": tag, "STUB_RELEASES": json.dumps([records]),
                  "STUB_API_FAIL": "1" if api_fail else "0"},
@@ -64,6 +65,14 @@ class ReleasePublishingTest(unittest.TestCase):
         self.assertIn("release create " + TAG, writes[0])
         self.assertIn("--verify-tag", writes[0])
         self.assertNotIn("--target", writes[0])
+
+    def test_release_without_apk_publishes_setup_only(self):
+        # 決まった鍵で署名できなかった APK（debug の鍵）は前の版の上から入らないので、Release に付けない（B-425）
+        result, writes = self.run_publish([], apk=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(writes), 1)
+        self.assertIn(f"release create {TAG} {self.setup} --repo", writes[0])
+        self.assertNotIn("release-notes.sh --repo", writes[0])
 
     def test_wrong_commit_blocks_writes(self):
         result, writes = self.run_publish([], tag=OTHER)

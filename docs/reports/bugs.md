@@ -2675,3 +2675,16 @@
 - 続き: shape_guard が囲みを入り口の絵へ戻して採る経路と、捨てた囲みを戻った工程に当てる経路を、細部の筆が手を崩す窓の経路の試験で通した。手本へ戻す直しの縁で戻しきる差を 24 → 8 にし、細部の手の崩れは 1 回で 13.5 → 1.5（前は 4.8 が残り細部を捨てた）
 - 残り: 本物の模型の絵では確かめていない
 
+
+## B-425 スマホのアプリ（AtelIer-Remote の APK）が、新しい版を入れるたびに前の版のアンインストールを要る（消すと PC の URL も消える）
+- 重さ: 致命的
+- 状態: 修正中
+- 見つけた日: 2026-12-20
+- 知った所: ユーザーの発言
+- 症状: Release の APK を前の版の上から入れられず、アプリを消してから入れるしかない。消すと覚えていた PC の URL も消える（AndroidManifest.xml の allowBackup="false"）
+- 原因: secrets の APK_KEYSTORE_BASE64 が登録されていない。atelier-e2e.yml の apk の段「署名の鍵を置く」は、鍵が無いと警告だけで進み、android/app/build.gradle の `signingConfig System.getenv("APK_KEYSTORE_FILE") ? signingConfigs.release : signingConfigs.debug` がランナーごとに作られる debug の鍵で署名する。その APK を release の段が毎回 Release に付けていた。v0.1.472 の run でも「debug の鍵で署名します」と「前の Release と署名の証明書が違う」の 2 つの警告が出ている。applicationId（jp.maguro.atelier.remote）は変わらず、versionCode（VERSION から 1472）は上がっているので、原因は署名だけ。B-182（0.1.293）は鍵を渡す配線を足したが、鍵の無いときに debug の鍵へ戻る道が残り、試験は配線しか見ていなかった
+- 再現の手順: Release の 2 つの版の APK を `python3 scripts/apk_signer.py 古い.apk 新しい.apk` で比べる（違えば終了コード 1）
+- 直し: apk の段が決まった鍵で署名したか（signed）を出し、release の段は signed が true のときだけ APK を Release に付ける。鍵が無いときは APK を付けずに Setup.exe だけを出す（入っているアプリと設定はそのまま使える）。publish-verified-release.sh は APK を空で受けられるようにした
+- 残り: 上から入れられる APK を出すには、利用者が secrets に APK_KEYSTORE_BASE64・APK_KEYSTORE_PASSWORD・APK_KEY_ALIAS・APK_KEY_PASSWORD を入れる。入れたあとの最初の 1 回だけは、今までの APK（debug の鍵）から鍵が替わるので、消してから入れることになる。その次の版からは上から入る
+- 止める試験: tests/test_workflows.py の test_release_attaches_apk_only_when_signed_with_the_fixed_key、tests/test_publish_verified_release.py の test_release_without_apk_publishes_setup_only
+- 担当: claude/FIX-install-upgrade

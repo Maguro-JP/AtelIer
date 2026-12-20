@@ -5,12 +5,16 @@ set -euo pipefail
 tag=${1:?release tag}
 source_sha=${2:?tested commit}
 setup=${3:?Windows installer}
-apk=${4:?Android APK}
+# 空なら APK を付けない（決まった鍵で署名できなかった版。付けるとスマホで前の版の上から入らない）
+apk=${4-}
 notes=${5:?release notes}
 repo=${GITHUB_REPOSITORY:?repository}
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
 die() { printf '%s\n' "$*" >&2; exit 1; }
-test -s "$setup" && test -s "$apk" && test -s "$notes" || die "A tested artifact or the release notes are missing."
+test -s "$setup" && test -s "$notes" || die "A tested artifact or the release notes are missing."
+[[ -z "$apk" ]] || test -s "$apk" || die "The tested APK is missing."
+assets=("$setup")
+[[ -z "$apk" ]] || assets+=("$apk")
 
 tag_commit() {
   git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}" |
@@ -43,10 +47,10 @@ if [[ "$release" == '{}' ]]; then
   latest=$(checked_tag_commit)
   [[ "$latest" == "$actual" ]] || die "$tag changed before release creation."
   if [[ -n "$actual" ]]; then
-    gh release create "$tag" "$setup" "$apk" --repo "$repo" --verify-tag \
+    gh release create "$tag" "${assets[@]}" --repo "$repo" --verify-tag \
       --title "AtelIer $tag" --notes-file "$notes"
   else
-    gh release create "$tag" "$setup" "$apk" --repo "$repo" --target "$source_sha" \
+    gh release create "$tag" "${assets[@]}" --repo "$repo" --target "$source_sha" \
       --title "AtelIer $tag" --notes-file "$notes"
   fi
   exit 0
@@ -62,7 +66,7 @@ if [[ -z "$actual" ]]; then
 fi
 
 missing=()
-for path in "$setup" "$apk"; do
+for path in "${assets[@]}"; do
   name=${path##*/}
   hash=$(sha256sum -- "$path"); hash=${hash%% *}
   # Accept only an uploaded file proven to be the exact same bytes. No

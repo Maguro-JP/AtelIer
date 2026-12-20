@@ -48,6 +48,21 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertTrue(any("apk_signer.py" in s.get("run", "") for s in steps[steps.index(build):]),
                         "組んだ APK を前の Release と比べる手順が無い")
 
+    def test_release_attaches_apk_only_when_signed_with_the_fixed_key(self):
+        # secrets の鍵が無いと build.gradle は debug の鍵（ランナーごとに違う）で署名する。その APK を Release に付けていたので、
+        # 版ごとに証明書が変わり、スマホでは前の版を消さないと入らなかった（B-182 の続き、B-425）。
+        # 決まった鍵で署名した APK だけを付け、debug の鍵の APK は付けない（入っているアプリと設定はそのまま残る）
+        jobs = yaml.safe_load((WORKFLOWS / "atelier-e2e.yml").read_text(encoding="utf-8"))["jobs"]
+        steps = jobs["apk"]["steps"]
+        key = next(s for s in steps if "APK_KEYSTORE_BASE64" in (s.get("env") or {}))
+        self.assertIn("signed", jobs["apk"].get("outputs", {}), "apk の段が鍵で署名したかを出していない")
+        self.assertIn(key.get("id", "?"), jobs["apk"]["outputs"]["signed"])
+        self.assertIn("signed=true", key["run"])
+        self.assertIn("signed=false", key["run"])
+        publish = next(s for s in jobs["release"]["steps"] if "publish-verified-release.sh" in s.get("run", ""))
+        self.assertIn("needs.apk.outputs.signed", str(publish.get("env", {})))
+        self.assertIn('apk=""', publish["run"])
+
     def test_precise_fast_matrix_names(self):
         d = yaml.safe_load((WORKFLOWS / "precise-fast.yml").read_text(encoding="utf-8"))
         names = [m["name"] for m in d["jobs"]["precise-fast"]["strategy"]["matrix"]["include"]]
