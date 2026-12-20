@@ -2681,4 +2681,11 @@
 - 原因: android/app/src/main/AndroidManifest.xml の `android:allowBackup="false"`。接続の設定は MainActivity の SharedPreferences "remote" の "url" の 1 か所だけにあり、アプリを消して入れ直すと Android の自動バックアップから戻らない。Actions の APK は secrets の APK_KEYSTORE_BASE64 が無いと debug の鍵で署名され（atelier-e2e.yml の apk の段）、版ごとに鍵が変わって上書きで入れられず、消して入れ直すことになる（上書きインストールの件は別の番号で扱う）
 - 直し: allowBackup を true にし、Android 11 以前の fullBackupContent（res/xml/backup_rules.xml）と 12 以降の dataExtractionRules（res/xml/data_extraction_rules.xml）に remote.xml だけを載せる
 - 試験: tests/test_remote_settings_backup.py（直す前は 3 件とも落ち、直したあと 3 件とも通る）
-- 残り: Android の戻しは、バックアップを取った APK と署名が合うときだけ働く。鍵が版ごとに変わる間は、入れ直しで戻らない。実機では確かめていない
+- 残り: Android の戻しは、バックアップを取った APK と署名が合うときだけ働く。鍵が版ごとに変わる間は、入れ直しで戻らない。実機では確かめていない。この直しだけでは引き継げなかった（署名が変わると戻らない）。署名に左右されない直しは B-427。公式の Auto Backup の文書では、バックアップは 24 時間おき・端末が休んでいる・Wi-Fi のときだけ取られ、入れた直後に戻るのはそのとき取れていた分だけ
+
+## B-427 スマホのアプリ（AtelIer-Remote）を入れ直すと、署名が変わった APK では前の接続の設定が戻らず、打ち直しになる（B-426 の直しが効かない）
+- 重さ: 重い／状態: 直した（claude/FIX-remote-carryover2）／見つけた日: 2026-12-20／知った所: 利用者の報告（引き継げるようにしたと言ったのに引き継げない）
+- 原因: B-426 は Android の自動バックアップに頼った。今の APK は鍵が版ごとに変わるので、入れ直しで戻らない。アプリは覚えた URL が無いと、URL を打つ画面しか出さなかった。PC の mDNS の口（F120）は「atelier-xxxx.local」の住所だけを答え、名前を知らないアプリからは探せなかった
+- 直し: PC の mDNS の口（atelier/app/phone_link.py の MdnsResponder）が、受け口を DNS-SD（_atelier-remote._tcp。SRV に番号、TXT に app=AtelIer-Remote。合言葉は入れない）でも知らせる。アプリは覚えた URL が無いとき・つながらないとき、NsdManager で探す（PcFinder.java）。覚えた合言葉が使える PC にはそのままつなぎ直し、合言葉が無ければ PC に「つなぐ」を頼み（phone_server.py の /pair）、PC の窓で利用者が「つなぐ」を押したときだけ合言葉を受け取って保存する（PcLink.java）。署名の鍵には触らない
+- 試験: tests/test_remote_carryover.py（DNS-SD の問いへの答え、/pair が認めたときだけ 1 度合言葉を渡すこと、PC の窓のボタン、Android の元の文の配線）
+- 残り: 実機の Android と本物の Wi-Fi、Windows の mDNS の口（5353 をほかのソフトが使っているとき）では確かめていない。APK は Actions で組んでいない（手元では stub で javac に通しただけ）
