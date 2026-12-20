@@ -2675,3 +2675,10 @@
 - 続き: shape_guard が囲みを入り口の絵へ戻して採る経路と、捨てた囲みを戻った工程に当てる経路を、細部の筆が手を崩す窓の経路の試験で通した。手本へ戻す直しの縁で戻しきる差を 24 → 8 にし、細部の手の崩れは 1 回で 13.5 → 1.5（前は 4.8 が残り細部を捨てた）
 - 残り: 本物の模型の絵では確かめていない
 
+
+## B-426 スマホのアプリ（AtelIer-Remote）を入れ直すと、接続の設定（PC の URL と合言葉）が戻らず打ち直しになる
+- 重さ: 重い／状態: 直した（claude/FIX-settings-carryover）／見つけた日: 2026-12-20／知った所: 利用者の報告（新しい版を入れると前の接続の設定が引き継がれない）
+- 原因: android/app/src/main/AndroidManifest.xml の `android:allowBackup="false"`。接続の設定は MainActivity の SharedPreferences "remote" の "url" の 1 か所だけにあり、アプリを消して入れ直すと Android の自動バックアップから戻らない。Actions の APK は secrets の APK_KEYSTORE_BASE64 が無いと debug の鍵で署名され（atelier-e2e.yml の apk の段）、版ごとに鍵が変わって上書きで入れられず、消して入れ直すことになる（上書きインストールの件は別の番号で扱う）
+- 直し: allowBackup を true にし、Android 11 以前の fullBackupContent（res/xml/backup_rules.xml）と 12 以降の dataExtractionRules（res/xml/data_extraction_rules.xml）に remote.xml だけを載せる
+- 試験: tests/test_remote_settings_backup.py（直す前は 3 件とも落ち、直したあと 3 件とも通る）
+- 残り: Android の戻しは、バックアップを取った APK と署名が合うときだけ働く。鍵が版ごとに変わる間は、入れ直しで戻らない。実機では確かめていない

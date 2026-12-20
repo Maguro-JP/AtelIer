@@ -4,8 +4,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- 家の PC の AtelIer は同じ Wi-Fi の中の http で待つので、平文の http を通す（開くのは利用者が打った URL の住所だけ） -->
+    <!-- 接続の設定（SharedPreferences の remote）は自動バックアップに載せる。前は allowBackup を切っていて、入れ直すと URL を打ち直すことになっていた -->
     <application
-        android:allowBackup="false"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"

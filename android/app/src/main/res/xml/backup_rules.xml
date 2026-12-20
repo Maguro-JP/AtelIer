@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 以前の自動バックアップで残す物。接続の設定（PC の URL と合言葉）だけを残し、入れ直したときに打ち直さずに済むようにする -->
+<full-backup-content>
+    <include domain="sharedpref" path="remote.xml" />
+</full-backup-content>
