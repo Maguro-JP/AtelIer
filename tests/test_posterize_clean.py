@@ -71,6 +71,37 @@ class PosterizeCleanTest(unittest.TestCase):
         self.assertLess(float(moved.mean()), 0.05)   # 動かしたのは欠片とそのまわりだけ
 
 
+class ColorCountTest(unittest.TestCase):
+    """色の数え方（下塗りの「色が散っている」の物差し）。中央値切りの区分を 1 つずつ数えると、太い線の黒が濃さのわずかに違う
+    区分へ細かく割られ、3 色の塗りが 20 色に数えられて、色を寄せる直しでは減らない崩れになった"""
+
+    def test_thick_black_line_is_one_color(self):
+        im = Image.new("RGB", (64, 96), "white")
+        d = ImageDraw.Draw(im)
+        d.rectangle((14, 10, 50, 90), fill=(158, 158, 178))
+        d.rectangle((14, 10, 30, 90), fill=(68, 68, 88))
+        d.ellipse((22, 2, 42, 22), fill=(124, 107, 100))
+        a = np.asarray(im).copy()
+        rng = np.random.default_rng(5)
+        edge = np.zeros(a.shape[:2], bool)
+        edge[10:91, 14:20] = True
+        edge[10:91, 45:51] = True
+        edge[10:16, 14:51] = True
+        edge[85:91, 14:51] = True
+        a[edge] = rng.integers(2, 22, size=(int(edge.sum()), 1)).repeat(3, axis=1)   # 濃さの揺れた太い黒い線
+        im = Image.fromarray(a.astype(np.uint8))
+        self.assertLessEqual(pt.color_count(im), 5)
+
+    def test_scattered_colors_are_still_many(self):
+        """本当に散った色（はっきり違う 16 色の格子）は、まとめずに 14 色を超えて数える（物差しを緩めない）"""
+        im = Image.new("RGB", (64, 96), "white")
+        d = ImageDraw.Draw(im)
+        for k in range(16):
+            x, y = 8 + (k % 4) * 12, 16 + (k // 4) * 16
+            d.rectangle((x, y, x + 11, y + 15), fill=((k * 53) % 256, (k * 97 + 40) % 256, (k * 151 + 80) % 256))
+        self.assertGreater(pt.color_count(im), 14)
+
+
 class NewBlotchMaskTest(unittest.TestCase):
     """斑点の直しが、土台からある斑点を消さないこと。検品は土台の分を差し引いて数えるので、
     直しも新しい分だけを対象にする（土台の質感まで消すと、直しが絵を変える）"""

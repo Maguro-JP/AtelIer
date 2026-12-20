@@ -3481,15 +3481,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "readable": bool(m.get("readable"))}
 
     def coat_colors(img):
-        """人物（紙でない所）の 2% 以上を占める色の数。紙でない所が少なければ None"""
-        import numpy as np
-        m = pt.silhouette(img)
-        if m.sum() < 50:
-            return None
-        q = img.convert("RGB").quantize(colors=32, method=Image.MEDIANCUT)
-        a = np.asarray(q)[m]
-        counts = np.bincount(a.ravel(), minlength=32) / max(a.size, 1)
-        return int((counts >= 0.02).sum())
+        """人物（紙でない所）の 2% 以上を占める色の数（濃さのわずかに違う同じ色は 1 色。pt.color_count）。紙でない所が少なければ None"""
+        return pt.color_count(img.convert("RGB"))
 
     def coat_blotches(img):
         eyes = pt.eye_boxes_on(img, st.get("points") or {})
