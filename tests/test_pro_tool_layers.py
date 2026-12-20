@@ -474,12 +474,15 @@ class ProRunReachesLayersTest(_run_base()):
 
 
 class ToolStyleTest(unittest.TestCase):
-    """画材ごとの筆の見せ方の数: 細いペンは一定の太さ、G ペンは入り抜き、鉛筆は細かく往復する。画材の無い移りは今までの筆"""
+    """画材ごとの筆の見せ方の数: 細いペン（丸ペン）も G ペンも入り抜きがある（2026-12-20 から、筆圧は全部の道具で効かせる。
+    前は細いペンを一定の太さにしていた）、鉛筆は細かく往復する。画材の無い移りは今までの筆"""
 
     def test_pressure_shapes(self):
         from atelier.paint.brush_reveal import TOOL_STYLES, Player
         pen, gpen = TOOL_STYLES["pen"], TOOL_STYLES["gpen"]
-        self.assertEqual({pen.pressure(u) for u in (0.0, 0.1, 0.5, 0.9, 1.0)}, {1.0})
+        self.assertLess(pen.pressure(0.0), pen.pressure(0.5))   # 細いペンにも入りと抜きがある
+        self.assertLess(pen.pressure(1.0), pen.pressure(0.5))
+        self.assertEqual(pen.pressure(0.5), 1.0)
         self.assertLessEqual(gpen.pressure(0.0), 0.15)
         self.assertEqual(gpen.pressure(0.5), 1.0)
         self.assertGreater(TOOL_STYLES["pencil"].wobble, 0)

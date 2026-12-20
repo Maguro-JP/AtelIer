@@ -293,7 +293,8 @@ def finish_pixels(layer_rgba: np.ndarray, below_rgb: np.ndarray, target, tool: s
                 paths.append(_tap_path(a0, a1, y))
         for i, rev in _near_chain([p[0] for p in paths], [p[-1] for p in paths], cur):
             path = paths[i][::-1] if rev else paths[i]
-            op = Op(tool, cols[i], FINISH_SIZE, path, np.ones(len(path)), "fill")
+            from atelier.paint.stroke_pressure import fill as fill_pressure
+            op = Op(tool, cols[i], FINISH_SIZE, path, fill_pressure(path, FINISH_SIZE), "fill")
             if groups is not None and items[i][3] >= 0:
                 op.touch = items[i][3]
             ops.append(op)

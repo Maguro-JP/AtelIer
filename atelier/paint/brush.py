@@ -23,6 +23,7 @@ class Brush:
     opacity_pressure: bool = False   # 筆圧で濃さが変わる
     grain: float = 0.0           # 紙の目（鉛筆のざらつき）。0 で無し
     min_size: float = 0.15       # 筆圧が弱いときの太さの下限（太さに対する割合）
+    size_curve: float = 1.0      # 筆圧と太さの曲がり（太さ = 筆圧 ** size_curve）。1 より大きいと、強く押すまで開かない硬いペン先（丸ペン）
     tip: Image.Image | None = None   # 穂先の画像（素材）。灰色の値がそのまま濃さになる。None なら丸い点
     max_alpha: float = 1.0       # 1 本の線の濃さの上限（水彩のように、1 本では透けて重ねた所だけ濃くなる絵の具）
     # ---- 画材の性質（docs/knowledge/tech/brush-media.md）。値はどれも私の推測 ----
@@ -52,6 +53,13 @@ class Brush:
         return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "tip"}
 
 
+def pressure_width(brush, pr: float) -> float:
+    """筆圧 pr のときの太さの割合（太さに掛ける）。人の手の線・AI の線・筆の再生で同じ式にする"""
+    if not brush.size_pressure:
+        return 1.0
+    return max(brush.min_size, max(0.0, pr) ** getattr(brush, "size_curve", 1.0))
+
+
 def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
     """読み込んだ素材（materials.load_material の結果）からブラシを作る。
     params のうちブラシの項目だけを土台のブラシに上書きし、穂先の画像を付ける。
@@ -59,7 +67,7 @@ def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
     src = base if base is not None else PRESETS[0]
     b = Brush(name=material.get("name") or src.name, **{k: v for k, v in src.to_dict().items() if k != "name"})
     params = material.get("params") or {}
-    for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size", "max_alpha",
+    for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size", "size_curve", "max_alpha",
               "blend", "wash", "wet_edge", "granulation", "dry_out", "pickup", "taper", "crisp", "mix",
               "coarse", "smear", "layer_cap", "dry_fade"):
         if k in params:
@@ -126,9 +134,10 @@ def _dry_tip(size: int = 48, seed: int = 20261210) -> Image.Image:
 # docs/knowledge/tech/brush-media.md と docs/knowledge/tech/2026-12-06-drawing-tools.md）。数値はどれも私の推測。
 # 名前は変えない（AI の描く工程が名前で道具を選ぶ: tool_ops.BRUSH_OF、stroke_render.BRUSH_OF、brush_reveal）
 PRESETS = [
-    # ペン（サインペン・ボールペン）: 筆圧によらず同じ太さ・同じ濃さの線。縁はなめらか
-    Brush("ペン", hardness=0.9, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0,
-          role="均一な線。筆圧で太さも濃さも変わらない、普段使いの線画用。"),
+    # ペン（サインペン・つけペンの硬いペン先）: 筆圧で太さが少しだけ変わる（7 割〜1 倍）。描き始めは少し細く入り、
+    # 筆圧を抜くと細く抜ける（docs/knowledge/tech/2026-12-20-pressure-all-tools.md）
+    Brush("ペン", hardness=0.9, flow=1.0, spacing=0.08, size_pressure=True, min_size=0.7, taper=0.6,
+          role="普段使いの線画用。筆圧で太さが少し変わり、入りと抜きが付く。"),
     # Gペン: 柔らかいペン先が開いて、筆圧で髪の毛ほどから太い線まで変わる。描き始めは細い先から太くなる（入り）
     Brush("Gペン", hardness=1.0, flow=1.0, spacing=0.06, size_pressure=True, min_size=0.05, taper=1.2,
           role="入り抜きと強弱のある主線（清書）用。描き始めは細く入り、筆圧で細い線から太い線まで変わる。"),
@@ -136,7 +145,8 @@ PRESETS = [
     Brush("鉛筆", hardness=0.8, flow=0.7, spacing=0.12, size_pressure=True, opacity_pressure=True, grain=0.55,
           role="下描き・ラフ画用。紙の目が白く残るざらつき。押すほど濃い。"),
     # 筆（油彩・アクリルの丸筆）: 塗った先の色を筆に取り込み、混ぜながら塗り込む
-    Brush("筆", hardness=0.6, flow=0.5, spacing=0.06, size_pressure=True, opacity_pressure=True, min_size=0.3, pickup=0.35,
+    # 穂先がとがった丸筆は、軽く触れると穂先だけの細い線、押すと腹まで付いた太い線になる（太さ 0.12〜1 倍）
+    Brush("筆", hardness=0.6, flow=0.5, spacing=0.06, size_pressure=True, opacity_pressure=True, min_size=0.12, pickup=0.35,
           role="塗り込み用。下に塗った色を筆に取り込み、混ぜながら塗る。"),
     # ペンキ（ガッシュ・平筆）: 顔料が多く不透明で、下の色を覆い隠す。平たい穂先で縁が平ら
     Brush("ペンキ", hardness=1.0, flow=1.0, spacing=0.05, size_pressure=True, min_size=0.2, tip=_flat_tip(),
@@ -160,11 +170,12 @@ PRESETS = [
     Brush("色鉛筆", hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6,
           max_alpha=0.8, blend="multiply",
           role="紙の目のざらつきと透ける色。重ねると下の色と混ざって深まる。"),
-    # 細いペン（ミリペン・丸ペン）: 決まった細い太さの線が筆圧によらず出る。細い線でも芯が濃い
-    Brush("細いペン", hardness=1.0, flow=1.0, spacing=0.06, size_pressure=False, min_size=1.0, crisp=True,
-          role="細部用。太さが変わらず縁がくっきりで、1〜2 画素の細い線も濃く出る。"),
+    # 細いペン（丸ペン）: 細く硬いペン先でも、筆圧で開いて太さが大きく変わる（0.2 倍〜1 倍）。G ペンより硬く、強く押すまで開かない（太さ = 筆圧の 1.6 乗。私の推測）。
+    # 細い線でも芯が濃い（docs/knowledge/tech/2026-12-20-pressure-all-tools.md）
+    Brush("細いペン", hardness=1.0, flow=1.0, spacing=0.06, size_pressure=True, min_size=0.2, size_curve=1.6, crisp=True,
+          role="細部用の丸ペン。縁がくっきりで、筆圧で髪の毛ほどの線から太い線まで変わる。細い線も濃く出る。"),
     # 水彩の筆: 透明な色を掛け算で重ね、乾くと縁に色が溜まり、顔料が紙の凹に溜まる。水が減ると薄くかすれる
-    Brush("水彩の筆", hardness=0.7, flow=0.35, spacing=0.05, size_pressure=True, opacity_pressure=True, min_size=0.3,
+    Brush("水彩の筆", hardness=0.7, flow=0.35, spacing=0.05, size_pressure=True, opacity_pressure=True, min_size=0.15,
           max_alpha=0.55, wash=True, blend="multiply", wet_edge=0.6, granulation=0.45, dry_out=60.0,
           role="透明な水彩。下の色が透け、重ねた所が濃くなる。乾くと縁に色が溜まり、紙の目に粒が出る。\n"
                "長く引くと水が減って薄くかすれる。"),
@@ -173,8 +184,9 @@ PRESETS = [
     Brush("馴染ませ", hardness=0.5, flow=0.4, spacing=0.15, size_pressure=True, opacity_pressure=True, min_size=0.3, mix=0.2,
           role="色を馴染ませる。色を置かず、なぞった所の色を筆に取って周りと混ぜ、境目の色の差を小さくする。\n"
                "指先は色を引き伸ばし、ぼかしは形ごとぼかす。"),
-    Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0,
-          role="描いた所を消す。"),
+    # 消しゴム: 軽くこすると表面だけが取れ、押し当てるほどよく消える（筆圧で消す強さが変わる）
+    Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, opacity_pressure=True, min_size=1.0,
+          role="描いた所を消す。筆圧が強いほどよく消える。"),
     # ---- 足した画材（docs/knowledge/tech/2026-12-15-more-media.md）。今の画材と重ね方が違う物だけ。値はどれも私の推測 ----
     # 硬い鉛筆（H）: 粘土が多く黒鉛の付く量が少ない。何度重ねても暗くならない（真っ黒は柔らかい芯でしか出ない）
     Brush("鉛筆（H）", hardness=0.85, flow=0.6, spacing=0.12, size_pressure=True, opacity_pressure=True, grain=0.55,
@@ -193,7 +205,7 @@ PRESETS = [
           taper=1.5, wash=True, max_alpha=1.0, dry_out=45.0, dry_fade=0.15,
           role="筆ペン（墨）。入りが細く筆圧で太さが大きく変わり、長く引くと墨が減って黒いままかすれる。"),
     # 練り消し: 押し当てた所の粉を少しずつ持ち上げる。1 回では消えきらず、重ねるほど白くなる
-    Brush("練り消し", hardness=0.4, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0,
+    Brush("練り消し", hardness=0.4, flow=1.0, spacing=0.08, size_pressure=False, opacity_pressure=True, min_size=1.0,
           wash=True, max_alpha=0.5, blend="erase",
           role="練り消し。なぞった所を半分ほど持ち上げて薄くする。1 回では消えきらず、重ねるほど白くなる。"),
 ]
@@ -325,11 +337,31 @@ class Dabs:
         return img
 
 
+def erase_strength(pr: float) -> float:
+    """消しゴムを 1 回なぞって消える割合。軽くこすると表面だけが取れ、押し当てるとほぼ消えきる（1 − (1 − 筆圧)²。
+    形は私の推測。筆圧 0.25 で 44%、0.5 で 75%、0.85 で 98%）"""
+    pr = max(0.0, min(1.0, pr))
+    return 1.0 - (1.0 - pr) ** 2
+
+
+def erase_opacity(brush: "Brush", pr: float) -> float:
+    """消しゴムの 1 つの点の濃さ。点は太さの spacing ごとに重なり、1 か所におよそ 1 / spacing 個が掛かる。
+    点ごとに筆圧の濃さで消すと、軽い筆圧でも重なりで消えきった（筆圧 0.1 で 68% 消えた）ので、
+    重なった全体で erase_strength になる濃さにする"""
+    s = brush.flow * erase_strength(pr)
+    if s >= 0.999999:
+        return 1.0   # 押し切ったときは消えきる（0.999999 で抑えると、1 点だけのときに 3 分の 1 が残った）
+    return 1.0 - (1.0 - s) ** max(0.02, brush.spacing)
+
+
 def stamp(target: QImage, brush: Brush, dabs: Dabs, a: QPointF, b: QPointF, size: float, color: QColor,
-          pressure: float, carry: float, erase: bool = False, pressure_from: float | None = None) -> tuple[QRectF, float]:
+          pressure: float, carry: float, erase: bool = False, pressure_from: float | None = None,
+          gain=None) -> tuple[QRectF, float]:
     """a から b まで点を並べて描く。carry は前の区切りから持ち越した距離（間隔をそろえるため）。描いた四角と次の carry を返す。
     pressure_from を渡すと、a での筆圧 pressure_from から b での筆圧 pressure へ、点ごとになめらかに変える
-    （区切りごとに同じ筆圧で描くと、太さと濃さが区切りの境で段になった）"""
+    （区切りごとに同じ筆圧で描くと、太さと濃さが区切りの境で段になった）。
+    gain は区切りの始めからの道のり t で筆圧に掛ける倍率（入り）。両端の筆圧に掛けて間を直線で結ぶと、長い区切りでは
+    入りが区切りの全体に伸び、線の真ん中まで細くなった"""
     p0 = pressure if pressure_from is None else pressure_from
     dx, dy = b.x() - a.x(), b.y() - a.y()
     dist = math.hypot(dx, dy)
@@ -344,22 +376,25 @@ def stamp(target: QImage, brush: Brush, dabs: Dabs, a: QPointF, b: QPointF, size
 
     def put(x: float, y: float, pr: float) -> float:
         nonlocal widest
-        psize = size * (max(brush.min_size, pr) if brush.size_pressure else 1.0)
+        psize = size * pressure_width(brush, pr)
         if brush.tip is not None:
             img, ox, oy = dabs.tip_dab(psize, brush.tip, color, dab_grain, x, y)
         else:
             img, ox, oy = dabs.tip(psize, brush.hardness, color, dab_grain, x, y, brush.crisp)
-        p.setOpacity(max(0.0, min(1.0, brush.flow * (max(0.05, pr) if brush.opacity_pressure else 1.0))))
+        if erase and brush.opacity_pressure:
+            p.setOpacity(erase_opacity(brush, pr))
+        else:
+            p.setOpacity(max(0.0, min(1.0, brush.flow * (max(0.05, pr) if brush.opacity_pressure else 1.0))))
         p.drawImage(ox, oy, img)
         widest = max(widest, img.width())
         return max(0.5, psize * brush.spacing)
 
     t = carry
     if dist == 0:
-        t = put(a.x(), a.y(), pressure)
+        t = put(a.x(), a.y(), pressure * (gain(0.0) if gain else 1.0))
     while t <= dist:
         k = t / dist
-        t += put(a.x() + dx * k, a.y() + dy * k, p0 + (pressure - p0) * k)
+        t += put(a.x() + dx * k, a.y() + dy * k, (p0 + (pressure - p0) * k) * (gain(t) if gain else 1.0))
     p.end()
     pad = widest / 2 + 2
     return QRectF(a, b).normalized().adjusted(-pad, -pad, pad, pad), t - dist

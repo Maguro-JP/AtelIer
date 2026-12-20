@@ -374,7 +374,7 @@ def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
             if not left[sy, sx]:
                 continue   # 前のストロークが塗った
             pts = _face_path(sx, sy, r, mask, fx, fy, w, h, fit, KEEP, under)
-            events = list(_lay(pts, r, ctuple, left, w, h))
+            events = list(_lay(pts, r, ctuple, left, w, h, radii=_pressed(pts, r)))
             while len(events) > 1 and not len(events[-1][2]):
                 events.pop()   # 何も置かない終わりの区切りは筆を運ばない
             if not any(len(e[2]) for e in events):
@@ -397,8 +397,10 @@ def _mend(left, ctuple, r, w, h, pos):
         x, y = float(xs[i]), float(ys[i])
         if pos is not None:
             yield ("lift",)
-        idx = _seg(left, (x, y), (x, y), r, w, h)
-        yield ("move", (x, y, float(r)), idx, [((x, y), (x, y), float(r))] if len(idx) else [], ctuple)
+        # 置いたところは軽く触れる（入り）。半径は狭めても、置く所の画素は丸の真ん中なので必ず拾う
+        r0 = max(0.75, r * _width(_FILL_LOW()))
+        idx = _seg(left, (x, y), (x, y), r0, w, h)
+        yield ("move", (x, y, float(r0)), idx, [((x, y), (x, y), float(r0))] if len(idx) else [], ctuple)
         for _ in range(MAX_STEPS * 4):
             x0, x1 = max(0, int(x - reach) - 1), min(w, int(x + reach) + 2)
             y0, y1 = max(0, int(y - reach) - 1), min(h, int(y + reach) + 2)
@@ -418,6 +420,11 @@ def _mend(left, ctuple, r, w, h, pos):
             yield ("move", (nx, ny, float(r)), idx, [((x, y), (nx, ny), float(r))] if len(idx) else [], ctuple)
             x, y = nx, ny
         pos = (x, y)
+
+
+def _FILL_LOW():
+    from atelier.paint.stroke_pressure import FILL_LOW
+    return FILL_LOW
 
 
 def _seg(left, a, b, r, w, h, keep=None):
@@ -469,14 +476,54 @@ def _face_path(x0, y0, r, mask, fx, fy, w, h, fit, least, under):
     return pts
 
 
-def _lay(pts, r, ctuple, left, w, h):
+def _pressed(pts, r):
+    """ストロークの点ごとの筆の半径。人の塗りと同じく、置くときは軽く（入り）、途中にゆるい強弱があり、上げるときに抜く
+    （atelier/paint/stroke_pressure.fill の筆圧を、筆の太さの式 brush.pressure_width に通す）。前は 1 本の中で半径が一定で、
+    塗りのストロークに入りも抜きも無かった。細った所で置かなかった画素は left に残り、あとのストロークと縁の筆（_mend）が拾う"""
+    if len(pts) < 2:
+        return [float(r)] * len(pts)
+    from atelier.paint import stroke_pressure
+    k = [_width(p) for p in stroke_pressure.fill(pts, 2.0 * r)]
+    return [max(0.75, float(r) * q) for q in k]
+
+
+def _width(pr):
+    """筆（PRESETS の「筆」）の筆圧での太さの割合。筆が無ければ筆圧そのまま"""
+    global _BRUSH
+    if _BRUSH is None:
+        from atelier.paint import brush
+        _BRUSH = next((b for b in brush.PRESETS if b.name == "筆"), False)
+    if not _BRUSH:
+        return float(pr)
+    from atelier.paint.brush import pressure_width
+    return pressure_width(_BRUSH, float(pr))
+
+
+_BRUSH = None
+
+
+def _lay(pts, r, ctuple, left, w, h, radii=None):
     """点の並びを 1 色（ctuple）の筆でたどり、区切りごとに置いた画素を出す。置くのは筆の丸の中の、その色の面のまだ塗っていない
-    画素（left）だけ。置いた画素は left から外す"""
-    prev = pts[0]
-    yield ("move", (float(prev[0]), float(prev[1]), float(r)), np.zeros(0, np.int64), [], ctuple)   # 筆を置く所
-    seq = pts if len(pts) > 1 else [pts[0], pts[0]]
-    for p in seq[1:]:
+    画素（left）だけ。置いた画素は left から外す。radii は点ごとの半径（筆圧。無ければどこも r）"""
+    rad = [float(r)] * len(pts) if radii is None else [float(v) for v in radii]
+    prev, pr = pts[0], rad[0]
+    yield ("move", (float(prev[0]), float(prev[1]), pr), np.zeros(0, np.int64), [], ctuple)   # 筆を置く所
+    seq = list(zip(pts, rad)) if len(pts) > 1 else [(pts[0], rad[0]), (pts[0], rad[0])]
+    if radii is not None:
+        # 1 区切りは筆の半径の 0.9 倍まで（_face_path と同じ）。筆圧で細った所は、細った半径で刻み直す
+        # （刻まないと、筆の丸より長く跳んで、間を塗らずに筆が飛んだように見える）
+        fine = [seq[0]]
+        for (q, rq) in seq[1:]:
+            (o, ro) = fine[-1]
+            d = math.dist(o, q)
+            n = max(1, int(math.ceil(d / max(0.5, 0.9 * min(ro, rq)))))
+            for i in range(1, n + 1):
+                f = i / n
+                fine.append(((o[0] + (q[0] - o[0]) * f, o[1] + (q[1] - o[1]) * f), ro + (rq - ro) * f))
+        seq = fine
+    for p, rb in seq[1:]:
         a, b = prev, p
-        idx = _seg(left, a, b, r, w, h)
-        yield ("move", (float(b[0]), float(b[1]), float(r)), idx, [(tuple(a), tuple(b), float(r))] if len(idx) else [], ctuple)
-        prev = p
+        rs = 0.5 * (pr + rb)   # 区切りの丸の半径は両端の半径の間（筆圧は点ごとになめらかに変わる）
+        idx = _seg(left, a, b, rs, w, h)
+        yield ("move", (float(b[0]), float(b[1]), rb), idx, [(tuple(a), tuple(b), rs)] if len(idx) else [], ctuple)
+        prev, pr = p, rb
