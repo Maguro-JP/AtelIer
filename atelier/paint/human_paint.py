@@ -192,7 +192,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             mask[sel] = True
             mask = mask.reshape(h, w)
             value = chosen[c]
-            for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
+            for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=(sel // w, sel % w)):
                 if event[0] == "move":
                     pos = event[1][:2]
                 yield event
@@ -383,12 +383,12 @@ def _palette(x: np.ndarray, rng, tol: float = FINISH):
     return best
 
 
-def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
+def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=None):
     """mask の面を value の 1 色で塗る運び。太い筆（sizes）で形の流れに沿って長く塗り、残りを細い筆（MEND）で拾う。
-    どのストロークも value の 1 色で、mask の外には色を置かない"""
+    どのストロークも value の 1 色で、mask の外には色を置かない。at は mask の画素の (行, 列)（行の順。無ければ数える）"""
     left = mask.copy()
-    ys0, xs0 = np.nonzero(mask)
     ctuple = tuple(int(v) for v in value)
+    ys0, xs0 = np.nonzero(mask) if at is None else at
     for stage, k in enumerate(sizes):
         if not left.any():
             break
@@ -434,16 +434,22 @@ def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
                 yield ("lift",)
             yield from events
             pos = events[-1][1][:2]
-    yield from _mend(left, ctuple, max(1.5, float(radius) * MEND), w, h, pos)
+    yield from _mend(left, ctuple, max(1.5, float(radius) * MEND), w, h, pos, at=(ys0, xs0))
 
 
-def _mend(left, ctuple, r, w, h, pos):
+def _mend(left, ctuple, r, w, h, pos, at=None):
     """大きく塗った残り（left）を、同じ 1 色（ctuple）の細い筆で拾う運び。
     次の残りが REACH × 半径より近ければ、筆を上げずにそこへ向かって半径の 0.9 倍ずつ進み、遠ければ筆を上げて一番近い残りへ移る"""
     step = max(1.0, r * 0.9)
     reach = r * REACH
-    while left.any():
-        ys, xs = np.nonzero(left)
+    # 残りの画素の場所は初めに 1 回だけ数え（at があればそれを使い）、塗った所を外していく（行の順のまま）。前は残りの塊ごとに
+    # 絵全体を数え直し、仕上げの値ごとの色（1 色が数画素で、色の数が数十万）で、絵の画素の数 × 残りの画素の数の手間になった
+    ys, xs = np.nonzero(left) if at is None else at
+    while True:
+        keep = left[ys, xs]
+        ys, xs = ys[keep], xs[keep]
+        if not len(ys):
+            break
         i = 0 if pos is None else int(np.argmin((xs - pos[0]) ** 2 + (ys - pos[1]) ** 2))
         x, y = float(xs[i]), float(ys[i])
         if pos is not None:
