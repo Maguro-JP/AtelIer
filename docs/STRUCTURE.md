@@ -101,6 +101,7 @@
 | （AtelIer で足した） | `paint/stroke_marks.py`（手本の画素を、消す・線（インクの色の系統ごと）・面（1 色ずつ）の跡に分ける） |
 | （AtelIer で足した） | `paint/stroke_paths.py`（跡ごとの通り道（線をなぞる・面を往復する・点を置く）を決める） |
 | （AtelIer で足した） | `paint/tool_motion.py`（画材ごとの穂先の太さ・入り抜き・速さ） |
+| （AtelIer で足した） | `paint/stroke_pressure.py`（AI のストロークの筆圧の列。入りで上がり、途中に強弱、抜きで下がる人の手の形） |
 | （AtelIer で足した） | `paint/tool_fit.py`（描いてはいけない所までの距離を測り、穂先が届かない太さに操作を合わせる） |
 | （AtelIer で足した） | `paint/brush_tip.py`（AI が使っている道具の先と柄を画面に出す） |
 | （AtelIer で足した） | `paint/detail_inset.py`（AI の描く様子の再生で、細かい所を描いている間だけ、枠と筆の大きさの円と、隅の拡大の小窓を出す） |

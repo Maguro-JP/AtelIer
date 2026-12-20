@@ -9,10 +9,12 @@ from __future__ import annotations
 import math
 
 
-def pressure_at(u: float, low: float = 0.3, high: float = 0.8) -> float:
-    """線の始めと終わりで弱く、中ほどで強い筆圧（0.3〜0.8 は私の推測）"""
-    u = min(1.0, max(0.0, u))
-    return round(low + (high - low) * math.sin(math.pi * u) ** 0.7, 3)
+def pressure_at(u: float, low: float = 0.3, high: float = 0.8, length: float | None = None, size: float | None = None,
+                seed: int = 0) -> float:
+    """人の手の形の筆圧: 始めは短く上がり（入り）、途中にゆるい強弱があり、終わりは長く下がる（抜き）。
+    端が low、一番強い所が high（0.3〜0.8 は私の推測）。形は atelier/paint/stroke_pressure.human"""
+    from atelier.paint.stroke_pressure import human
+    return round(float(human(u, low, high, length, size, seed=seed)), 3)
 
 
 def densify(pts, step: float):
@@ -67,13 +69,20 @@ def clip_to(pts, w, h):
 
 def stroke(tool, color, width, pts, what, w, h, step=None, low=0.3, high=0.8, flat=None):
     """点の列からストロークの辞書を作る。点は step（既定は太さ）以下の間に補い、絵の中に収める。
-    flat に筆圧を渡せば一定の筆圧、渡さなければ始めと終わりで弱い筆圧にする"""
+    flat に筆圧を渡せば途中は一定で入りと抜きだけ弱い筆圧、渡さなければ人の手の形の筆圧（入り・強弱・抜き）にする"""
+    from atelier.paint import stroke_pressure
     pts = clip_to(densify([tuple(p[:2]) for p in pts], step or max(0.5, width)), w, h)
-    n = len(pts)
+    u, total = stroke_pressure.along(pts)
+    seed = int(abs(pts[0][0]) * 7 + abs(pts[0][1]) * 13) if pts else 0
+    if flat is not None:
+        # 一定の筆圧の線（目安の真っ直ぐな線・ペンの影の線）も、入りと抜きは付ける。途中は一定のまま（途中で太さを変えると、
+        # 縮めて見たとき線が段になって切れて見えた）
+        prs = stroke_pressure.ends(u, flat, length=total, size=width) if len(pts) > 1 else [flat] * len(pts)
+    else:
+        prs = stroke_pressure.human(u, low, high, total, width, seed=seed) if len(pts) > 1 else [low] * len(pts)
     out = []
-    for k, (x, y) in enumerate(pts):
-        p = flat if flat is not None else pressure_at(k / max(1, n - 1), low, high)
-        out.append((round(x, 2), round(y, 2), p))
+    for (x, y), p in zip(pts, prs):
+        out.append((round(x, 2), round(y, 2), round(float(p), 3)))
     return {"tool": tool, "color": tuple(int(v) for v in color), "width": round(float(width), 2), "points": out, "what": what}
 
 

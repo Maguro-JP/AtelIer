@@ -31,6 +31,7 @@ BORDER_WIDTH = 0.45   # 色の境の線の太さの上限（輪郭の線の一�
 BORDER_LEAST = 1.1    # 色の境の線の太さの下限（画素）。1 画素より細い線は、描くと点線に割れた（私の推測）
 BORDER_REACH = 0.008  # repaint: 色の境の線の所として紙に戻す距離の下限（割合、短い辺。写した絵の線の太さの半分ほど。私の推測）
 BORDER_GRAY = 165     # 色の境の線の墨の明るさ（0〜255）。描いた線が明るさ 160〜200 の薄い灰になる。もっと明るいと 1 画素の線が点線に割れた（私の推測）
+BORDER_ENDS = 0.75   # 色の境の線の入りと抜きの筆圧（途中は 1。浅くして細い線を点に割らない。私の推測）
 
 
 def _lab(reference):
@@ -183,8 +184,11 @@ def soften(reference, strokes, size, numbers=None, parts=None, *, split=True, ke
             if _length(piece) < least:
                 dropped += 1
                 continue
-            # 筆圧は一定にする（入り抜きで細ると、細い線が点に割れた）
-            piece = dict(st, points=[(p[0], p[1], 1.0) for p in piece])
+            # 途中の筆圧は一定にし、入りと抜きだけを浅く付ける（深く細ると、細い線が点に割れた）
+            from atelier.paint import stroke_pressure
+            u, total = stroke_pressure.along(piece)
+            prs = stroke_pressure.ends(u, 1.0, low_share=BORDER_ENDS, length=total, size=float(st.get("width", outline)))
+            piece = dict(st, points=[(p[0], p[1], round(float(q), 3)) for p, q in zip(piece, prs)])
             piece["width"] = round(min(float(st.get("width", outline)), max(BORDER_LEAST, BORDER_WIDTH * outline)), 2)
             piece["color"] = tuple(max(int(v), BORDER_GRAY + 3 * (k == 2)) for k, v in enumerate(st.get("color", (22, 22, 25))))
             out.append(piece)

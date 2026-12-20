@@ -23,6 +23,8 @@ import math
 
 import numpy as np
 
+from atelier.paint import stroke_pressure
+
 from atelier.paint import tool_motion
 from atelier.paint.stroke_marks import channel_max
 from atelier.paint.stroke_marks import dilate, lum, split
@@ -128,7 +130,8 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
             for st in sts:
                 op = stroke_to_op(st, use, c, "erase" if kind == "erase" else "fill", w, size_cap=cap, px_mm=px_mm)
                 if kind != "erase" and len(st.path) > 1:
-                    op.pressures[:] = 1.0   # 塗りは押し付けて同じ太さで運ぶ（入り抜きで細くすると帯の端に塗り残しが出た）
+                    # 塗りは押し付けて運ぶ。入りと抜きは軽くし（深く細くすると帯の端に塗り残しが出た）、途中に浅い強弱を付ける
+                    op.pressures = stroke_pressure.fill(op.points, op.size)
                 if getattr(st, "ring", None) == 0 and len(st.path) > 1:
                     # 一番外の輪は縁の画素の真ん中を通る。輪の幅（1 画素）の太さで運ぶと穂先の縁の薄い所しか縁に掛からず、
                     # 縁が薄く残った。帯と同じ太さで運び、はみ出しは fit_ops が止める
@@ -227,7 +230,7 @@ def shape_ops(A: np.ndarray, B: np.ndarray, tool: str, px_mm: float, size_cap: f
             pts = np.array([t[:2] for t in seg], np.float64)
             r = max(max(t[2] for t in seg), 0.5)
             size = min(2.0 * (r + 1.0) / share, 2.0 * hi / share)
-            run.append(Op(tool, color, size, pts, np.ones(len(pts)), "fill"))
+            run.append(Op(tool, color, size, pts, stroke_pressure.fill(pts, size), "fill"))
     close_run()
     return ops
 
