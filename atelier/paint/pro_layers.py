@@ -464,7 +464,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         from PIL import ImageFilter
         rgb = picture.convert("RGB")
         a = np.asarray(rgb, np.int16)
-        m = np.asarray(rgb.filter(ImageFilter.MedianFilter(3)), np.int16)
+        m = np.asarray(_rank_filter(rgb, ImageFilter.MedianFilter(3)), np.int16)
         calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
         # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
         flat = light_steps.base_split(Image.fromarray(calm))["flat"]
@@ -559,6 +559,27 @@ LINE_DARK = 128    # without_lines: 線とみる画素の明るさの上限（0�
 LINE_EDGE = 20     # without_lines: 線とみた画素に接し、周りより暗さがこれを超える画素は線の縁のにじみとみる（私の推測）
 
 
+RANK_ROWS = 128   # _rank_filter: 1 回に掛ける帯の行の数（1024 幅で 1 帯 20 ミリ秒ほど。私の推測）
+
+
+def _rank_filter(img, filt):
+    """Pillow の順位のフィルター（中央値・最大・最小）を、横の帯ごとに掛けた絵。結果は絵全体に 1 回掛けたものと同じ（帯の上下に
+    フィルターの半分の幅の行を足して掛け、足した行は捨てる）。Pillow の順位のフィルターは計算の間 GIL を離さず、1024×1536 で
+    0.15〜0.35 秒、裏のスレッドで掛けても画面のスレッドが止まった（tests/test_pro_paint_window_responsive が 0.50 秒を超えた）。
+    帯ごとに掛ければ、帯の間で画面のスレッドが動ける"""
+    w, h = img.size
+    margin = filt.size // 2
+    if h <= RANK_ROWS:
+        return img.filter(filt)
+    out = Image.new(img.mode, img.size)
+    for y0 in range(0, h, RANK_ROWS):
+        y1 = min(h, y0 + RANK_ROWS)
+        a, b = max(0, y0 - margin), min(h, y1 + margin)
+        part = img.crop((0, a, w, b)).filter(filt)
+        out.paste(part.crop((0, y0 - a, w, y1 - a)), (0, y0))
+    return out
+
+
 def without_lines(rgb: np.ndarray) -> np.ndarray:
     """塗り（下塗り）の手本から、細い暗い線（線画・清書の線、模型の絵の主線と中の線）を除き、周りの面の色で埋めた絵。
     線は線画・清書の工程の物で、塗りの工程で線が現れないようにする。線の太さより広い暗い面（黒い髪、瞳）は残す。
@@ -569,7 +590,7 @@ def without_lines(rgb: np.ndarray) -> np.ndarray:
     h, w = a.shape[:2]
     k = 2 * max(2, round(max(h, w) / 600)) + 1
     luma = Image.fromarray(a).convert("L")
-    closed = np.asarray(luma.filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k)), np.int16)
+    closed = np.asarray(_rank_filter(_rank_filter(luma, ImageFilter.MaxFilter(k)), ImageFilter.MinFilter(k)), np.int16)
     lum = np.asarray(luma, np.int16)
     depth = closed - lum
     # 線は暗い色の細い画素だけ。明るい色の細い物（紙の上の淡い髪の毛先、薄い色の飾り）は物の色なので残す

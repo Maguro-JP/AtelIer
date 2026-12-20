@@ -3849,7 +3849,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if _is_person():
             return {"flaws": flaws, "regions": regions, "numbers": numbers, "unread": {**su, **req_unread}, "unmeasured": sq,
                     "missing": req_missing, "fictional": req_fictional,
-                    "ghost_hands": [{"box": h["box"], "angle": h["angle"]} for h in res.get("hands", ())
+                    "ghost_hands": [{"box": h["box"], "angle": h["angle"],
+                                     "only": all("指の間に薄い指" in f for f in h.get("bad", ()))} for h in res.get("hands", ())
                                     if h.get("box") and h.get("angle") is not None and not h.get("unreadable")
                                     and any("指の間に薄い指" in f for f in h.get("bad", ()))],
                     "face_box": face,
@@ -4363,7 +4364,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         how={"op": "hand_ghost", "regions": [[h["box"], "hand"]], "angle": h["angle"]})
                    for h in res.get("ghost_hands", ())] if ghost_flaws else []
             kind = {"手": "hand", "足": "foot", "顔": "face"}[item]
-            regs = [[list(b), t] for b, t in (res.get("regions") or []) if t == kind]
+            # 薄い描き跡だけの手は、hand_ghost が直す。その囲みまで手本へ戻すと、直した描き跡の所を手本の画素で上書きして
+            # 直しが消え、確かめ直しで同じ描き跡を見つけて同じ直しを繰り返した（test_pro_hand_repair で 2 回）
+            ghost_only = [list(h["box"]) for h in res.get("ghost_hands", ()) if h.get("only")] if ghost_flaws else []
+            regs = [[list(b), t] for b, t in (res.get("regions") or []) if t == kind and list(b) not in ghost_only]
             rest = [f for f in flaws if f not in ghost_flaws]
             if regs and rest and k == 0:
                 out.append(step("mend", i, item, flaws=rest, k=k, how={"op": "region_reference", "regions": regs}))
@@ -4862,7 +4866,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             hard_m = [f for f in hard_m if f not in light_owed(i, ref)]
                         if not new_in(hard_m):
                             gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5], "mended": back_px})
-                            st["image"] = mended
+                            st["image"] = mended   # 門の外: 囲みの中を門を通った入り口の絵の画素へ戻すだけ。外は門を通った出力のまま
                             row["shape_mended"] = back_px
                             say(f"「{names[i]}」で新しく崩れた所（{'、'.join(new[:3])}）の囲みを、工程の入り口の絵へ戻しました（{back_px} 画素）")
                             if row.get("image"):
@@ -4984,10 +4988,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         mended, back_px = pt.restore_boxes_from_reference(cur, pre, boxes)
         if not back_px:
             return None
-        st["image"] = mended
+        from PIL import ImageChops
+        if ImageChops.difference(mended.convert("RGB"), pre.convert("RGB")).getbbox() is None:
+            # 壊れた囲みが直しの変えた所を全部覆い、戻すと直しが 1 画素も残らない。それを「採った」とすると、直していない絵を
+            # 直した絵として確かめ直しへ渡す（直しの取り消しが記録に残らない）。前と同じく直す前へ戻す
+            return None
+        st["image"] = mended   # 門の外: 囲みの中は門を通った直す前の絵（pre）の画素を写すだけで新しい色を作らず、外は直しの出力のまま
         again = measure(i, fresh=True)
         if _broken_by_mend(item, before[0], again):
-            st["image"] = cur
+            st["image"] = cur   # 門の外: 戻した絵を採らず、直しの出力へ戻す
             measure(i, fresh=True)
             return None
         say(f"「{item}」の直しで壊れた「{'、'.join(others_worse)}」の囲みだけを、直す前の絵へ戻しました（{back_px} 画素）")
@@ -5035,7 +5044,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 捨てる前に、捨てる理由（線の消えた所）だけを工程の入り口の線へ戻して測り直す。戻すのは消えた線の芯とその 1 画素の内で、
             # 暗い方を採るだけなので、この工程が描いた色や直しはそのまま残る。見張りの基準は同じ（LINE_KEPT_DROP）で、
             # 通らなければ前と同じく出力を捨てる。前は理由を捨てて入り口へ戻るだけで、戻った工程が同じ直しで同じ線を消し、輪になった
-            st["image"] = mended
+            st["image"] = mended   # 門の外: 消えた線の芯と縁を入り口の線の暗い方へ戻すだけで、新しい色を作らない
             again_k = line_drop(i)
             if again_k is not None and again_k[1] >= again_k[0] - LINE_KEPT_DROP:
                 gate_log[-1]["mended"] = {"px": back_px, "line_kept": round(again_k[1], 3)}
@@ -5046,7 +5055,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if row.get("image"):
                     row["image"] = save_img(mended, i, names[i])
                 return
-            st["image"] = cur
+            st["image"] = cur   # 門の外: 戻した絵が見張りを通らないので、線を戻す前の出力へ戻す（このあと前と同じく捨てる）
         previous, correction = guard_fallback(i, ref)
         say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、{correction}"
             + (f"。次の直しでは、消えた {lost_px} 画素の線を残します" if lost_px else ""))

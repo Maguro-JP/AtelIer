@@ -301,6 +301,7 @@ class LayersAndSelectionMixin:
         if at is not None:
             data.setData(self.COPIED_AT_MIME, f"{at.x()},{at.y()}".encode("ascii"))
         QApplication.clipboard().setMimeData(data)
+        _flush_clipboard_at_exit(data)
 
     def _clipboard_copied_at(self):
         """今のクリップボードの絵を AtelIer がコピーした位置。印が無ければ（ほかのアプリの絵）左上"""
@@ -394,3 +395,29 @@ class LayersAndSelectionMixin:
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+
+
+_OURS = []   # クリップボードに置いた、Python で作った QMimeData（終わるときに置き換える物）
+
+
+def _flush_clipboard_at_exit(data):
+    """終わるときに、Python で作ったクリップボードの中身（_set_clipboard_image の QMimeData）を、Qt が持つ絵の写しに置き換える。
+    置き換えないと、Python の後始末が済んだあとで Qt がクリップボードを片付けるときに、その QMimeData の Python の側を消しに行って
+    落ちた（コピーしたあとに閉じると、終わりぎわに Segmentation fault。tests/test_layertools の貼り付けの試験で毎回）。
+    絵は Qt の側の写しとしてクリップボードに残るので、閉じたあとも、ほかのアプリに貼れる"""
+    first = not _OURS
+    _OURS[:] = [data]
+    if not first:
+        return
+    import atexit
+
+    def flush():
+        from PySide6.QtWidgets import QApplication
+        if QApplication.instance() is None or not _OURS:
+            return
+        board = QApplication.clipboard()
+        # 今もこのアプリが置いた物のときだけ置き換える（ほかのアプリが後からコピーした物には触らない）
+        if board.mimeData() is _OURS[0]:
+            board.setImage(board.image())
+        _OURS.clear()
+    atexit.register(flush)

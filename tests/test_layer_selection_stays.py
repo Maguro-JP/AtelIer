@@ -58,8 +58,10 @@ class _Picked:
         self.scroll = bar.value()
         return c.layers[PICKED]
 
-    def assertKept(self, w, where):
-        """選んだレイヤー・選択の番号・欄の選んだ行・欄のスクロール位置が、選んだときのままか"""
+    def assertKept(self, w, where, drawn=None):
+        """選んだレイヤー・選択の番号・欄の選んだ行・欄のスクロール位置が、選んだときのままか。
+        欄のスクロールは、AI が描くレイヤー（drawn）が替わったときだけ、その行が見える所まで流れてよい（F157: 描いているレイヤーを
+        強調し、欄はその行まで流れる）。流れたあとは、作り直しても動かない"""
         c = w.canvas
         panel = w.layer_panel
         panel.refresh()   # 欄を作り直しても動かない（AI がレイヤーを足すたびに作り直される）
@@ -69,7 +71,17 @@ class _Picked:
         self.assertEqual(c.current, PICKED, f"{where}: 選択の番号が変わった {names}")
         from atelier.panels.layer_panel import ROLE_INDEX
         self.assertEqual(panel.list.currentItem().data(ROLE_INDEX), PICKED, f"{where}: 欄の選んだ行が動いた")
-        self.assertEqual(panel.list.verticalScrollBar().value(), self.scroll, f"{where}: 欄のスクロール位置が動いた")
+        bar = panel.list.verticalScrollBar()
+        if bar.value() != self.scroll:
+            self.assertIsNotNone(drawn, f"{where}: 欄のスクロール位置が動いた（AI の描くレイヤーが替わっていない）")
+            item = panel.list.item(panel.row_of(c.layers.index(drawn)))
+            self.assertTrue(panel.list.viewport().rect().intersects(panel.list.visualItemRect(item)),
+                            f"{where}: 欄のスクロール位置が、AI の描くレイヤーの行を見せる所以外へ動いた")
+            moved = bar.value()
+            panel.refresh()
+            self.qapp.processEvents()
+            self.assertEqual(bar.value(), moved, f"{where}: 描くレイヤーの行へ流れたあと、作り直しで欄のスクロール位置が動いた")
+            self.scroll = moved
         self.assertEqual(c.layers[PICKED].image, self.picked_pixels, f"{where}: 選んだレイヤーに AI が描いた")
 
 
@@ -110,7 +122,7 @@ class CanvasToolWorkTest(_Picked, unittest.TestCase):
         c.tool_stroke_end()
         self.assertTrue(c.tool_work_end())
         self.assertNotEqual(c.layers[target].image, before, "道具の線が作業のレイヤーに入っていない")
-        self.assertKept(self.w, "道具で描いたあと")
+        self.assertKept(self.w, "道具で描いたあと", drawn=c.layers[target])
         c.undo()   # 元に戻すは道具の 1 手を戻す
         self.assertEqual(c.layers[target].image, before)
 
@@ -281,7 +293,7 @@ class ProPhaseLayersTest(_Picked, unittest.TestCase):
             for k, (phase, layer, tool, img) in enumerate(seq, 1):
                 self.send(phase, layer, tool, img, k, len(seq))
                 self.assertIn(layer, [l.name for l in w.canvas.layers])
-                self.assertKept(w, f"Pro の工程「{phase}」")
+                self.assertKept(w, f"Pro の工程「{phase}」", drawn=next(l for l in w.canvas.layers if l.name == layer))
         self.assertTrue(drawn, "道具が描いていない")
         self.assertNotIn(PICKED, drawn, "道具が利用者の選んだレイヤーに描いた")
 

@@ -317,11 +317,14 @@ class ReplayJob:
         if len(rest):
             w = self._layer.shape[1]
             ys, xs = np.divmod(rest.astype(np.int64), w)
-            near = (xs - pos[0]) ** 2 + (ys - pos[1]) ** 2 <= float(r) * float(r) + 1e-6
+            # 見えている筆先の丸（pos の半径）で見る。筆圧で区切りの丸（両端の半径の間）より筆先が太いと、区切りの丸の半径で見たのでは
+            # 筆先の丸の下に、区切りの終わりまで色の付かない画素が残った（0.1.466 から）
+            rt = max(float(r), float(pos[2])) if len(pos) > 2 else float(r)
+            near = (xs - pos[0]) ** 2 + (ys - pos[1]) ** 2 <= rt * rt + 1e-6
             near &= ~self._placed.reshape(-1)[rest]
             if near.any():
                 self._put(rest[near])
-                self.dabs.append(((float(pos[0]), float(pos[1])), (float(pos[0]), float(pos[1])), float(r)))
+                self.dabs.append(((float(pos[0]), float(pos[1])), (float(pos[0]), float(pos[1])), rt))
 
     def _put(self, idx):
         """idx の画素に、いまのストロークの筆の 1 色（_value）を置く。画素ごとの手本の色は写さない（#432）"""

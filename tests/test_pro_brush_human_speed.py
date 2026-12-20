@@ -52,10 +52,14 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
             job.advance(1)
             tip = job.tip if job.touching else None
             # 置く画素の無い区切り（塗り終えた所を通ってつなぐ所）は画面が変わらないので速く運ぶ（B-374）。そのコマは塗る速さに数えない
-            glided = any(e[0] == "move" and not len(e[2]) for e in job._events[at:job._at + 1])
+            passed = job._events[at:job._at + 1]
+            glided = any(e[0] == "move" and not len(e[2]) for e in passed)
             # 紙に付けたまま 1 コマを通したコマだけを見る（筆を上げて運び、置き直したコマは運ぶ速さが混ざる）
             if tip is not None and prev is not None and job.strokes == strokes and not glided:
-                limit = min(human, ReplayJob.STEP_R * max(tip[2], prev[2]))
+                # 筆圧で 1 本の中でも区切りごとに半径が変わる（0.1.466）。1 コマの道のりの上限は、そのコマで通った区切りの
+                # いちばん太い筆の STEP_R 倍（区切りごとに、その区切りの半径で進む）。前は両端の半径だけで見て、間の太い区切りを数えなかった
+                widest = max([tip[2], prev[2]] + [e[1][2] for e in passed if e[0] == "move"])
+                limit = min(human, ReplayJob.STEP_R * widest)
                 moves.append(math.dist(prev[:2], tip[:2]) / limit)
             prev = tip if tip is not None else None
         moves = np.array(moves)
