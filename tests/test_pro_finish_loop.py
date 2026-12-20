@@ -59,11 +59,40 @@ def box_gap(image, base, box):
     return float(np.abs(a - b).max(axis=2)[paint].mean())
 
 
+def smear_hand(image, delta=(-70, 50, -70)):
+    """手の囲みの色の所に別の色を乗せる（指の所に別の色が乗った手の代わり）。返り値は (絵, 変えた画素の数)"""
+    import numpy as np
+    from atelier.ai import phase_tools as pt
+    arr = np.asarray(image.convert("RGB"), np.int16).copy()
+    x0, y0, x1, y1 = hand_box(image.size)
+    part = arr[y0:y1, x0:x1]
+    paint = pt.luminance(image)[y0:y1, x0:x1] >= 80
+    part[paint] = np.clip(part[paint] + delta, 0, 255)
+    return Image.fromarray(arr.astype("uint8")), int(paint.sum())
+
+
+MARK = (255, 0, 255)
+
+
+def put_mark(image):
+    """絵の左下に赤紫の小さな点を置く（偽の頼んだ物の検品が「物の重複」と読む印）"""
+    out = image.convert("RGB").copy()
+    w, h = out.size
+    ImageDraw.Draw(out).rectangle([int(w * 0.06), int(h * 0.86), int(w * 0.06) + 3, int(h * 0.86) + 3], fill=MARK)
+    return out
+
+
+def has_mark(image):
+    import numpy as np
+    a = np.asarray(image.convert("RGB"), np.int16)
+    return bool((np.abs(a - MARK).max(axis=2) < 30).sum() >= 4)
+
+
 class ProFinishLoopFlow(QC.QuietCheckFlow):
     test_pro_checks_quietly = None   # 窓の組み立てだけを借りる。静かさの試験は tests/test_quiet_check.py が流す
     test_plus_checks_quietly = None
 
-    def run_pro(self, one_ear=False, fixes=None, lighten=False, hands=None):
+    def run_pro(self, one_ear=False, fixes=None, lighten=False, hands=None, smear="finish", duplicate=False):
         """窓から Pro で描き、届いた知らせの並びを返す。one_ear は体の点を左の耳だけにする（顔の囲みが左へずれ、
         仕上げの「反転して見る」が崩れを出す）。fixes に渡した並びへ、顔の左右の直し（symmetrize_face）の (前, 後, 画素) を足す"""
         from atelier.ai import phase_tools as pt
@@ -85,6 +114,14 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
                 if one_ear:
                     got.pop("right_ear")
                 return {"readable": True, "points": got}
+
+            @staticmethod
+            def request(image, prompt):
+                """duplicate のときだけ、絵に印（赤紫の点）がある間は「物の重複」を返す（囲めない形・数の崩れの代わり）"""
+                got = Clean.request(image, prompt)
+                if duplicate and has_mark(image):
+                    got = dict(got, duplicates=["red scarf"])
+                return got
 
             @staticmethod
             def hands(image, prompt):
@@ -112,6 +149,10 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
 
         def watched(image, box, *a, **kw):
             out, n, after = sym(image, box, *a, **kw)
+            if smear == "flip" and hands is not None:
+                # 顔を直すたびに手の囲みを崩す直しの手（同じ直しで同じ所を崩す道具の代わり）
+                out, px = smear_hand(out, (-12, 10, -12))   # 門（admit）が採る程度の小さな崩れ
+                hands.append(("smear", px))
             if lighten:
                 # 線を薄める直しの手（線を守らない道具の代わり）。顔の囲みの中の暗い線を明るい灰にする
                 import numpy as np
@@ -137,20 +178,20 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         from atelier.ai import reference_restore
         toward = reference_restore.toward_reference
 
+        marks = []
+
         def smeared(raw, img, *a, **kw):
             """仕上げの手本合わせのあとに、手の囲みの色の所を一度だけ崩す（指の所に別の色が乗った手の代わり）"""
             fixed, n = toward(raw, img, *a, **kw)
-            if hands is None or any(h[0] == "smear" for h in hands):
+            if duplicate and not marks:
+                fixed = put_mark(fixed)
+                marks.append(1)
+                n += 1
+            if hands is None or smear != "finish" or any(h[0] == "smear" for h in hands):
                 return fixed, n
-            import numpy as np
-            arr = np.asarray(fixed.convert("RGB"), np.int16).copy()
-            x0, y0, x1, y1 = hand_box(fixed.size)
-            part = arr[y0:y1, x0:x1]
-            paint = pt.luminance(fixed)[y0:y1, x0:x1] >= 80
-            part[paint] = np.clip(part[paint] + (-70, 50, -70), 0, 255)
-            out = Image.fromarray(arr.astype("uint8"))
-            hands.append(("smear", int(paint.sum())))
-            return out, n + int(paint.sum())
+            out, px = smear_hand(fixed)
+            hands.append(("smear", px))
+            return out, n + px
 
         restore = pt.restore_boxes_from_reference
 
@@ -173,7 +214,7 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertIsNone(w.thread, "回の進みが 120 秒止まった")
         return log
 
-    def assert_finished_without_repeating(self, log):
+    def assert_finished_without_repeating(self, log, allow_redo=False):
         rounds = [m for m in log if "から直しの工程を足して続けます" in m]
         stalled = [m for m in log if "進みが止まったので" in m]
         unfinished = [m for m in log if "途中の絵として保存します" in m]
@@ -181,6 +222,10 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertEqual(unfinished, [], "検品を通らないまま途中の絵として描き終えた")
         self.assertIn("描きました", self.said, self.said)
         # 同じ直しを同じ崩れで 2 回出さない（直しが崩れを消せていれば、同じ崩れの直しは 1 回で済む）
+        if allow_redo:
+            # 見張りが出力を捨てて工程へ戻ったときは、戻った工程で同じ直しをもう 1 回だけ掛けてよい（捨てた出力の直しは残らない）
+            cut = max((k for k, m in enumerate(log) if "新しく出たので" in m), default=-1)
+            log = log[cut + 1:]
         mends = [re.sub(r"^工程 \d+/\d+", "", m) for m in log if re.match(r"工程 \d+/\d+「[^」]*／直す", m)]
         repeated = sorted({m for m in mends if mends.count(m) > 1})
         self.assertEqual(repeated, [], f"同じ直しを同じ崩れで繰り返した（仕上げへ戻った回 {len(rounds)}）")
@@ -219,13 +264,37 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         log = self.run_pro(hands=hands)
         self.assert_finished_without_repeating(log)
         checks = [h[1] for h in hands if h[0] == "check" and h[1] is not None]
-        fixes = [h for h in hands if h[0] == "fix" and h[3]]
+        # 仕上げで手を崩した後の直しだけを数える（下塗りの出口の見張りが手の囲みを戻すのは、別の工程の直し）
+        smeared_at = next(k for k, h in enumerate(hands) if h[0] == "smear")
+        fixes = [h for h in hands[smeared_at:] if h[0] == "fix" and h[3]]
         self.assertTrue(any(g > HAND_GAP for g in checks), f"検品が手の崩れを 1 度も出していない: {checks}")
         self.assertEqual(len(fixes), 1, fixes)
         _fix, before, after, _n = fixes[0]
         self.assertGreater(before, HAND_GAP)
         self.assertLessEqual(after, HAND_GAP)
         self.assertLessEqual(checks[-1], HAND_GAP, f"直したあとの検品にまだ手の崩れが出ている: {checks}")
+
+    def test_pro_finish_does_not_redo_a_fix_that_broke_a_hand(self):
+        """直しや工程が手を壊したとき、壊した理由（壊れた手の囲み）を渡し、その囲みだけを前の絵へ戻して採る（B-417）。
+        顔を直すたびに手を崩す道具でも、顔の直しは 1 回で済む。前は直しごと捨てて同じ直しを掛け直し、同じ所を同じに壊して捨て、
+        直せた顔の崩れまで残して「進みが止まった」で未完成になった"""
+        hands, fixes = [], []
+        log = self.run_pro(one_ear=True, fixes=fixes, hands=hands, smear="flip")
+        self.assertFalse(any("が壊れたので、直す前の絵に戻します" in m for m in log))
+        self.assertTrue(any("の囲みだけを、直す前の絵へ戻しました" in m for m in log), log[-20:])
+        self.assertFalse(any("形・数の崩れが新しく出たので" in m and "仕上げ" in m for m in log))
+        self.assertEqual(len([f for f in fixes if f[2]]), 1, fixes)
+        self.assert_finished_without_repeating(log)
+
+    def test_pro_finish_keeps_lines_the_guard_saw_lost_in_a_thrown_output(self):
+        """囲めない形・数の崩れ（物の重複）で形・数の見張りが仕上げの出力を捨てたとき、その出力で消えていた線も直しの側へ渡し、
+        戻った仕上げの同じ直しでは、その線を残して直す（keep_guarded_lines が窓の経路で働く）。線の見張りはもう捨てない"""
+        log = self.run_pro(one_ear=True, fixes=[], lighten=True, duplicate=True)
+        self.assertTrue(any("形・数の崩れが新しく出たので" in m for m in log), "物の重複で仕上げが捨てられていない")
+        self.assertTrue(any("前の絵の線と形を残します" in m for m in log), "戻った仕上げの直しで、捨てた理由の線が当たっていない")
+        self.assertFalse(any("線画の線が消えたので" in m for m in log))
+        self.assertFalse(any("線画の線が消えた所" in m for m in log), "線を残さずに直し、出口で戻すことになった")
+        self.assert_finished_without_repeating(log, allow_redo=True)
 
 
 class FinishToolsTest(unittest.TestCase):
