@@ -151,7 +151,9 @@ class QuietCheckFlow(Flow):
         w._tool_queue().rate = 50.0
         with mock.patch.object(pause_keep, "ROOT", self.d / "paused"), \
                 mock.patch.object(phases, "draw", side_effect=lambda *a, **kw: draw(*a, **kw, checks=Clean)):
-            self.start("1girl, manga, red scarf")
+            # 偽の描き手の絵は人の形ではない（顔・目・体の点が無い）ので、頼みも人物でない物にする。前は「1girl」で頼み、
+            # 人物の検品（体の点・顔・目）が偽の絵を読めず「読めるか: 検品できませんでした」が仕上げまで残り、毎回未完成で終わった
+            self.start("red bottle, manga")
             from atelier.ai import progress_watch
             watch = progress_watch.StallClock(120.0)
             while w.thread is not None and not watch.stalled():
@@ -160,10 +162,14 @@ class QuietCheckFlow(Flow):
         self.assertIsNone(w.thread, "回の進みが 120 秒止まった")
         self.assertTrue(w.batch, "Pro で 1 枚も描けていない")
         said = self.assert_quiet(log, said_before, notes_before)
+        # 崩れを残さずに描き終える（残った崩れとして次の工程へ進む道を通らない）
+        msgs = [row["msg"] for row in log]
+        self.assertTrue(any("全部の工程が検品を通りました" in m for m in msgs), msgs[-12:])
+        self.assertFalse([m for m in msgs if "残った崩れとして次の工程へ進みます" in m or "途中の絵として保存します" in m])
         self.assert_detail_layer_only_adds()
         # 見出しの 1 行（工程 i/N 名前　累計 m 工程）は出し続ける
         self.assertTrue(any(row["state"].startswith("工程 ") and "累計" in row["state"] for row in log))
-        # 直しが要った工程は短い 1 行で出す（この偽の模型では下塗りの色を直す）
+        # 直しが要った工程は短い 1 行で出す
         mends = [row for row in log if row["msg"].startswith("工程 ") and "／直す" in row["msg"]]
         if mends:
             self.assertTrue(any(row["detail"].startswith(FIX_LINE) for row in log))
