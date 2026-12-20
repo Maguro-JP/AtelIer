@@ -5024,7 +5024,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return True
             if row.pop("misread", False):
                 # 元絵の色まで直した下塗りを、検品の読み違いで捨てない（清書のままで影へ進むと色の無い絵になる）
-                st["image"] = checked_image
+                st["image"] = checked_image   # 門: 描く工程の門を通した下塗り（出口の形・数の門が読み違いで戻した物を採り直す）
                 st["layers"] = checked_layers
                 row.pop("shape_back", None)
                 row.pop("line_back", None)
