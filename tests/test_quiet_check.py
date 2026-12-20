@@ -94,6 +94,25 @@ class QuietCheckFlow(Flow):
         self.assertLessEqual(self.w.activity.notes.count() - notes_before, NOTES_LIMIT)
         return said
 
+    def assert_detail_layer_only_adds(self):
+        """細部のレイヤーは、細部の工程の絵が下塗りの工程の絵と違う所（と筆の太さの分）にだけ画素を置く。
+        下の「塗り」は固有色だけなので、細部の工程の絵そのものを手本にすると、下塗りの陰影まで細部のレイヤーが塗り直した"""
+        import numpy as np
+        from scipy import ndimage
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        w = self.w
+        src = getattr(w, "_pro_src", None) or {}
+        layer = (w._pro_live() or {}).get("細部")
+        if layer is None or src.get("細部") is None or src.get("塗り") is None:
+            self.fail("Pro の回に細部のレイヤーか、細部・下塗りの工程の絵が無い（試験が細部を見ていない）")
+        size = qimage_to_pil_rgba(layer.image).size
+        detail = np.asarray(src["細部"].convert("RGB").resize(size), np.int16)
+        fill = np.asarray(src["塗り"].convert("RGB").resize(size), np.int16)
+        added = ndimage.binary_dilation(np.abs(detail - fill).max(axis=2) > 2, iterations=3)
+        painted = np.asarray(qimage_to_pil_rgba(layer.image))[..., 3] > 0
+        self.assertEqual(int((painted & ~added).sum()), 0,
+                         f"細部の工程が描き足していない所に、細部のレイヤーが画素を置いた（描き足した所 {int(added.sum())} 画素）")
+
     def test_pro_checks_quietly(self):
         w = self.w
         w.size_pick.addItem("quiet test", (64, 96))
@@ -125,6 +144,7 @@ class QuietCheckFlow(Flow):
         self.assertIsNone(w.thread, "回の進みが 120 秒止まった")
         self.assertTrue(w.batch, "Pro で 1 枚も描けていない")
         said = self.assert_quiet(log, said_before, notes_before)
+        self.assert_detail_layer_only_adds()
         # 見出しの 1 行（工程 i/N 名前　累計 m 工程）は出し続ける
         self.assertTrue(any(row["state"].startswith("工程 ") and "累計" in row["state"] for row in log))
         # 直しが要った工程は短い 1 行で出す（この偽の模型では下塗りの色を直す）
