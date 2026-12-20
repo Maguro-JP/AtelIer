@@ -10,6 +10,13 @@ Pro は線を清書のレイヤーに持ち、線を強調する画風では窓�
 数えるのは、見張りの直し（keep_lines_at、restore_boxes_from_reference と、線の完全性の restore_missing_lines）が色の工程の絵に足した、
 元の絵（模型の絵）より 100 以上暗く、周りの 7×7 の中央値より 60 以上暗い画素（黒い斑点）と、元の絵より 60 以上明るい
 紙のような画素（白い線）。どちらも 0 であること。
+
+0.1.479 のあとも窓の描き終わりに黒い斑点 4 画素と白い点 1 画素が残った。その 3 つの元を、同じ物差しで小さく数える（B-436〜B-438）。
+- 影・明暗・ハイライトの線の芯の守り（light_steps.from_reference の keep_lines）が、下塗りが暗い面の縁を 1 画素外へ塗った所
+  （清書にも手本にも線の無い所）まで線の芯とみて明るくしなかった（B-436）
+- 最終チェックの線の戻し（restore_missing_lines）が、線の見え方（over_lines）がゴミとして重ねない清書のゴミの塊を、
+  「消えた線」とみて仕上げの上に戻した（B-437）
+- 目の光の直し（add_catchlights）が、瞳の暗い色の中に 3 色とも 250 の紙の白の点を置いた（B-438）
 """
 import os
 import sys
@@ -101,6 +108,52 @@ class ProGuardNoLineSpecksTest(unittest.TestCase):
             phases.draw(Rec(), "1girl, swordswoman, manga", 100, SIZE, Path(d) / "stage", checks=Clean, prefer_quality=True)
         bad = [a for a in added if a[1] or a[2]]
         self.assertEqual(bad, [], "形・線の確かめの直しが、色の工程の絵に黒い斑点か白い線を足した")
+
+
+
+class ProSpeckSourcesTest(unittest.TestCase):
+    """描き終わりに残った斑点と白い点の元を 1 つずつ数える（B-436〜B-438）"""
+
+    def test_light_steps_keep_only_clean_line_cores(self):
+        from atelier.ai import light_steps
+        ref = np.full((80, 80, 3), 235, np.uint8)
+        ref[:, :40] = (30, 30, 40)
+        cur = np.full((80, 80, 3), 180, np.uint8)
+        cur[:, :41] = (30, 30, 40)    # 下塗りが暗い面を 1 画素外へ塗った列（清書にも手本にも線が無い）
+        cur[:, 60] = (25, 25, 25)     # 清書の線（手本には無い所。線を強調する画風では守る）
+        ink = np.full((80, 80, 3), 255, np.uint8)
+        ink[:, 60] = (20, 20, 20)
+        src = Image.fromarray(ref)
+        im = Image.fromarray(cur)
+        for kind in ("影", "明暗", "ハイライト"):
+            im, _ = light_steps.from_reference(im, src, kind, keep_lines=True, ink=Image.fromarray(ink))
+        self.assertEqual(int(specks(im, src)[:, 40].sum()), 0, "暗い面の縁のはみ出しが黒い斑点で残った")
+        self.assertLess(int(np.asarray(im)[40, 60].max()), 70, "清書の線の芯を明るくした")
+
+    def test_final_restore_skips_line_dust(self):
+        from PIL import ImageDraw
+        from atelier.ai import phase_tools as pt
+        line = Image.new("RGB", (200, 240), "white")
+        d = ImageDraw.Draw(line)
+        d.ellipse((50, 40, 150, 200), outline=(20, 20, 20), width=3)
+        d.rectangle((168, 30, 169, 31), fill=(20, 20, 20))   # 主役の外のゴミの塊（over_lines は重ねない）
+        color = Image.new("RGB", line.size, (230, 200, 180))
+        ImageDraw.Draw(color).rectangle((170, 20, 199, 60), fill=(30, 30, 40))   # ゴミのすぐ隣の暗い面
+        view = pt.over_lines(color, line)
+        out, n = pt.restore_missing_lines(line, view)
+        self.assertEqual(n, 0, "清書のゴミの塊を線として仕上げへ戻した")
+        self.assertEqual(out.tobytes(), view.tobytes())
+
+    def test_catchlight_is_not_paper_white(self):
+        from PIL import ImageDraw
+        from atelier.ai import phase_tools as pt
+        im = Image.new("RGB", (60, 60), (180, 150, 130))   # 目の囲みに 200 を超える画素が無い（検品が目の光が無いと言う絵）
+        ImageDraw.Draw(im).ellipse((20, 18, 40, 42), fill=(24, 38, 55))   # 暗い青の瞳（光が無い）
+        out, hit = pt.add_catchlights(im, [(15, 12, 45, 48)])
+        self.assertGreater(hit, 0)
+        white = pt._whiteness(out)[12:48, 15:45]
+        self.assertGreaterEqual(int(white.max()), pt.CATCHLIGHT, "置いた目の光を検品が見つけない")
+        self.assertEqual(int(whites(out, im).sum()), 0, "瞳の中に紙の白の点を置いた")
 
 
 if __name__ == "__main__":
