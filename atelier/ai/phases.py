@@ -4838,8 +4838,40 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return grouped
 
         before_groups = groups(hard_before)
-        new = [flaw for key, found in groups(hard_after).items()
-               if _severity(found) > _severity(before_groups.get(key, ())) + 0.5 for flaw in found]
+
+        def new_in(after_list):
+            return [flaw for key, found in groups(after_list).items()
+                    if _severity(found) > _severity(before_groups.get(key, ())) + 0.5 for flaw in found]
+
+        new = new_in(hard_after)
+        if new and not (prefer_quality and names[i] in ("線画", "清書", "線の仕上げ") and ref is ent):
+            # 捨てる前に、捨てる理由（新しく崩れた手・足・顔の囲み）だけを工程の入り口の絵へ戻して測り直す（線の見張りと同じ考え）。
+            # 囲みの外は 1 画素も変えず、線は薄めない（restore_boxes_from_reference）。同じ基準で新しい崩れが消えれば採る。
+            # 前は理由を捨てて入り口へ戻るだけで、戻った工程が同じ直しで同じ所を崩し、見張りがまた捨てる輪になった
+            boxes = new_region_boxes(cur, new)
+            # 線の絵に初めて色を付けた工程（下塗り）は、比べる相手が土台で、入り口の絵（清書）には色が無い。土台の画素を下塗りに貼ると
+            # 面の 1 色の塗りに陰が混じるので、ここでは戻さず、前と同じく下塗りの直し方の段（recover_phase）で塗り直す
+            if boxes and ref is ent:
+                mended, back_px = pt.restore_boxes_from_reference(cur, ref, boxes)
+                if back_px:
+                    again = shape_of(mended)
+                    if again is not None:
+                        unsure_m = unsure_in(mended, again)
+                        hard_m = [f for f in again if f not in unsure_m]
+                        if ref is not ent:
+                            hard_m = [f for f in hard_m if f not in light_owed(i, ref)]
+                        if not new_in(hard_m):
+                            gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5], "mended": back_px})
+                            st["image"] = mended
+                            row["shape_mended"] = back_px
+                            say(f"「{names[i]}」で新しく崩れた所（{'、'.join(new[:3])}）の囲みを、工程の入り口の絵へ戻しました（{back_px} 画素）")
+                            if row.get("image"):
+                                row["image"] = save_img(mended, i, names[i])
+                            return
+            if ref is ent:
+                # 下塗り（比べる相手が土台）は、下塗りの直し方の段（recover_phase）が捨てた絵と崩れから直し方を決めるので、ここでは当てない
+                note_shape_lost(i, boxes, new)
+                note_line_lost(i, ref)   # 捨てる出力で消えていた線も、戻った工程の直しで残す（線の見張りはこの出力を見ないので、ここで覚える）
         if not new:
             kept = [f for f in unsure_after if f not in before_f]
             if kept:
@@ -4893,6 +4925,94 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                        line, gone.convert("L"))
         return pt.line_kept(line, ref), pt.line_kept(line, cur), ref
 
+    def note_line_lost(i, ref):
+        """線の見張りが工程 i の出力を捨てた理由（線の消えた所）を、工程 i の直しの側へ渡す（keep_guarded_lines）。
+        前は理由を捨てて工程の入り口へ戻るだけだったので、戻った工程は同じ直しを同じ所に掛けて同じ線を消し、
+        見張りがまた捨てる輪になった（仕上げの無限ループの元）。捨てるたびに消えた所を足していくので、守る所は減らない"""
+        line = (st.get("layers") or {}).get("清書")
+        cur = st.get("image")
+        if line is None or cur is None or ref is None:
+            return 0
+        lost = pt.line_lost(line, ref, cur)
+        for gone in st.get("text_erased") or []:
+            # 頼んでいない文字を消した所は線として守らない（line_drop と同じ）
+            if gone.size == cur.size:
+                from numpy import asarray
+                lost &= ~(asarray(gone.convert("L")) > 0)
+        had = memo.setdefault("guard_lost", {}).get(i)
+        if had is not None and had.shape == lost.shape:
+            lost = lost | had
+        memo["guard_lost"][i] = lost
+        return int(lost.sum())
+
+    def new_region_boxes(img, new):
+        """形・数の見張りが新しく見つけた崩れのうち、手・足・顔の崩れの囲み（手の検品の box）。囲めない崩れ（人数・物の数）は入れない"""
+        if not any(items.item_of(f) in items.REGION_ITEMS for f in new):
+            return []
+        res = hands_of(img, st.get("base_tags"))
+        boxes = []
+        for kind in ("hands", "feet", "faces"):
+            for r in res.get(kind) or []:
+                if r.get("bad") and r.get("box"):
+                    boxes.append(tuple(int(round(v)) for v in r["box"]))
+        return boxes
+
+    def note_shape_lost(i, boxes, new):
+        """形・数の見張りが工程 i の出力を捨てた理由（新しく崩れた手・足・顔の囲みと、崩れの文）を、工程 i の直しの側へ渡す。
+        戻った工程の描く・手法の筆・道具の直しの出力では、その囲みの中を工程の入り口の絵のままにする（keep_guarded_lines）"""
+        got = memo.setdefault("guard_shape", {}).setdefault(i, {"boxes": [], "flaws": []})
+        got["boxes"] += [b for b in boxes if b not in got["boxes"]]
+        got["flaws"] += [f for f in new if f not in got["flaws"]]
+
+    def mend_side_repair(i, item, before, others_worse):
+        """直しが別の項目（手・足・顔）を壊したとき、捨てる前に、壊した理由（壊れた手・足・顔の囲み）だけを直す前の絵へ戻して
+        測り直す。壊した分が消えれば、戻した絵と測り直した結果を返す（直しは採る）。消えなければ None で、前と同じく直す前へ戻す。
+        前は直しごと捨てて同じ直しを掛け直し、同じ所を同じに壊して捨てるのを繰り返し、直せた崩れまで残った崩れになった"""
+        kinds = {"手": "hands", "足": "feet", "顔": "faces"}
+        want = [kinds[k] for k in others_worse if k in kinds]
+        if len(want) != len(others_worse):
+            return None   # 囲めない項目も壊した。戻すだけでは確かめられないので、前と同じく捨てる
+        cur = st.get("image")
+        pre = (before[1] or {}).get("image")
+        if cur is None or pre is None or pre.size != cur.size:
+            return None
+        res_h = hands_of(cur, st.get("base_tags"))
+        boxes = [tuple(int(round(v)) for v in r["box"]) for kind in want for r in res_h.get(kind) or []
+                 if r.get("bad") and r.get("box")]
+        if not boxes:
+            return None
+        mended, back_px = pt.restore_boxes_from_reference(cur, pre, boxes)
+        if not back_px:
+            return None
+        st["image"] = mended
+        again = measure(i, fresh=True)
+        if _broken_by_mend(item, before[0], again):
+            st["image"] = cur
+            measure(i, fresh=True)
+            return None
+        say(f"「{item}」の直しで壊れた「{'、'.join(others_worse)}」の囲みだけを、直す前の絵へ戻しました（{back_px} 画素）")
+        return again
+
+    def keep_guarded_lines(i, before, img):
+        """工程 i の出口の見張りが前に捨てた理由を、新しい絵に当てる。線の見張りが捨てた所（note_line_lost）では、線を before より
+        薄くしない。形・数の見張りが捨てた手・足・顔の囲み（note_shape_lost）は、工程の入り口の絵へ戻す（その工程では、そこを同じに崩さない）。
+        返り値は (絵, 戻した画素の数)。見張りが捨てていない工程と、捨てた所の無い絵は、そのまま返す"""
+        if img is None or before is None or img is before:
+            return img, 0
+        total = 0
+        lost = (memo.get("guard_lost") or {}).get(i)
+        if lost is not None:
+            img, n_lines = pt.keep_lines_at(img, before, lost)
+            total += n_lines
+        shape = (memo.get("guard_shape") or {}).get(i)
+        ent = (entry.get(i) or {}).get("image")
+        if shape and shape["boxes"] and ent is not None and ent.size == img.size:
+            img, n_box = pt.restore_boxes_from_reference(img, ent, shape["boxes"])
+            total += n_box
+        if total:
+            say(f"「{names[i]}」の出口の見張りが前に捨てた所（{total} 画素）は、同じに崩さないよう前の絵の線と形を残します")
+        return img, total
+
     def line_guard(i, row):
         """奇麗な線を後の工程で壊さない。線画から後の工程の出口で、清書のレイヤーの線が絵の中に残っている割合（pt.line_kept）を
         工程の入り口の絵と比べ、LINE_KEPT_DROP より下がっていたら、その工程の出力を採らずに入り口の絵で進む（門と同じ考え）。
@@ -4906,8 +5026,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if after_k >= before_k - LINE_KEPT_DROP:
             return
         gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})
+        lost_px = note_line_lost(i, ref)
+        gate_log[-1]["lost"] = lost_px
+        ent = (entry.get(i) or {}).get("image")
+        cur = st["image"]
+        mended, back_px = keep_guarded_lines(i, ent, cur)
+        if back_px:
+            # 捨てる前に、捨てる理由（線の消えた所）だけを工程の入り口の線へ戻して測り直す。戻すのは消えた線の芯とその 1 画素の内で、
+            # 暗い方を採るだけなので、この工程が描いた色や直しはそのまま残る。見張りの基準は同じ（LINE_KEPT_DROP）で、
+            # 通らなければ前と同じく出力を捨てる。前は理由を捨てて入り口へ戻るだけで、戻った工程が同じ直しで同じ線を消し、輪になった
+            st["image"] = mended
+            again_k = line_drop(i)
+            if again_k is not None and again_k[1] >= again_k[0] - LINE_KEPT_DROP:
+                gate_log[-1]["mended"] = {"px": back_px, "line_kept": round(again_k[1], 3)}
+                row["numbers"]["line_kept"] = round(again_k[1], 3)
+                row["line_mended"] = back_px
+                say(f"「{names[i]}」で線画の線が消えた所（{back_px} 画素）を、工程の入り口の線へ戻しました"
+                    f"（残る割合 {before_k:.0%} → {after_k:.0%} → {again_k[1]:.0%}）")
+                if row.get("image"):
+                    row["image"] = save_img(mended, i, names[i])
+                return
+            st["image"] = cur
         previous, correction = guard_fallback(i, ref)
-        say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、{correction}")
+        say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、{correction}"
+            + (f"。次の直しでは、消えた {lost_px} 画素の線を残します" if lost_px else ""))
         st["image"] = previous   # 門: この工程が崩した出力は採用せず、検品前の絵へ戻す
         row["line_back"] = [round(before_k, 3), round(after_k, 3)]
         if row.get("image"):
@@ -5656,6 +5798,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         make_checklist(row)   # アタリを描き始める前に、アタリで確かめる物を一覧にする
                     got = drawer[i](visits[i])
                     before, img = st.get("image"), got.get("image")
+                    img, _kept_lines = keep_guarded_lines(i, before, img)
                     gate_base = got.get("gate_base", before)
                     if got.get("gate", True) and gate_base is not None:
                         # 下塗りでは線の紙と色を比べず、線を戻す加工の前に採った色を基準にする。
@@ -5755,6 +5898,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         candidate, strokes, reason = finish_recipes.render_pass(
                             op, before, ref, reserve=reserve_paper, conservative=retry,
                         )
+                        candidate, _kept_lines = keep_guarded_lines(i, before, candidate)
                         out = admit(before, candidate, op.label, skip=LINE_SKIP if op.key in ("hard", "tint") else ())
                         if strokes and out is not before and out.tobytes() != before.tobytes():
                             st["image"] = out  # 門（admit）が採用した仕上げの絵
@@ -5811,6 +5955,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         before = mend_before.pop((i, item), None)
                         if before is not None:
                             others_worse = _broken_by_mend(item, before[0], res)
+                            side = mend_side_repair(i, item, before, others_worse) if others_worse else None
+                            if side is not None:
+                                res = side
+                                got_flaws = list(res["by_item"].get(item, []))
+                                s["found"] = got_flaws
+                                others_worse = []
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
                                 got_flaws = prev
@@ -6191,6 +6341,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 dd = diff(cur, tried, mask)
                                 # 小さなゴミは全体の差が小さいので、囲みの中の差で変わったかを見る
                                 changed = (dd["inside"] or 0) >= 10
+                        if tried is not None and dd is not None and tried is not cur:
+                            tried, kept_lines = keep_guarded_lines(i, cur, tried)
+                            if kept_lines and tried.tobytes() == cur.tobytes():
+                                # 線の見張りが前に捨てた所の線を残すと、この直しで変わる所が無くなった（同じ崩れを作る直しだった）
+                                tried = cur
+                                changed = False
                         if tried is not None and dd is not None and tried is not cur:
                             # 門: 模型を使わない直し（回す・太らせる・消す・埋める・光を置く）も、前より汚くなるなら採らない
                             gated = admit(cur, tried, f"「{item}」の直し（{mend_name}）")

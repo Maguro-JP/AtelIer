@@ -14,7 +14,9 @@ import math
 
 # 色鉛筆の筆の値（brush.PRESETS に「色鉛筆」が無いときだけ使う。値は私の推測）
 COLOR_PENCIL = dict(hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6)
-BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "ペン", "gpen": "Gペン", "brush": "筆", "watercolor": "筆",
+# 手本を描く筆は、窓の道具（tool_ops.BRUSH_OF）と同じ筆にする。pen は窓では細いペン（丸ペン）で、手本だけ「ペン」で描くと
+# 筆圧での太さの変わり方が違い、窓で引いた線と手本の差を描き足しが短い切れ端で埋めた
+BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "細いペン", "gpen": "Gペン", "brush": "筆", "watercolor": "筆",
             "paint": "ペンキ", "spray": "スプレー", "marker": "マーカー", "dry_brush": "ドライブラシ",
             "hard_pencil": "鉛筆（H）", "charcoal": "木炭", "pastel": "パステル", "brush_pen": "筆ペン"}
 
@@ -45,13 +47,13 @@ def _stamp_path(target, brush, dabs, ox, oy, points, size, color, *, step=None):
     """1 本の点の列を target に描く（ox, oy は target の左上の絵の上の位置）"""
     from PySide6.QtCore import QPointF
     from atelier.paint import drawing_assist as assist
-    from atelier.paint.brush import stamp
+    from atelier.paint.brush import pressure_width, stamp
     pts = [(float(x) - ox, float(y) - oy) for x, y, _p in points]
     prs = [float(p) for _x, _y, p in points]
     last, carry = prs[0], 0.0
     a = QPointF(*pts[0])
     _r, carry = stamp(target, brush, dabs, a, a, size, color, last, carry, pressure_from=last)
-    yield (a.x() + ox, a.y() + oy, size * max(brush.min_size, last) / 2), 0.0
+    yield (a.x() + ox, a.y() + oy, size * pressure_width(brush, last) / 2), 0.0
     n = len(pts)
     tans = [None] * n
     for k in range(1, n - 1):
@@ -63,7 +65,7 @@ def _stamp_path(target, brush, dabs, ox, oy, points, size, color, *, step=None):
             q = QPointF(*b_)
             _r, carry = stamp(target, brush, dabs, q, q, size, color, want, carry, pressure_from=last)
             last = want
-            yield (q.x() + ox, q.y() + oy, size * max(brush.min_size, last) / 2), 0.0
+            yield (q.x() + ox, q.y() + oy, size * pressure_width(brush, last) / 2), 0.0
             continue
         mid, ks = assist.curve_points(a_, b_, tans[k - 1], tans[k])
         start, prev = last, QPointF(*a_)
@@ -79,7 +81,7 @@ def _stamp_path(target, brush, dabs, ox, oy, points, size, color, *, step=None):
                 pr = now if j == parts else pressure + (now - pressure) * f
                 _r, carry = stamp(target, brush, dabs, prev, pos, size, color, pr, carry, pressure_from=last)
                 prev, last = pos, pr
-                yield (pos.x() + ox, pos.y() + oy, size * max(brush.min_size, pr) / 2), distance / parts
+                yield (pos.x() + ox, pos.y() + oy, size * pressure_width(brush, pr) / 2), distance / parts
 
 
 CAREFUL = 0.5   # 線画・清書の筆の 1 コマの道のりを、ほかの線の工程の何倍にするか。線画は 1 本ずつ丁寧に引く工程で、ラフ画と同じ速さでは
@@ -126,10 +128,10 @@ def stages(strokes, size, cuts, paper=(255, 255, 255)) -> list:
 _PIL_BRUSH = {
     "pencil": dict(flow=0.7, size_pressure=True, opacity_pressure=True, min_size=0.15),
     "color_pencil": dict(flow=0.55, size_pressure=True, opacity_pressure=True, min_size=0.6),
-    "pen": dict(flow=1.0, size_pressure=True, opacity_pressure=False, min_size=0.15),
+    "pen": dict(flow=1.0, size_pressure=True, opacity_pressure=False, min_size=0.2, size_curve=1.6),
     "gpen": dict(flow=1.0, size_pressure=True, opacity_pressure=False, min_size=0.05),
-    "brush": dict(flow=0.5, size_pressure=True, opacity_pressure=True, min_size=0.3),
-    "watercolor": dict(flow=0.35, size_pressure=True, opacity_pressure=True, min_size=0.3),
+    "brush": dict(flow=0.5, size_pressure=True, opacity_pressure=True, min_size=0.12),
+    "watercolor": dict(flow=0.35, size_pressure=True, opacity_pressure=True, min_size=0.15),
     "hard_pencil": dict(flow=0.6, size_pressure=True, opacity_pressure=True, min_size=0.15),
     "charcoal": dict(flow=0.85, size_pressure=True, opacity_pressure=True, min_size=0.4),
     "pastel": dict(flow=0.9, size_pressure=True, opacity_pressure=True, min_size=0.6),
@@ -174,7 +176,7 @@ def _render_pil(strokes, size, on_stroke=None, paper=(255, 255, 255), _sheet=Non
                     seq.append((q, prs[j - 1] + (prs[j] - prs[j - 1]) * t))
 
             def dab(pos, pr):
-                d = width * (max(prm["min_size"], pr) if prm["size_pressure"] else 1.0)
+                d = width * (max(prm["min_size"], max(0.0, pr) ** prm.get("size_curve", 1.0)) if prm["size_pressure"] else 1.0)
                 a = prm["flow"] * (pr if prm["opacity_pressure"] else 1.0)
                 return d, color + (max(0, min(255, int(255 * a))),)
 

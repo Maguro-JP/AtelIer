@@ -735,6 +735,50 @@ def line_kept(line, image) -> float:
     return float((core & there).sum()) / total
 
 
+def line_lost(line, before, after):
+    """線画の線（線の芯）のうち、before には線があったのに after では消えた所（真偽の配列）。line_kept と同じ物差しで見る。
+    工程の出口の線の見張りが出力を捨てたとき、捨てた理由（どこの線が消えたか）を直しの側へ渡すのに使う"""
+    import numpy as np
+    from scipy import ndimage
+    size = after.size
+    if line.size != size:
+        line = line.convert("RGB").resize(size)
+    if before.size != size:
+        before = before.convert("RGB").resize(size)
+    core = line_pixels(line)
+    if not core.any():
+        return np.zeros((size[1], size[0]), bool)
+
+    def there(image):
+        lum = luminance(image).astype("float32")
+        return ndimage.binary_dilation(_ridge(lum, LINE_KEPT_STEP) | (lum < 80), iterations=LINE_KEPT_NEAR)
+
+    return core & there(before) & ~there(after)
+
+
+def keep_lines_at(image, source, lost, reach=1):
+    """lost の所（とその reach 画素の内）だけ、image を source より明るくしない（暗い方を採る）。ほかの画素は 1 画素も変えない。
+    戻す先の source は直す前の絵で、線の見張りが「線が消えた」と捨てた所の線を、次の直しでも残すために使う。
+    返り値は (絵, 戻した画素の数)"""
+    import numpy as np
+    from PIL import Image
+    if image is None or source is None or lost is None or not lost.any():
+        return image, 0
+    if source.size != image.size or lost.shape != (image.size[1], image.size[0]):
+        return image, 0
+    m = _dilate(lost, reach) if reach else lost
+    cur = np.asarray(image.convert("RGB"), np.uint8)
+    src = np.asarray(source.convert("RGB"), np.uint8)
+    darker = np.minimum(cur, src)
+    hit = m & (darker != cur).any(axis=2)
+    n = int(hit.sum())
+    if not n:
+        return image, 0
+    out = cur.copy()
+    out[hit] = darker[hit]
+    return Image.fromarray(out), n
+
+
 def line_fattening(line, before, after) -> float:
     """描き重ねで線が太った分。線のレイヤーの線のすぐ外側（線から 2 画素より遠く 6 画素まで）で、
     描き重ねる前（before）には暗くなかったのに、描き重ねた後（after）に暗くなった画素の数を、線の画素の数で割る。
@@ -2431,6 +2475,9 @@ def _box_weight(size, box, feather):
     return m
 
 
+REF_FAR = 24.0   # 手本へ戻す囲みの縁で、手本との差（色の 1 成分）がこれより大きい画素は崩れとして戻しきる（私の推測）
+
+
 def restore_boxes_from_reference(image, reference, boxes):
     """囲みの中を手本（土台の絵）の画素に戻す。縁は数画素でなめらかにつなぐ。囲みの外は 1 画素も変えない。
     返すのは (絵, 変えた画素の数)。手本の大きさが違えば合わせる"""
@@ -2451,6 +2498,10 @@ def restore_boxes_from_reference(image, reference, boxes):
     # 囲みの中の線が消え、工程の出口の見張りが「線画の線が消えた」として出力ごと採らず、同じ直しを繰り返した（B-412）
     line = (cur @ np.array([0.299, 0.587, 0.114], np.float32) < 80)[..., None]
     r = np.where(line, np.minimum(cur, r), r)
+    # 囲みの縁のなめらかなつなぎは、手本とほとんど同じ画素だけに掛ける。手本から大きく離れた画素（崩れそのもの）は縁でも
+    # 手本へ戻しきる。前は縁の 1 画素の輪を半分しか戻さず、崩れの差が 70 → 19 にしか下がらないで検品に崩れが残った
+    far = (np.abs(r - cur).max(axis=2) > REF_FAR) & (weight > 0)
+    weight = np.where(far, 1.0, weight)
     out = np.clip(np.rint(cur + weight[..., None] * (r - cur)), 0, 255).astype(np.uint8)
     changed = int((out != cur.astype(np.uint8)).any(axis=2).sum())
     return (Image.fromarray(out, "RGB") if changed else image), changed

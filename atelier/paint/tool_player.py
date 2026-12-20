@@ -811,7 +811,8 @@ class ToolPlayer:
         drawing = self.phase == "draw"
         p = self.op.at(self.s_prev)[2] if drawing else 1.0
         brush = self.canvas.brushes.get(self.op.brush)
-        k = max(brush.min_size, p) if brush is not None and brush.size_pressure else 1.0
+        from atelier.paint.brush import pressure_width
+        k = pressure_width(brush, p) if brush is not None else 1.0   # 太さの式は描く筆と同じ 1 か所（丸ペンの曲がりを含む）
         return (self.pos[0], self.pos[1], self.op.size * k / 2.0, self.op.color, self.op.tool, drawing)
 
     def _show_replay_tip(self):

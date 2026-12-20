@@ -4,7 +4,7 @@
 ストロークを実際に描く stroke_render.BRUSH_OF には鉛筆と色鉛筆しか無く、ペンも Gペンも
 鉛筆に化けていた。ここでは、
 
-- brush_for("pen") がペンの筆、brush_for("gpen") が Gペンの筆を返すこと（brush.PRESETS に Gペンがあること）
+- brush_for("pen") が細いペン（丸ペン）の筆、brush_for("gpen") が Gペンの筆を返すこと（brush.PRESETS に Gペンがあること）
 - 一定の筆圧で引いたペンの線は、太さのばらつきが鉛筆より小さい（均一で硬い線である）こと
 - Gペンの線は、筆圧の低い入りと抜きでは細い芯のある線になり、筆圧の高い真ん中では太くなる
   （入り抜きが効く）こと。鉛筆では低い筆圧の所が薄れて消えてしまうので、この形にならない
@@ -61,7 +61,8 @@ class PenAndGPen(unittest.TestCase):
         cls.app = _app()
 
     def test_pen_and_gpen_resolve_to_their_own_brushes(self):
-        self.assertEqual(sr.brush_for("pen").name, "ペン")
+        # 線画の "pen" は窓の道具と同じ細いペン（丸ペン）の筆（2026-12-20。前は手本だけ「ペン」で描き、窓の細いペンと食い違った）
+        self.assertEqual(sr.brush_for("pen").name, "細いペン")
         self.assertEqual(sr.brush_for("gpen").name, "Gペン")
         self.assertIn("Gペン", [b.name for b in br.PRESETS])
 

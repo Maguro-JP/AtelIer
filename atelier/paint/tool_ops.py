@@ -87,9 +87,15 @@ def rgb_on_white(img) -> np.ndarray:
     return np.asarray(img.convert("RGB"))
 
 
-def taper(u: np.ndarray, low: float) -> np.ndarray:
-    """入りと抜きで弱く、真ん中で 1 の筆圧の掛け率（tool_motion.Tool.pressure と同じ形。low は一番弱い所）"""
-    return low + (1.0 - low) * np.sin(np.pi * np.clip(u, 0.0, 1.0)) ** 0.6
+ERASE_LOW = 0.85   # 消しゴムの入りと抜きの筆圧（消す強さ）。真ん中は押し切って消す（私の推測）
+LINE_LOW = 0.35    # 筆圧で太さの変わらない道具（濃さだけが変わる道具を含む）の入りと抜きの筆圧の下限（私の推測）
+
+
+def taper(u: np.ndarray, low: float, length: float | None = None, size: float | None = None, seed: int = 0) -> np.ndarray:
+    """入りで上がり、途中で強弱があり、抜きで下がる筆圧の掛け率（stroke_pressure.human。low は端の一番弱い所）。
+    前は左右対称の山（sin の 0.6 乗）で、途中の強弱が無く、筆圧で太さの変わらない道具（low=1）は筆圧が一定だった"""
+    from atelier.paint.stroke_pressure import human
+    return human(u, low, 1.0, length, size, seed=seed)
 
 
 def stroke_to_op(st, tool: str, color, kind: str, width: int, size_cap: float | None = None, min_size: float = 1.0,
@@ -119,7 +125,13 @@ def stroke_to_op(st, tool: str, color, kind: str, width: int, size_cap: float | 
     t = tool_motion.TOOLS.get(tool, tool_motion.TOOLS["pen"])
     if len(st.path) > 1 and st.length > 0:
         u = st.arc / st.length
-        pr = np.clip(need / max(half, 1e-6), 0.1, 1.0) * taper(u, t.low)
+        seed = int(abs(st.path[0][0]) * 7 + abs(st.path[0][1]) * 13)
+        if tool in ("eraser", "kneaded_eraser"):
+            # 消しゴムは筆圧で消す強さが変わる。受け持つ画素の割合で弱めると消し残したので、押し切って消し、入りと抜きだけ弱める
+            pr = taper(u, ERASE_LOW, st.length, size, seed)
+        else:
+            low = t.low if t.width_by_pressure else LINE_LOW
+            pr = np.clip(need / max(half, 1e-6), 0.1, 1.0) * taper(u, low, st.length, size, seed)
     else:
         pr = np.ones(len(st.path))
     return Op(tool, color, size, st.path, pr, kind)
