@@ -2852,7 +2852,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         hold = None
         if removed is not None and removed.getextrema()[1] != 0:
             hold = asarray(removed.convert("L").resize(img.size)) > 0
-        out, hit = light_steps.from_reference(img, ref, kind, hold, keep_lines=strong_lines)   # 線を強調しない画風では、線は色で消えてよい
+        # 線を強調する画風で守るのは清書の線の芯だけ（暗い面の縁の塗りのはみ出しを守らない。B-436）
+        ink = (st.get("layers") or {}).get("清書") if strong_lines else None
+        out, hit = light_steps.from_reference(img, ref, kind, hold, keep_lines=strong_lines, ink=ink)   # 線を強調しない画風では、線は色で消えてよい
         ref_at = ref.convert("RGB").resize(img.size) if ref.size != img.size else ref.convert("RGB")
         out_try = out
         out, why, _numbers = pd.admit_toward(img, out, ref_at, skip=skip, memo=dirt_memo)
@@ -2863,7 +2865,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # （B-419。256×320 の風景で、描き終わりの手本と 24 より違う画素 14,617）。残りの工程まで掛けた絵が門を通るなら採る
             rest = out_try
             for k in later:
-                rest, _ = light_steps.from_reference(rest, ref, k, hold, keep_lines=strong_lines)
+                rest, _ = light_steps.from_reference(rest, ref, k, hold, keep_lines=strong_lines, ink=ink)
             _, why_end, _ = pd.admit_toward(img, rest, ref_at, skip=skip, memo=dirt_memo)
             if not why_end:
                 out, why = out_try, []
