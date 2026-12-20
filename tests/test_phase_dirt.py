@@ -261,6 +261,22 @@ class LineToolsStayCleanTest(unittest.TestCase):
                 self.assertGreaterEqual(after["weight"], pt.LINE_WEIGHT_LEAST, (size, ink, after))
                 self.assertLessEqual(after["gap"], max(before["gap"], pt.LINE_GAP_MOST), (size, ink, before, after))
 
+    def test_painted_outline_with_uneven_ink_is_not_a_gap(self):
+        """塗った絵で、太い線が形の 2 割を超えても、少し薄い同じ輪郭の線を途切れと読まない。前は 20 パーセント点が一番濃い線の中で切れ
+        （点 6.2）、右の輪郭の線（明るさ 20 前後）を線でないと数え、最終検品が「線が途中でずれている 0.378」を出した"""
+        from PIL import Image, ImageDraw
+        im = Image.new("RGB", (64, 96), (255, 255, 255))
+        d = ImageDraw.Draw(im)
+        d.rectangle((20, 14, 42, 90), fill=(150, 150, 170))       # 塗り
+        d.rectangle((22, 14, 30, 90), fill=(70, 70, 90))          # 暗い塗り（線ではない）
+        d.rectangle((20, 14, 23, 90), fill=(4, 4, 4))             # 左の太い線（一番濃い）
+        d.rectangle((20, 14, 42, 16), fill=(4, 4, 4))             # 上の線
+        d.rectangle((20, 88, 42, 90), fill=(4, 4, 4))             # 下の線
+        d.rectangle((40, 14, 42, 90), fill=(20, 20, 20))          # 右の線（同じ墨で少し薄い）
+        m = pt.lines(im)
+        self.assertLessEqual(m["max_gap"], pt.LINE_MAX_GAP_MOST, m)
+        self.assertLessEqual(m["gap"], pt.LINE_GAP_MOST, m)
+
     def test_weight_lines_keeps_soft_edges(self):
         """太らせた所の縁に中間の明るさが残る（1 色のベタで塗らない）"""
         import numpy as np

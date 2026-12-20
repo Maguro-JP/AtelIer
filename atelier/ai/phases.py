@@ -3846,7 +3846,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
               # 直せないので、queue_fix がラフ画と土台からの描き直し（適所）へ送る。扱う項目に
               # 入っていないと、見つけた傾きに確かめる工程すら作られず、黙って捨てられていた
               ["線の途切れ", "ゴミ", "画角"],
-              ["線の途切れ", "ゴミ", "画角"],   # 清書: 線画と同じ
+              # 清書: 線画と同じ項目に、清書が付ける線の強弱を足す（phase_items の清書と同じ）。前は清書の確かめに線の強弱があるのに
+              # 測っている項目に入れず、確かめ直しで直ったと分かっても持ち越した崩れが外れず、出口で「残った崩れ」になってから黙って消えた
+              ["線の途切れ", "ゴミ", "画角", "線の強弱"],
               ["色の差", "色のにじみ", "斑点", "塗り残し", "色の薄さ"],
               ["光の向き"],
               ["ディテール", "影の締まり"],   # 細部（項目の名前は前のディテールのまま。phase_items の項目と同じ名前）
@@ -5251,6 +5253,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 fixed, n_px = pt.restore_missing_lines(line_layer, st["image"])
                 fixed = admit(st["image"], fixed, "最終チェック（線を戻す）", skip=LINE_SKIP)
                 if n_px and fixed is not st["image"]:
+                    late_fix_step(n - 1, "線の完全性", [f"直しで消えた線（{n_px} 画素）"])
                     say(f"最終チェック: 直しで消えた線（{n_px} 画素）を、清書のレイヤーから戻しました")
                     st["image"] = fixed   # 門を通した絵（上の admit）
                     final_check["restored"] = n_px
@@ -5388,6 +5391,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     # LAYER_MEND_STAGES は draw の前の方（layer_flaws_of より先）で決める
 
+    def late_fix_step(k, item, flaws):
+        """最後の検品のあとで絵を変える直し（最終チェックの線の戻し、レイヤーの描き直し）を、済んだ直しの工程として計画に入れ、
+        入ったその時に見出しと数を知らせる。前は見出しを出さずに絵を変え、窓の欄は最後の確かめの工程（仕上げ／確かめる 読めるか）の
+        まま、確かめの間にキャンバスが変わって見えた（何をしているかが欄と合わない）"""
+        old_need = plan.need()
+        at = plan.pos
+        plan.insert([step("mend", k, item, status="done", flaws=list(flaws[:3]))], at=at)
+        j, nn = plan.number(at)
+        plan.advance()
+        said_no[0] = j
+        say(f"工程 {j}/{nn}「{plan.label(plan.steps[at])}」: " + "、".join(flaws[:3]))
+        tell_count()
+        grew(old_need)
+
     def mend_layer(k, flaws):
         """最終検品で見つけた欠陥の持ち主の工程 k のレイヤーだけを、その工程の入口の絵から描き直して入れ替える（#456）。
         前は持ち主の工程を求めたあと仕上げに固定し、清書・アタリのレイヤーには触らなかった。入口の絵へ絵全体を戻すと
@@ -5398,6 +5415,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if snapshot is None or k not in drawer or not draws(k):
             say(f"「{names[k]}」の入口の記録が無いので、{lay}のレイヤーは描き直せません。仕上げで直します")
             return False
+        late_fix_step(k, "最終検品", flaws)
         kept = dict(st)
         kept_layers = dict(st.get("layers") or {})
         visits[k] += 1
