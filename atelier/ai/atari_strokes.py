@@ -1326,7 +1326,8 @@ def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None, region=None
 
 
 def _seated_hidden_leg(m, px, skin, body_c, hx, hip_y, foot, H):
-    """座った人の、もう片方の脚の後ろに隠れた脚の膝と足首。返すのは {側: (膝, 足首)}（読めなければ {}）。
+    """座った人の、もう片方の脚の後ろに隠れた脚の膝と足首と、前の脚の膝。返すのは {側: (膝, 足首か None, "hidden"|"front")}
+    （読めなければ {}）。
     立った人の決まり（腰の真下の脚の区間を、体の真ん中で右と左に分ける）は、座って両足を前へ出した人では 2 本の脚が体の真ん中の
     同じ側に並ぶので、片方の脚の区間に椅子の脚を取り、脚の色でないとして印を消した（椅子に座る人の左脚）。
     座った脚は、足元の近くで 2 本の脚の区間（肌か腰の行の体の色）が体の真ん中の同じ側に、真ん中から SEATED_FORWARD 頭より前へ
@@ -1385,7 +1386,19 @@ def _seated_hidden_leg(m, px, skin, body_c, hx, hip_y, foot, H):
     if back_part[1] <= back_part[0]:
         return {}
     knee = ((back_part[0] + back_part[1]) / 2, float(y))
-    return {hidden: (knee, ankle)}
+    out = {hidden: (knee, ankle, "hidden")}
+    # 前の脚の膝は、腿からすねへ曲がる前の端（脚の塊の、腰より下で足首の行より上の、前へ一番出た縁）。膝の真ん中は、その縁から
+    # 前の脚の幅の半分だけ内（立った人の決まりの膝の高さ（腰と足首の真ん中）では、組んだ脚のすねの上に印が出た。椅子の人の右膝）
+    edge = []
+    for y_ in range(int(hip_y) + 1, ys):
+        r_ = _run_at(m[y_], int(round(front[0] if fwd < 0 else front[1])))
+        if r_ is not None:
+            edge.append((r_[0] if fwd < 0 else r_[1], y_))
+    if edge:
+        best = min(e[0] for e in edge) if fwd < 0 else max(e[0] for e in edge)
+        rows = [e[1] for e in edge if abs(e[0] - best) <= 1]
+        out["右" if hidden == "左" else "左"] = ((best - fwd * fw / 2, float(rows[len(rows) // 2])), None, "front")
+    return out
 
 
 def mask_frame(base, frame):
@@ -1648,10 +1661,14 @@ def mask_frame(base, frame):
                 src["脚の色"] = "not leg"
                 break
     if foot is not None and any(knees[sd] is None or ankles[sd] is None for sd in ("右", "左")):
-        for sd, (kn_, an_) in seated.items():
-            if knees[sd] is None and ankles[sd] is None:
+        for sd, (kn_, an_, role_) in seated.items():
+            if role_ == "hidden" and knees[sd] is None and ankles[sd] is None:
                 knees[sd], ankles[sd] = kn_, an_
                 src["座った脚"] = "seated"
+    for sd, (kn_, an_, role_) in seated.items():
+        if role_ == "front" and sd not in traced:
+            knees[sd] = kn_
+            src["座った脚"] = "seated"
     # 肘・手首: 主役の形で測り直した肩と腰から、腕をたどり直す（figure_guess.trace_arms）。見当の目印の腕は、顔の肌の大きさの比で
     # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
     # 足元が絵の下の端に届く絵（黒いジーンズの人）では胸から上の絵とみて肘を比で置いていた
