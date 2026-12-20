@@ -4931,8 +4931,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 remaining[failure_key] = [flaw]
                 row["recovery_stalled"] = True
                 if stage == "下塗り":
-                    # 通らない下塗りの上に影・明暗を描いても、下塗りの崩れは直らない（#451）。全部の直し方で進みが止まったので保留にする
-                    hold_phase(target, "どの直し方でも崩れが軽くならず、下塗りが検品を通りません", [flaw, *map(str, failures)])
+                    # 段を全部上げた（最後は元絵と違う画素を全部元絵の画素にした）のに崩れが軽くならない。下塗りの出口の検品は
+                    # 元絵（土台）と比べて新しく出た崩れだけを見るので、元絵と同じ絵での崩れは、同じ絵を違って読んだ検品の
+                    # 読み違い。前（0.1.384〜）はここで保留にして止まり、影へ進まず絵が描き終わらなかった。読み違いは崩れとして
+                    # 後ろの工程へ持ち越さず（仕上げへのしわ寄せをしない）、検品の記録に残して先へ進む。
+                    # 段は必ず上がり同じ段へ戻らないので、同じ絵と同じ直し方を終わりなく繰り返すことは無い
+                    remaining.pop(failure_key, None)
+                    row.pop("recovery_stalled", None)
+                    gate_log.append({"where": f"「{stage}」の出口", "why": [str(f) for f in failures][:5], "misread": True})
+                    row["misread"] = True   # 出口の門が清書へ戻した絵ではなく、元絵の色まで直した下塗りを採る（finish_phase）
+                    say(f"「{stage}」を元絵と同じ色まで直しても、検品が同じ崩れを読みました。元絵と同じ絵なので検品の読み違いとみて、"
+                        "崩れを持ち越さずに先へ進みます")
+                    return False
                 say(f"「{stage}」へ戻って直しても、前と同じ絵と同じ崩れになりました。進みが止まったので、残った崩れとして数えて先へ進みます")
                 return False
             seen.add(key)
@@ -4959,6 +4969,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             st.update(snapshot)
             st["layers"] = dict(snapshot["layers"])
             st["phase_recovery"] = used
+            # 捨てた回の絵で見つけた崩れ（この工程の「残った崩れ」）は、描き直す絵の崩れではない。描き直した絵を測り直すので消す。
+            # 前は捨てた下塗り（読めない 1 色の絵）の「検品できませんでした」が残り、直しきった下塗りのあとも仕上げまで持ち越した
+            for item_key in [k for k, fl in remaining.items()
+                             if fl and all(str(f).startswith(f"{stage}: ") for f in fl)]:
+                remaining.pop(item_key, None)
+            phase_left.get(str(target), {}).clear()
             if stage == "清書" and redo is not None:
                 st["cleanup_redo"] = redo
             if stage == "下塗り":
@@ -4987,6 +5003,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """工程（13 の工程の 1 つ）の最後の工程が済んだ。記録をまとめ、確かめ（confirm）を受ける。描き直しを頼まれたら True"""
         nonlocal backs
         checked_image = st.get("image")
+        checked_layers = dict(st.get("layers") or {})
         shape_guard(i, row)
         line_guard(i, row)
         if i > LATE_FROM:   # 清書（線画の頼みは線の仕上げ）・下塗り・光源・細部・影・艶・仕上げ: 清書の線を埋めうる工程の出口で確かめる
@@ -5000,6 +5017,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             source = i
             if names[source] in RECOVERY_METHODS and recover_phase(i, source, row, rejected=checked_image, failures=failures):
                 return True
+            if row.pop("misread", False):
+                # 元絵の色まで直した下塗りを、検品の読み違いで捨てない（清書のままで影へ進むと色の無い絵になる）
+                st["image"] = checked_image
+                st["layers"] = checked_layers
+                row.pop("shape_back", None)
+                row.pop("line_back", None)
         elif prefer_quality:
             remaining.pop(f"{names[i]}／やり直し", None)
         if prefer_quality and i in (LATE_FROM, LATE_FROM + 1) and st.get("image") is not None:
