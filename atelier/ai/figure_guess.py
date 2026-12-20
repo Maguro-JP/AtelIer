@@ -15,6 +15,11 @@ import numpy as np
 HIP_AT = 0.50
 KNEE_AT = 0.73
 ANKLE_AT = 0.95
+ARM_TURN = 30.0    # 腕から脚へ乗り移ったとみる、たどる向きの曲がり（度。外から内へ。私の推測）
+TURN_SPAN = 0.25   # 向きを測る窓（頭の高さの倍。上と下のそれぞれ。私の推測）
+ARM_TO_LEG = 0.5   # 曲がった所から脚の形に入るまでの長さの上限（頭の高さの倍。手の長さ。私の推測）
+HAND_GAP = 0.1    # 手を割る指の間のすき間とみる幅（頭の高さの倍。私の推測）
+HAND_LONG = 0.5    # 紙のすき間が消えたあと腕の先として延ばす長さ（頭の高さの倍。手の長さ。私の推測）
 SKIN_LEAST = 0.0015    # 顔とみる肌の塊の、絵に対する最小の広さ
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
 
@@ -77,6 +82,38 @@ def _arm_span(row, run, sign, most):
     if k - gap < 2 or k >= n:
         return None
     return (lo + start, lo + gap) if sign < 0 else (hi - gap, hi - start)
+
+
+def _turns(chain, sign, H, span):
+    """たどった腕の各点で、上の span 頭の向きと下の span 頭の向きの差（度。外から内へ曲がる向きを正）。窓に点が無ければ隣の点を使う"""
+    import math
+    out = []
+    for i, (x, y) in enumerate(chain):
+        if i == 0 or i == len(chain) - 1:
+            out.append(0.0)
+            continue
+        b = next((p for p in chain[:i] if p[1] >= y - span * H), chain[i - 1])
+        a = next((p for p in reversed(chain[i + 1:]) if p[1] <= y + span * H), chain[i + 1])
+        if y - b[1] < 1 or a[1] - y < 1:
+            out.append(0.0)
+            continue
+        out.append(math.degrees(math.atan2(sign * (x - b[0]), y - b[1]) - math.atan2(sign * (a[0] - x), a[1] - y)))
+    return out
+
+
+def _off_leg(chain, sign, H, on_leg):
+    """たどった腕が手の先から脚へ乗り移った所で切る。脚の形（on_leg）に入る点の手前 ARM_TO_LEG 頭の内で、向きが外から内へ
+    ARM_TURN 度より急に曲がった一番下の点までを腕とする（膝に置いた手の先から、脛の縁を腕とたどらない）"""
+    j = next((k for k, p in enumerate(chain) if on_leg(p[0], p[1])), None)
+    if j is None:
+        return chain
+    turns = _turns(chain, sign, H, TURN_SPAN)
+    for i in range(j, 0, -1):
+        if chain[j][1] - chain[i][1] > ARM_TO_LEG * H:
+            break
+        if turns[i] >= ARM_TURN:
+            return chain[:i + 1]
+    return chain
 
 
 def _on_mask(mask, a, b, share=0.9):
@@ -164,9 +201,9 @@ def face(image, mask=None):
     return (x0, y0, x1, chin_y), chin_y - H, top_y
 
 
-def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None) -> dict:
+def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None) -> dict:
     """腕をたどる。cx は体の真ん中の列、half は肩の真ん中から肩の関節までの幅、sh_y は肩の高さ、hip_y は腰の高さ、H は頭の高さ。
-    bottom は腕をたどる一番下の行（無ければ腰の頭 0.8 倍下）。
+    bottom は腕をたどる一番下の行（無ければ腰の頭 0.8 倍下）。on_leg(x, y) は脚の形の上か（腕が手の先から脚へ乗り移った所で切る）。
     返すのは {"right"|"left": (肘, 手首)} で、たどれた側だけ。atari_strokes.mask_frame は、主役の形で測り直した肩と腰で呼ぶ
     （見当の肩は顔の肌の大きさの比で置くので、顔の肌を小さく読んだ絵では肩が顔の中に入り、髪の縁を腕とたどった）"""
     h, w = mask.shape
@@ -194,7 +231,15 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None) -> dict:
             run = (min(r[0] for r in core), max(r[1] for r in core))
             arm = _arm_span(open_mask[y], run, sign, 0.6 * H)
             if arm is None:   # 腕が胴から離れている（広げた腕）: 胴の外の、その側の細い区間
-                apart_runs = [r for r in _runs(mask[y]) if (r[1] <= run[0] if sign < 0 else r[0] >= run[1])]
+                apart_runs = []
+                for r in _runs(mask[y]):
+                    if not (r[1] <= run[0] if sign < 0 else r[0] >= run[1]):
+                        continue
+                    if apart_runs and r[0] - apart_runs[-1][1] <= HAND_GAP * H:
+                        # 指と親指の間の細い紙のすき間で割れた手は 1 つの区間にする（親指だけを腕とたどると、手首が手の内側の紙に出た。太った人の右手）
+                        apart_runs[-1] = (apart_runs[-1][0], r[1])
+                    else:
+                        apart_runs.append(r)
                 if apart_runs:
                     arm = min(apart_runs, key=lambda r: abs((r[0] + r[1]) / 2 - x_sh))
             # 腕は肩幅の 8 割より外を下りる（それより内の区間は胴や脚の陰の切れ目）
@@ -214,6 +259,30 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None) -> dict:
         # （前は 0.8 頭より短ければ捨て、上腕が胸に付いたエルフの腕と、腕が服に沿って下りる立ち姿の腕を読めなかった）
         if len(chain) < 3:
             continue
+        # 腕の先が胴や服に触れて紙のすき間が消えた行（腰に添えた手）でも、腕はその側の主役の形の端に沿って続く。端がたどれた先の
+        # 端から 0.15 頭の内にある間は、腕の先として下へ延ばす（前は、すき間の消えた所で止めて手首を手の上に置き、頭を正しい
+        # 高さで測ると止まる行が上がって、白いパーカーの人の左手首が頭 0.5 個上に出た）
+        def edge_at(y, x):
+            rs = _runs(mask[int(y)])   # 白い袖と紙の境は主役の形に 1 画素の切れ目が出るので、一番近い区間を取る
+            if not rs:
+                return None
+            r = min(rs, key=lambda r: 0 if r[0] <= x < r[1] else min(abs(r[0] - x), abs(r[1] - 1 - x)))
+            return r[1] if sign > 0 else r[0]
+        ref = edge_at(chain[-1][1], chain[-1][0])
+        if ref is not None:
+            off = ref - chain[-1][0]
+            ref_y = chain[-1][1]
+            y = int(chain[-1][1]) + 1
+            while y < hi:
+                if y - ref_y > HAND_LONG * H:   # 延ばすのは手の長さまで（手より先の主役の形の縁を腕とたどらない）
+                    break
+                e = edge_at(y, ref - sign * 1)
+                if e is None or abs(e - ref) > 0.15 * H:
+                    break
+                chain.append((e - off, float(y)))
+                y += 1
+        if on_leg is not None:
+            chain = _off_leg(chain, sign, H, on_leg)
         joined = _on_mask(mask, (x_sh, sh_y), chain[0])
         if chain[-1][1] < hip_y - 0.6 * H:
             # 腰の近くまで下りない腕も、肩から主役の形の上でつながり、たどれた先が紙で終わる（手の先が見えている）なら腕とみる。
@@ -224,7 +293,19 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None) -> dict:
         if chain[-1][1] - chain[0][1] < 0.8 * H and not joined:
             continue
         last = chain[-1]
-        wr = (last[0], last[1] - 0.25 * H)
+        # 手首は手の先の 0.25 頭上で、その高さのたどった腕の上（手の先は指が内へ曲がって腕の線から外れる。太った人の右手）
+        wy = last[1] - 0.25 * H
+        at = min(chain, key=lambda p: abs(p[1] - wy))
+        wx = at[0] if abs(at[1] - wy) <= 1 else None
+        if wx is None:
+            # その高さをたどれていない（腕が服に触れてすき間が切れた行を飛ばした）: その行の外の縁から、すぐ上のたどれた行での
+            # 縁と腕の真ん中の差を引く（緑の肌の人の左腕は、短パンに触れた行を飛ばして、手首を手の先の列に置いた）
+            up = max((p for p in chain if p[1] <= wy), key=lambda p: p[1], default=None)
+            e_up = None if up is None else edge_at(up[1], up[0])
+            e_w = None if up is None else edge_at(wy, up[0])
+            if e_up is not None and e_w is not None and abs(e_w - e_up) <= 0.15 * H:
+                wx = e_w - (e_up - up[0])
+        wr = (last[0] if wx is None else wx, wy)
         el = ((x_sh + wr[0]) / 2 + sign * 0.08 * H, (sh_y + wr[1]) / 2)
         out[side] = (el, wr)
     return out
