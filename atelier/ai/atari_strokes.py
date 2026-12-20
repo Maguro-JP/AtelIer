@@ -533,6 +533,11 @@ FOLDED_TALL = 5.5         # てっぺんから足の裏までがこの頭の数�
                           # 椅子の人 5.56、片膝立ち 5.25、しゃがみ 4.39。私の推測）
 FOLDED_PROM = 0.3         # 折った脚の膝とみる、前の縁の出っ張りの高さ（上と下の凹みから。頭の高さの倍。しゃがみの足先は 0.26。私の推測）
 FOLDED_INSET = 0.25       # 膝の真ん中は、前の縁からこの頭の倍だけ内（膝の幅の半分。私の推測）
+FORE_SHORT = 0.25         # 肘から手首の印までがこの頭の倍より短い腕は、前腕をたどれていない（腕のたどりが肘で止まり、手首を手の先の
+#                           見当で肘のすぐ上に置いた。歩く人の両腕と戦う構えの両腕。たどれた腕は 0.3 頭以上）
+FORE_EDGE = 3.0           # 前腕の帯を切る輪郭: 明るさの勾配が、肌の中の勾配の中ほどの値のこの倍より強い画素（私の推測）
+FORE_LEN = (0.5, 1.2)     # 肘から帯の先までが、この頭の倍の間の帯だけを前腕とみる（短いのは肘の切れ端、長いのは胴や脚へ広がった物。私の推測）
+BRIEF_SIDE = 0.5          # 布の帯の幅がこの頭の倍より細ければ、横から見た人（しゃがみの帯は 0.32、正面の片膝立ちは 0.63。私の推測）
 FOLDED_BRIEF = (1.0, 2.5)  # 脚を折った人の股を探す高さ（肩の関節から頭の倍。手本のしゃがみと片膝立ちの股は 1.7〜2.0。私の推測）
 SEATED_STEP = 0.3         # 重なったすねの区間が腿に付いたとみる、1 行での幅の広がり（頭の高さの倍。私の推測）
 LEG_COLOR = 90            # たどる脚の区間の色が、脚の色からこの値（RGB の成分の差）より離れたら脚の外（私の推測）
@@ -1482,6 +1487,59 @@ def _folded_crotch(base, m, skin, hair, top, H):
     return float(np.percentile(yy, 95)), float(xx.min()), float(xx.max())
 
 
+def _forearm_band(base, skin, shoulder, elbow, H, back=False):
+    """肘から先の前腕を、輪郭（明るさの勾配の強い画素）で切った肌の帯として追い、手首を測る。返すのは ((手首), 帯の長さ) か None。
+    腕のたどりは肩から下へ進むので、肘から上へ折り返す前腕（戦う構え）や、肘から前へ出た前腕（歩く人）は肘で止まり、手首は手の先から
+    0.25 頭上の見当で肘のすぐ上に置かれていた。肌の色だけでは前腕と胴と顔が 1 つの塊につながる（線の色が肌より少し暗いだけ）ので、
+    色の差ではなく輪郭の勾配で切る。上腕（肩と肘を結ぶ線の近く）は除き、肘の近くの帯のうち肘から一番遠くまで届く物を前腕とみる。
+    手首は、肘から帯の先へ向かう軸に沿った帯の幅が、帯の 0.45〜0.92 の間で一番細い所（手の付け根。手は前腕より太い）。
+    back: 前腕が上腕に重なって肩の方へ折り返した腕（戦う構えの右腕は、拳が肩の前にある）。上腕の線の近くも除かずに追う"""
+    import numpy as np
+    from scipy import ndimage
+    h, w = skin.shape
+    lum = ndimage.gaussian_filter(np.asarray(base.convert("L"), dtype=float), 1.0)
+    grad = np.hypot(ndimage.sobel(lum, 1), ndimage.sobel(lum, 0))
+    if not skin.any():
+        return None
+    edge = grad > FORE_EDGE * max(float(np.median(grad[skin])), 1.0)
+    r = 1.6 * H
+    x0, y0 = int(max(0, elbow[0] - r)), int(max(0, elbow[1] - r))
+    x1, y1 = int(min(w, elbow[0] + r + 1)), int(min(h, elbow[1] + r + 1))
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    d_el = np.hypot(xx - elbow[0], yy - elbow[1])
+    vx, vy = elbow[0] - shoulder[0], elbow[1] - shoulder[1]
+    l2 = vx * vx + vy * vy or 1.0
+    tt = np.clip(((xx - shoulder[0]) * vx + (yy - shoulder[1]) * vy) / l2, 0, 1)
+    d_up = np.hypot(shoulder[0] + tt * vx - xx, shoulder[1] + tt * vy - yy)   # 上腕の線からの離れ
+    sk = skin[y0:y1, x0:x1] & ~edge[y0:y1, x0:x1]
+    ok = (sk & (d_el < r) & (back or d_up > 0.12 * H)) | (sk & (d_el < 0.2 * H))
+    lab, _ = ndimage.label(ok)
+    near = np.unique(lab[d_el < 0.2 * H])
+    best = None
+    for i in near:
+        if not i:
+            continue
+        py, px_ = np.nonzero(lab == i)
+        far = float(d_el[py, px_].max())
+        if best is None or far > best[0]:
+            best = (far, px_ + x0, py + y0)
+    if best is None:
+        return None
+    length, px_, py = best
+    if not FORE_LEN[0] * H <= length <= FORE_LEN[1] * H:
+        return None
+    d = np.hypot(px_ - elbow[0], py - elbow[1])
+    j = int(d.argmax())
+    ux, uy = (px_[j] - elbow[0]) / length, (py[j] - elbow[1]) / length
+    along = np.clip(((px_ - elbow[0]) * ux + (py - elbow[1]) * uy).astype(int), 0, int(length))
+    width = np.convolve(np.bincount(along, minlength=int(length) + 1), np.ones(3) / 3, "same")
+    lo, hi = int(0.45 * length), int(0.92 * length)
+    if hi <= lo + 1:
+        return None
+    k = lo + int(np.argmin(width[lo:hi]))
+    return (float(elbow[0] + ux * k), float(elbow[1] + uy * k)), length
+
+
 def _folded_ankle(m, knee, hx, foot, H):
     """折った脚の膝の下の、前の縁（体の真ん中から膝の側の、行ごとの一番外の形）が一番引っ込んだ行の足首。返すのは (x, y) か None。
     脛は膝から足首へ前の縁を引っ込めながら下り、足首で足の甲へ折れて前へ出る。足首の真ん中は、前の縁から頭の 0.15 倍内（脛の太さの半分。私の推測）"""
@@ -1854,6 +1912,12 @@ def mask_frame(base, frame):
                         knees[sd] = kn_
                         ankles[sd] = _folded_ankle(m, kn_, hx, foot, H)
             src["折った脚"] = "folded"
+            if src["腰"] == "brief" and brief[2] - brief[1] < BRIEF_SIDE * H:
+                # 布の帯が頭の BRIEF_SIDE 倍より細い: 横から見た人で、左右の股関節が重なっている。股関節は尻より前（膝の側）にあり、
+                # 帯の左右の端に分けると奥の腰を尻の後ろに置いた（しゃがみの右腰）。両方を帯の膝の側の端に置く
+                kx_ = next(iter(sides.values()))[0]
+                end_ = brief[2] if kx_ >= hx else brief[1]
+                hip_marks = {sd: (float(end_), hip_marks[sd][1]) for sd in ("右", "左")}
     # 肘・手首: 主役の形で測り直した肩と腰から、腕をたどり直す（figure_guess.trace_arms）。見当の目印の腕は、顔の肌の大きさの比で
     # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
     # 足元が絵の下の端に届く絵（黒いジーンズの人）では胸から上の絵とみて肘を比で置いていた
@@ -1955,6 +2019,19 @@ def mask_frame(base, frame):
                 if got_ is not None:
                     elbows[s], wrists[s] = got_
                     src["腕"] = "thin"
+    for s in ("右", "左"):
+        if elbows[s] is None or wrists[s] is None or math.dist(elbows[s], wrists[s]) >= FORE_SHORT * H:
+            continue
+        try:
+            got_ = _forearm_band(base, skin, shoulders[s], elbows[s], H)
+            if got_ is None:
+                # 上腕の線から離れた帯が無い: 前腕は上腕に重なって折り返している（拳を肩の前に上げた構え）
+                got_ = _forearm_band(base, skin, shoulders[s], elbows[s], H, back=True)
+        except ImportError:   # scipy が無ければ手の先の見当のまま
+            got_ = None
+        if got_ is not None:
+            wrists[s] = got_[0]
+            src["前腕"] = "band"
     src["points"] = "mask"
     return {"kind": "figure", "size": (w, h), "head_box": (float(x0), float(t), float(x1), float(chin)), "head_h": H,
             "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hip_marks,
