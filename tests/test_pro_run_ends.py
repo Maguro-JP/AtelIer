@@ -15,6 +15,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("ATELIER_CHECK", "off")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tests import fast_mode  # noqa: E402
+fast_mode.use()   # 描く様子は高速モード（16 倍）で流す。見るのは筆の動き・レイヤー・出来た絵で、速さではない
+
 import numpy as np  # noqa: E402
 
 from tests import test_layout_entrances as LE  # noqa: E402
