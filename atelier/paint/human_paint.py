@@ -138,7 +138,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     # 仕上げ（exact）は、置いた色を重ねた見え方が手本と FINISH の内に収まるまで合わせる。比べる値（values）はレイヤーに置く
     # 整数の (R, G, B, A) で、重ねた見え方と手本の差に丸めの分（VALUE_SLACK）が乗るので、その分だけ狭く合わせる。
     # 前は REDO ちょうどまで許し、なめらかな所を SMOOTH_FIT で合わせるようにしてから、重ねた見え方が手本と 8 をわずかに超える
-    # 画素が残った（tests/test_pro_brush_one_color の仕上げの膜で 1〜3 画素。B-416）
+    # 画素が残った（tests/test_pro_brush_one_color の仕上げの膜で 1〜3 画素。B-420）
     redo = REDO - VALUE_SLACK if exact else REDO
     # 仕上げのなめらかな所では、重ねた見え方に手本に無い段（隣との明るさの差が STEP_JUMP を超え、手本では STEP_FLAT 以下）が
     # 残る画素も、次の回で塗り直す。画素ごとの差を FINISH の内に収めても、隣どうしが逆の向きに外れると段に見え、布・髪・背景の
@@ -201,7 +201,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             rgba = np.array(chosen, np.float32)[labels]
             al = rgba[:, 3:4] / 255.0
             comp[pending] = base[pending] * (1 - al) + rgba[:, :3] * al
-            left = np.union1d(left, _step_pixels(comp @ lum8, glum, flat_px, h, w))
+            left = np.union1d(left, _step_pixels(comp @ lum8, glum, h, w))
         if stuck and len(left) >= len(pending):
             break   # 値ごとの色でも減らない（丸めの外れ）。同じ運びを繰り返さない
         stuck = rnd >= PASSES_MAX and len(left) >= len(pending)
@@ -213,10 +213,11 @@ STEP_JUMP = 4    # _step_pixels: 重ねた見え方で、隣との明るさの�
 STEP_FLAT = 2    # _step_pixels: 手本で隣との明るさの差がこれ以下の所だけ見る（手本にある縁は段にしない）
 
 
-def _step_pixels(lum: np.ndarray, glum: np.ndarray, flat_px: np.ndarray, h: int, w: int) -> np.ndarray:
+def _step_pixels(lum: np.ndarray, glum: np.ndarray, h: int, w: int) -> np.ndarray:
     """重ねた見え方の明るさ lum（h*w）に、手本 glum に無い段のある画素の番号。段の両側のうち、手本との差の大きい方を返す。
-    見るのは手本のなめらかな所（flat_px）だけ"""
-    lm, gm, fm = lum.reshape(h, w), glum.reshape(h, w), flat_px.reshape(h, w)
+    手本で隣どうしが平らな所は、なめらかな面の内でなくても見る（面の縁と細い所に残る点も段に見えた。flat_px に限ると、
+    256×320 の仕上げで 布 345・髪 278・金属 258 画素が残り、限らないと 106・93・52）"""
+    lm, gm = lum.reshape(h, w), glum.reshape(h, w)
     err = np.abs(lm - gm)
     out = np.zeros((h, w), bool)
     for ax in (0, 1):
@@ -226,7 +227,7 @@ def _step_pixels(lum: np.ndarray, glum: np.ndarray, flat_px: np.ndarray, h: int,
         b = [slice(None)] * 2
         a[ax], b[ax] = slice(None, -1), slice(1, None)
         a, b = tuple(a), tuple(b)
-        step = (jr > STEP_JUMP) & (jt <= STEP_FLAT) & fm[a] & fm[b]
+        step = (jr > STEP_JUMP) & (jt <= STEP_FLAT)
         first = err[a] >= err[b]
         out[a] |= step & first
         out[b] |= step & ~first
