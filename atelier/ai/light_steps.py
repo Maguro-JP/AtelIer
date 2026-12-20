@@ -187,12 +187,13 @@ REST_OUTLIER = 36.0   # _smooth_rest: 差がこれより大きい画素は、な
 REST_FLAT = 12.0   # _smooth_rest: 5×5 の中の手本の明るさの幅がこれ以下の所も、なめらかな所とみる（human_paint の SMOOTH_RANGE と同じ）
 REST_BEND = 4.0   # _smooth_rest: 手本の明るさとそのぼかしの差が 5×5 の中でこれ以下の所を、手本がなめらかな所とみる（私の推測）
 REST_LINE = 24.0   # _smooth_rest: 周り（REST_LINE_WIDTH の閉じ）よりこれだけ暗い所を、手本の線とみる（SPLIT_SHADE の 2 倍。私の推測）
+REST_KEEP_MOST = 10.0   # _smooth_rest: 残す差の大きさの上限（0〜255。15% を残すと 1.5 まで。手本と画素まで同じにはしない。私の推測）
 REST_LINE_WIDTH = 7   # _smooth_rest: 手本の線とみる太さの上限（画素。256×320 の外の線は 3〜4 画素。私の推測）
 
 
 def _smooth_rest(diff, lr, ink_ok):
     """from_reference の残す差 diff（今 − 手本、色ごと）を、手本がなめらかで、守る線の芯でない所（ink_ok）だけ、粒をならした差に替えた配列。
-    ならした差は元の差と同じ符号で、大きさは元の差を超えない（手本との違いを増やさない）"""
+    ならした差は元の差と同じ符号で、大きさは元の差を超えない（手本との違いを増やさない）。どの画素も、大きさは REST_KEEP_MOST までにする"""
     from scipy import ndimage
     # なめらかさは、明るさの幅に加えて曲がり（ぼかした明るさとの差）でも見る。幅だけで見ると、急でもなめらかな坂（金属の反射の帯）を
     # なめらかでないとみて、線の差をそのまま 15% 残した
@@ -209,15 +210,26 @@ def _smooth_rest(diff, lr, ink_ok):
     calm = ndimage.maximum_filter(lf, size=5, mode="nearest") - ndimage.minimum_filter(lf, size=5, mode="nearest") <= REST_FLAT
     flat = ((ndimage.maximum_filter(bend, size=5, mode="nearest") <= REST_BEND) | calm) & ink_ok & ~line
     if not flat.any():
-        return diff
-    # ならす元からは、差の大きい画素（手本に無い線・継ぎ目）を外す。線の大きな差がならした差に混ざると、周りの差の符号を
-    # 打ち消して、線の両脇に段を作った
-    src = flat & (np.abs(diff).max(axis=2) <= REST_OUTLIER)
+        return np.clip(diff, -REST_KEEP_MOST, REST_KEEP_MOST).astype(np.float32)
+    # ならす元からは、差の大きい細い画素（手本に無い線・継ぎ目）を外す。線の大きな差がならした差に混ざると、周りの差の符号を
+    # 打ち消して、線の両脇に段を作った。外すのは周り（REST_LINE_WIDTH の開き・閉じ）より REST_OUTLIER だけ飛び出した細い所だけにする。
+    # 差の大きさだけで外すと、平らな塗りと急な手本のグラデーション（金属の反射の帯、球、背景の輪）の差が広く REST_OUTLIER を超えた面も
+    # ならす元から外れ、その面の中は残す差が 0（手本そのもの）、面の縁は 15% の差（5〜7）になって、縁に沿う段の筋が残った
+    # （832×1216 の金属で、影・明暗・ハイライトのあとの段 2,225 画素）
+    dl = diff @ np.array([0.299, 0.587, 0.114], np.float32)
+    narrow = ((dl - ndimage.grey_opening(dl, size=REST_LINE_WIDTH) > REST_OUTLIER)
+              | (ndimage.grey_closing(dl, size=REST_LINE_WIDTH) - dl > REST_OUTLIER))
+    src = flat & ~narrow
     w = ndimage.gaussian_filter(src.astype(np.float32), REST_SOFT)
     soft = np.stack([ndimage.gaussian_filter(diff[..., c] * src, REST_SOFT) for c in range(diff.shape[2])], axis=2)
     soft = soft / np.maximum(w, 1e-6)[..., None]
     soft = np.where(np.sign(soft) == np.sign(diff), np.sign(diff) * np.minimum(np.abs(soft), np.abs(diff)), 0.0)
-    return np.where(flat[..., None], soft, diff).astype(np.float32)
+    # 残す差の大きさは、なめらかな所もそうでない所も REST_KEEP_MOST までにする。差には塗りの面の境の段がそのまま入っていて
+    # （平らな塗りの 2 つの面の境で 76）、ならしても 15% を残すと、手本ではなめらかな所に 5〜9 の段の筋が残った（832×1216 の金属で、
+    # 外す所を細い所に限った上の直しだけでは 5,596 画素）。なめらかな所だけを切ると、切らない所（手本の縁や模様の近く）との境に
+    # 段ができ、模型の絵の手本で段が増えた（832×1216 のコートの絵で 2,056 → 2,556 画素）。どこでも切ると 7 画素
+    soft = np.where(flat[..., None], soft, diff)
+    return np.clip(soft, -REST_KEEP_MOST, REST_KEEP_MOST).astype(np.float32)
 
 
 def cast_part(before, after, subject):
