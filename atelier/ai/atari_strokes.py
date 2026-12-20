@@ -527,6 +527,7 @@ HIP_RANGE = (0.38, 0.66)  # 股（脚が 2 本に分かれる所）とみる高�
                           # （胴の長い絵柄の黒いジーンズの人で 0.63）。前は 0.47 で切り、裾と股を見分けずに裾を股と読む誤りを高さで避けていたので、
                           # 本物の股もほとんど捨てて腰を比で置いた。裾は _hem が色で見分ける
 ANKLE_SEARCH = 1.0        # 足首を探す高さは、足の裏から頭の高さのこの倍まで（下腿の下半分。私の推測）
+HAIR_NEAR = 40            # 腕の印の色が頭のてっぺんの髪の色とこの値（RGB の成分の差）より近ければ、髪の束を腕とたどった（私の推測）
 LEG_COLOR = 90            # たどる脚の区間の色が、脚の色からこの値（RGB の成分の差）より離れたら脚の外（私の推測）
 LEG_COLOR_FROM = 0.3      # 脚の色は、すぐ上の頭の高さのこの倍の行の中央値（私の推測）
 LEG_MERGE = 1.6           # たどる脚の区間が前の行のこの倍より広がったら、もう 1 本の脚か手が付いた（私の推測）
@@ -991,6 +992,18 @@ def _with_skin(base, m):
     return m | np.isin(lab, touch[touch > 0])
 
 
+def _color_at(base, x, y, H):
+    """(x, y) のまわり（頭の高さの 0.05 倍四方）の色の中央値。絵の外なら None"""
+    import numpy as np
+    w, h = base.size
+    r = max(1, int(0.05 * H))
+    x0, y0, x1, y1 = int(x) - r, int(y) - r, int(x) + r + 1, int(y) + r + 1
+    if x1 <= 0 or y1 <= 0 or x0 >= w or y0 >= h:
+        return None
+    a = np.asarray(base.convert("RGB").crop((max(0, x0), max(0, y0), min(w, x1), min(h, y1))), dtype=float).reshape(-1, 3)
+    return np.median(a, 0) if len(a) else None
+
+
 def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom):
     """胴に付いて紙とのすき間の無い腕（figure_guess.trace_arms の読めない腕）を、肌の色の塊でたどる。返すのは (肘, 手首) か None。
     袖の無い腕・袖から出た前腕と手は肌の色で、服を着た胴と色で分かれる。肩の側の、肩の下から始まる縦に長い肌の塊を腕とみて、
@@ -1059,7 +1072,12 @@ def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom):
     p = min(on, key=lambda p: abs(p[1] - ey))
     if abs(p[1] - ey) > 0.3 * H:   # 肘の高さが袖の中で、肌の線の上に無い。袖の下の端（肌の塊の上の端）と肩を結ぶ線の上に置く
         t_ = (ey - shoulder[1]) / max(1.0, line[0][1] - shoulder[1])
-        return (float(shoulder[0] + t_ * (line[0][0] - shoulder[0])), float(ey)), wrist
+        ex = shoulder[0] + t_ * (line[0][0] - shoulder[0])
+        if not m[int(min(h - 1, max(0, ey))), int(min(w - 1, max(0, ex)))]:
+            # 肩と肌の塊の上の端を結ぶ線が紙の上を通る（上腕が胸の肌と 1 つの塊で、たどれたのが前腕だけ）。肘は前腕の上の端
+            # （椅子に座る手本で、肘の印が腕の外の紙に出た）
+            return (float(line[0][0]), float(line[0][1])), wrist
+        return (float(ex), float(ey)), wrist
     return (float(p[0]), float(p[1])), wrist
 
 
@@ -1282,7 +1300,18 @@ def mask_frame(base, frame):
     except Exception as e:   # noqa: BLE001  たどれなければ腕の印を引かない（あることにしない）。訳は測った出どころに残す
         arms = {}
         src["腕"] = f"読めない（{type(e).__name__}: {e}）"
+    hair = _color_at(base, nose_x, t + 0.1 * H, H)
+    if hair is not None:   # 頭のてっぺんが肌の色（禿げた頭・肌の色の帽子）なら、髪の色で腕を見分けない（肌の腕を消さない）
+        from PIL import Image as _Image
+        from atelier.ai import figure_guess as _fg
+        if _fg.skin(_Image.new("RGB", (1, 1), tuple(int(v) for v in hair)))[0, 0]:
+            hair = None
     for side, s in (("right", "右"), ("left", "左")):
+        if side in arms and hair is not None and all(
+                (c := _color_at(base, p[0], p[1], H)) is not None and float(abs(c - hair).max()) < HAIR_NEAR for p in arms[side]):
+            # 肘も手首も髪の色の上: 肩の下に垂れた髪の束を腕とたどった（腕を上げた伸びの手本で、上げた腕の下の髪に印が出た）
+            del arms[side]
+            src["腕の髪"] = "hair"
         if side in arms:
             elbows[s], wrists[s] = (float(arms[side][0][0]), float(arms[side][0][1])), (float(arms[side][1][0]), float(arms[side][1][1]))
             src["腕"] = "mask"
