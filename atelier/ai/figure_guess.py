@@ -26,6 +26,7 @@ ELBOW_AGREE = 0.3  # 肩と手首の真ん中と、腕が胴から離れ始め�
 FOREARM_LEAST = 0.5  # 腕が胴から離れ始める所を肘とみる、そこから手首までの長さの下限（頭の高さの倍。前腕の長さ。私の推測）
 HAND_MOST = 0.8    # 手首を探す、手の先から上の長さ（頭の高さの倍。手の長さの上限。私の推測）
 PALM_MOST = 0.5    # 手のひら（手の一番広い所）を探す、手の先から上の長さ（頭の高さの倍。私の推測）
+HAIR_COLOR = 40    # 髪の色とみる、頭の髪の色との差（RGB の成分の差。私の推測）
 HAND_LONG = 0.5    # 紙のすき間が消えたあと腕の先として延ばす長さ（頭の高さの倍。手の長さ。私の推測）
 SKIN_LEAST = 0.0015    # 顔とみる肌の塊の、絵に対する最小の広さ
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
@@ -265,10 +266,11 @@ def face(image, mask=None):
     return (x0, y0, x1, chin_y), chin_y - H, top_y
 
 
-def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, chains=None) -> dict:
+def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, chains=None, hair=None) -> dict:
     """腕をたどる。cx は体の真ん中の列、half は肩の真ん中から肩の関節までの幅、sh_y は肩の高さ、hip_y は腰の高さ、H は頭の高さ。
     bottom は腕をたどる一番下の行（無ければ腰の頭 0.8 倍下）。on_leg(x, y) は脚の形の上か（腕が手の先から脚へ乗り移った所で切る）。
-    chains（dict）を渡すと、たどった腕の点の列（肩の側から手の先へ）を側ごとに入れる。
+    chains（dict）を渡すと、たどった腕の点の列（肩の側から手の先へ）を側ごとに入れる。hair は髪の色（RGB）で、その色の区間は
+    腕とみない（肩の外に垂れた髪の束を腕とたどり、手首を髪の先に置いた。片膝立ちの右腕）。
     返すのは {"right"|"left": (肘, 手首)} で、たどれた側だけ。atari_strokes.mask_frame は、主役の形で測り直した肩と腰で呼ぶ
     （見当の肩は顔の肌の大きさの比で置くので、顔の肌を小さく読んだ絵では肩が顔の中に入り、髪の縁を腕とたどった）"""
     h, w = mask.shape
@@ -279,6 +281,7 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, 
     if y1 - y0 >= 3:
         open_mask[y0:y1] = apart(image.crop((0, y0, w, y1))) & mask[y0:y1]
     out = {}
+    px_ = np.asarray(image, dtype=float) if hair is not None else None
     # 腕: 胴（顔の真ん中を含む主役の形の区間）と紙で離れた、その外側の細い区間を、肩の下から下へたどる。
     # たどれた一番下を手首、肩と手首の間を肘とみる。腕が胴に付いている側は置かない（あることにしない）
     # 腕と胴の間の紙のすき間は、手が腰に付くと囲まれて主役の形の穴埋めで消える。ここは穴を埋めない形で見る
@@ -308,6 +311,10 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, 
                 if apart_runs:
                     arm = min(apart_runs, key=lambda r: abs((r[0] + r[1]) / 2 - x_sh))
             # 腕は肩幅の 8 割より外を下りる（それより内の区間は胴や脚の陰の切れ目）
+            if arm is not None and hair is not None and arm[1] > arm[0]:
+                c_ = np.median(px_[y, arm[0]:arm[1]], 0)
+                if float(np.abs(c_ - hair).max()) <= HAIR_COLOR:
+                    arm = None
             if arm is not None and arm[1] - arm[0] <= 0.45 * H and abs((arm[0] + arm[1]) / 2 - cx) >= 0.8 * half:
                 found.append(((arm[0] + arm[1]) / 2, float(y)))
         chain = []

@@ -533,6 +533,7 @@ FOLDED_TALL = 5.5         # てっぺんから足の裏までがこの頭の数�
                           # 椅子の人 5.56、片膝立ち 5.25、しゃがみ 4.39。私の推測）
 FOLDED_PROM = 0.3         # 折った脚の膝とみる、前の縁の出っ張りの高さ（上と下の凹みから。頭の高さの倍。しゃがみの足先は 0.26。私の推測）
 FOLDED_INSET = 0.25       # 膝の真ん中は、前の縁からこの頭の倍だけ内（膝の幅の半分。私の推測）
+FOLDED_BRIEF = (1.0, 2.5)  # 脚を折った人の股を探す高さ（肩の関節から頭の倍。手本のしゃがみと片膝立ちの股は 1.7〜2.0。私の推測）
 SEATED_STEP = 0.3         # 重なったすねの区間が腿に付いたとみる、1 行での幅の広がり（頭の高さの倍。私の推測）
 LEG_COLOR = 90            # たどる脚の区間の色が、脚の色からこの値（RGB の成分の差）より離れたら脚の外（私の推測）
 LEG_COLOR_FROM = 0.3      # 脚の色は、すぐ上の頭の高さのこの倍の行の中央値（私の推測）
@@ -1442,6 +1443,65 @@ def _seated_hidden_leg(m, px, skin, body_c, hx, hip_y, foot, H):
     return out
 
 
+def _folded_crotch(base, m, skin, hair, top, H):
+    """脚を折った人の股: 胴の肌と腿の肌に上下を挟まれた、肌でも髪の色でもない布（下着・短パンの帯）の下の端。返すのは
+    (股の y, 帯の左の端の x, 帯の右の端の x)（読めなければ None）。脚を折った人は、足元から 2 本の脚の区間を上へたどれず
+    （腿が前や横へ倒れている）、腰を背の比で胸の下に置いていた（しゃがみと片膝立ちの腰が頭 0.7〜0.8 ずれた）。帯は股と左右の
+    脚の付け根を覆うので、下の端が股、左右の端が股関節の横の位置になる。白い布は背景と同じ色で主役の形から抜けるので、形の穴も埋めて見る"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.ai import figure_guess
+    h, w = m.shape
+    px = np.asarray(base.convert("RGB"), dtype=float)
+    filled = ndimage.binary_fill_holes(m)
+    cloth = filled & ~skin & (np.abs(px - hair).max(axis=2) > figure_guess.HAIR_COLOR)
+    y0, y1 = int(max(1, top + FOLDED_BRIEF[0] * H)), int(min(h - 1, top + FOLDED_BRIEF[1] * H))
+    if y1 <= y0:
+        return None
+    best = None
+    # 先に形の穴（白い布）だけで探す。形の中の布と一緒に探すと、髪の明るい筋が穴の布とつながって帯を下へ伸ばした（しゃがみの手本）
+    for part in (filled & ~m & ~skin, cloth):
+        band = np.zeros_like(part)
+        band[y0:y1] = part[y0:y1]
+        lab, k = ndimage.label(band)
+        for i in range(1, k + 1):
+            yy, xx = np.nonzero(lab == i)
+            if len(yy) < 0.02 * H * H:
+                continue
+            above = int(skin[yy - 1, xx].sum())   # 上が胴の肌
+            below = int(skin[np.minimum(h - 1, yy + 1), xx].sum())   # 下が腿の肌
+            if min(above, below) < 0.1 * H:
+                continue
+            if best is None or len(yy) > len(best[0]):
+                best = (yy, xx)
+        if best is not None:
+            break
+    if best is None:
+        return None
+    yy, xx = best
+    return float(np.percentile(yy, 95)), float(xx.min()), float(xx.max())
+
+
+def _folded_ankle(m, knee, hx, foot, H):
+    """折った脚の膝の下の、前の縁（体の真ん中から膝の側の、行ごとの一番外の形）が一番引っ込んだ行の足首。返すのは (x, y) か None。
+    脛は膝から足首へ前の縁を引っ込めながら下り、足首で足の甲へ折れて前へ出る。足首の真ん中は、前の縁から頭の 0.15 倍内（脛の太さの半分。私の推測）"""
+    import numpy as np
+    h, w = m.shape
+    fwd = 1 if knee[0] >= hx else -1
+    best = None
+    for y in range(int(knee[1] + 0.5 * H), int(min(h, foot - 0.05 * H))):
+        xs = np.nonzero(m[y])[0]
+        xs = xs[xs > hx] if fwd > 0 else xs[xs < hx]
+        if not len(xs):
+            continue
+        out = (xs.max() - hx) if fwd > 0 else (hx - xs.min())
+        if best is None or out < best[0]:
+            best = (out, y)
+    if best is None:
+        return None
+    return float(hx + fwd * (best[0] - 0.15 * H)), float(best[1])
+
+
 def _folded_knees(m, skin, hx, hip_y, foot, H):
     """脚を折った人（しゃがむ・膝をつく）の膝。返すのは [(x, y)]（読めなければ []）。
     立った人の決まりは、腰の下の脚の区間を下へたどるので、膝が腰より前や上に出る脚では、髪の先やもう片方の腿の上に膝の印が出た
@@ -1581,6 +1641,10 @@ def mask_frame(base, frame):
     # 高さで測ると 0.5 頭が広がって、肩の印が胴の外の紙に出た
     jy = int(min(h - 1, sh_y + 0.15 * H))
     sxs = {}
+    # 髪の色: 頭のてっぺんの少し下の、顔の真ん中の列（腕を、肩の外に垂れた髪の束に沿ってたどらないために使う）
+    pxa = np.asarray(base.convert("RGB"), dtype=float)
+    hy_, hx_ = int(min(h - 1, t + 0.1 * H)), int(round(min(w - 1, max(0, nose_x))))
+    hair_c = pxa[hy_, hx_] if m[hy_, hx_] and not skin[hy_, hx_] else None
     for s, sign in (("右", -1), ("左", 1)):
         x = sx + sign * half
         xi = int(round(min(w - 1, max(0, x))))
@@ -1635,6 +1699,13 @@ def mask_frame(base, frame):
         sh_mid = (shoulders["右"][1] + shoulders["左"][1]) / 2
         hip_y = max(t + HIP_SHARE * tall, sh_mid + HIP_BELOW * H)
         src["腰"] = "ratio"
+        if foot is not None and (foot - t) < FOLDED_TALL * H and hair_c is not None:
+            try:
+                brief = _folded_crotch(base, m, skin, hair_c, sh_mid, H)
+            except ImportError:   # scipy が無ければ背の比のまま
+                brief = None
+            if brief is not None:
+                src["腰"] = "brief"
     hip_y = min(hip_y, h - 1.0)
     hrun = _run_at(m[int(hip_y)], int(round(cx)))
     hip_half = 0.45 * H
@@ -1652,6 +1723,12 @@ def mask_frame(base, frame):
         center.append((float(x), float(y)))
     hx = center[-1][0]
     hips = {"右": (hx - hip_half, float(hip_y)), "左": (hx + hip_half, float(hip_y))}
+    hip_marks = hips
+    if src["腰"] == "brief":
+        # 腰の印は、股の頭 0.25 倍上で、股関節の横は帯の左右の端。腕と脚をたどる下の端（hip_y）は背の比のまま: 折った脚の人の腕は
+        # 膝の上に載り、脚は腰の真下へ下りないので、股から測った腰の高さを下の端にすると、しゃがみの左腕と左足首をたどれなくなった
+        by_ = min(brief[0] - 0.25 * H, h - 1.0)
+        hip_marks = {"右": (brief[1], float(by_)), "左": (brief[2], float(by_))}
     # 膝と足首（高さは比、左右は脚の区間。2 本に分かれた行を高さの近くで探す）
     none = {"右": None, "左": None}
     knees, ankles = dict(none), dict(none)
@@ -1770,6 +1847,12 @@ def mask_frame(base, frame):
                     knees[sd] = sides[sd]   # たどった脚の足首（脚の先）はそのまま。膝は、折った脚の腿の途中に置かれていた
                 elif sd not in traced:
                     knees[sd] = ankles[sd] = None   # 見えない脚に、立った人の比の印（髪の先の上）を置かない
+                    if len(sides) == 1:
+                        # 膝の出っ張りが 1 つで、もう片方の脚をたどれない: 横から見た人で、両膝が同じ向きに折れて重なっている（しゃがみの手本）。
+                        # 奥の膝は手前の膝の後ろにあり、奥の脛は膝の下の前の縁を作る。前の縁が一番引っ込んだ行（脛が足の甲へ折れる所）が足首の前
+                        kn_ = next(iter(sides.values()))
+                        knees[sd] = kn_
+                        ankles[sd] = _folded_ankle(m, kn_, hx, foot, H)
             src["折った脚"] = "folded"
     # 肘・手首: 主役の形で測り直した肩と腰から、腕をたどり直す（figure_guess.trace_arms）。見当の目印の腕は、顔の肌の大きさの比で
     # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
@@ -1782,13 +1865,18 @@ def mask_frame(base, frame):
         # 下ろした手が腰布や短パンの横に来る立ち姿で手首の前に切れた
         knee_y = None if foot is None else (hip_y + foot) / 2
         chains = {}
+        # 髪の色で腕を外すのは、両肩が肌の人（袖の無い腕）だけ。鎧や袖の色は髪の色に近いことがある（剣士の正面の右腕を捨てた）
+        r_ = max(1, int(0.1 * H))
+        bare = all(skin[int(max(0, shoulders[s_][1] - r_)):int(shoulders[s_][1] + r_ + 1),
+                        int(max(0, shoulders[s_][0] - r_)):int(shoulders[s_][0] + r_ + 1)].mean() >= 0.5 for s_ in ("右", "左"))
 
         def on_leg(x_, y_):
             # 脚の形: 腰の頭 0.3 倍より下で、たどった脚の区間（脚とみなかったたどりも含む）の中
             if y_ < hip_y + 0.3 * H:
                 return False
             return any(r_[0] <= x_ < r_[1] for r_ in leg_rows.get(int(y_), ()))
-        arms = figure_guess.trace_arms(base.convert("RGB"), m, sx, half, sh_mid_y, hip_y, H, bottom=knee_y, on_leg=on_leg, chains=chains)
+        arms = figure_guess.trace_arms(base.convert("RGB"), m, sx, half, sh_mid_y, hip_y, H, bottom=knee_y, on_leg=on_leg, chains=chains,
+                                       hair=hair_c if bare else None)
     except Exception as e:   # noqa: BLE001  たどれなければ腕の印を引かない（あることにしない）。訳は測った出どころに残す
         arms, chains = {}, {}
         src["腕"] = f"読めない（{type(e).__name__}: {e}）"
@@ -1856,6 +1944,10 @@ def mask_frame(base, frame):
             if got_ is not None:
                 elbows[s], wrists[s] = got_
                 src["腕"] = "skin"
+                if math.dist(shoulders[s], got_[0]) + math.dist(got_[0], got_[1]) < figure_guess.ARM_LEAST * H:
+                    # 肩から肘と肘から腕の先の道のりが、上腕と前腕を足した長さに足りない: 見えているのは上腕だけで、前腕は背中や胴の後ろへ回って
+                    # 見えない。細くなった先は手首ではなく肘（片膝立ちの右腕は、背中へ回した腕の肘を手首と読み、肘を上腕の途中に置いた）
+                    elbows[s], wrists[s] = got_[1], None
             else:
                 # 腰より下は見ない（脚の脛も細く、腕と同じ太さ）
                 got_ = _thin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, H, hip_y, hair,
@@ -1865,7 +1957,7 @@ def mask_frame(base, frame):
                     src["腕"] = "thin"
     src["points"] = "mask"
     return {"kind": "figure", "size": (w, h), "head_box": (float(x0), float(t), float(x1), float(chin)), "head_h": H,
-            "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hips,
+            "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hip_marks,
             "elbows": elbows, "wrists": wrists, "knees": knees, "ankles": ankles, "mask": body, "feet_y": foot,
             "center_line": center, "measured": src}
 
