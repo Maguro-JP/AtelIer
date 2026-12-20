@@ -161,7 +161,13 @@ class LayoutMixin:
             def export():
                 path, _ = QFileDialog.getSaveFileName(self, "配置を書き出す", "layout.cdlayout.json", "配置 (*.json)")
                 if path:
-                    L.export(self, path)
+                    try:
+                        L.export(self, path)
+                    except OSError as e:
+                        QMessageBox.warning(self, "配置を書き出せませんでした",
+                                            f"{Path(path).name} に書き出せませんでした（前のファイルはそのまま残っています）。\n"
+                                            f"空き容量を確かめるか、別の場所を選んで書き出し直してください。\n\n{e.strerror or e}")
+                        return
                     self.notify("配置を書き出しました", "ok", Path(path).name)
 
             def import_():
