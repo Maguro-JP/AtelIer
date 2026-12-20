@@ -870,8 +870,9 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
         mask = Image.fromarray((ids[box] == i).astype(np.uint8) * 255)
         layer.paste(fill_region(layer.crop(rect), mask, color), rect)
         drawn += 1
-    if ink_guide is not None:
-        return layer, drawn
+    # The ink-guided pass is the first Pro underpaint (B-395). It also gets the
+    # small full-size touches and the light edge blur: without them a simple
+    # reference came back pixel for pixel (the hidden base must never be shown).
     # Paint large first, then correct small. One pigment per large area erased
     # eyes, mouths, fingers and shoe marks; small full-size touches put back
     # only the places that still differ clearly from the reference.

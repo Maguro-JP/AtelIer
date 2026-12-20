@@ -2688,11 +2688,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             else:
                 parts = pt.parts(reference) if figure else None
                 say("下塗りを一つの面ずつ塗っています")
+                # 初めの塗り分けから、縁を守り清書の線で面を分ける細かい塗り分けにする。前は初めの回を粗い塗り分け
+                # （縮めて大きな面にまとめ、ぼかす）にしていて、目・眼鏡・耳のような小さい物を周りの面の色で塗りつぶし、
+                # 形・数の検品に「描かれていない」と言われて下塗りへ戻るのを繰り返した（人物の絵 38 枚で、粗い塗り分けは
+                # 12 枚で 20 語を消し、細かい塗り分けは 0 語。docs/knowledge/accuracy.md の B-395）
                 color, color_regions = scene_strokes.flat_color(
-                    reference, img.size, stop=stop, parts=parts, figure=figure,
-                    **({"protect_edges": True} if st.get("base_retry") else {}),
-                    **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
-                )
+                    reference, img.size, stop=stop, parts=parts, figure=figure, protect_edges=True, ink_guide=img)
         elif prefer_quality:
             return {"image": img, "words": words,
                     "note": "色の元にする参照の絵が無いので、清書の線のまま色を確かめます（下塗りでは画像生成をしません）"}
@@ -4879,11 +4880,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # ここでは見ない（tests/test_pro_stage_recovery.py）
             import hashlib
             seen = memo.setdefault("recovery_seen", {}).setdefault(stage, set())
-            # 下塗りの直し方の番号。0〜2 は塗り分けのやり直し（面に分ける・縁を守る・線を手がかりにする）、3 から先は
+            # 下塗りの直し方の番号。2 以下は塗り分け（初めから縁を守り清書の線で分ける 1 通り）、3 から先は
             # 崩れの所だけを塗り直す直し方（underpaint_mend.METHODS の順）
-            how = st.get("base_method", min(st.get("base_retry", 0), 2)) if stage == "下塗り" else None
+            how = st.get("base_method", 2) if stage == "下塗り" else None
             key = (hashlib.md5(rejected.tobytes()).hexdigest(), rejected.size, tuple(sorted(str(f) for f in failures)), how)
             no_progress = key in seen
+            if stage == "下塗り" and how < 3:
+                # 塗り分けは種を使わず、同じ手本と同じ清書からは同じ絵しか出ない。もう一度塗り分けても同じ崩れになるので、
+                # 崩れの所を直す直し方へすぐ移る（同じ絵を塗り直す回を作らない）
+                no_progress = True
             if stage == "下塗り":
                 # 塗り直すたびに数画素だけ違う絵が出ると、上の「同じ絵」には当たらず、崩れが減らないまま同じ直し方を
                 # 終わりなく繰り返した（Pro の塗りの直しの無限ループ）。同じ直し方で崩れの重さが前より軽くならなければ、
@@ -4931,16 +4936,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 remaining[failure_key] = [flaw]
                 row["recovery_stalled"] = True
                 if stage == "下塗り":
-                    # 段を全部上げた（最後は元絵と違う画素を全部元絵の画素にした）のに崩れが軽くならない。下塗りの出口の検品は
-                    # 元絵（土台）と比べて新しく出た崩れだけを見るので、元絵と同じ絵での崩れは、同じ絵を違って読んだ検品の
-                    # 読み違い。前（0.1.384〜）はここで保留にして止まり、影へ進まず絵が描き終わらなかった。読み違いは崩れとして
+                    # 段を全部上げた（最後は崩れの所を周りまで元絵の画素で描き直した。ほかの所も元絵との差は小さい）のに
+                    # 崩れが軽くならない。下塗りの出口の検品は元絵（土台）と比べて新しく出た崩れだけを見るので、元絵とほぼ同じ
+                    # 絵での崩れは、検品の読み違い。前（0.1.384〜）はここで保留にして止まり、影へ進まず絵が描き終わらなかった。読み違いは崩れとして
                     # 後ろの工程へ持ち越さず（仕上げへのしわ寄せをしない）、検品の記録に残して先へ進む。
                     # 段は必ず上がり同じ段へ戻らないので、同じ絵と同じ直し方を終わりなく繰り返すことは無い
                     remaining.pop(failure_key, None)
                     row.pop("recovery_stalled", None)
                     gate_log.append({"where": f"「{stage}」の出口", "why": [str(f) for f in failures][:5], "misread": True})
                     row["misread"] = True   # 出口の門が清書へ戻した絵ではなく、元絵の色まで直した下塗りを採る（finish_phase）
-                    say(f"「{stage}」を元絵と同じ色まで直しても、検品が同じ崩れを読みました。元絵と同じ絵なので検品の読み違いとみて、"
+                    say(f"「{stage}」を元絵の色まで直しても、検品が同じ崩れを読みました。元絵とほぼ同じ絵なので検品の読み違いとみて、"
                         "崩れを持ち越さずに先へ進みます")
                     return False
                 say(f"「{stage}」へ戻って直しても、前と同じ絵と同じ崩れになりました。進みが止まったので、残った崩れとして数えて先へ進みます")

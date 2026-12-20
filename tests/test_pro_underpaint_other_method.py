@@ -43,8 +43,8 @@ class ProUnderpaintOtherMethodTest(unittest.TestCase):
                 patch.object(pause_keep, "ROOT", Path(d) / "paused"):
             pro_stop.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k",
                           checks=ShapeCheck, prefer_quality=True, say=log.append, pause_key="othermethod")
-        # 塗り分けの直し方 3 つは前と同じ順に試し、進みが止まってから別の直し方へ移る（塗り分けはもう呼ばない）
-        self.assertEqual(calls, [(False, False), (True, False), (True, True), (True, True)], log[-10:])
+        # 細かい塗り分けを 1 回。同じ塗り分けは同じ絵しか出さないので、崩れの所だけを塗り直す直し方へ移る（塗り分けはもう呼ばない）
+        self.assertEqual(calls, [(True, True)], log[-10:])
         self.assertTrue(any(underpaint_mend.SAY["狭く"] in m for m in log), log[-20:])
         self.assertFalse(any("下塗り" in m and "保留" in m for m in log), log[-20:])
         steps = [m for m in log if m.startswith("工程 ")]
@@ -68,6 +68,7 @@ class ProUnderpaintOtherMethodTest(unittest.TestCase):
         ref = Image.new("RGB", (64, 96), (250, 250, 250))
         ref.paste((120, 100, 90), (0, 60, 64, 96))
         bad = ref.copy()
+        bad.putpixel((40, 10), (245, 245, 245))   # 塗り分けは手本と少し違う（直した下塗りが手本そのものにならない）
         bad.paste(RED, BLOB)
         before = sum(1 for p in bad.getdata() if p == RED)
         for method in underpaint_mend.METHODS:

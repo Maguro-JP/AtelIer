@@ -2,7 +2,7 @@
 
 筆の塗りや直しの工程は、塗り直すたびに数画素だけ違う絵を出すことがある。0.1.384 からは、同じ直し方で崩れが
 軽くならないと下塗りで保留にしたので、直しきらずに止まり、影より先へ進まず絵が描き終わらなかった。
-進みが止まった直し方は捨てて、次の段（崩れの所だけを塗る → 広げる → 元絵の色を置く → その所だけ描き直す → 元絵を写す）へ
+進みが止まった直し方は捨てて、次の段（崩れの所だけを塗る → 広げる → 元絵の色を置く → その所だけ描き直す）へ
 必ず上がり、同じ段へは戻らない（同じ絵と同じ直し方の終わらない繰り返しを作らない）。回数や秒では切らない"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -58,8 +58,8 @@ class ProUnderpaintNoProgressTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             keep = Path(d) / "k"
             run(self.fill_counter(options), log, keep)
-            # 塗り分けの直し方 3 つを試し、崩れが減らないので元絵の色を置く段へ上がり、崩れが消えて影へ進む
-            self.assertEqual(options, [(False, False), (True, False), (True, True), (True, True)], log[-10:])
+            # 細かい塗り分けを 1 回。同じ塗り分けは同じ絵しか出さないので、崩れの所を直す段へ上がり、元絵の色を置く段で崩れが消えて影へ進む
+            self.assertEqual(options, [(True, True)], log[-10:])
             self.assertTrue(any(underpaint_mend.SAY["元の色を置く"] in m for m in log), log[-20:])
             self.assertTrue(any("「下塗り」の検品: 崩れは見つかりませんでした" in m for m in log), log[-20:])
             self.assertFalse(any("検品の読み違い" in m for m in log))
@@ -84,7 +84,7 @@ class ProUnderpaintNoProgressTest(unittest.TestCase):
         with TemporaryDirectory() as d, patch.object(underpaint_mend, "mend", side_effect=mend):
             keep = Path(d) / "k"
             run(self.fill_counter(options), log, keep)
-            self.assertEqual(len(options), 4, log[-10:])
+            self.assertEqual(options, [(True, True)], log[-10:])
             moved = [m for m in log if "別の直し方に移ります" in m]
             said = [next(k for k, v in underpaint_mend.SAY.items() if v in m) for m in moved]
             self.assertEqual(said, list(underpaint_mend.METHODS), moved)   # 段は必ず上がり、同じ段へ戻らない
