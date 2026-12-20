@@ -40,8 +40,8 @@ PLUS_SPEED = PRO_SPEED
 # Plus は補修となぞり直し）。直しは回数が多くなるので回を重ねるほど速く見せ、初回の魅せる所に時間を回す。
 # 値は 2026-12-20 の利用者の指定（Plus 4・6・8、Pro 2・4・8）。速さを変えるときは、この表だけを直す。
 # 工程ごとに変えたいときは *_STAGE_SPEEDS に {レイヤーの種類: (初回, 直し 1 回目, 直し n 回目)} を足す（既定では使わない）。
-# Pro の線の工程（ToolPlayer の線）は、紙に付けて引く速さを人の手の速さにした決まり（#418、ToolPlayer.LINE_SPEED）があるので、
-# 表の値を初回の値で割った比（Pro の既定では初回 1 倍、直しの 1 回目 2 倍、n 回目 4 倍）を LINE_SPEED に掛けて使う
+# Pro の線の工程（ToolPlayer の線）も同じ表の値を、人の手の速さ（ToolPlayer.LINE_SPEED）に掛けて使う（line_ratio。前は #418 で
+# 人の手の速さのままだったが、2026-12-20 の利用者の指定「Pro は 2・4・8」で線の工程も例外にしない）
 PRO_ROUNDS = (2.0, 4.0, 8.0)
 PLUS_ROUNDS = (4.0, 6.0, 8.0)
 PRO_STAGE_SPEEDS: dict = {}
@@ -60,11 +60,9 @@ def speed_row(kind=None, plus: bool = False) -> tuple:
 
 
 def line_ratio(kind=None, rounds: int = 0) -> float:
-    """Pro の線の工程で、紙に付けて引く速さ（人の手の速さ、ToolPlayer.LINE_SPEED）に掛ける倍率。表の値を初回の値で割った比
-    （初回は人の手の速さのまま #418、直しの回だけ速く）。高速モードなら FAST_SPEED（線も人の手の FAST_SPEED 倍）"""
-    if FAST:
-        return FAST_SPEED
-    return stage_speed(kind, rounds) / speed_row(kind)[0]
+    """Pro の線の工程で、紙に付けて引く速さ（人の手の速さ、ToolPlayer.LINE_SPEED）に掛ける倍率。ほかの工程と同じ Pro の表の値
+    （初回 2 倍・直しの 1 回目 4 倍・2 回目から 8 倍。利用者の指定で線の工程も例外にしない）。高速モードなら FAST_SPEED"""
+    return stage_speed(kind, rounds)
 
 
 def stage_speed(kind=None, rounds: int = 0, plus: bool = False) -> float:

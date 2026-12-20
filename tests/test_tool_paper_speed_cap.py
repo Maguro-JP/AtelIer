@@ -77,11 +77,11 @@ class PaperSpeedCap(unittest.TestCase):
 
     def test_lines_follow_the_stage_and_round_table(self):
         """Pro の速さの表（tool_motion.PRO_ROUNDS）の回数を受けた線の工程は、紙に付けて進む速さの上限と下限が、どちらも
-        人の手の LINE_SPEED × tool_motion.line_ratio 倍（表の値 ÷ 表の初回の値。初回は人の手の速さのまま #418、直しの 1 回目は 2 倍、
-        直しの n 回目は 4 倍）になる。速めても 1 コマに進む道のりは決めた速さを超えない（跳ばない）"""
+        人の手の LINE_SPEED × tool_motion.line_ratio 倍（表の値そのまま。初回 2 倍、直しの 1 回目 4 倍、直しの n 回目 8 倍。
+        2026-12-20 の利用者の指定で線の工程も例外にしない）になる。速めても 1 コマに進む道のりは決めた速さを超えない（跳ばない）"""
         from atelier.paint import tool_motion
         from atelier.paint.tool_player import ToolPlayer
-        for kind, rounds, ratio in (("線画", 0, 1.0), ("線画", 1, 2.0), ("線画", 2, 4.0)):
+        for kind, rounds, ratio in (("線画", 0, 2.0), ("線画", 1, 4.0), ("線画", 2, 8.0)):
             self.assertEqual(tool_motion.line_ratio(kind, rounds), ratio)
             cap = ToolPlayer.LINE_SPEED * ratio
             with self.subTest(kind=kind, rounds=rounds):
@@ -147,7 +147,7 @@ class PaperSpeedCap(unittest.TestCase):
             tool_motion.FAST = False
         self.assertEqual([tool_motion.stage_speed("塗り", r) for r in (0, 1, 2, 3)], [2.0, 4.0, 8.0, 8.0])
         self.assertEqual([tool_motion.stage_speed("塗り", r, plus=True) for r in (0, 1, 2, 3)], [4.0, 6.0, 8.0, 8.0])
-        self.assertEqual([tool_motion.line_ratio("線画", r) for r in (0, 1, 2)], [1.0, 2.0, 4.0])
+        self.assertEqual([tool_motion.line_ratio("線画", r) for r in (0, 1, 2)], [2.0, 4.0, 8.0])
         self.assertAlmostEqual(brush(tool_motion.stage_speed("塗り", 1)), 4.0)
         self.assertAlmostEqual(brush(None), tool_motion.PRO_SPEED)
 
