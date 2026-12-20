@@ -87,7 +87,10 @@ class LibraryFolders(QWidget):
         self.images = QListView()
         self.images.setUniformItemSizes(True)
         self.images.setModel(self.proxy)
+        # ダブルクリックは見る窓で見るだけ（キャンバスに出すと描いている途中の絵が入れ替わった）。置くのは右クリックから
         self.images.doubleClicked.connect(self.open_image)
+        self.images.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.images.customContextMenuRequested.connect(self.image_menu)
         lay.addWidget(self.images, 1)
         self.preview = QLabel("画像のプレビュー")
         self.preview.setAlignment(Qt.AlignCenter)
@@ -102,7 +105,8 @@ class LibraryFolders(QWidget):
         self.status = QLabel("フォルダ内の画像をコピーせず表示します。")
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
-        open_btn = QPushButton("選んだ画像を開く")
+        open_btn = QPushButton("見る")
+        open_btn.setToolTip("選んだ画像を別の窓で見ます。キャンバスには触りません。キャンバスに出すときは右クリックの「キャンバスに置く」です")
         open_btn.clicked.connect(lambda: self.open_image(self.images.currentIndex()))
         lay.addWidget(open_btn)
         self.folders.currentIndexChanged.connect(self.scan)
@@ -216,6 +220,32 @@ class LibraryFolders(QWidget):
         self.w.in_background(work, done, "ライブラリーの画像をプレビュー")
 
     def open_image(self, idx):
+        """見る窓で見る（キャンバス・レイヤー・履歴には触らない）。前と次は、絞り込んだ今の並びで動く"""
+        if not (idx.isValid() and self.loaded_root is not None):
+            return None
+        paths = [str(self.loaded_root / self.proxy.data(self.proxy.index(r, 0))) for r in range(self.proxy.rowCount())]
+        from atelier.panels.image_viewer import viewer_of
+        v = viewer_of(self.w)
+        v.show_paths(paths, idx.row(), self.w.open_path)
+        return v
+
+    def place_image(self, idx):
+        """キャンバスに置く（利用者が選んだときだけ）"""
         if idx.isValid() and self.loaded_root is not None:
-            relative = self.proxy.data(idx)
-            self.w.open_path(str(self.loaded_root / relative))
+            self.w.open_path(str(self.loaded_root / self.proxy.data(idx)))
+
+    def image_menu(self, pos, run: bool = True):
+        idx = self.images.indexAt(pos)
+        if not idx.isValid():
+            return None
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        m.addAction("見る", lambda: self.open_image(idx)).setToolTip("別の窓で見ます。キャンバスには触りません")
+        m.addAction("キャンバスに置く", lambda: self.place_image(idx)).setToolTip(
+            "この画像をキャンバスに開きます。今の絵は元に戻すで戻せます")
+        if not run:
+            return m
+        from atelier.app.main_window import exec_once
+        exec_once(m, self.images.viewport().mapToGlobal(pos))
+        return None

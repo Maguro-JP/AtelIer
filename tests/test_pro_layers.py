@@ -168,7 +168,7 @@ class ProLayersWindowTest(unittest.TestCase):
         path = w.library.items[0]["path"]
         works = w.library_panel.works
         item = next(works.item(i) for i in range(works.count()) if works.item(i).data(Qt.UserRole + 1) == path)
-        works.itemDoubleClicked.emit(item)
+        w.library_panel.place_item(item)   # キャンバスに置く（ダブルクリックは見る窓）
         self.qapp.processEvents()
         self.assertEqual(w.source_path, path)
         return self.flat().convert("RGB")
