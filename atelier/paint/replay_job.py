@@ -45,8 +45,10 @@ class ReplayJob:
     START_AHEAD = 2.0   # 塗る順を作り終える前に描き始めるとき、先に貯めておく運びの秒（塗る速さで数える。私の推測）
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
-                 allow_white: bool = False, under=None, exact: bool = False, light: bool = False):
+                 allow_white: bool = False, under=None, exact: bool = False, light: bool = False, pace_x=None):
         self.tool = tool
+        # 筆の速さ（人の筆の何倍か。tool_motion.stage_speed の工程と回数の表から窓が入れる）。無ければ tool_motion.PRO_SPEED
+        self.pace_x = pace_x
         self.light = light              # 明度の効果だけを置くか（影・明暗。#449）。黒か白の膜の濃さだけで暗く・明るくする
         self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
         self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
@@ -174,11 +176,12 @@ class ReplayJob:
         return total
 
     def _start_speed(self):
-        """1 コマの道のり。人の筆の速さ（tool_motion の筆）の tool_motion.PRO_SPEED 倍で、工程の始めから終わりまで変えない。
+        """1 コマの道のり。人の筆の速さ（tool_motion の筆）の pace_x 倍（無ければ tool_motion.PRO_SPEED 倍）で、工程の始めから終わりまで変えない。
         道のりが長い工程だけを速めることはしない（目安の秒に収めようと途中で速めると、筆が急に走って見えた）"""
         from atelier.paint import tool_motion
         px_mm = tool_motion.px_per_mm(self.before.size)
-        self.speed = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0 * tool_motion.PRO_SPEED
+        x = float(self.pace_x) if self.pace_x is not None else tool_motion.FAST_SPEED if tool_motion.FAST else tool_motion.PRO_SPEED
+        self.speed = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0 * x
 
     def advance(self, n: int):
         """筆を n コマ進める。返すのは最後のコマの筆の先 (x, y, 半径) か None（上げている・待っている）"""

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 PAPER_LONG_MM = 257.0     # 絵の長い辺を B5 の長い辺とみる（私の推測）
 TRAVEL_MM_S = 300.0       # 筆を上げて次の所へ移る速さの上限（描く速さより速い。私の推測）
@@ -34,6 +35,45 @@ PRO_SPEED = 4.0
 # （3.9 倍）に Pro の一番遅い速さ（PRO_SPEED）を合わせた。Plus は生成した絵をなぞる分だけ Pro より筆の本数が少ないので、同じ倍率でも
 # 全体の時間は Pro より短い。値は私の推測
 PLUS_SPEED = PRO_SPEED
+# 描く様子の速さの表（人の手の速さの何倍か）。Pro と Plus で別の表にし、(初回, 直しの 1 回目, 直しの 2 回目から) の 3 段を持つ。
+# 直しは、同じ工程の絵がその絵の中でもう一度届いた回（Pro は検品のあとの描き直し・崩れの直し・「（直し）」のレイヤー、
+# Plus は補修となぞり直し）。直しは回数が多くなるので回を重ねるほど速く見せ、初回の魅せる所に時間を回す。
+# 値は 2026-12-20 の利用者の指定（Plus 4・6・8、Pro 2・4・8）。速さを変えるときは、この表だけを直す。
+# 工程ごとに変えたいときは *_STAGE_SPEEDS に {レイヤーの種類: (初回, 直し 1 回目, 直し n 回目)} を足す（既定では使わない）。
+# Pro の線の工程（ToolPlayer の線）は、紙に付けて引く速さを人の手の速さにした決まり（#418、ToolPlayer.LINE_SPEED）があるので、
+# 表の値を初回の値で割った比（Pro の既定では初回 1 倍、直しの 1 回目 2 倍、n 回目 4 倍）を LINE_SPEED に掛けて使う
+PRO_ROUNDS = (2.0, 4.0, 8.0)
+PLUS_ROUNDS = (4.0, 6.0, 8.0)
+PRO_STAGE_SPEEDS: dict = {}
+PLUS_STAGE_SPEEDS: dict = {}
+# 高速モード（設定のデバッグの「高速モード」。atelier/app/settings.apply_debug が入れる）。オンなら Pro・Plus のどの工程も直しも
+# FAST_SPEED 倍で描く。筆を上げて移る・1 コマに 1 本・置く画素は変えない。16 倍は私の推測（試すときに待たない速さ）
+# 環境変数 ATELIER_FAST=1 でも入る（窓の経路で描かせる試験を 16 倍で流すため。tests/fast_mode.py。速さそのものを測る試験は外して流す）
+FAST = os.environ.get("ATELIER_FAST") == "1"
+FAST_SPEED = 16.0
+
+
+def speed_row(kind=None, plus: bool = False) -> tuple:
+    """工程 kind（レイヤーの種類）の速さの表の 1 行 (初回, 直し 1 回目, 直し n 回目)。plus は Plus の表"""
+    stages, rounds = (PLUS_STAGE_SPEEDS, PLUS_ROUNDS) if plus else (PRO_STAGE_SPEEDS, PRO_ROUNDS)
+    return tuple(float(v) for v in stages.get(kind, rounds))
+
+
+def line_ratio(kind=None, rounds: int = 0) -> float:
+    """Pro の線の工程で、紙に付けて引く速さ（人の手の速さ、ToolPlayer.LINE_SPEED）に掛ける倍率。表の値を初回の値で割った比
+    （初回は人の手の速さのまま #418、直しの回だけ速く）。高速モードなら FAST_SPEED（線も人の手の FAST_SPEED 倍）"""
+    if FAST:
+        return FAST_SPEED
+    return stage_speed(kind, rounds) / speed_row(kind)[0]
+
+
+def stage_speed(kind=None, rounds: int = 0, plus: bool = False) -> float:
+    """工程 kind の rounds 回目の描く様子の速さ（人の手の何倍か）。rounds は 0 が初回、1 が直しの 1 回目、2 から先は直しの n 回目。
+    plus は Plus の表、外すと Pro の表。高速モード（FAST）なら、どれも FAST_SPEED"""
+    if FAST:
+        return FAST_SPEED
+    row = speed_row(kind, plus)
+    return row[min(max(0, int(rounds)), len(row) - 1)]
 
 
 class Tool:
@@ -120,12 +160,16 @@ def ease_table(n: int = 1025):
     return got
 
 
-def plus_pace_px_s(key: str, size) -> float:
-    """Plus の工程の筆の速さ（絵の画素／秒）。工程の画材 key の人の手の速さ × PLUS_SPEED。知らない画材は線の道具の速さ"""
+def plus_pace_px_s(key: str, size, kind=None, rounds: int = 0) -> float:
+    """Plus の工程の筆の速さ（絵の画素／秒）。工程の画材 key の人の手の速さ × Plus の速さの表（stage_speed、工程 kind の rounds 回目）。
+    kind の無い頼みは PLUS_SPEED。知らない画材は線の道具の速さ"""
     t = TOOLS.get(key, TOOLS[LINE_TOOL])
-    return t.speed_mm_s * PLUS_SPEED * px_per_mm(size)
+    x = PLUS_SPEED if kind is None else stage_speed(kind, rounds, plus=True)
+    return t.speed_mm_s * x * px_per_mm(size)
 
 
-def plus_travel_px_s(size) -> float:
-    """Plus の再生で、筆を上げて次の所へ移る速さ（絵の画素／秒）。人の手の移る速さ（TRAVEL_MM_S）× PLUS_SPEED"""
-    return TRAVEL_MM_S * PLUS_SPEED * px_per_mm(size)
+def plus_travel_px_s(size, kind=None, rounds: int = 0) -> float:
+    """Plus の再生で、筆を上げて次の所へ移る速さ（絵の画素／秒）。人の手の移る速さ（TRAVEL_MM_S）× 描く速さと同じ倍率
+    （描く速さだけを上げて、上げて移る筆が描く筆より遅くならないように）"""
+    x = PLUS_SPEED if kind is None else stage_speed(kind, rounds, plus=True)
+    return TRAVEL_MM_S * x * px_per_mm(size)
