@@ -127,6 +127,35 @@ class ShapeToolsTest(Base):
         self.assertEqual(self.c.shape_points, [])
         self.assertEqual(inked(self.c), [])
 
+    def test_polygon_shape_refuses_locked_layer_on_enter_and_double_click(self):
+        """角を置いたあとにレイヤーをロックしたら、Enter でもダブルクリックでも画素と履歴を変えない（B-397、#576）"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        self.tool("polyshape")
+        for finish in ("enter", "double"):
+            for p in ((30, 30), (170, 30), (100, 160)):
+                click(self.c, p)
+            self.c.set_locked(self.c.current, True)
+            undo = len(self.c.undo_names)
+            refused = []
+            self.c.refused.connect(refused.append)
+            if finish == "enter":
+                QTest.keyClick(self.c, Qt.Key_Return)
+            else:
+                self.c.shape_points.append(self.c.shape_points[-1])   # ダブルクリックの 1 回目が置く角
+                click(self.c, (100, 160), double=True)
+            self.c.refused.disconnect(refused.append)
+            self.assertEqual(inked(self.c), [], finish)
+            self.assertEqual(len(self.c.undo_names), undo, finish)
+            self.assertTrue(refused, finish)
+            self.assertEqual(self.c.shape_points, [], finish)
+            self.c.set_locked(self.c.current, False)
+        # 対照: ロックしていなければ Enter で描ける
+        for p in ((30, 30), (170, 30), (100, 160)):
+            click(self.c, p)
+        QTest.keyClick(self.c, Qt.Key_Return)
+        self.assertTrue(ink(self.c, 100, 30))
+
 
 class RulerTest(Base):
     def wobbly(self, a, b, n=30, amp=6):

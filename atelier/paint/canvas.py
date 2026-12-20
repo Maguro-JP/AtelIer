@@ -2133,9 +2133,14 @@ class Canvas(QGraphicsView):
         self.set_selection(self.selection, self.selection_shape)
         if len(pts) < 3 or not self.layers:
             return False
+        layer = self.layers[self.current]
+        if not layer.visible or layer.locked:   # 角を置いたあとにロック・非表示にした、または別のレイヤーへ移った（#576）
+            self.refused.emit(f"「{layer.name}」は{'隠して' if not layer.visible else 'ロックして'}いるので描けません。"
+                              "レイヤーの欄で出すか、ロックを外すか、ほかのレイヤーを選んでください")
+            return False
         self.used_color.emit()
         self.snapshot()
-        img = self.layers[self.current].image
+        img = layer.image
         p = QPainter(img)
         p.setRenderHint(QPainter.Antialiasing)
         if self.selection is not None:
