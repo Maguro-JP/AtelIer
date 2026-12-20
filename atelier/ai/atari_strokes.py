@@ -529,6 +529,10 @@ HIP_RANGE = (0.38, 0.66)  # 股（脚が 2 本に分かれる所）とみる高�
 ANKLE_SEARCH = 1.0        # 足首を探す高さは、足の裏から頭の高さのこの倍まで（下腿の下半分。私の推測）
 HAIR_NEAR = 40            # 腕の印の色が頭のてっぺんの髪の色とこの値（RGB の成分の差）より近ければ、髪の束を腕とたどった（私の推測）
 SEATED_FORWARD = 0.6      # 座った人の足とみる、体の真ん中から前へ出た長さ（頭の高さの倍。立った人の足首は腰の真下。私の推測）
+FOLDED_TALL = 5.5         # てっぺんから足の裏までがこの頭の数より短い人は、脚を折った人（しゃがむ・膝をつく）とみる（手本の立った人は 5.98〜8.8、
+                          # 椅子の人 5.56、片膝立ち 5.25、しゃがみ 4.39。私の推測）
+FOLDED_PROM = 0.3         # 折った脚の膝とみる、前の縁の出っ張りの高さ（上と下の凹みから。頭の高さの倍。しゃがみの足先は 0.26。私の推測）
+FOLDED_INSET = 0.25       # 膝の真ん中は、前の縁からこの頭の倍だけ内（膝の幅の半分。私の推測）
 SEATED_STEP = 0.3         # 重なったすねの区間が腿に付いたとみる、1 行での幅の広がり（頭の高さの倍。私の推測）
 LEG_COLOR = 90            # たどる脚の区間の色が、脚の色からこの値（RGB の成分の差）より離れたら脚の外（私の推測）
 LEG_COLOR_FROM = 0.3      # 脚の色は、すぐ上の頭の高さのこの倍の行の中央値（私の推測）
@@ -568,6 +572,7 @@ ARM_THICK = 0.5           # 細い所（腕）とみる太さ。頭の高さの�
 ARM_GROW = 1.6            # 太い所を広げる倍（私の推測）
 ARM_REACH = 0.8           # 細い所の腕は、肩の印からこの頭の内に始まる（私の推測）
 HEAD_OFF = 0.2            # 髪を含む頭の幅に取る行は、区間の真ん中が顔の真ん中の列からこの倍（区間の幅の）の内（私の推測）
+HEAD_EVEN = 1.1           # 頭の幅がそろっているとみる、一番広い行と一番狭い行の比（椅子の手本で 1.04。腕が重なる行は 1.3 倍を超える。私の推測）
 HEAD_TALL = 1.3           # 髪を含む頭の高さは、髪を含む幅のこの倍まで（手本の 9 体で 1.0〜1.25 倍。私の推測）
 CROWN_LEAST = 0.3         # 載っている塊を顔に取るのは、一番大きな肌の塊のこの倍以上のときだけ（私の推測）
 PROFILE_FACE = 0.35       # 顔の肌の幅が髪を含む頭の幅のこの割合より細ければ横向きとみる（手本の正面 0.5〜1.0、剣士の横向き 0.21。私の推測）
@@ -662,9 +667,19 @@ def _split_skin(m, sk, tall, least):
         return (area >= least and h2 <= FACE_TALL * tall and FACE_ASPECT[0] <= w2 / max(1, h2) <= FACE_ASPECT[1]
                 and _crowned_above(m, sk, s2, h2))
     objs = ndimage.find_objects(lab)
-    if any(sl is not None and face_like(sl, int((lab[sl] == k).sum())) for k, sl in enumerate(objs, 1)):
+    areas = [0 if sl is None else int((lab[sl] == k).sum()) for k, sl in enumerate(objs, 1)]
+    # 顔の形の塊があっても、一番大きな塊の CROWN_LEAST 倍より小さければ、耳の横や肩の上の髪の隙間の欠片で、顔は首や上げた腕とつながった
+    # 大きな塊の中にある（しゃがむ手本は顔と首が 1 つの細い塊で、耳の横の欠片を顔と読んで頭の高さを 1/3 に読んだ。片膝立ちの手本は顔と
+    # 上げた腕が 1 つの塊で、拳まで頭の枠に入れた）。主役の形のてっぺんにあって髪の載らない塊は肌の色の帽子で、顔ではないので比べない
+    rows_m = np.nonzero(m.any(axis=1))[0]
+    top_m = int(rows_m[0]) if len(rows_m) else 0
+    big = max((areas[k - 1] for k, sl in enumerate(objs, 1)
+               if sl is not None and not (sl[0].start <= top_m + 0.02 * tall and not _crowned(m, sk, sl, sl[0].stop - sl[0].start))),
+              default=0)
+    if any(sl is not None and areas[k - 1] >= CROWN_LEAST * big and face_like(sl, areas[k - 1]) for k, sl in enumerate(objs, 1)):
         return sk, None
     cands = []   # (上の端, 広さ, 塊の番号, 開いた形の中の顔の画素)
+    kept = {}    # 半径ごとの、開いたあとに残った肌（どの塊の物も）
     for k, sl in enumerate(objs, 1):
         if sl is None or int((lab[sl] == k).sum()) < least:
             continue
@@ -677,6 +692,7 @@ def _split_skin(m, sk, tall, least):
             opened = ndimage.binary_opening(np.pad(part, r + 1), structure=(xx * xx + yy * yy) <= r * r)[r + 1:-r - 1, r + 1:-r - 1]
             lb, _nb = ndimage.label(opened)
             used = r
+            kept.setdefault(used, np.zeros_like(sk))[sl] |= opened
             r += max(1, r // 10)
             for j, s1 in enumerate(ndimage.find_objects(lb), 1):
                 area = int((lb[s1] == j).sum())
@@ -705,6 +721,10 @@ def _split_skin(m, sk, tall, least):
     best, drop = group[0], 0.0
     for a, b in zip(group, group[1:]):
         d = 1.0 - b[5] / max(1, a[5])
+        lost = a[3] & ~b[3]
+        lost[:b[0] + b[5]] = False   # 首で切れるのは顔の下の端。上の端（前髪の間の細い額）が削れた分は見ない
+        if lost.sum() and float((lost & kept[b[4]]).sum()) < 0.5 * float(lost.sum()):
+            continue   # 下の端で縮んだ分が開いて消えた: 首で切れたのではなく、顎や顔の下の半分が円で削れた
         if d > max(drop, NECK_CUT):
             best, drop = b, d
     out = (sk & (lab != best[2])) | best[3]
@@ -725,6 +745,7 @@ def _skin_head(base, m, top, bottom, skin=None):
     sk = ndimage.binary_opening(fg.skin(base) if skin is None else skin, iterations=1) & m
     sk[lim:] = False
     least = fg.SKIN_LEAST * m.shape[0] * m.shape[1]
+    whole = sk   # 分ける前の肌（分けたあとの sk からは、顔から切り離した腕や胸の肌が抜ける）
     sk, split = _split_skin(m, sk, tall, least)
     lab, n = ndimage.label(sk)
     if not n:
@@ -779,6 +800,20 @@ def _skin_head(base, m, top, bottom, skin=None):
     # 肌の幅が頭の幅の半分ほどになり、肌の幅の倍だけでは頭のてっぺんまで届かずに頭の丸が低く小さく出た（姿勢の違う手本の 4 体）
     side = [rr[1] - rr[0] for rr in (_run_at(m[y], c) for y in range(int(fy0), int(min(m.shape[0], fy0 + 0.5 * fw))))
             if rr is not None and rr[0] <= c < rr[1] and 1.0 * fw <= rr[1] - rr[0] <= HEAD_WIDE * fw]
+    dome = None                  # 頭の幅のそろいから上ったときの、上る行の幅の上限
+    if not side:
+        # 3/4 の向きで髪が顔の横を隠すと、髪を含む頭の幅が顔の肌の幅の HEAD_WIDE 倍を超え、幅が 1 つも取れずに顔の肌の幅の倍で止まり、
+        # 頭のてっぺんの手前で上るのをやめた（椅子の手本で額まで肌の塊が取れたとき）。腕が頭に重なる行は幅が跳ねるので、顔の肌の上の端から
+        # 顔の幅の半分までの行の幅がそろっている（一番広い行が一番狭い行の HEAD_EVEN 倍の内）ときは、その幅を頭の幅とみて上る
+        # 顔の肌の外の分が肌の行は、頭の横に沿って上げた腕（伸びの手本）で、髪ではないので取らない
+        def hair_side(y, rr):
+            out = np.r_[whole[y, rr[0]:min(rr[1], fx0)], whole[y, max(rr[0], fx1):rr[1]]]
+            return len(out) > 0 and float(out.mean()) < 0.5
+        even = [rr[1] - rr[0] for y, rr in ((y, _run_at(m[y], c)) for y in range(int(fy0), int(min(m.shape[0], fy0 + 0.5 * fw))))
+                if rr is not None and rr[0] <= c < rr[1] and abs((rr[0] + rr[1]) / 2 - c) <= HEAD_OFF * (rr[1] - rr[0]) and hair_side(y, rr)]
+        if even and len(even) >= max(2, int(0.5 * fw) - 1) and min(even) >= fw and max(even) <= HEAD_EVEN * min(even):
+            side = [float(np.median(even))]
+            dome = HEAD_EVEN * side[0]
     reach = max(HEAD_UP * fw, HEAD_TALL * max(side)) if side else HEAD_UP * fw
     try:   # 黒髪の白い光沢は紙と同じ色で主役の形に穴が開き、そこで止まって頭のてっぺんを低く読んだ（椅子に座る手本）。穴を埋めた形で上る
         from scipy import ndimage as _nd
@@ -786,6 +821,12 @@ def _skin_head(base, m, top, bottom, skin=None):
     except Exception:   # noqa: BLE001
         filled = m
     while r > 0 and filled[r - 1, c] and chin - r < reach:
+        if dome is not None:
+            # 頭は上へ丸く細くなる。上る行の幅が頭の幅を超えて広がったら、頭の横に沿って上げた腕の上へ出た（伸びの手本で、頭の横の腕の
+            # 区間が顔の行からそろった幅で続き、頭の幅とみた幅で上ると、頭の上で組んだ手まで頭に入れた）
+            rr = _run_at(filled[r - 1], c)
+            if rr is None or rr[1] - rr[0] > dome:
+                break
         r -= 1
     eye = fy0 + 0.45 * (chin - fy0)
     half, mid = 0.65 * fw, float(c)
@@ -1401,6 +1442,52 @@ def _seated_hidden_leg(m, px, skin, body_c, hx, hip_y, foot, H):
     return out
 
 
+def _folded_knees(m, skin, hx, hip_y, foot, H):
+    """脚を折った人（しゃがむ・膝をつく）の膝。返すのは [(x, y)]（読めなければ []）。
+    立った人の決まりは、腰の下の脚の区間を下へたどるので、膝が腰より前や上に出る脚では、髪の先やもう片方の腿の上に膝の印が出た
+    （しゃがみの手本で膝の印が髪の上、片膝立ちの手本で両膝の印が床についた脚の腿の上）。折った脚の膝は体の前へ一番出た所なので、
+    肌の前の縁（体の真ん中から遠い方の側の、行ごとの一番外の肌）の出っ張りを膝とみる。出っ張りは、上と下の凹み（縁の切れた所は
+    体の真ん中まで凹んだとみる）より FOLDED_PROM 頭以上出て、体の真ん中から SEATED_FORWARD 頭より前にある物"""
+    import numpy as np
+    h, w = m.shape
+    y0, y1 = int(max(0, hip_y - 0.8 * H)), int(min(h, foot))
+    leg = m[y0:y1] & skin[y0:y1]
+    if not leg.any():
+        return []
+    cols = np.arange(w)
+    right = np.where(leg & (cols[None, :] > hx), cols[None, :], -1).max(axis=1)
+    left = np.where(leg & (cols[None, :] < hx), cols[None, :], w).min(axis=1)
+    out_r = np.where(right >= 0, right - hx, 0.0)
+    out_l = np.where(left < w, hx - left, 0.0)
+    fwd = 1 if out_r.max() >= out_l.max() else -1
+    edge = out_r if fwd > 0 else out_l   # 前の縁の、体の真ん中からの出（縁の無い行は 0）
+    knees = []
+    n = len(edge)
+    for i in range(n):
+        v = edge[i]
+        if v < SEATED_FORWARD * H or (i > 0 and edge[i - 1] > v) or (i + 1 < n and edge[i + 1] > v):
+            continue
+        if i > 0 and edge[i - 1] == v:
+            continue   # 同じ出の行が続くときは、その並びの初めの行で 1 回だけ見る
+        j = i
+        while j + 1 < n and edge[j + 1] == v:
+            j += 1
+        drops = []
+        for rng in (range(i - 1, -1, -1), range(j + 1, n)):
+            low = 0.0 if not len(rng) else v
+            for k in rng:
+                if edge[k] > v:
+                    break
+                low = min(low, edge[k])
+            else:
+                low = 0.0   # 縁の端まで高い出っ張りが無い: 縁の切れた所で体の真ん中まで凹む
+            drops.append(v - low)
+        if min(drops) < FOLDED_PROM * H:
+            continue
+        knees.append((float(hx + fwd * (v - FOLDED_INSET * H)), float(y0 + (i + j) / 2)))
+    return knees
+
+
 def mask_frame(base, frame):
     """主役の形（マスク）から測った人物の目印（_figure が引く形）。体の点の見当（figure_guess）の目印か、塊の目印から作る。
     見当の点は顔の肌と立った人の比で置いた物なので、頭から下は使わずに主役の形で測り直す:
@@ -1669,6 +1756,21 @@ def mask_frame(base, frame):
         if role_ == "front" and sd not in traced:
             knees[sd] = kn_
             src["座った脚"] = "seated"
+    if foot is not None and (foot - t) < FOLDED_TALL * H and not seated:
+        folded = _folded_knees(m, skin, hx, hip_y, foot, H)
+        if folded:
+            # 膝が 2 つ見えれば絵の左の物が右。1 つなら、体を向けた側（前へ出た側）の脚が手前で見えている（右を向けば左の脚）
+            folded = sorted(folded)[:2] if len(folded) <= 2 else sorted(sorted(folded, key=lambda p: -abs(p[0] - hx))[:2])
+            if len(folded) == 2:
+                sides = {"右": folded[0], "左": folded[1]}
+            else:
+                sides = {"左" if folded[0][0] > hx else "右": folded[0]}
+            for sd in ("右", "左"):
+                if sd in sides:
+                    knees[sd] = sides[sd]   # たどった脚の足首（脚の先）はそのまま。膝は、折った脚の腿の途中に置かれていた
+                elif sd not in traced:
+                    knees[sd] = ankles[sd] = None   # 見えない脚に、立った人の比の印（髪の先の上）を置かない
+            src["折った脚"] = "folded"
     # 肘・手首: 主役の形で測り直した肩と腰から、腕をたどり直す（figure_guess.trace_arms）。見当の目印の腕は、顔の肌の大きさの比で
     # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
     # 足元が絵の下の端に届く絵（黒いジーンズの人）では胸から上の絵とみて肘を比で置いていた
