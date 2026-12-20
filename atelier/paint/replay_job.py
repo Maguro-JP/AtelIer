@@ -107,7 +107,8 @@ class ReplayJob:
             # 差は下の見え方に重ねた結果で測る（半透明の膜の色を、膜の値の近さだけで選ぶと、重ねた結果が手本から外れた。#465）
             below = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
-                                             under=self.under, values=values, below=below, exact=self.exact):
+                                             under=self.under, values=values, below=below, exact=self.exact,
+                                             cover=self.opaque, smooth=self.exact or self.light):
                 with self._lock:
                     self._events.append(event)
         except Exception as error:   # noqa: BLE001  画面のスレッドの advance で、同じ失敗として出し直す
