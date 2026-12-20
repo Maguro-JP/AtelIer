@@ -69,10 +69,17 @@ class ProHoldAndResume(Flow):
             state = pause_keep.state(key)
             self.assertIsNotNone(state)
             expected = state["st"]["image"].convert("RGB").tobytes()
+            self.assertEqual(state["st"]["image"].convert("RGB").getpixel((0, 0)), marker)
             from atelier.files import storage
+            from atelier.app.window.image_convert import qimage_to_pil
             draft, = [p for p in storage.walk(w.studio.out) if storage.is_unfinished(p)]   # 完成の絵と同じ保存先に印付きで 1 枚
+            # Pro はレイヤーを道具で描くので、保存先の絵はキャンバスの合成（0.1.353）。模型の絵の控えとは画素が違ってよいが、
+            # 最終検品が戻した線（印）は窓のレイヤーにも出ていなければならない（B-389。前は控えにだけ入った）
+            shown = qimage_to_pil(w.canvas.flatten()).convert("RGB")
+            self.assertEqual(shown.getpixel((0, 0)), marker)
             with Image.open(draft) as im:
-                self.assertEqual(im.convert("RGB").tobytes(), expected)
+                saved = im.convert("RGB").tobytes()
+            self.assertEqual(saved, shown.tobytes())
             self.assertEqual([str(it["path"]) for it in w.library.unfinished()], [str(draft)])
             model_count = len(self.painter.rec)
 
@@ -86,4 +93,4 @@ class ProHoldAndResume(Flow):
             self.assertEqual(after["st"]["image"].convert("RGB").tobytes(), expected)
             self.assertEqual(len(self.painter.rec), model_count)
             with Image.open(draft) as im:
-                self.assertEqual(im.convert("RGB").tobytes(), expected)
+                self.assertEqual(im.convert("RGB").tobytes(), saved)
