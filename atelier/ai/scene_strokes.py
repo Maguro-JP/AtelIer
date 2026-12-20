@@ -696,7 +696,7 @@ def _swell(strokes, touches):
     owner = np.asarray([i for i, _ in touches])
     tree = cKDTree(np.asarray([p for _, p in touches], np.float64))
     for i, st in enumerate(strokes):
-        if len(st["points"]) < 3 or st.get("tool") == "pen":   # 細いペンの線は筆圧で太さを変えない
+        if len(st["points"]) < 3:   # 細いペン（丸ペン）も筆圧で太さが変わるので、重なりの所の太りを付ける
             continue
         reach = GPEN_SWELL_REACH * st["width"]
         xy = np.asarray([p[:2] for p in st["points"]], np.float64)
