@@ -186,6 +186,8 @@ REST_SOFT = 3.0    # _smooth_rest: 残す差をならすぼかし（画素。塗
 REST_OUTLIER = 36.0   # _smooth_rest: 差がこれより大きい画素は、ならす元に入れない（線・継ぎ目。SPLIT_SHADE の 3 倍。私の推測）
 REST_FLAT = 12.0   # _smooth_rest: 5×5 の中の手本の明るさの幅がこれ以下の所も、なめらかな所とみる（human_paint の SMOOTH_RANGE と同じ）
 REST_BEND = 4.0   # _smooth_rest: 手本の明るさとそのぼかしの差が 5×5 の中でこれ以下の所を、手本がなめらかな所とみる（私の推測）
+REST_LINE = 24.0   # _smooth_rest: 周り（REST_LINE_WIDTH の閉じ）よりこれだけ暗い所を、手本の線とみる（SPLIT_SHADE の 2 倍。私の推測）
+REST_LINE_WIDTH = 7   # _smooth_rest: 手本の線とみる太さの上限（画素。256×320 の外の線は 3〜4 画素。私の推測）
 
 
 def _smooth_rest(diff, lr, ink_ok):
@@ -194,9 +196,18 @@ def _smooth_rest(diff, lr, ink_ok):
     from scipy import ndimage
     # なめらかさは、明るさの幅に加えて曲がり（ぼかした明るさとの差）でも見る。幅だけで見ると、急でもなめらかな坂（金属の反射の帯）を
     # なめらかでないとみて、線の差をそのまま 15% 残した
-    bend = np.abs(lr - ndimage.gaussian_filter(lr, 1.5))
-    calm = ndimage.maximum_filter(lr, size=5, mode="nearest") - ndimage.minimum_filter(lr, size=5, mode="nearest") <= REST_FLAT
-    flat = ((ndimage.maximum_filter(bend, size=5, mode="nearest") <= REST_BEND) | calm) & ink_ok
+    # 手本の線（周りより REST_LINE だけ暗い細い所。暗さだけで見ると暗い布や髪の面まで線になる）は、なめらかさを見る前に、
+    # いちばん近い線でない画素の明るさに替える。線を入れたまま 5×5 で見ると、外の線から 4〜5 画素の内側までをなめらかでないと
+    # みて、塗りの面の縁の明るい帯の差を 15% のまま残し、動物の耳の線の内側に段の筋が残った（256×320 の動物で、
+    # ハイライトのあとの工程の絵の段 110 画素。B-423）
+    line = ndimage.grey_closing(lr, size=REST_LINE_WIDTH) - lr > REST_LINE
+    lf = lr
+    if line.any() and not line.all():
+        near = ndimage.distance_transform_edt(line, return_distances=False, return_indices=True)
+        lf = lr[near[0], near[1]]
+    bend = np.abs(lf - ndimage.gaussian_filter(lf, 1.5))
+    calm = ndimage.maximum_filter(lf, size=5, mode="nearest") - ndimage.minimum_filter(lf, size=5, mode="nearest") <= REST_FLAT
+    flat = ((ndimage.maximum_filter(bend, size=5, mode="nearest") <= REST_BEND) | calm) & ink_ok & ~line
     if not flat.any():
         return diff
     # ならす元からは、差の大きい画素（手本に無い線・継ぎ目）を外す。線の大きな差がならした差に混ざると、周りの差の符号を
