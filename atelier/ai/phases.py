@@ -5139,6 +5139,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     say(f"最終チェック: 直しで消えた線（{n_px} 画素）を、清書のレイヤーから戻しました")
                     st["image"] = fixed   # 門を通した絵（上の admit）
                     final_check["restored"] = n_px
+                    # 戻した線は最後の工程の絵として窓へ渡し、窓のレイヤーに出す（B-389）。前は控えと未完成の PNG にだけ入り、
+                    # キャンバスに出ないまま、ライブラリーの絵がキャンバスの合成で書き直されて控えと食い違った。
+                    # 戻すのをやめる案は取らない（途切れを直せる回まで、直しの工程に回すことになり、完成の判定が変わる）
+                    show_phase(st["image"], n - 1)
             lm = pt.lines(st["image"])
             if lm.get("readable"):
                 if lm["gap"] > pt.LINE_GAP_MOST:
