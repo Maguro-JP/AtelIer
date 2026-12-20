@@ -4864,8 +4864,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         for gone in st.get("text_erased") or []:
             # 頼んでいない文字を消した所は線として守らない（line_drop と同じ）
             if gone.size == cur.size:
-                import numpy as np
-                lost &= ~(np.asarray(gone.convert("L")) > 0)
+                from numpy import asarray
+                lost &= ~(asarray(gone.convert("L")) > 0)
         had = memo.setdefault("guard_lost", {}).get(i)
         if had is not None and had.shape == lost.shape:
             lost = lost | had

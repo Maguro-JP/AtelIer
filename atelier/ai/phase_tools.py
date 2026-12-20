@@ -778,6 +778,7 @@ def keep_lines_at(image, source, lost, reach=1):
     out[hit] = darker[hit]
     return Image.fromarray(out), n
 
+
 def line_fattening(line, before, after) -> float:
     """描き重ねで線が太った分。線のレイヤーの線のすぐ外側（線から 2 画素より遠く 6 画素まで）で、
     描き重ねる前（before）には暗くなかったのに、描き重ねた後（after）に暗くなった画素の数を、線の画素の数で割る。
