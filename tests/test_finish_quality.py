@@ -566,7 +566,8 @@ class RestyleTest(unittest.TestCase):
             self.src.save(d / "a.png")
             w.edit_image(str(d / "a.png"))
             n = len(w.canvas.layers)
-            chosen = w.canvas.current   # 利用者の選んだレイヤー。結果は一番上に置くが選ばない（decisions.md 2026-12-12）
+            # 結果は一番上の新しいレイヤーに置いて選んだ状態にする（利用者の決めたこと。decisions.md の 2026-12-12 の「選ばない」は
+            # 2026-12-15 に置き換わった）
             # 右クリックの加工と同じ入口（shortcuts.builtins が呼ぶ物）
             from atelier.ai import shortcuts
             try:
@@ -580,7 +581,7 @@ class RestyleTest(unittest.TestCase):
                             break
                         time.sleep(0.01)
                     self.assertEqual(w.canvas.layers[-1].name, f"画風: {label}")
-                    self.assertEqual(w.canvas.current, chosen)
+                    self.assertEqual(w.canvas.current, len(w.canvas.layers) - 1, "画風の結果のレイヤーが選ばれていない")
                     n = len(w.canvas.layers)
             finally:
                 if old is None:

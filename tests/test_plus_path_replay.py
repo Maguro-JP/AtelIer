@@ -247,6 +247,9 @@ class PlusPathReplayTest(unittest.TestCase):
         ImageDraw.Draw(after).rectangle((40,24,175,119),fill="#af2436")
         replay=ColorReplay(before,after)
         self.assertEqual(replay.visual_rate,1)
+        # 色のまとめは裏の糸で作り、終わるまで筆は上げたまま待つ。待つコマを数えると、機械が混んだときに初めの 28 コマが全部待ちになって
+        # 塗り進みを見られない（試験の機械の速さで結果が変わった）。まとめ終えてから塗りのコマを見る
+        self.assertTrue(replay._ready.wait(120))
         pixels=np.asarray(before)
         first_area=0
         for _ in range(28):

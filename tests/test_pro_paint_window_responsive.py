@@ -65,8 +65,12 @@ class ProPaintWindowResponsiveTest(unittest.TestCase):
         player.rate = 8.0
         got = {}
 
+        # 直しの手本は先に作る。アプリでは模型の裏のスレッドが渡す絵で、画面のスレッドでは作らない。begin の中で作ると、試験の
+        # 手本作り（1024×1536 のぼかしと粒で 0.14 秒）まで画面の止まりに数え、アプリの止まりと見分けられなかった
+        second = _picture(2, (230, 180, 150))
+
         def begin():
-            index, job = w._tool_prepare(_picture(2, (230, 180, 150)), "塗り", "brush", previous=first)
+            index, job = w._tool_prepare(second, "塗り", "brush", previous=first)
             got["name"], got["job"] = w.canvas.layers[index].name, job
             player.start(job, index)
         loop = QEventLoop()

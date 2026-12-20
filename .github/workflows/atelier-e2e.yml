@@ -55,8 +55,10 @@ jobs:
         run: sh scripts/ci_gate.sh
       - uses: actions/setup-python@v5
         if: steps.gate.outputs.run == 'true'
+        # 配る版と同じ Python（packaging/build.sh の PYVER）で流す。3.11 は float の sum の足し方が 3.12 と違い（3.12 から誤差を
+        # 補う足し方）、ラフ画・アタリの線の座標が 1 画素ずれて、配る版では出ない「体から離れている物」で試験が落ちた
         with:
-          python-version: "3.11"
+          python-version: "3.12"
       - name: 部品
         if: steps.gate.outputs.run == 'true'
         # pyyaml は workflow のファイルを読む試験（tests/test_workflows.py）に要る。psutil・onnxruntime・huggingface_hub・safetensors は

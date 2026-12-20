@@ -2719,3 +2719,52 @@
 - Android アプリ: WebView に setDownloadListener が無く、「スマホに受け取る」「保存」のリンクを押しても何も起きなかった。受け口を足し、合言葉の付いた URL のまま取り、Android 10 以上は MediaStore（ピクチャ/AtelIer-Remote）、9 以下はアプリ専用の Pictures に書いてトーストで知らせる（権限は足していない）。平文の http は usesCleartextTraffic="true" で通り、networkSecurityConfig は無く、ページの fetch は同じ住所の http なので、/do が設定で止まることはない（試験: tests/test_android_download.py）
 - Android アプリ（開き直し）: ページが IP で開いたあと PC の名前（atelier-xxxx.local）で開き直すと、shouldOverrideUrlLoading が覚えた住所の 1 つとしか比べず、外のブラウザーに渡してアプリから出ていた。WebView の中で開く住所を PcHosts.java に集め（覚えた URL の住所、覚えた PC の名前と /hello で聞いた名前の .local、PcFinder が見つけた住所と名前）、ほかの住所だけを外に渡す（試験: tests/test_android_pc_hosts.py）
 - 残り: 実機の Android・iPhone と本物の Wi-Fi、本物の絵の模型では確かめていない（試験の模型と offscreen の窓、headless の Chrome で確かめた。Java は自作の stub に対して javac で通しただけで、本物の android.jar では組んでいない）
+
+## B-429 Pro の仕上げで、手本へ戻す手の直しが、薄い描き跡を除いた直しを上書きし、同じ直しを 2 回掛ける
+- 重さ: 重い／状態: 直した（claude/FIX-main-regression-1220）／見つけた日: 2026-12-20／知った所: Actions の atelier-e2e の regression（test_pro_hand_repair、test_pro_atari_hand_guide。0.1.461 から落ちていた）
+- 原因: 0.1.461（B-412）で、仕上げの手の崩れに「囲みを手本へ戻す」直し（region_reference）を足したとき、戻す囲みに、薄い描き跡だけの手（hand_ghost が直す手）まで入れた。描き跡を除いた所を手本の画素で上書きして直しが消え、確かめ直しで同じ描き跡を見つけて clear_ghost_finger をもう 1 回掛けた
+- 直し: 薄い描き跡だけの手（ghost_hands の only）の囲みは、手本へ戻す囲みから外す（atelier/ai/phases.py）
+- 確かめ: test_pro_hand_repair の clear_ghost_finger の呼び出し 2 → 1 回。test_pro_atari_hand_guide も通る（Python 3.12）／試験: tests/test_pro_hand_repair.py、tests/test_pro_atari_hand_guide.py
+
+## B-430 直しが別の項目を壊したときの囲みの戻しが、直しを丸ごと消しても「直しを採った」とする
+- 重さ: 軽い／状態: 直した（claude/FIX-main-regression-1220）／見つけた日: 2026-12-20／知った所: Actions の atelier-e2e の regression（test_phases の test_finishing_preview_waits_for_inspection。0.1.469 から落ちていた）
+- 原因: 0.1.469（B-417）の mend_side_repair は、壊れた手・足・顔の囲みを直す前の絵へ戻したあと、ほかを壊していないかだけを見た。囲みが直しの変えた所を全部覆うと、戻した絵は直す前の絵と 1 画素も違わないのに、直しを採ったことにして、確かめ直しの「取り消した」記録が残らなかった
+- 直し: 戻した絵が直す前の絵と同じなら None を返し、前と同じく直す前へ戻す（atelier/ai/phases.py）
+- 確かめ: test_phases の PreviewTest が 3 本とも通る。test_phases の 233 本が通る（Python 3.12）／試験: tests/test_phases.py
+
+## B-431 Pro の色の工程で、筆先の丸が区切りの丸より太い所の下に、区切りの終わりまで色が付かない
+- 重さ: 軽い／状態: 直した（claude/FIX-main-regression-1220）／見つけた日: 2026-12-20／知った所: Actions の atelier-e2e の regression（test_pro_fill_visible。0.1.466 から落ちていた）
+- 原因: 0.1.466 で色の工程の筆に筆圧を載せ、区切りの丸の半径は両端の半径の間、見える筆先は終わりの半径になった。replay_job._put_upto は筆先の丸の中の画素を区切りの丸の半径で選んだので、太くなる所では筆先の丸の下に色の無い画素が残った（270×976 の人物で 96 画素）
+- 直し: 筆先の丸の中の画素は、見えている筆先の半径（区切りの丸より太ければそちら）で選ぶ（atelier/paint/replay_job.py）
+- 確かめ: test_pro_fill_visible の筆先の丸の下の色の無い画素 96 → 0／試験: tests/test_pro_fill_visible.py
+
+## B-432 Pro の塗りの手本を作る間、裏のスレッドの Pillow のフィルターが GIL を離さず、窓が 0.4〜0.5 秒止まる
+- 重さ: 軽い／状態: 直した（claude/FIX-main-regression-1220）／見つけた日: 2026-12-20／知った所: Actions の atelier-e2e の regression（test_pro_paint_window_responsive で 0.505 秒。前から時々落ちていた）
+- 原因: atelier/paint/pro_layers.py の layer_target（中央値 3）と without_lines（最大・最小）が、Pillow の順位のフィルターを絵全体に 1 回で掛けていた。Pillow の順位のフィルターは計算の間 GIL を離さず、1024×1536 で 1 回 0.15〜0.35 秒、画面のスレッドが動けなかった。試験の側も、直しの手本の絵（0.14 秒）を画面のスレッドで作って止まりに数えていた
+- 直し: 順位のフィルターを横 128 行の帯ごとに掛ける（_rank_filter。帯の上下にフィルターの半分の幅の行を足して掛け、足した行は捨てるので、結果は 1 回で掛けたものと 1 画素も違わない。3 つの大きさの絵で同じことを確かめた）。試験の手本は begin の外で作る
+- 確かめ: 裏のスレッドで中央値と最大を掛ける間の画面のスレッドの止まり 0.31〜0.35 → 0.03 秒。test_pro_paint_window_responsive の一番長い止まり 0.38〜0.42 → 0.22〜0.27 秒（手元で 3 回）／試験: tests/test_pro_paint_window_responsive.py
+
+## B-433 Actions の regression が、配る版と違う Python（3.11）で流れ、配る版では出ない崩れで落ちる
+- 重さ: 重い／状態: 直した（claude/FIX-main-regression-1220）／見つけた日: 2026-12-20／知った所: Actions の atelier-e2e の regression（test_phase_tools、test_rough_atari_strokes、test_quiet_check、test_pro_seisho_weight が手元では通り、Actions でだけ落ちた）
+- 原因: .github/workflows/atelier-e2e.yml の regression だけが Python 3.11 で、配る版（packaging/build.sh の PYVER）は 3.12。3.12 から float の sum が誤差を補う足し方に変わり、3.11 ではアタリの線の座標が 1 画素ずれて、64×96 の試験のアタリの外の線が途切れ、「体から離れている物がある（1 個）」と数えて、アタリの描き直しが 1 回増えた（3.11 と 3.12 の同じ部品で、3.11 だけ落ちることを手元で確かめた）
+- 直し: regression の Python を 3.12 にする
+- 確かめ: 手元の Python 3.12（Actions と同じ部品）で test_phase_tools、test_rough_atari_strokes、test_quiet_check、test_pro_seisho_weight が通る。3.11 では test_pro_seisho_weight が落ちる／試験: tests/test_pro_seisho_weight.py ほか
+- 残り: アタリの外の線は、1 画素のずれで途切れて「離れた物」と数えられるほど細い。配る版（3.12）では出ないが、線の太さか離れた物の数え方の余裕は確かめていない
+
+## B-434 窓で「コピー」をしたあとにアプリを閉じると、終わりぎわに落ちる
+- 重さ: 重い／状態: 直した（claude/FIX-main-regression-1220）／見つけた日: 2026-12-20／知った所: Actions の atelier-e2e の regression（test_layertools が OK のあとに Segmentation fault で落ちた）
+- 原因: atelier/app/window/layers_and_selection.py の _set_clipboard_image は、Python で作った QMimeData をクリップボードに置く。Python の後始末が済んだあとで Qt がクリップボードを片付けるとき、その QMimeData の Python の側を消しに行って落ちた（libshiboken6 の Shiboken::Object::destroy から PyErr_Fetch。5 行の再現でも落ちる）
+- 直し: 終わるとき（atexit）に、クリップボードが今もこのアプリの置いた物なら、Qt が持つ絵の写し（setImage）に置き換える。絵は残るので、閉じたあともほかのアプリに貼れる
+- 確かめ: test_layertools の終わりの Segmentation fault が 4 回中 4 回 → 2 回中 0 回。test_panels、test_shortcut_switch、test_usability が通る／試験: tests/test_layertools.py
+- 残り: Windows の実機で閉じたときの動きは確かめていない
+
+## B-435 試験の前提が、あとの設計の変更（筆圧、捨てた理由を直しへ渡す、描いているレイヤーの強調）や機械の速さに合わず、通るべき物で落ちる
+- 重さ: 軽い／状態: 直した（claude/FIX-main-regression-1220）／見つけた日: 2026-12-20／知った所: Actions の atelier-e2e の regression
+- 原因と直し:
+  - test_pro_brush_human_speed・test_pro_fill_visible: 0.1.466 から 1 本の中でも区切りごとに半径が変わる。1 コマの上限は、そのコマで通った区切りのいちばん太い筆で見る（前は両端の半径だけで、間の太い区切りを数えなかった。1.02 倍で落ちた）
+  - test_pro_detail_restore: 0.1.464 から、ハイライトまでの絵が手本と 2 画素しか違わない（570×700 で 5e-6）。4 分の 1 の比べは 0 画素を求めるので、差が 1e-4 より多いときだけ比べ、それ以下では仕上げも 1e-4 未満で、ハイライトより増えないことを見る
+  - test_line_keep: 0.1.467（B-416）から、線を消した出力は捨てる前に消えた線を入り口の線へ戻して測り直す。その知らせも受け、線が残ること（0.9 より多い）は前のまま見る
+  - test_phase_dirt: 0.1.467・0.1.469 で足した、門を通さずに絵を次へ渡す 5 か所に、門の外である理由を書く（どれも門を通った絵の画素を写すか、門を通った絵へ戻すだけ）
+  - test_layer_selection_stays: 0.1.440（F157）で、描いているレイヤーが替わると欄がその行まで流れる。スクロールが動いたときは、AI の描くレイヤーの行が見えていて、作り直しで動かないことを見る
+  - test_plus_path_replay: 色のまとめを裏のスレッドで作る間は筆を上げて待つので、混んだ機械では初めの 28 コマが全部待ちになった。まとめ終えてから塗りのコマを見る
+  - test_finish_quality の test_app_puts_style_on_top_layer（torch のある機械だけで流れる）: 画風の結果は一番上のレイヤーに置いて選ぶ（2026-12-15 に「選ばない」を置き換えた）。結果のレイヤーが選ばれていることを見る
