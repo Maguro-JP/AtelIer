@@ -557,6 +557,8 @@ SKIN_HUE = 20.0           # 絵から学んだ肌の色: 色相が顔の色か�
 SKIN_SAT = 0.5            # 彩度・明るさが顔の色のこの倍より上（灰の服、暗い髪と影を入れない。私の推測）
 SKIN_HAIR = 30.0          # 顔の色と頭のてっぺんの髪の色の色相の差がこれより小さければ、顔の見えない頭（後ろ姿）とみて学ばない（私の推測）
 ARM_MERGE = 0.3           # 肌の腕をたどる区間の体の側の端が、0.1 頭の行の間に体の方へこの頭より跳んだら、腕の先で止める（私の推測）
+SHADOW_GRAY = 20          # 影とみる色の、RGB の成分の差の上限（無彩色。私の推測）
+SHADOW_DARK = (0.45, 0.95)  # 影とみる色の明るさの、その行の紙の明るさに対する比の範囲（私の推測）
 LEG_CROSS = 0.25          # 2 本の脚が同じ区間に入る前の頭 0.3 個の行で、横へこの頭より動いた脚は、もう片方の後ろへ入った脚（私の推測）
 ARM_THICK = 0.5           # 細い所（腕）とみる太さ。頭の高さのこの倍より細い所（胴・頭は太い。私の推測）
 ARM_GROW = 1.6            # 太い所を広げる倍（私の推測）
@@ -1002,6 +1004,10 @@ def _leg_joints(trace, hip, H, hidden=False):
     else:
         ky = (hip[1] + ankle[1]) / 2
         knee = min(mids, key=lambda p: abs(p[1] - ky))
+        if ky < top[1]:
+            # たどり始めが膝の高さより下（裾や鎧の下から脚をたどった）: たどり始めの点を膝にすると膝が下にずれた（剣士の正面）。
+            # 膝は、たどった脚の線（たどり始めと足首を結ぶ直線）を膝の高さまで延ばした所
+            knee = (top[0] + (ky - top[1]) * dx / (dy or 1.0), ky)
     return (float(knee[0]), float(knee[1])), ankle
 
 
@@ -1073,6 +1079,20 @@ def _with_skin(base, m, sk=None):
         return m
     touch = np.unique(lab[ndimage.binary_dilation(m) & (lab > 0)])
     return m | np.isin(lab, touch[touch > 0])
+
+
+def _shadow(px, c, y):
+    """色 c が行 y の紙の影か: 無彩色（成分の差が SHADOW_GRAY より小さい）で、その行の左右の端の紙の色の SHADOW_DARK 倍の間"""
+    import numpy as np
+    h, w = px.shape[:2]
+    k = max(1, int(w * 0.05))
+    row = px[int(min(h - 1, max(0, y)))]
+    bg = np.median(np.concatenate([row[:k], row[-k:]]), 0)
+    c = np.asarray(c, float)
+    if float(c.max() - c.min()) >= SHADOW_GRAY or float(bg.mean()) <= 0:
+        return False
+    ratio = float(c.mean()) / float(bg.mean())
+    return SHADOW_DARK[0] <= ratio <= SHADOW_DARK[1]
 
 
 def _color_at(base, x, y, H):
@@ -1556,11 +1576,22 @@ def mask_frame(base, frame):
         if side in arms:
             (ex_, ey_), (wx_, wy_) = arms[side]
             ce, cw = _color_at(base, ex_, ey_, H), _color_at(base, wx_, wy_, H)
+            sh_c = _color_at(base, shoulders[s][0], shoulders[s][1], H)
             r_ = max(1, int(0.05 * H))
+
+            def foreign(x_, y_, c_):
+                # 肌でも、肩の色（袖・肌）でも、腰の行の服の色でもない: 主役の形に入った物（椅子の背もたれ・座面）の上
+                b_ = skin[int(max(0, y_ - r_)):int(y_ + r_ + 1), int(max(0, x_ - r_)):int(x_ + r_ + 1)]
+                if c_ is None or (b_.size and b_.mean() >= 0.3):
+                    return False
+                return all(ref is None or float(np.abs(ref - c_).max()) > LEG_COLOR for ref in (sh_c, body_c))
             bx = skin[int(max(0, wy_ - r_)):int(wy_ + r_ + 1), int(max(0, wx_ - r_)):int(wx_ + r_ + 1)]
-            if ce is not None and cw is not None and (not bx.size or bx.mean() < 0.3) and float(np.abs(ce - cw).max()) > LEG_COLOR:
-                # 手首が肌でも肘の色でもない: 腕の先から、主役の形に入った壁の影へたどった（黒いジーンズの人の左腕。肘が影に触れ、
-                # 腰に当てた手ではなく影の上に手首の印が出た）。この腕は肌の塊でたどり直す
+            if (cw is not None and (not bx.size or bx.mean() < 0.3) and _shadow(px, cw, int(wy_))) \
+                    or foreign(ex_, ey_, ce) or foreign(wx_, wy_, cw):
+                # 手首が肌でなく、影の色（その行の紙の色を暗くした無彩色）の上: 腕の先から、主役の形に入った壁の影へたどった
+                # （黒いジーンズの人の左腕。肘が影に触れ、腰に当てた手ではなく影の上に手首の印が出た）。肘か手首が主役の形に入った物の上
+                # （椅子に座る人の左腕は、椅子の背もたれの縁を腕とたどった）も同じ。この腕は肌の細い所でたどり直す。
+                # 前は「肘の色と違う」で捨て、手首の箱に黒い短パンが入った白いパーカーの人の左腕まで捨てた
                 del arms[side]
                 src["腕の影"] = "shadow"
         if side in arms:
