@@ -625,10 +625,10 @@ PAPER_LIGHT = 225   # _paper_like: 明るさがこれ以上で
 PAPER_GRAY = 24     # 色味（各色の差の最大）がこれ以下の画素は、紙か、紙と線の境目のぼけとみる（線の下を埋める色に選ばない。私の推測）
 
 
-def rim_plan(fill, source) -> list:
-    """reach_rim の埋め方（(埋める行, 埋める列, 写す元の行, 写す元の列) を埋める順に並べた物）。
-    元の絵の人物の外の縁（外の紙から RIM_REACH 画素まで）で、元の絵が紙でないのに塗りの段の絵が紙の色になった画素を、
-    広い面から埋める所だけを通って 1 画素ずつ広げて埋める。埋める画素は、どれも同じ色になる隣の画素から写す"""
+def rim_band(fill, source) -> np.ndarray:
+    """rim_plan が埋めるかを決める画素（bool）。元の絵の人物の外の縁（外の紙から RIM_REACH 画素まで）で、塗りの段の絵が紙の色の所。
+    _rim_closer で埋めずに紙のまま残した画素も入る。ほかの色の段は、この画素を塗りの段と同じ色にそろえる（plus_pipeline）。
+    そろえないと、紙のまま残した画素に段ごとの粒の違いが残り、影・明暗の筆が外の縁の離れた 1 画素へ筆を上げずに跳んだ"""
     from scipy import ndimage
     f = np.asarray(fill.convert("RGB"))
     a = np.asarray(source.convert("RGB").resize(fill.size))
@@ -637,7 +637,18 @@ def rim_plan(fill, source) -> list:
     edge = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])
     outside = np.isin(lab, edge[edge > 0])
     blank = f.min(axis=-1) >= RIM_PAPER
-    back = ~outside & (ndimage.distance_transform_edt(~outside) <= RIM_REACH) & blank
+    return ~outside & (ndimage.distance_transform_edt(~outside) <= RIM_REACH) & blank
+
+
+def rim_plan(fill, source) -> list:
+    """reach_rim の埋め方（(埋める行, 埋める列, 写す元の行, 写す元の列) を埋める順に並べた物）。
+    元の絵の人物の外の縁（外の紙から RIM_REACH 画素まで）で、元の絵が紙でないのに塗りの段の絵が紙の色になった画素を、
+    広い面から埋める所だけを通って 1 画素ずつ広げて埋める。埋める画素は、どれも同じ色になる隣の画素から写す"""
+    from scipy import ndimage
+    f = np.asarray(fill.convert("RGB"))
+    a = np.asarray(source.convert("RGB").resize(fill.size))
+    blank = f.min(axis=-1) >= RIM_PAPER
+    back = rim_band(fill, source)
     if not back.any() or blank.all():
         return []
     # 写す元は広い面の色だけ。小さな色の粒を元にすると、粒が外の縁に沿って広がり、塗りの筆が細い筆で何度も通った
