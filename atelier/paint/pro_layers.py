@@ -492,8 +492,12 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
             # 面から離れた所は埋めない（面との間に紙が残り、埋めた所が細い線のように浮いた）
             far, near = ndimage.distance_transform_edt(blank, return_indices=True)
             gap &= far <= RIM_REACH
+            # 面の色が、紙のまま残すより手本の色から遠くなる画素は埋めない（_rim_closer）。暗い面（黒い髪・黒い袖）の外の縁の、
+            # 手本では紙に近い明るい灰（線の縁のぼけ）の画素まで暗い面の色で埋め、紙の上に黒い点が並んだ（B-407）
+            face = out[near[0], near[1]]
+            gap &= _rim_closer(face, out, a)
             out = out.copy()
-            out[gap] = out[near[0][gap], near[1][gap]]
+            out[gap] = face[gap]
             blank = _paper_like(out)
         # 人物の外（外の紙につながる紙の色の所）で、手本が紙でなく下に線のある所には、何も置かない（下の見え方のまま）。
         # 塗りは不透明なので、外の紙の色を置くと、清書の外の線の外寄りの半分が紙の白で消えた。手本が紙の所（清書の線が手本の
@@ -631,6 +635,7 @@ def rim_plan(fill, source) -> list:
     done = ~blank & (count[inv.reshape(key.shape)] >= RIM_FACE)
     h, w = blank.shape
     plan = []
+    cur = f.copy()   # 埋めたあとの色（写す元の色を、埋めた順にたどる）
     for _ in range(h + w):
         grow = back & ~done & ndimage.binary_dilation(done, structure=np.ones((3, 3), bool))
         if not grow.any():
@@ -645,10 +650,32 @@ def rim_plan(fill, source) -> list:
                 take = grow & ~got & src
                 if take.any():
                     ys, xs = np.nonzero(take)
-                    plan.append((ys, xs, ys - dy, xs - dx))
-                    got |= take
-        done |= grow
+                    # 面の色が紙のままより元の絵の色から遠くなる画素は埋めない（_rim_closer。暗い面の外の明るいぼけに黒い点を置かない。B-407）
+                    ok = _rim_closer(cur[ys - dy, xs - dx], f[ys, xs], a[ys, xs])
+                    ys, xs = ys[ok], xs[ok]
+                    if len(ys):
+                        plan.append((ys, xs, ys - dy, xs - dx))
+                        cur[ys, xs] = cur[ys - dy, xs - dx]
+                        got[ys, xs] = True
+        done |= got
+        back &= ~grow   # 埋めなかった画素は紙のまま（次の回に試し直さない。そこから先へも広げない）
     return plan
+
+
+RIM_DARKER = 60   # _rim_closer: 手本よりこれ以上暗い面の色は、紙の方が手本に近い画素には置かない（明るさ 0〜255。私の推測）
+
+
+def _rim_closer(face, paper, picture) -> np.ndarray:
+    """外の縁を埋めるとき、面の色 face を置いてよい画素か（bool）。外の縁の画素は、外の線（暗い）か、面と紙の間のぼけ。
+    手本より RIM_DARKER 以上暗い面の色を、紙の色 paper のままの方が手本 picture に近い画素（暗い面の外の明るいぼけ）に置くと、
+    紙の上の黒い点になるので置かない。明るい面の色を外の線の上に置くのは今までどおり（線は色で消えてよい。B-370 の白い縁を残さない）"""
+    p = np.asarray(picture, np.int16)[..., :3]
+    f = np.asarray(face, np.int16)[..., :3]
+    to_face = np.abs(f - p).max(axis=-1)
+    to_paper = np.abs(np.asarray(paper, np.int16)[..., :3] - p).max(axis=-1)
+    w8 = np.array([0.299, 0.587, 0.114], np.float32)
+    darker = (p.astype(np.float32) @ w8) - (f.astype(np.float32) @ w8) > RIM_DARKER
+    return ~(darker & (to_face >= to_paper))
 
 
 def reach_rim(fill, source):
