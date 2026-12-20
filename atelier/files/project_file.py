@@ -65,7 +65,7 @@ def snapshot(canvas, extra: dict | None = None) -> dict:
         # ロックと赤ペンの直しの印も残す（snapshot_of と同じ）。前は落としていて、開き直すとロックが外れていた
         manifest["layers"].append({"name": layer.name, "visible": layer.visible, "opacity": layer.opacity, "file": name,
                                    "locked": bool(layer.locked), "redpen": bool(getattr(layer, "redpen", False)),
-                                   **_tone_row(layer)})
+                                   **_tone_row(layer), **_group_row(layer)})
     return {"manifest": manifest, "images": images}
 
 
@@ -74,6 +74,13 @@ def _tone_row(layer) -> dict:
     from atelier.paint import tone_layer
     row = tone_layer.to_row(getattr(layer, "tone", None))
     return {"tone": row} if row else {}
+
+
+def _group_row(layer) -> dict:
+    """入っているグループ（atelier/paint/layer_groups.py）。グループの外のレイヤーは何も書かない（前の版と同じ行のまま）"""
+    from atelier.paint import layer_groups
+    row = layer_groups.to_row(getattr(layer, "group", None))
+    return {"group": row} if row else {}
 
 
 def write(snap: dict, path: str | Path):
@@ -199,13 +206,13 @@ def snapshot_of(state: dict) -> dict:
         images.append((name, layer.image))
         manifest["layers"].append({"name": layer.name, "visible": layer.visible, "opacity": layer.opacity, "file": name,
                                    "locked": bool(layer.locked), "redpen": bool(getattr(layer, "redpen", False)),
-                                   **_tone_row(layer)})
+                                   **_tone_row(layer), **_group_row(layer)})
     return {"manifest": manifest, "images": images}
 
 
 def work_state(got: tuple[dict, list]) -> dict:
     """read の結果を、絵ごとの作業（work_keep.apply に渡せる形）にする。ロックと赤ペンの直しの印も戻す"""
-    from atelier.paint import tone_layer
+    from atelier.paint import layer_groups, tone_layer
     from atelier.paint.canvas import Layer
     manifest, parts = got
     rows = manifest.get("layers") or []
@@ -213,7 +220,8 @@ def work_state(got: tuple[dict, list]) -> dict:
     for i, (name, img, visible, opacity) in enumerate(parts):
         row = rows[i] if i < len(rows) and isinstance(rows[i], dict) else {}
         layers.append(Layer(name, img, visible, opacity, bool(row.get("locked", False)), bool(row.get("redpen", False)),
-                            tone=tone_layer.from_row(row.get("tone"))))
+                            tone=tone_layer.from_row(row.get("tone")), group=layer_groups.from_row(row.get("group"))))
+    layer_groups.link(layers)   # 同じ id のグループを 1 つの物にする（行ごとに読んだ写しのままだと、1 つを変えても残りが変わらない）
     info = {k: manifest.get(k) for k in ("size", "current", "marks", "notes", "hidden", "shapes")}
     info["current"] = int(info.get("current") or 0)
     for k in ("marks", "notes", "hidden", "shapes"):
@@ -233,10 +241,13 @@ def preview(path: str | Path) -> QImage:
         return QImage()
     out = QImage(int(w), int(h), QImage.Format_ARGB32_Premultiplied)
     out.fill(0)
+    from atelier.paint import layer_groups
+    rows = manifest.get("layers") or []
     qp = QPainter(out)
-    for _name, img, visible, opacity in parts:
-        if visible:
-            qp.setOpacity(opacity)
+    for i, (_name, img, visible, opacity) in enumerate(parts):
+        g = layer_groups.from_row(rows[i].get("group")) if i < len(rows) and isinstance(rows[i], dict) else None
+        if visible and (g is None or g.visible):   # グループを隠した・薄めた分も、画面の合成（Canvas.flatten）と同じに掛ける
+            qp.setOpacity(opacity * (g.opacity if g is not None else 1.0))
             qp.drawImage(0, 0, img)
     qp.end()
     return out
@@ -276,7 +287,10 @@ def psd_snapshot(canvas) -> dict:
     """PSD に書く中身の写し（画面の糸で呼ぶ）。書くのは write_psd で、裏の糸で回せる"""
     from types import SimpleNamespace
     w, h = canvas.size_px()
-    layers = [SimpleNamespace(name=l.name, visible=l.visible, opacity=l.opacity, image=l.image.copy()) for l in canvas.layers]
+    from atelier.paint import layer_groups
+    # PSD にはグループを書かないので、グループの表示と不透明度を掛けた値で書く（作画ソフトで開いても同じ見え方にする）
+    layers = [SimpleNamespace(name=l.name, visible=layer_groups.shown(l), opacity=layer_groups.alpha(l), image=l.image.copy())
+              for l in canvas.layers]
     return {"size": (w, h), "layers": layers, "merged": canvas.flatten().copy()}
 
 
