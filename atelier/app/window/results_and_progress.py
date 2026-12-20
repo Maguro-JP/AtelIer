@@ -644,6 +644,14 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
         before_rgb = np.asarray(before)
         light = film is not None and film.shape[:2] == before_rgb.shape[:2]
+        if light:
+            # 膜は「このレイヤーの下の見え方」に重ねる物で、筆の途中のレイヤーは一番上に足して before（筆を入れる前の見え方）に重ねる。
+            # 同じ種類のレイヤーが先にある回（検品のあとの直し、2 枚目の絵）は、before に前の影の膜が残っていて、新しい膜が
+            # その上に重なり、暗い所がさらに暗くなって黒い点に見えた。膜を before に重ねて描き終わりの見え方になるときだけ膜を写し、
+            # ならないときは前と同じく見え方の色を写す（筆の途中のレイヤーは確定で外す。確定のレイヤーは膜のまま）
+            alpha = film[..., 3:4].astype(np.float32) / 255.0
+            over = before_rgb.astype(np.float32) * (1.0 - alpha) + film[..., :3].astype(np.float32) * alpha
+            light = float(np.abs(over - np.asarray(after, np.float32)).max()) <= 2.0
 
         def film_where(drawn, box=None):
             # 筆が置いた画素（drawn が真の所）だけに確定の膜を置き、ほかは透明

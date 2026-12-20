@@ -146,6 +146,16 @@ def exists(item: dict) -> bool:
         return False
 
 
+def _folder_reachable(item: dict) -> bool:
+    """項目の絵の入っていたフォルダーが今見えるか。見えないのは、前の保存先の外付けを外している・ネットワークの
+    置き場が切れている間で、絵が消えたとは限らない。そのときに索引から外すと、評価・タグ・メモ・作品 ID が消え、
+    つなぎ直しても別の行として足し直された（#573）。フォルダーが見えてファイルだけが無いときだけ消えたとみる"""
+    try:
+        return Path(item.get("path") or "").parent.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
 class Library:
     def __init__(self, root: Path | None = None):
         from atelier.files.paths import HOME
@@ -330,7 +340,7 @@ class Library:
                         "seed": meta.get("seed"), "rating": NONE, "flags": [], "tags": [],
                         "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "",
                         "seen": True, "unfinished": storage.is_unfinished(f, meta)})
-        gone = [i["id"] for i in rows if i["kind"] == "work" and not exists(i)]
+        gone = [i["id"] for i in rows if i["kind"] == "work" and not exists(i) and _folder_reachable(i)]
         return {"new": new, "gone": gone}
 
     def apply(self, found: dict) -> bool:

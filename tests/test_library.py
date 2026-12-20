@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from atelier.files.library import Library, format_check  # noqa: E402
+from atelier.files.library import LIKE, Library, format_check  # noqa: E402
 
 
 def _row(path, kind="work", rating=0, added="2026-11-20 10:00"):
@@ -65,6 +65,39 @@ class SyncRetryTest(unittest.TestCase):
             self.assertEqual(lib.sync(works), {"added": 0, "dropped": 0})   # 重ねて足さない
             self.assertEqual(len(Library(lib.root).items), 1)
             self.assertEqual(png.read_bytes(), data)   # 絵のファイルには触らない
+
+
+class UnreachableOldStorageTest(unittest.TestCase):
+    """#573: 前の保存先（外付け）を外している間の同期で、そこの作品の行（評価・タグ・メモ・作品 ID）を消さない。
+    つなぎ直したら、二重に足さずに同じ行に戻る。同じ場所にあってファイルだけ消えた絵は、前と同じく索引から外す"""
+
+    def test_rows_on_a_detached_folder_stay_and_come_back(self):
+        from PIL import Image
+        with TemporaryDirectory() as folder:
+            old, new = Path(folder) / "external" / "works", Path(folder) / "local"
+            old.mkdir(parents=True)
+            new.mkdir()
+            kept, deleted = old / "kept.png", old / "deleted.png"
+            for p in (kept, deleted):
+                Image.new("RGB", (4, 4), "red").save(p)
+            lib = Library(Path(folder) / "library")
+            self.assertEqual(lib.sync(old), {"added": 2, "dropped": 0})
+            for row in lib.items:
+                row.update(rating=LIKE, tags=["好き"], note="メモ")
+            lib.save()
+            ids = sorted(i["id"] for i in lib.items)
+            deleted.unlink()   # 同じ場所でファイルだけ消した絵は外す
+            self.assertEqual(lib.sync(new), {"added": 0, "dropped": 1})
+            parked = Path(folder) / "parked"
+            (Path(folder) / "external").rename(parked)   # 外付けを外した（前の保存先のフォルダーごと見えない）
+            self.assertEqual(lib.sync(new), {"added": 0, "dropped": 0})
+            row, = Library(lib.root).items
+            self.assertEqual((row["path"], row["rating"], row["tags"], row["note"]), (str(kept), LIKE, ["好き"], "メモ"))
+            parked.rename(Path(folder) / "external")   # つなぎ直した
+            self.assertEqual(lib.sync(old), {"added": 0, "dropped": 0})
+            row, = Library(lib.root).items
+            self.assertIn(row["id"], ids)
+            self.assertEqual((row["rating"], row["tags"], row["note"]), (LIKE, ["好き"], "メモ"))
 
 
 class CheckLibraryTest(unittest.TestCase):

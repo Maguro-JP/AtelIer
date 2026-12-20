@@ -52,6 +52,22 @@ def _old_ink(before, current):
     return qimage_from_pil(ink)
 
 
+def _same_light(layer_image, before, frame):
+    """影・明暗の筆の途中のレイヤー（#449 から色ではなく明度の膜）が、前の作り方と同じ所に置かれ、同じ見え方になるか。
+    置く所は前と同じく筆が変えた画素だけ。膜を筆を入れる前の見え方に重ねると、そのコマの絵と 2 以内でそろう
+    （results_and_progress の light の判定と同じ幅。膜の丸めで 1 ずつ違う）"""
+    from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+    film = np.asarray(qimage_to_pil_rgba(layer_image)).astype(np.float32)
+    b = np.asarray(before.convert("RGB")).astype(np.float32)
+    f = np.asarray(qimage_to_pil(frame).convert("RGB")).astype(np.float32)
+    drawn = (b != f).any(axis=2)
+    if not np.array_equal(film[..., 3] > 0, drawn):
+        return False
+    a = film[..., 3:4] / 255.0
+    over = b * (1.0 - a) + film[..., :3] * a
+    return float(np.abs(over - f).max()) <= 2.0 if drawn.any() else True
+
+
 class DirtyBoxTest(unittest.TestCase):
     def _walk(self, replay, now):
         """replay のコマを最後まで進め、コマごとに変わった画素が箱の外に無いかを数える。返りは (コマの数, 箱の外の画素)"""
@@ -218,6 +234,7 @@ class PlusWindowInkTest(unittest.TestCase):
         from atelier.app.settings import PLUS
         from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import brush_reveal
+        from atelier.paint import pro_layers as pro
         from tests.test_proposals import Flow, choose
 
         class T(Flow):
@@ -249,7 +266,9 @@ class PlusWindowInkTest(unittest.TestCase):
             checked[0] += 1
             remade[0] += layer.image is not last[0]
             last[0] = layer.image
-            if _bytes(layer.image) != _bytes(want):
+            if layer.name in pro.LIGHT_KINDS and not _same_light(layer.image, before, frame):
+                wrong.append((layer.name, checked[0]))
+            elif layer.name not in pro.LIGHT_KINDS and _bytes(layer.image) != _bytes(want):
                 wrong.append((layer.name, checked[0]))
         # 筆の見せ方のタイマーは、作ったときの _tick に繋がっている。窓の 1 つの Player を、確かめる口に繋ぎ直す
         player = w._player()

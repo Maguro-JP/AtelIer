@@ -191,6 +191,10 @@ class PlusRingTest(unittest.TestCase):
         after = sample()
         replay = ColorReplay(Image.new("RGB", after.size, "white"), after)
         replay.pace_px_s = plus_pace_px_s("brush", after.size)
+        # 色のまとめは裏の糸で動き、終わるまで筆は上げたまま待つ（#437）。窓では 16 ミリ秒ごとのコマの間に裏の糸が進むが、
+        # この試験は間を空けずに _tick を呼ぶので、画面の糸が GIL を取り続けてまとめが 15 秒ほどに延び、20000 コマを
+        # 待つだけで使い切って太い筆の所まで来なかった。見るのは筆の円なので、まとめが終わってから流す
+        self.assertTrue(replay._ready.wait(60), "色のまとめが 60 秒で終わらない")
         p = Player(c)
         p.timer.stop()
         p._start_replay = replay
