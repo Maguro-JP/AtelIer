@@ -2515,7 +2515,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes, **shade) if grid else \
             scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes, **shade)
         strokes = in_medium(strokes)
+        # 同じ物の中の色の境（服の柄・色の切り替え・影の境）の線は輪郭ではないので、短い物は引かず、長い物は細く薄く引く（border_lines）。
+        # 線画は線を切らずに 1 本ごとに決める（清書は線画の線を 1 本ずつなぞるので、線画の線の端を変えない）。清書は色の境を走る所を
+        # 切り分けるが、線画で濃く引いた所は薄くしない（清書が線画の線を落としたと読まれ、崩れとして清書へ戻らないように）
+        from atelier.ai import border_lines
         redone = {}
+        keep = None
+        if cleanup:
+            from scipy.ndimage import binary_dilation
+            from atelier.ai import ink_source
+            shadow = st.get("figure_ink_shadow") if same_ink else None
+            keep = binary_dilation(ink_source.ink(shadow["contours"] if shadow else draft, draft.size), iterations=2)
+        strokes = border_lines.soften(raw, strokes, draft.size, redone, split=cleanup, keep=keep)
         if cleanup:
             strokes = redo_cleanup(strokes, redone) if ink_retry else strokes
         strokes = human_order(strokes, draft.size, raw)
@@ -5139,6 +5150,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     say(f"最終チェック: 直しで消えた線（{n_px} 画素）を、清書のレイヤーから戻しました")
                     st["image"] = fixed   # 門を通した絵（上の admit）
                     final_check["restored"] = n_px
+                    # 戻した線は最後の工程の絵として窓へ渡し、窓のレイヤーに出す（B-389）。前は控えと未完成の PNG にだけ入り、
+                    # キャンバスに出ないまま、ライブラリーの絵がキャンバスの合成で書き直されて控えと食い違った。
+                    # 戻すのをやめる案は取らない（途切れを直せる回まで、直しの工程に回すことになり、完成の判定が変わる）
+                    show_phase(st["image"], n - 1)
             lm = pt.lines(st["image"])
             if lm.get("readable"):
                 if lm["gap"] > pt.LINE_GAP_MOST:

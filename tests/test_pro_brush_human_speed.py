@@ -23,6 +23,14 @@ SIDE = (964, 216, 1504, 2168)   # 三面図の横向きの人物（元の画素�
 
 
 class ProBrushHumanSpeedTest(unittest.TestCase):
+    def setUp(self):
+        from atelier.paint import tool_motion
+        self._fast, tool_motion.FAST = tool_motion.FAST, False   # 速さを測る試験は、高速モード（ATELIER_FAST）でも表の倍率で流す
+
+    def tearDown(self):
+        from atelier.paint import tool_motion
+        tool_motion.FAST = self._fast
+
     def test_brush_keeps_human_speed_on_real_size_figure(self):
         from atelier.paint import tool_motion
         from atelier.paint.replay_job import ReplayJob
@@ -58,6 +66,20 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
         # 区切りの角で筆先は折れて進むので、1 コマの直線の移りは人の筆の道のり以下になる。超えれば人より速い
         self.assertLessEqual(float(moves.max()), human * 1.001, "人の筆の PRO_SPEED 倍か、筆の半径の STEP_R 倍より速く動いた")
         self.assertGreaterEqual(float(np.median(moves)), human * 0.9, "筆が人の速さより遅い（一定の速さで進んでいない）")
+
+    def test_brush_follows_the_stage_and_round_table(self):
+        """窓が渡す速さの表の値（ReplayJob の pace_x。初回 4・直しの 1 回目 6・直しの n 回目 8 倍）で、筆の 1 コマの道のりが決まる。
+        pace_x の無い頼みは前と同じ人の筆の PRO_SPEED 倍"""
+        from atelier.paint import tool_motion
+        from atelier.paint.replay_job import ReplayJob
+        size = (540, 1952)
+        blank = np.zeros((size[1], size[0], 4), np.uint8)
+        hand = tool_motion.TOOLS["brush"].speed_px(tool_motion.px_per_mm(size)) / 60.0
+        for x in (None, tool_motion.stage_speed("塗り", 0), tool_motion.stage_speed("塗り", 1), tool_motion.stage_speed("塗り", 5)):
+            job = ReplayJob(Image.new("RGB", size, "white"), Image.new("RGB", size, "gray"), blank, pace_x=x)
+            job._start_speed()
+            want = hand * (tool_motion.PRO_SPEED if x is None else x)
+            self.assertAlmostEqual(job.speed, want, delta=want * 1e-6, msg=f"筆の速さが表の {x} 倍と違う")
 
 
 if __name__ == "__main__":

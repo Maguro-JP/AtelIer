@@ -40,8 +40,11 @@ class PlusNoInputSnap(Flow):
                 QTest.keyClick(w.canvas.viewport(),Qt.Key_Return)
                 after=actual()
                 seen.append((pl.active(),before==after,after==count[-1].tobytes()))
-            for _ in range(15000):
-                if not pl.active():break
+            # 筆が終わるまで流す。コマの数では切らない: 塗りは裏の糸が先に塗り（ColorReplay._ahead）、間を空けずに _tick を
+            # 呼ぶと裏の糸が GIL を取れず、筆を上げて待つだけのコマが増える（136×152 の塗りで 2 万コマほど）
+            import time
+            end=time.monotonic()+300
+            while pl.active() and time.monotonic()<end:
                 pl._tick()
             self.assertFalse(pl.active())
             return out
