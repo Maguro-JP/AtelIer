@@ -533,8 +533,9 @@ FOLDED_TALL = 5.5         # てっぺんから足の裏までがこの頭の数�
                           # 椅子の人 5.56、片膝立ち 5.25、しゃがみ 4.39。私の推測）
 FOLDED_PROM = 0.3         # 折った脚の膝とみる、前の縁の出っ張りの高さ（上と下の凹みから。頭の高さの倍。しゃがみの足先は 0.26。私の推測）
 FOLDED_INSET = 0.25       # 膝の真ん中は、前の縁からこの頭の倍だけ内（膝の幅の半分。私の推測）
-FORE_SHORT = 0.25         # 肘から手首の印までがこの頭の倍より短い腕は、前腕をたどれていない（腕のたどりが肘で止まり、手首を手の先の
-#                           見当で肘のすぐ上に置いた。歩く人の両腕と戦う構えの両腕。たどれた腕は 0.3 頭以上）
+FORE_SPAN = 0.2           # 腕のたどりの縦の長さがこの頭の倍より短い腕は、前腕をたどれていない（たどりが肘で止まった。歩く人の両腕は
+#                           0.10 / 0.18、戦う構えの両腕は 0.04 / 0.10。たどれた腕は 0.22 以上。私の推測）。前は肘から手首の印までの長さで
+#                           見分け、手首を手の先の 0.25 頭上に置く決まりに頼っていた（手首を測り直すと、この見分けが外れた）
 FORE_EDGE = 3.0           # 前腕の帯を切る輪郭: 明るさの勾配が、肌の中の勾配の中ほどの値のこの倍より強い画素（私の推測）
 FORE_RATIO = 0.85         # 前腕（肘から手首）の長さは上腕（肩の関節から肘）のこの倍（人の前腕は上腕の 0.8〜0.9 倍ほど。私の推測）
 FORE_LEN = (0.5, 1.2)     # 肘から帯の先までが、この頭の倍の間の帯だけを前腕とみる（短いのは肘の切れ端、長いのは胴や脚へ広がった物。私の推測）
@@ -1999,6 +2000,7 @@ def mask_frame(base, frame):
     # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
     # 足元が絵の下の端に届く絵（黒いジーンズの人）では胸から上の絵とみて肘を比で置いていた
     elbows, wrists = dict(none), dict(none)
+    spans = {}   # 腕のたどりで取れた腕の、たどりの縦の長さ（画素）
     try:
         from atelier.ai import figure_guess
         sh_mid_y = (shoulders["右"][1] + shoulders["左"][1]) / 2
@@ -2077,6 +2079,9 @@ def mask_frame(base, frame):
         if side in arms:
             elbows[s], wrists[s] = (float(arms[side][0][0]), float(arms[side][0][1])), (float(arms[side][1][0]), float(arms[side][1][1]))
             src["腕"] = "mask"
+            ch_ = chains.get(side)
+            if ch_:
+                spans[s] = float(ch_[-1][1] - ch_[0][1])   # たどれた腕の縦の長さ
         else:
             got_ = _thin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, H, knee_y if foot is not None else bottom, hair,
                              shoulders["左" if s == "右" else "右"], region=skin)
@@ -2110,7 +2115,7 @@ def mask_frame(base, frame):
                     elbows[s], wrists[s] = got_
                     src["腕"] = "thin"
     for s in ("右", "左"):
-        if elbows[s] is None or wrists[s] is None or math.dist(elbows[s], wrists[s]) >= FORE_SHORT * H:
+        if elbows[s] is None or wrists[s] is None or s not in spans or spans[s] >= FORE_SPAN * H:
             continue
         try:
             got_ = _forearm_band(base, skin, shoulders[s], elbows[s], H)
