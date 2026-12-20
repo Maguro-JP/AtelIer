@@ -15,6 +15,7 @@ import numpy as np
 HIP_AT = 0.50
 KNEE_AT = 0.73
 ANKLE_AT = 0.95
+HAND_LONG = 0.5    # 紙のすき間が消えたあと腕の先として延ばす長さ（頭の高さの倍。手の長さ。私の推測）
 SKIN_LEAST = 0.0015    # 顔とみる肌の塊の、絵に対する最小の広さ
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
 
@@ -214,6 +215,28 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None) -> dict:
         # （前は 0.8 頭より短ければ捨て、上腕が胸に付いたエルフの腕と、腕が服に沿って下りる立ち姿の腕を読めなかった）
         if len(chain) < 3:
             continue
+        # 腕の先が胴や服に触れて紙のすき間が消えた行（腰に添えた手）でも、腕はその側の主役の形の端に沿って続く。端がたどれた先の
+        # 端から 0.15 頭の内にある間は、腕の先として下へ延ばす（前は、すき間の消えた所で止めて手首を手の上に置き、頭を正しい
+        # 高さで測ると止まる行が上がって、白いパーカーの人の左手首が頭 0.5 個上に出た）
+        def edge_at(y, x):
+            rs = _runs(mask[int(y)])   # 白い袖と紙の境は主役の形に 1 画素の切れ目が出るので、一番近い区間を取る
+            if not rs:
+                return None
+            r = min(rs, key=lambda r: 0 if r[0] <= x < r[1] else min(abs(r[0] - x), abs(r[1] - 1 - x)))
+            return r[1] if sign > 0 else r[0]
+        ref = edge_at(chain[-1][1], chain[-1][0])
+        if ref is not None:
+            off = ref - chain[-1][0]
+            ref_y = chain[-1][1]
+            y = int(chain[-1][1]) + 1
+            while y < hi:
+                if y - ref_y > HAND_LONG * H:   # 延ばすのは手の長さまで（手より先の主役の形の縁を腕とたどらない）
+                    break
+                e = edge_at(y, ref - sign * 1)
+                if e is None or abs(e - ref) > 0.15 * H:
+                    break
+                chain.append((e - off, float(y)))
+                y += 1
         joined = _on_mask(mask, (x_sh, sh_y), chain[0])
         if chain[-1][1] < hip_y - 0.6 * H:
             # 腰の近くまで下りない腕も、肩から主役の形の上でつながり、たどれた先が紙で終わる（手の先が見えている）なら腕とみる。
