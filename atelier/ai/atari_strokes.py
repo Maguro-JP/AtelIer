@@ -1204,8 +1204,8 @@ def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None, region=None
     髪の色（hair）の画素を除いてから太さを測る（頭の横に垂れた髪と腕が 1 つの太い形になり、腕が細い所に入らなかった）。
     細い所の塊のうち、肩から ARM_REACH 頭の内に来る塊を選び、肩に一番近い画素から、形の中の道で一番遠い画素を手の先とみる。
     塊がもう片方の肩（other）の ARM_REACH 頭の内にも来るとき（頭の上で手を組んだ両腕が 1 つの塊）は、2 つの肩を結ぶ道の上で、
-    両方の肩からの距離の和が一番大きい点を手の先とみる（一番遠い画素では、もう片方の腕を下りた肩の近くを手とした）。手首は手の先から道を 0.3 頭戻った点、肘は肩と手首を結ぶ直線から道が一番離れた点（曲げた肘）、
-    離れが KNEE_BEND 頭より小さければ肩から手首までの道の真ん中。low より下の行（膝）は見ない。
+    両方の肩からの距離の和が一番大きい点を手の先とみる（一番遠い画素では、もう片方の腕を下りた肩の近くを手とした）。手首は手の先から道を 0.3 頭戻った点、肘は肩と手首を結ぶ直線から道が一番離れた点（曲げた肘）。
+    low より下の行（膝）は見ない。
     region（肌）を渡すと、その中だけでたどる（袖の無い腕は肌の色で胴の服と分かれる。太い腿は細い所に入らないので、手が同じ肌の色の
     腿に触れても腿へ入らない。行ごとに下へたどると、腰に当てて内へ曲げた前腕をたどれなかった）"""
     import math
@@ -1286,14 +1286,9 @@ def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None, region=None
     ln = math.hypot(dx, dy) or 1.0
     inner = path[:wi + 1]
     far = max(inner, key=lambda p: abs((p[0] - sx) * dy - (p[1] - sy) * dx) / ln)
-    if abs((far[0] - sx) * dy - (far[1] - sy) * dx) / ln >= KNEE_BEND * H:
-        return far, wrist
-    lead = math.hypot(path[0][0] - sx, path[0][1] - sy)
-    half_arc = (lead + arc[wi]) / 2 - lead
-    if half_arc <= 0:
-        return None
-    ei = min(range(wi + 1), key=lambda i: abs(arc[i] - half_arc))
-    return path[ei], wrist
+    # 肘は、たどった腕の道が肩と手首を結ぶ直線から一番離れた点（腕の曲がり）。前は離れが KNEE_BEND 頭より小さいと道の真ん中に
+    # 置き、上へ伸ばして手首の近くで曲げた伸びの左腕の肘を、上腕の途中に置いた
+    return far, wrist
 
 
 def mask_frame(base, frame):
