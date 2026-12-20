@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private String host = "";
+    private final PcHosts pcHosts = new PcHosts();   // WebView の中で開く住所（覚えた PC、その .local の名前、見つけた PC）
     private PcFinder finder;
     private boolean wantFind;   // 探している途中か（裏に回して戻ったときに探し直す）
     private boolean pairing;    // PC に「つなぐ」を頼んで答えを待っている間
@@ -133,6 +134,8 @@ public class MainActivity extends Activity {
      * 覚えた URL が無いとき（入れ直した）で、前の PC と同じか初めの 1 台なら、PC に「つなぐ」を頼む。それ以外はボタンを出して選ばせる。
      */
     private void onPcFound(String name, String pcHost, int port) {
+        pcHosts.add(pcHost);   // 見つけた PC の住所と名前は、つなぎ直したあとも WebView の中で開く
+        pcHosts.addName(name);
         String token = savedToken();
         new Thread(() -> {
             boolean works = PcLink.tokenWorks(pcHost, port, token);
@@ -288,7 +291,14 @@ public class MainActivity extends Activity {
     private void showPage(String url) {
         findStatus = null;
         foundBox = null;
-        host = String.valueOf(Uri.parse(url).getHost());
+        Uri pageUri = Uri.parse(url);
+        host = String.valueOf(pageUri.getHost());
+        pcHosts.add(host);
+        pcHosts.addName(prefs().getString(KEY_PC, ""));
+        // ページは IP で開いたあと PC の名前（.local）で開き直すので、その名前を先に PC に聞いて中で開く住所に足す
+        int pagePort = pageUri.getPort() > 0 ? pageUri.getPort() : 80;
+        String pageHost = host;
+        new Thread(() -> pcHosts.addName(PcLink.helloName(pageHost, pagePort)), "atelier-hello").start();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
 
@@ -308,8 +318,8 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri u = request.getUrl();
-                if (host.equals(u.getHost())) {
-                    return false;   // PC の住所の中はアプリの中で開く
+                if (pcHosts.contains(u.getHost())) {
+                    return false;   // PC の住所（覚えた住所・.local の名前・見つけた住所）はアプリの中で開く
                 }
                 startActivity(new Intent(Intent.ACTION_VIEW, u));   // ほかの住所はブラウザーに渡す
                 return true;
@@ -346,7 +356,7 @@ public class MainActivity extends Activity {
      */
     private void saveDownload(String dlUrl, String disposition, String mimetype) {
         Uri u = Uri.parse(dlUrl);
-        if (!host.equals(u.getHost())) {
+        if (!pcHosts.contains(u.getHost())) {
             Toast.makeText(this, "PC の AtelIer の絵ではないので保存しませんでした", Toast.LENGTH_LONG).show();
             return;
         }

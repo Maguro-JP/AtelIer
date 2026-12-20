@@ -43,6 +43,20 @@ final class PcLink {
         }
     }
 
+    /** PC の名前（atelier-xxxx）。ページが名前（.local）で開き直したときもアプリの中で開くために聞く。届かないときは "" */
+    static String helloName(String host, int port) {
+        try {
+            Reply r = request("GET", base(host, port) + "hello", null);
+            if (r.code != 200) {
+                return "";
+            }
+            JSONObject o = new JSONObject(r.body);
+            return "AtelIer-Remote".equals(o.optString("app")) ? o.optString("name", "") : "";
+        } catch (IOException | JSONException e) {
+            return "";
+        }
+    }
+
     /** PC に「つなぐ」を頼み、頼みの印を返す。断られた・届かないときは null */
     static String requestPair(String host, int port) {
         try {

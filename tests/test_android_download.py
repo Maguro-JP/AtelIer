@@ -32,7 +32,7 @@ class AndroidDownloadTest(unittest.TestCase):
 
     def test_only_the_pc_pictures_are_saved_with_the_url_as_given(self):
         save = body(self.src, "private void saveDownload(")
-        self.assertIn("host.equals(u.getHost())", save)   # PC の住所の外の URL は落とさない
+        self.assertIn("!pcHosts.contains(u.getHost())", save)   # PC の住所（覚えた住所・.local・見つけた住所）の外の URL は落とさない
         self.assertIn("writePicture(dlUrl, name, mime)", save)   # 合言葉の付いた URL をそのまま使う
         self.assertIn("Toast.makeText(", save)
         self.assertIn("保存しました", save)
