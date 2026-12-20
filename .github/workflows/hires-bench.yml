@@ -1,0 +1,57 @@
+# 利用者と同じ大きさ（AI の欄の既定の絵の大きさを、起動したときのキャンバスへ置く）と同じ経路（窓の Pro）で、
+# 本物の絵の模型が 1 枚を描き切り、黒い斑点・白い線・段差・塗り残しを数えて絵を残す品質台（atelier/bench/hires_bench.py）。
+# 前の Pro の試験は偽の模型と 228×280 の小さな絵だけで確かめていて、利用者の大きさで出る崩れを見ていなかった。
+# 重いので手で回す（push や PR のたびには回さない）。
+name: hires-bench
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "絵の模型（空なら目録のおすすめ。窓の初めの選びと同じ）"
+        required: false
+        default: ""
+      seed:
+        description: "種"
+        required: false
+        default: "7"
+permissions:
+  contents: read
+concurrency:
+  group: hires-bench-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  # 模型は目録のおすすめ（動作を確かめた模型のうち点の一番高い物。今は cagliostrolab/animagine-xl-4.0、SDXL）。
+  # 初めて起動した人の模型の選びは、設定が無ければこのおすすめに印が付く（first_setup の best_repo）ので、利用者の配る既定に一番近い。
+  # SDXL は CPU でも描ける（precise-real が同じ模型を ubuntu-latest の CPU で描き切っている）。
+  # 描く回数・秒は切らない。止めるのは時間の上限だけで、その前に段の上限で止めて、途中の絵と数字（midway）を残してから artifact に上げる
+  hires-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: 置き場を空ける
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g; nproc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6 pyyaml psutil segno
+      - name: 既定の大きさで Pro を 1 枚描き切り、崩れを数える
+        timeout-minutes: 335
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LLM_HOME: ${{ runner.temp }}/llm
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          ATELIER_FETCH: "1"
+          BENCH_MODEL: ${{ inputs.model }}
+          BENCH_SEED: ${{ inputs.seed }}
+        run: python -u -m atelier.bench.hires_bench hires-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hires-bench
+          path: hires-out
+          retention-days: 14
