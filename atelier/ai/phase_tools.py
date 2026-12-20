@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from atelier.ai import pixel_scale
+
 BG_DIFF = 30          # 四隅の色からこれだけ離れた画素を人物（紙でない所）とする（0〜255 の RGB の距離）
 BALANCE_MOST = 0.6    # 重心が足の幅の中心から、足の幅のこの割合より外れたら「立てない」とする
 HEADS = (2.0, 9.5)    # 等身の範囲。外れたら体の比が崩れている
@@ -964,8 +966,11 @@ def _dust_labels(image, base=None):
     h, w = lab.shape
     limit = max(3, min(h, w) * DUST_SIZE_MOST)
     margin = max(3, min(h, w) // 50)
+    # 面積は大きさの 2 乗で変わる。長い辺（limit）と離れ（margin）は短い辺に比例させていたのに、面積だけ 64 画素のままだったので、
+    # 832×1216 の絵では 10×10 画素のゴミ（256 画素の絵の 3×3 と同じ見え方）がゴミに数えられず、消えずに黒い点で残った
+    most = pixel_scale.area(DUST_MAX_PIXELS, lab.shape)
     from scipy import ndimage
-    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
+    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > most])
     inside = ndimage.binary_fill_holes(anchor) if anchor.any() else np.zeros(lab.shape, bool)
     dist = ndimage.distance_transform_edt(~anchor) if anchor.any() else None
     bmask = None
@@ -975,7 +980,7 @@ def _dust_labels(image, base=None):
         bmask = _base_scene_mask(base)
     cand = []
     for k, sl in enumerate(ndimage.find_objects(lab), 1):
-        if k == big or sl is None or sizes[k - 1] > DUST_MAX_PIXELS:
+        if k == big or sl is None or sizes[k - 1] > most:
             continue
         box = (sl[1].start, sl[0].start, sl[1].stop, sl[0].stop)
         if max(box[3] - box[1], box[2] - box[0]) > limit:
@@ -1547,8 +1552,9 @@ def edge_leftovers(before, after, mask):
     n = 0
     # 囲みに掛かっていた直す前の塊の番号を先に 1 回だけ集める。塊ごとに絵全体の配列を作ると、粒の多い絵で塊の数 x 画素の数になる
     in_mask_b = set(np.unique(lab_b[m]).tolist())
+    most = pixel_scale.area(DUST_MAX_PIXELS, lab_a.shape)   # 欠片の大きさも絵の大きさに比例させる（_dust_labels と同じ）
     for k, sl in enumerate(ndimage.find_objects(lab_a), 1):
-        if sl is None or sizes_a[k - 1] > DUST_MAX_PIXELS:
+        if sl is None or sizes_a[k - 1] > most:
             continue
         comp = lab_a[sl] == k
         if comp[m[sl]].any():
