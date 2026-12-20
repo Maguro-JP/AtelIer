@@ -2360,6 +2360,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import ink_shadow
 
         raw = (st.get("base") or {}).get("image")
+        st.pop("ink_shadow_hatch", None)
         if raw is None or tool not in ("pen", "gpen") or ink_shadow.declined(f"{original_request or ''}, {st['prompt']}"):
             return image, strokes
         stop()
@@ -2371,7 +2372,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if rendered is None:
             return image, strokes
         numbers.update({"strokes": len(strokes) + len(marks), "shadow_strokes": len(marks)})
+        # 足した斜線の画素を覚える。斜線は元絵の暗い面から測った線画の線で、清書の土台の見張り（ink_guard）が元の線に数える。
+        # 数えないと、斜線が描き込みラフの調子の線と重なる所を「ラフ画・アタリにだけある線」と読み、風景の清書が止まった（B-417。
+        # 256×320 の風景で 47 画素）
+        from atelier.ai import ink_source
+        hatch = ink_source.ink(rendered) & ~ink_source.ink(image, rendered.size)
+        st["ink_shadow_hatch"] = Image.fromarray(hatch.astype("uint8") * 255, "L")
         return rendered, human_order(strokes + marks, size, raw)   # 影の斜線も、その部位の線と一緒に描く（絵の最後にまとめない）
+
+    def hatch_at(size):
+        """線画が足した影の斜線の画素（bool の配列、size の大きさ）。斜線が無ければ全部偽"""
+        import numpy
+        h = st.get("ink_shadow_hatch")
+        if h is None:
+            return numpy.zeros((size[1], size[0]), bool)
+        if h.size != tuple(size):
+            h = h.resize(tuple(size), Image.Resampling.NEAREST)
+        return numpy.asarray(h) > 0
 
     def human_order(strokes_, size, ref):
         """線画・清書のストロークを人が描く順にする（ink_order.order。部位ごとに顔・髪・胴・腕・脚、部位の中は今のペン先に
@@ -2388,7 +2405,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if cleanup:
             canvas = cleanup_ink_source()
             # 場面の線画は元絵の色の塊の境目もなぞるので、清書の元（線画のレイヤー）もその境目を元の線として比べる
-            ink_guard(canvas, "清書", allowed=scene_lines(ink_reference(), scene_ink_paths(ink_reference(), canvas.size)[0], canvas.size))
+            # 線画が元絵の暗い面に足した影の斜線（hatch_at）も、線画の線として元の線に数える
+            ink_guard(canvas, "清書", allowed=scene_lines(ink_reference(), scene_ink_paths(ink_reference(), canvas.size)[0], canvas.size)
+                      | hatch_at(canvas.size))
         else:
             size = st["image"].size if st.get("image") is not None else st["base"]["image"].size
             canvas = Image.new("RGB", size, "white")
@@ -2449,7 +2468,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 下描き）の画素は使わない（大きさだけをそろえる）
         if cleanup:
             draft = cleanup_ink_source()
-            ink_guard(draft, "清書")
+            if st.get("ink_shadow_hatch") is not None:
+                # 線画が足した影の斜線も元の線に数える（ink_scene と同じ。B-417）
+                ink_guard(draft, "清書", allowed=reference_lines_at(raw, draft.size) | hatch_at(draft.size))
+            else:
+                ink_guard(draft, "清書")
         else:
             ink_guard(raw, "線画", reference=raw)
             draft = Image.new("RGB", st["image"].size if st.get("image") is not None else raw.size, "white")
@@ -2831,7 +2854,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             hold = asarray(removed.convert("L").resize(img.size)) > 0
         out, hit = light_steps.from_reference(img, ref, kind, hold, keep_lines=strong_lines)   # 線を強調しない画風では、線は色で消えてよい
         ref_at = ref.convert("RGB").resize(img.size) if ref.size != img.size else ref.convert("RGB")
+        out_try = out
         out, why, _numbers = pd.admit_toward(img, out, ref_at, skip=skip, memo=dirt_memo)
+        later = ("影", "明暗", "ハイライト")[("影", "明暗", "ハイライト").index(kind) + 1:]
+        if why and later:
+            # 影・明暗・ハイライトは 3 つで手本の明るさになる。途中の 1 つだけを掛けた絵には、まだ寄せていない所との境が斑点や
+            # 二重の輪郭に見えることがあり、風景（空と草のグラデーション）では影と明暗を門が見送って、平らな塗りのまま描き終えた
+            # （B-419。256×320 の風景で、描き終わりの手本と 24 より違う画素 14,617）。残りの工程まで掛けた絵が門を通るなら採る
+            rest = out_try
+            for k in later:
+                rest, _ = light_steps.from_reference(rest, ref, k, hold, keep_lines=strong_lines)
+            _, why_end, _ = pd.admit_toward(img, rest, ref_at, skip=skip, memo=dirt_memo)
+            if not why_end:
+                out, why = out_try, []
         if why:
             gate_log.append({"where": kind, "why": list(why)})
             say(f"{kind}: 前の絵と手本のどちらよりも汚れが増えるので（{'、'.join(why[:3])}）、前の絵のまま進みます")
@@ -2983,9 +3018,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return {"image": img}
         layout = saved_scene_plan("scene_layout", raw)
         _, masses, _ = layout if layout is not None else scene_strokes.composition(raw)
-        strokes = scene_strokes.highlights(raw, img, masses)
+        strokes = scene_strokes.highlights(raw, img, masses)   # 光の筆は、手本を写す前の塗りの面で選ぶ（写したあとでは差が消えて筆が出ない）
+        lit_px = 0
+        if shade_reference() is not None:
+            # Pro の風景も、手本の明るい所の形をまず写す（d_shine と同じ）。前は塗った面の内側に描き足す光の筆だけで、空の雲や
+            # 光の当たる面のグラデーションが戻らず、平らな塗りの段のまま描き終えた（B-419）
+            img, lit_px = shade_from_reference(img, "ハイライト", skip=LINE_SKIP)
         if not strokes:
-            return {"image": img, "idle": "塗った面の内側に描き足す光が見つかりませんでした"}
+            return {"image": img, "numbers": {"highlights": lit_px}, "gate": False,
+                    "idle": None if lit_px else "塗った面の内側に描き足す光が見つかりませんでした"}
         out = stroke_render.render(strokes, img.size, paper=img)
         # A measured bright ink mark intentionally creates a local contrast edge.
         out = admit(img, out, "ハイライト", skip=LINE_SKIP)
