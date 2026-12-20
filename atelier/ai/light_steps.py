@@ -136,7 +136,7 @@ def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = Tr
     前は線の芯を明るくしなかったので、手本ではなめらかな面に、塗りの境目の清書の線がひび割れのような細い線で残った（B-415）。
     ink（清書の線の絵）があれば、守る線の芯は、今の絵で LINE_DARK より暗く、清書でも線（明るさ INK_CORE より暗い）の画素だけにする。
     暗さだけで守ると、下塗りの塗り分けが暗い面の縁を 1 画素外へ塗った所（清書にも手本にも線の無い所）まで線の芯とみて
-    明るくせず、仕上げまで黒い斑点で残った（剣士 228×280 の manga で 3 画素。B-436）"""
+    明るくせず、仕上げまで黒い斑点で残った（剣士の manga の描き終わりで、832×1216 で 5 画素、228×280 で 3 画素。B-436）"""
     from scipy import ndimage
     if kind not in ("影", "明暗", "ハイライト"):
         raise ValueError(kind)
