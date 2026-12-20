@@ -1606,6 +1606,13 @@ def restore_missing_lines(source, after):
     dark_s = luminance(source) < 80
     dark_a = luminance(after) < 80
     missing = dark_s & ~dark_a
+    if missing.any():
+        # 清書の中のゴミの塊（dust_mask）は線として戻さない。Pro の線の見え方（over_lines）はゴミを紙の白にして重ねるので、
+        # 見え方と比べると、ゴミの所は毎回「消えた線」に見え、暗い面の隣のゴミが最終チェックで仕上げの上に戻って黒い斑点になった
+        # （剣士 228×280 の manga の (94,81)。B-437）
+        dm = dust_mask(source)
+        if dm is not None:
+            missing &= ~(np.asarray(dm) > 0)
     if not missing.any():
         return after, 0
     lab_m, n_m = ndimage.label(missing)
@@ -2333,8 +2340,25 @@ def _catch_dot(a, blob, box):
     dot = np.clip(1.3 - np.sqrt(((yy - cy) / r) ** 2 + ((xx - cx) / r) ** 2), 0, 1)
     dot[:y0], dot[y1:], dot[:, :x0], dot[:, x1:] = 0, 0, 0, 0
     m = dot > 0
-    a[m] = a[m] + (250.0 - a[m]) * dot[m][..., None]
+    light = _catch_color(a[y0:y1, x0:x1][blob])
+    a[m] = a[m] + (light - a[m]) * dot[m][..., None]
     return m
+
+
+CATCH_TINT = 50.0   # _catch_color: 目の光の一番暗い色と一番明るい色の差（瞳の色を帯びさせる幅。CATCHLIGHT との差より小さい。私の推測）
+
+
+def _catch_color(iris):
+    """目の光の点の色（RGB の配列）。瞳の色（iris は瞳の画素）の向きを帯びた明るい光にし、一番明るい色を 255、一番暗い色を
+    255 − CATCH_TINT にする（白さ = 一番暗い色は CATCHLIGHT より上なので、目の光の検品はそのまま見つける）。
+    前は 3 色とも 250 の灰色の白を置いたので、瞳の暗い色の中に紙の白の点が抜けて見えた（剣士の manga で、
+    描き終わりの白い点 832×1216 で 30 画素、228×280 で 1〜2 画素。B-438）。瞳に色の向きが無い（灰色の瞳）ときは、前と同じ 250 の白にする"""
+    import numpy as np
+    c = np.median(iris.reshape(-1, 3), axis=0) if iris.size else np.zeros(3, np.float32)
+    tint = c - c.min()
+    if float(tint.max()) < 8.0:
+        return np.full(3, 250.0, np.float32)
+    return (255.0 - (1.0 - tint / tint.max()) * CATCH_TINT).astype(np.float32)
 
 
 def shrink_view(image) -> dict:

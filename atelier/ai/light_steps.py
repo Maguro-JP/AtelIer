@@ -21,6 +21,7 @@ from PIL import Image
 ASSUMED_LIGHT = {"readable": True, "dx": -1.0, "dy": -1.0, "side": "左", "assumed": True}   # 光の向きが読めないときの光（左上から。私の推測）
 TONE_STEP = 0.07      # 明暗: 主役の光の側の端で明るくし、影の側の端で暗くする割合
 LINE_DARK = 70        # これより暗い画素は線とみて、明暗とハイライトで変えない
+INK_CORE = 128        # from_reference: 清書の絵でこれより暗い画素を線とみる（線の芯 15〜25 と紙 255 の真ん中。私の推測）
 HIGH_SHARE = 0.10     # ハイライト: 光の側の面のうち、明るい方からこの割合を光らせる
 HIGH_MIX = 0.4        # ハイライト: 白へ寄せる割合
 SPLIT_SHADE = 12      # split: 固有色の塗りよりこれだけ暗い所を影、明るい所をハイライトとみる（0〜255）
@@ -121,7 +122,7 @@ REF_OVERLAP = 6.0   # from_reference: 明暗が取る差の幅を、影・ハイ
 REF_SOFT = 1.0   # from_reference: 写す所の縁をなだらかにするぼかし（画素。手本の粒の揺れで、写す所が点の集まりにならないように。私の推測）
 
 
-def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = True):
+def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = True, ink=None):
     """Pro の影・明暗・ハイライト: 手本（模型が描いた絵）の明るさの形を、今の絵（塗った絵）に写す。返すのは (絵, 変えた画素の数)。
     手本と今の絵の明るさを、粒をならして比べる（SPLIT_SHADE は split と同じ物差し）。
     - 影: 手本が SPLIT_SHADE より暗い所を、手本の色へ寄せる（暗くするだけ）
@@ -132,7 +133,10 @@ def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = Tr
     線の芯（今の絵の LINE_DARK より暗い画素）は、明暗とハイライトで明るくしない（清書の線を消さない）。
     hold（真の所。アタリで消した物の囲み）は変えない。手本は今の絵の大きさにそろえる。
     keep_lines が偽（線を強調しない画風）なら、線の芯も手本の明るさへ寄せる。線は下絵で、色で消えてよい（利用者の決まり）。
-    前は線の芯を明るくしなかったので、手本ではなめらかな面に、塗りの境目の清書の線がひび割れのような細い線で残った（B-415）"""
+    前は線の芯を明るくしなかったので、手本ではなめらかな面に、塗りの境目の清書の線がひび割れのような細い線で残った（B-415）。
+    ink（清書の線の絵）があれば、守る線の芯は、今の絵で LINE_DARK より暗く、清書でも線（明るさ INK_CORE より暗い）の画素だけにする。
+    暗さだけで守ると、下塗りの塗り分けが暗い面の縁を 1 画素外へ塗った所（清書にも手本にも線の無い所）まで線の芯とみて
+    明るくせず、仕上げまで黒い斑点で残った（剣士の manga の描き終わりで、832×1216 で 5 画素、228×280 で 3 画素。B-436）"""
     from scipy import ndimage
     if kind not in ("影", "明暗", "ハイライト"):
         raise ValueError(kind)
@@ -151,6 +155,11 @@ def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = Tr
     la_s = np.where(wsum > 0.05, ndimage.gaussian_filter(la * calm, REF_SOFT) / np.maximum(wsum, 1e-6), la)
     d = ndimage.gaussian_filter(lr, REF_SOFT) - la_s
     ink_ok = (la >= LINE_DARK) if keep_lines else np.ones(la.shape, bool)
+    if keep_lines and ink is not None:
+        line = ink.convert("L")
+        if line.size != img.size:
+            line = line.resize(img.size, Image.Resampling.LANCZOS)
+        ink_ok |= np.asarray(line, np.float32) >= INK_CORE
     # 影とハイライトは、ならした差に加えて画素そのものの差（REF_OVERLAP より大きい差）でも取る。明暗で周りが寄せられると、取り残された画素のならした差は
     # 境の内へ戻り、どの工程にも取られずに塗りの平らな色の筋で残った（B-415）
     raw = lr - la
