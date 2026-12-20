@@ -81,7 +81,7 @@ class ToolStyle:
 TOOL_STYLES = {
     "pencil": ToolStyle("鉛筆", "鉛筆", width=0.9, low=0.45, wobble=0.35, wobble_hz=14.0, tip=0.5, gray=True),   # 細かく往復
     "color_pencil": ToolStyle("色鉛筆", "鉛筆", width=1.0, low=0.45, wobble=0.25, wobble_hz=11.0, tip=0.6, grain=0.4, flow=0.8),
-    "pen": ToolStyle("細いペン", "ペン", width=0.85, low=1.0, tip=0.45, size_pressure=False),   # 細く一定
+    "pen": ToolStyle("細いペン", "細いペン", width=0.85, low=0.3, power=0.7, tip=0.45),   # 丸ペン。筆圧で細い入り抜きと太い胴
     "gpen": ToolStyle("G ペン", "ペン", width=1.05, low=0.1, power=0.8, tip=0.6),   # 入り抜きのある太さ
     "brush": ToolStyle("筆", "筆", width=1.2, low=0.4, tip=1.0),   # 面を塗る
     "watercolor": ToolStyle("水彩の筆", "筆", width=1.2, low=0.4, tip=1.0, flow=0.35),

@@ -728,7 +728,10 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         # 分で、手・姿勢・頼んだ物が 2 回ずつ増えた（確かめを足しただけで、減らしてはいない）
         # #453 で細部（前のディテール）を下塗りの後へ移したので、仕上げの入り口の絵はハイライトの確かめで読んだ絵と同じになり、
         # 仕上げの「縮めて見る」で体の点を読み直す 1 回が無くなった（同じ絵を 2 度読まない。確かめの項目は減らしていない）
-        self.assertEqual(calls, {"body": 5, "hands": 7, "points": 5, "pose": 9, "request": 10})
+        # 全部の道具に筆圧を載せ（線画の細いペンは筆圧で細る。入りと抜きもある）、この小さい絵（64×96）では清書の最初の線の強弱が
+        # 0.467 と物差し（LINE_WEIGHT_LEAST 0.47）をわずかに下回る。清書は線の強弱を直して確かめ直し（0.474 で通る）、
+        # その確かめ直しの 1 回で、体・体の点・姿勢・頼んだ物が 1 回ずつ増える（確かめを足しただけで、減らしてはいない）
+        self.assertEqual(calls, {"body": 6, "hands": 7, "points": 6, "pose": 10, "request": 11})
         # 土台を 1 回描き、そのあとの工程の描き重ねが 5 回（ディテールの描き足しを含む）。
         # 前はラフ画の中に鉛筆の描き重ね（内側の下描き）が 1 回あったが、ラフ画の成果はストロークで描いた絵になり、無くなった
         self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 5)
@@ -1114,7 +1117,7 @@ class RoundFourShapesTest(unittest.TestCase):
         self.assertLessEqual(tilt, 1.0)
 
     def test_guide_lines_are_whole_lines(self):
-        """S7: 長い真っ直ぐな目安の線（目の高さ、地面）は、それぞれ 1 本のつながった線で、途中で太さが段にならない
+        """S7: 長い真っ直ぐな目安の線（目の高さ、地面）は、それぞれ 1 本のつながった線で、途中（入りと抜きの間）で太さが段にならない
         （筆圧で太さの変わる筆では、長い線の途中で太さが段になり、縮めて見ると切れて見えた。箱の辺は図形の当てはめとして外した）。
         目の高さは地平線を測れたときだけ引くので、部屋の人形で見る"""
         from atelier.paint import stroke_render
@@ -1123,11 +1126,16 @@ class RoundFourShapesTest(unittest.TestCase):
         sides = [st for st in atari if st["what"] in ("目の高さ", "地面")]
         self.assertEqual(len(sides), 2)
         for st in sides:
-            self.assertEqual(len({p for _x, _y, p in st["points"]}), 1, st["what"])   # 筆圧が一定
+            # 途中の筆圧は一定（段にならない）。2026-12-20 から入りと抜きだけは付く（筆圧は全部の道具で効かせる）
+            prs = [p for _x, _y, p in st["points"]]
+            top = max(prs)
+            self.assertGreaterEqual(sum(p == top for p in prs), 0.5 * len(prs), st["what"])
+            self.assertLess(prs[0], top, st["what"])
+            self.assertLess(prs[-1], top, st["what"])
             a = np.asarray(stroke_render.render([st], SIZE).convert("L"), dtype=np.float64)
             q = polyline(st)
             vertical = abs(q[0][0] - q[-1][0]) < 1
-            lo, hi = sorted((q[0][1], q[-1][1]) if vertical else (q[0][0], q[-1][0]))
+            lo, hi = plateau(st, vertical)
             c = int(round(q[0][0] if vertical else q[0][1]))
             ink = np.array([(255 - (a[t, max(0, c - 4):c + 5] if vertical else a[max(0, c - 4):c + 5, t])).sum()
                             for t in range(int(lo) + 6, int(hi) - 6)])
@@ -1135,6 +1143,13 @@ class RoundFourShapesTest(unittest.TestCase):
             self.assertEqual(int((ink < 0.3 * med).sum()), 0, st["what"])   # 途切れが無い
             # 太さの段が無い。鉛筆の紙の目（1〜2 画素の粒）の濃淡は段ではないので、粒より長い幅でならしてから比べる
             self.assertEqual(int((np.abs(np.diff(grainless(ink))) > 0.1 * med).sum()), 0, st["what"])
+
+
+def plateau(st, vertical):
+    """真っ直ぐな目安の線の、筆圧が一番強いまま続く所（入りと抜きを除いた途中）の、線に沿う向きの始めと終わり"""
+    top = max(p for _x, _y, p in st["points"])
+    along = [(y if vertical else x) for x, y, p in st["points"] if p == top]
+    return min(along), max(along)
 
 
 def turning_signs(pts, H, step=0.1, least=3.0):
@@ -1252,7 +1267,7 @@ class RoundFourCheckTest(unittest.TestCase):
             a = np.asarray(stroke_render.render([st], base.size).convert("L"), dtype=np.float64)
             q = polyline(st)
             vertical = abs(q[0][0] - q[-1][0]) < 1
-            lo, hi = sorted((q[0][1], q[-1][1]) if vertical else (q[0][0], q[-1][0]))
+            lo, hi = plateau(st, vertical)
             c = int(round(q[0][0] if vertical else q[0][1]))
             ink = np.array([(255 - (a[t, max(0, c - 5):c + 6] if vertical else a[max(0, c - 5):c + 6, t])).sum()
                             for t in range(int(lo) + 6, int(hi) - 6)])

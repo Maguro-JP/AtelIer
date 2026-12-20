@@ -17,7 +17,7 @@ from PySide6.QtGui import QPolygonF
 from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
 
 from atelier.paint import brush as brush_media
-from atelier.paint.brush import PRESETS, Brush, Dabs, apply_tooth, stamp
+from atelier.paint.brush import PRESETS, Brush, Dabs, apply_tooth, pressure_width, stamp
 from atelier.paint import layer_groups as groups
 from atelier.paint.group_ops import GroupOps
 
@@ -2061,9 +2061,13 @@ class Canvas(GroupOps, QGraphicsView):
             seg = math.hypot(b.x() - a.x(), b.y() - a.y())
             if media is not None and media.taper > 0:
                 # Gペンの入り: 描き始めは細い先から太くなる（筆圧の無いマウスでも入りが出る）
-                start = pressure if pressure_from is None else pressure_from
-                pressure_from = start * brush_media.taper_gain(self.stroke_len, size, media.taper)
-                pressure = pressure * brush_media.taper_gain(self.stroke_len + seg, size, media.taper)
+                # 倍率は区切りの中の道のりごとに掛ける（両端に掛けて間を結ぶと、長い区切りで線の真ん中まで細くなった）
+                begun, taper = self.stroke_len, media.taper
+
+                def gain(t, begun=begun, size=size, taper=taper):
+                    return brush_media.taper_gain(begun + t, size, taper)
+            else:
+                gain = None
             if media is not None and media.pickup > 0 and getattr(self, "_tool_live", None) is None:
                 # 筆が下の色を取るのは人の手の線だけ。道具の作業（AI）は手本の色を 1 色で置く。取り込んだ色が手本からずれると、
                 # 道具の作業がずれた色を誤りとみて消しゴムを出し、その縁で前の工程の塗りを削った（test_pro_eraser_keeps_work）
@@ -2079,7 +2083,7 @@ class Canvas(GroupOps, QGraphicsView):
                     from dataclasses import replace
                     self._wash_brush = (brush, replace(brush, flow=1.0))
                 dirty, self.carry = stamp(self._wash, self._wash_brush[1], self.dabs, a, b, size, color, pressure, self.carry,
-                                          pressure_from=pressure_from)
+                                          pressure_from=pressure_from, gain=gain)
                 # 水が減ると薄くなり、紙の凸だけに付いてかすれる（鉛筆の紙の目と同じ向き）
                 dry = (1.0 - load) / 0.65                 # 0（たっぷり）〜1（尽きた）
                 # dry_fade が小さい画材（筆ペンの墨）は、尽きても薄まらずに紙の凸にだけ黒く残る（かすれ）
@@ -2088,7 +2092,7 @@ class Canvas(GroupOps, QGraphicsView):
                                        media.granulation)
             else:
                 dirty, self.carry = stamp(target, brush, self.dabs, a, b, size, color, pressure, self.carry, erase=erase,
-                                          pressure_from=pressure_from)
+                                          pressure_from=pressure_from, gain=gain)
                 if not erase and (brush.grain > 0 or brush.max_alpha < 1.0):
                     # 鉛筆・色鉛筆は紙の凸にだけ付く（凹は何度なぞっても白く残る）。点ごとの乱数では重なりで消えた。
                     # 色鉛筆は 1 本の線では透ける（brush.apply_tooth）。木炭・パステルは粗い粒の紙の目
@@ -2119,7 +2123,7 @@ class Canvas(GroupOps, QGraphicsView):
         while t <= dist:
             k = t / dist if dist > 0 else 1.0
             pr = p0 + (pressure - p0) * k
-            d = self.size * (max(brush.min_size, pr) if brush.size_pressure else 1.0)
+            d = self.size * pressure_width(brush, pr)
             strength = brush.flow * (max(0.05, pr) if brush.opacity_pressure else 1.0) * self.brush_opacity
             carried, box = brush_media.mix_dab(img, a.x() + (b.x() - a.x()) * k, a.y() + (b.y() - a.y()) * k, d,
                                                brush.hardness, strength, brush.mix, carried)

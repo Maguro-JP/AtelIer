@@ -155,7 +155,11 @@ def stroke_off(old, new, color, tool):
     掛け算は明るくしない。線から外れたうえに、どれかの色で FIT_TOL より明るくした画素だけを数える"""
     off = off_color(old, new, color)
     if _multiply_tool(tool):
-        off &= (new.astype(np.float64) > old.astype(np.float64) + FIT_TOL).any(axis=1)
+        # 掛け算は、そのレイヤーの中で明るくしない。ただ、透明なレイヤーに置いた色は下の絵へ普通に重なるので、道具の色の方へ
+        # 寄る分（道具の色が前の色より明るいチャンネル）は明るくなってよい。それより明るくした画素だけを数える
+        o = old.astype(np.float64)
+        toward = np.maximum(o, np.broadcast_to(np.asarray(color, np.float64), o.shape))
+        off &= (new.astype(np.float64) > toward + FIT_TOL).any(axis=1)
     return off
 
 

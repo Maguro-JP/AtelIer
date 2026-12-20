@@ -103,7 +103,8 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
         pts, prs = densify(op.points, op.pressures, max(0.75, R / 3.0))
         pts = steer(dist, pts)
         room = np.maximum(0.0, _at(dist, pts) - MARGIN)    # その点で穂先の丸に許される半径
-        k = np.maximum(float(b.min_size), prs) if b.size_pressure else np.ones(len(prs))
+        # 太さの割合は描く筆と同じ式（brush.pressure_width。丸ペンは筆圧の曲がりを持つ）
+        k = np.maximum(float(b.min_size), np.maximum(prs, 0.0) ** float(getattr(b, "size_curve", 1.0))) if b.size_pressure else np.ones(len(prs))
         size_i = np.minimum(op.size, 2.0 * room / np.maximum(k, 1e-6))
         if np.all(size_i >= op.size - 1e-9):
             out.append(op)
