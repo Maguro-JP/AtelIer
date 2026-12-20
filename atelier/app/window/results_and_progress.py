@@ -639,6 +639,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         brushed = Layer(kind if kind not in taken else f"{kind}（筆の途中）", blank(*canvas.size_px()))
         canvas.layers.append(brushed)
         canvas.rebuild()
+        canvas.set_ai_brush_layer(brushed)   # レイヤーの欄で、筆が描き込んでいる行に鉛筆の印と光る縁を出す
 
         def undim():
             for item, visible, opacity in dimmed:
@@ -646,6 +647,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             dimmed.clear()
 
         def unbrush():
+            if getattr(canvas, "ai_brush_layer", None) is brushed:
+                canvas.set_ai_brush_layer(None)
             if any(item is brushed for item in canvas.layers) or dimmed:
                 # 外す処理でレイヤーの知らせが出ても、筆を先に終わらせない（途中の保存より前に終わりの知らせが出ていた）
                 player.placing = True

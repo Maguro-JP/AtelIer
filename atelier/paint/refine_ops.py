@@ -20,6 +20,7 @@ from atelier.paint.tool_ops import ink_mask, rgb_on_white, stroke_to_op
 DRAWN_ALPHA = 48     # 描いた線とみるレイヤーの濃さ（0〜255）。手本に無い所へ描いたか（extra）はこの薄さから数える
 COVER_ALPHA = 200    # 手本の線を覆ったとみる濃さ。48 で数えると、1 画素の細いペンが 2 画素の線の真ん中に薄く引いただけで
                      # 「覆った」になり、見た目は灰色の細い線なのに近さが 100% と出た
+COVER_SHARE = 0.8    # 手本の画素の濃さ（紙からの暗さの割合）の何割を描いた線が持てば覆ったとみるか（筆の点の並びの揺れを許す。私の推測）
 LINE_TOL = 2         # 手本の線からこの画素までは「線の上」とみる（線の縁の揺れ）
 COLOR_TOL = 24       # 色の差（各色の差の最大）がこれ以下なら合っている
 REGION_MIN = 10      # 手本と下の見え方の差がこれより大きい所を「塗る所」とみる
@@ -43,9 +44,22 @@ def covered(layer_rgba: np.ndarray, sample) -> np.ndarray:
     A = rgb_on_white(sample).astype(np.float32)
     lm = A[..., 0] * 0.299 + A[..., 1] * 0.587 + A[..., 2] * 0.114
     t = target_ink(sample)
-    core = t & (lm < float(np.percentile(lm, 90)) - CORE_DROP)
-    strong = layer_rgba[..., 3] >= COVER_ALPHA
-    return (core & strong) | (t & ~core & dilate(strong, 1))
+    paper = float(np.percentile(lm, 90))
+    core = t & (lm < paper - CORE_DROP)
+    # 覆ったとみる濃さは、手本のその画素の濃さまでにする。手本の線の縁は、筆の縁の半分ほどの濃さの画素（1.8 画素の線で明るさ 135）で、
+    # 芯の物差し（紙より CORE_DROP 暗い）に入る。そこにも COVER_ALPHA を求めると、手本と同じ線を同じ所に引いても縁の 1 列が
+    # 「足りない」になり、描き足しが線の縁に沿って短い切れ端を何十本も重ね、線がガタガタになった
+    want = np.clip((paper - lm) / max(paper, 1.0) * 255.0 * COVER_SHARE, 0.0, COVER_ALPHA)
+    # 芯でない縁（薄い所）も同じ物差しで、1 画素のまわりに手本のその画素の濃さまでの線があれば覆ったとみる。鉛筆と色鉛筆の線は
+    # 濃さが COVER_ALPHA に届かないので、前は手本と同じ線を引いても線全体が「足りない」になり、描き足しが点を何千も打った
+    alpha = layer_rgba[..., 3].astype(np.float32)
+    near = alpha.copy()
+    near[1:] = np.maximum(near[1:], alpha[:-1])
+    near[:-1] = np.maximum(near[:-1], alpha[1:])
+    row = near.copy()
+    near[:, 1:] = np.maximum(near[:, 1:], row[:, :-1])
+    near[:, :-1] = np.maximum(near[:, :-1], row[:, 1:])
+    return (core & (alpha >= want)) | (t & ~core & (near >= want))
 
 
 def drawn_ink(layer_rgba: np.ndarray) -> np.ndarray:

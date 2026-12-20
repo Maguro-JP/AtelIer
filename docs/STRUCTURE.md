@@ -107,10 +107,13 @@
 | （AtelIer で足した） | `paint/pro_guard.py`（Pro モードが描いている間に、設計に反する操作（筆を通さない画素、表示の切り替え、選択の変更）を例外にする見張り） |
 | （AtelIer で足した） | `paint/pro_layers.py`（Pro モードの 1 枚を紙・構図ラフ・アタリ・描き込みラフ・線画・清書・塗り・細部ほか工程ごとのレイヤーに分ける計算と、工程ごとの画材） |
 | （AtelIer で足した） | `paint/tone_layer.py`（Pro の「トーン」レイヤーの模様と配置量を、あとから別々に変えて描き直す計算と、作業ファイルに書く形） |
+| （AtelIer で足した） | `paint/layer_groups.py`（レイヤーのグループの形。平らな並びのまま、グループの表示・不透明度・ロックを合成のときに掛ける） |
+| （AtelIer で足した） | `paint/group_ops.py`（キャンバスのグループの操作。作る・解く・名前・開く閉じる・隠す・ロック・不透明度・動かす・複製・消す） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
 | （AtelIer で足した） | `paint/stroke_render.py`（ストロークの並びを、窓なしで筆の部品で 1 本ずつ順に描く。Pro モードのラフ画とアタリ） |
 | `colorpanel.py` | `panels/color_panel.py` |
 | `layerpanel.py` | `panels/layer_panel.py` |
+| （AtelIer で足した） | `panels/layer_group_rows.py`（レイヤーの欄のグループの見出しの行・字下げ・まとめて選ぶ・ドラッグでの出し入れ・右クリック・帯のボタン） |
 | `brushpreview.py` | `panels/brush_preview.py` |
 | `activity.py` | `panels/activity_panel.py` |
 | `aipanel.py` | `panels/ai_panel.py` |
@@ -122,6 +125,8 @@
 | `presetdialog.py` | `panels/preset_dialog.py` |
 | `userstats.py` | `panels/user_stats.py` |
 | `loradialog.py` | `panels/lora_dialog.py` |
+| （AtelIer で足した） | `panels/recolor_dialog.py`（今のレイヤーの 1 色だけを別の色に置き換える窓） |
+| （AtelIer で足した） | `panels/margin_dialog.py`（絵の周りに余白を足す窓） |
 | `themes.py` | `ui/themes.py` |
 | `themeedit.py` | `ui/theme_editor.py` |
 | `icons.py` | `ui/icons.py` |

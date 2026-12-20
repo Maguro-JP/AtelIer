@@ -140,7 +140,7 @@ let scale = 1, tx = 0, ty = 0;
 function applyZoom() { vimg.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")"; }
 function resetZoom() { scale = 1; tx = 0; ty = 0; applyZoom(); }   // 絵を替えたら・閉じたら倍率は戻す（次の絵と混同しない）
 function imageUrl(id) { return "/image/" + (id in index ? index[id] : 0) + q + "&id=" + encodeURIComponent(id); }
-function showCur() {
+function showCur(keepZoom) {
   const pos = order.indexOf(cur);
   const save = document.getElementById("vsave");
   if (pos < 0) {   // 開いていた絵が最新の一覧から外れた。別の絵を代わりに出さず、外れたことを知らせる
@@ -154,7 +154,7 @@ function showCur() {
   }
   document.getElementById("vprev").disabled = pos <= 0;
   document.getElementById("vnext").disabled = pos < 0 || pos >= order.length - 1;
-  resetZoom();
+  if (!(keepZoom && pos >= 0)) resetZoom();   // 同じ絵のまま一覧だけ更新したときは、倍率と位置を保つ
 }
 function openViewer(id) { cur = id; viewer.hidden = false; showCur(); }
 function closeViewer() { viewer.hidden = true; resetZoom(); }
@@ -224,6 +224,9 @@ const POLL_BUSY_MS = 1000, POLL_IDLE_MS = 3000, FETCH_TIMEOUT_MS = 8000;
 let pollTimer = 0, polling = null, again = false, lastOk = 0;
 let nowImg = document.getElementById("now");
 let nowRev = "", nowWant = "", nowLoading = false;
+// 待つ間に入ったら、持っている絵は前の作品の物。次の作品の絵を読み終えるまでは出さない（#582）。
+// nowGen は待つ間に入るたびに進め、前の作品の読み込みが遅れて届いても、今の作品の絵として扱わない
+let nowFresh = false, nowGen = 0;
 function schedule(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(() => poll(), ms); }
 function hhmmss(t) { const d = new Date(t); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, "0")).join(":"); }
 function loadNow(rev, force) {
@@ -231,15 +234,17 @@ function loadNow(rev, force) {
   nowWant = force ? rev + "#" + Date.now() : rev;
   if (nowLoading) return;   // 読み終えたら、待っている一番新しい物を読む
   nowLoading = true;
-  const want = nowWant;
+  const want = nowWant, gen = nowGen;
   const img = new Image();
   img.id = "now"; img.alt = "今描いている絵";
   const done = (ok) => {
     nowLoading = false;
-    if (ok) {
-      img.hidden = nowImg.hidden;
+    if (ok && gen === nowGen) {
+      nowFresh = true;
+      img.hidden = !busy;
       nowImg.replaceWith(img); nowImg = img;   // 読み終えた絵と入れ替える（読みかけの絵や壊れた絵の印を出さない）
       nowRev = want.split("#")[0];
+      document.getElementById("nowCap").hidden = !busy;
     }
     if (nowWant !== want) loadNow(nowWant.split("#")[0], nowWant.includes("#"));
   };
@@ -285,9 +290,13 @@ function show(s, force) {
     for (const t of queue) { const li = document.createElement("li"); li.textContent = t; qList.appendChild(li); }
     const nowCap = document.getElementById("nowCap");
     if (busy && s.now) {   // 描いている最中の絵そのもの（PC のキャンバスに今見えている絵）。替わったときだけ読み直す
-      nowImg.hidden = false; nowCap.hidden = false;
+      nowImg.hidden = !nowFresh; nowCap.hidden = !nowFresh;   // 今の作品の絵が 1 枚も届いていない間は出さない
       loadNow(String(s.now_rev || ""), force);
-    } else { nowImg.hidden = true; nowCap.hidden = true; nowRev = ""; }
+    } else {
+      nowImg.hidden = true; nowCap.hidden = true; nowRev = "";
+      if (nowFresh || nowLoading) nowGen++;
+      nowFresh = false;
+    }
     const ids = s.ids || [];
     const key = ids.join("|");
     if (key !== shown || force) {
@@ -305,7 +314,7 @@ function show(s, force) {
         a.appendChild(img); grid.appendChild(a);
       }
       document.getElementById("empty").style.display = s.names.length ? "none" : "block";
-      if (!viewer.hidden && cur) showCur();   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない。外れたら知らせる）
+      if (!viewer.hidden && cur) showCur(true);   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない。外れたら知らせる）
     }
 }
 // ---- 手で更新する。「更新」のボタンと、画面を下に引く操作 ----

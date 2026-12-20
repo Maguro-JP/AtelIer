@@ -52,7 +52,7 @@ class FolderLibrary(Flow):
         preview = self.gallery.preview.pixmap()
         self.assertFalse(preview.isNull())
         self.assertEqual(preview.toImage().pixelColor(0, 0).getRgb()[:3], (33, 88, 161))
-        self.gallery.open_image(idx)
+        self.gallery.place_image(idx)   # 右クリックの「キャンバスに置く」（ダブルクリックと「見る」は見る窓）
         self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").getpixel((32,20)), (33,88,161))
         self.assertEqual(self.w.library.items, library_items)
         second = LibraryFolders(self.w)
@@ -98,8 +98,13 @@ class FolderLibrary(Flow):
         wait_bg(self.qapp, self.w)
         self.assertEqual(self.gallery.model.stringList(),
                          [str(Path(".private pictures") / ".no_extension"), "odd.extension", "picture.ppm"])
-        self.gallery.open_image(self.gallery.proxy.index(0, 0))
+        # 見る窓も拡張子に頼らず中身で読む（キャンバスには触らない）。キャンバスに置くも同じく読める
+        v = self.gallery.open_image(self.gallery.proxy.index(0, 0))
+        self.assertEqual(v.image.pixelColor(15, 10).getRgb()[:3], (20, 77, 149))
+        self.gallery.place_image(self.gallery.proxy.index(0, 0))
         self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").getpixel((15, 10)), (20, 77, 149))
-        self.gallery.open_image(self.gallery.proxy.index(1, 0))
+        v.next()
+        self.assertEqual(v.image.pixelColor(20, 12).getRgb()[:3], (244, 96, 13))
+        self.gallery.place_image(self.gallery.proxy.index(1, 0))
         self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").getpixel((20, 12)), (244, 96, 13))
         self.assertEqual({p: p.read_bytes() for p in originals}, originals)
