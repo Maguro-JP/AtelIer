@@ -19,6 +19,7 @@ ARM_TURN = 30.0    # 腕から脚へ乗り移ったとみる、たどる向き�
 TURN_SPAN = 0.25   # 向きを測る窓（頭の高さの倍。上と下のそれぞれ。私の推測）
 ARM_TO_LEG = 0.5   # 曲がった所から脚の形に入るまでの長さの上限（頭の高さの倍。手の長さ。私の推測）
 HAND_GAP = 0.1    # 手を割る指の間のすき間とみる幅（頭の高さの倍。私の推測）
+ARM_LEAST = 1.2    # 上腕の隠れた腕を腕とみる、肩から肘と前腕の道のりの和の下限（頭の高さの倍。肩から指先は頭 2 個ほど。私の推測）
 HAND_LONG = 0.5    # 紙のすき間が消えたあと腕の先として延ばす長さ（頭の高さの倍。手の長さ。私の推測）
 SKIN_LEAST = 0.0015    # 顔とみる肌の塊の、絵に対する最小の広さ
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
@@ -290,8 +291,25 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None) 
             ex, ey = int(round(chain[-1][0])), int(chain[-1][1] + max(2, 0.1 * H))
             if not joined or ey >= h or mask[ey, min(w - 1, max(0, ex))]:
                 continue
+        attach = None
         if chain[-1][1] - chain[0][1] < 0.8 * H and not joined:
-            continue
+            # 上腕が胴の後ろに隠れ、肘から先だけが胴の縁から出た腕（歩く人の左腕）は、肩からの直線が紙を通るので肩とつながって見えない。
+            # 見えている前腕のたどり始めの列を上へ見て、腕の区間が胴の区間に付く行を肘（前腕が胴から出る所）とし、隠れた上腕は肩から
+            # その肘への直線とみる。腕の長さは、肩から肘と、肘からたどった前腕の道のりの和で測る
+            import math
+            ax = int(round(chain[0][0]))
+            for yy in range(int(chain[0][1]) - 1, int(chain[0][1] - 0.3 * H), -1):
+                r = _run_at(mask[yy], ax)
+                if r is None:
+                    break
+                if r[0] < cx < r[1]:
+                    attach = (float(ax), float(yy))
+                    break
+            if attach is None:
+                continue
+            path = [(x_sh, sh_y), attach] + chain
+            if sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:])) < ARM_LEAST * H:
+                continue
         last = chain[-1]
         # 手首は手の先の 0.25 頭上で、その高さのたどった腕の上（手の先は指が内へ曲がって腕の線から外れる。太った人の右手）
         wy = last[1] - 0.25 * H
@@ -306,7 +324,7 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None) 
             if e_up is not None and e_w is not None and abs(e_w - e_up) <= 0.15 * H:
                 wx = e_w - (e_up - up[0])
         wr = (last[0] if wx is None else wx, wy)
-        el = ((x_sh + wr[0]) / 2 + sign * 0.08 * H, (sh_y + wr[1]) / 2)
+        el = ((x_sh + wr[0]) / 2 + sign * 0.08 * H, (sh_y + wr[1]) / 2) if attach is None else attach
         out[side] = (el, wr)
     return out
 
