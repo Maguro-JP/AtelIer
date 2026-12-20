@@ -1134,7 +1134,8 @@ def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom, skin=None, hip_y=Non
         prev = line[-1][0] - sl[1].start if line else (blob.shape[1] / 2)
         r = min(runs, key=lambda r: abs((r[0] + r[1]) / 2 - prev))
         inner = sl[1].start + (r[1] if sign < 0 else r[0])   # 区間の体の側の端
-        if line and -sign * (inner - line[-min(len(line), max(1, int(0.1 * H)))][3]) > ARM_MERGE * H:
+        if len(line) > 0.5 * H and -sign * (inner - line[-max(1, int(0.1 * H))][3]) > ARM_MERGE * H:
+            # （塊の上の端の頭 0.5 個は見ない。肩の丸みで区間が開いていき、体の側の端が速く動く）
             # 体の側の端が 0.1 頭の行の間に体の方へ跳んだ: 手が同じ肌の色の腿や胴に触れて 1 つの塊になった。そこから下は腕ではない
             # （緑の肌の手本で、手から腿へたどって手首の印が腿に出た。幅の広がりで切ると、袖から出た細い前腕の先の手で切れた）
             break
@@ -1169,7 +1170,7 @@ def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom, skin=None, hip_y=Non
     return (float(p[0]), float(p[1])), wrist
 
 
-def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None):
+def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None, region=None):
     """主役の形の細い所（太さが ARM_THICK 頭より細い）を、肩からその先まで形の中の道でたどった腕。返すのは (肘, 手首) か None。
     figure_guess.trace_arms は肩から下へ行ごとにたどるので、上げた腕（頭の横や上へ伸びる腕）と、肘を曲げて前腕を上へ上げた腕
     （構えた拳、髪に触れる手）をたどれず、印が付かなかった（伸び・構え・歩きの手本）。
@@ -1177,7 +1178,9 @@ def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None):
     細い所の塊のうち、肩から ARM_REACH 頭の内に来る塊を選び、肩に一番近い画素から、形の中の道で一番遠い画素を手の先とみる。
     塊がもう片方の肩（other）の ARM_REACH 頭の内にも来るとき（頭の上で手を組んだ両腕が 1 つの塊）は、2 つの肩を結ぶ道の上で、
     両方の肩からの距離の和が一番大きい点を手の先とみる（一番遠い画素では、もう片方の腕を下りた肩の近くを手とした）。手首は手の先から道を 0.3 頭戻った点、肘は肩と手首を結ぶ直線から道が一番離れた点（曲げた肘）、
-    離れが KNEE_BEND 頭より小さければ肩から手首までの道の真ん中。low より下の行（膝）は見ない"""
+    離れが KNEE_BEND 頭より小さければ肩から手首までの道の真ん中。low より下の行（膝）は見ない。
+    region（肌）を渡すと、その中だけでたどる（袖の無い腕は肌の色で胴の服と分かれる。太い腿は細い所に入らないので、手が同じ肌の色の
+    腿に触れても腿へ入らない。行ごとに下へたどると、腰に当てて内へ曲げた前腕をたどれなかった）"""
     import math
     from collections import deque
     import numpy as np
@@ -1186,7 +1189,7 @@ def _thin_arm(base, m, shoulder, sign, cx, H, low, hair, other=None):
     except Exception:   # noqa: BLE001
         return None
     h, w = m.shape
-    body = m.copy()
+    body = (m if region is None else (m & region)).copy()
     body[int(max(0, min(h, low))):] = False
     if hair is not None:
         a = np.asarray(base.convert("RGB"), dtype=float)
@@ -1485,6 +1488,7 @@ def mask_frame(base, frame):
                 traces[sd] = tr
                 break
     cut = None
+    traced = set()
     if len(traces) == 2:
         cut = _part_legs(traces, H)
     if traces:
@@ -1493,9 +1497,32 @@ def mask_frame(base, frame):
             if got_ is None:
                 continue
             knees[sd] = got_[0]
+            traced.add(sd)
             src["膝"] = "trace"
             ankles[sd] = got_[1]
             src["足首"] = "trace"
+
+    def leg_like(p, other):
+        # 脚の色: 肌か、腰の行の体の色か、もう片方の脚の同じ関節の色に近い（椅子の脚・机の脚は、主役の形に入っても色が違う）
+        c = _color_at(base, p[0], p[1], H)
+        if c is None:
+            return False
+        r_ = max(1, int(0.05 * H))
+        box = skin[int(max(0, p[1] - r_)):int(p[1] + r_ + 1), int(max(0, p[0] - r_)):int(p[0] + r_ + 1)]
+        if box.size and box.mean() >= 0.3:
+            return True
+        refs = [body_c] + ([_color_at(base, other[0], other[1], H)] if other is not None else [])
+        return any(ref is not None and float(np.abs(c - ref).max()) <= LEG_COLOR for ref in refs)
+    for sd, od in (("右", "左"), ("左", "右")):
+        if sd in traced:
+            continue
+        for store in (knees, ankles):
+            if store[sd] is not None and not leg_like(store[sd], store[od]):
+                # 高さの比で測った膝・足首が脚の色の上に無い: 主役の形に入った椅子の脚を脚と読んだ（椅子に座る手本の左脚）。
+                # 脚が見えない（もう片方の脚の後ろ）ので印を置かない
+                knees[sd] = ankles[sd] = None
+                src["脚の色"] = "not leg"
+                break
     # 肘・手首: 主役の形で測り直した肩と腰から、腕をたどり直す（figure_guess.trace_arms）。見当の目印の腕は、顔の肌の大きさの比で
     # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
     # 足元が絵の下の端に届く絵（黒いジーンズの人）では胸から上の絵とみて肘を比で置いていた
@@ -1523,10 +1550,23 @@ def mask_frame(base, frame):
             del arms[side]
             src["腕の髪"] = "hair"
         if side in arms:
+            (ex_, ey_), (wx_, wy_) = arms[side]
+            ce, cw = _color_at(base, ex_, ey_, H), _color_at(base, wx_, wy_, H)
+            r_ = max(1, int(0.05 * H))
+            bx = skin[int(max(0, wy_ - r_)):int(wy_ + r_ + 1), int(max(0, wx_ - r_)):int(wx_ + r_ + 1)]
+            if ce is not None and cw is not None and (not bx.size or bx.mean() < 0.3) and float(np.abs(ce - cw).max()) > LEG_COLOR:
+                # 手首が肌でも肘の色でもない: 腕の先から、主役の形に入った壁の影へたどった（黒いジーンズの人の左腕。肘が影に触れ、
+                # 腰に当てた手ではなく影の上に手首の印が出た）。この腕は肌の塊でたどり直す
+                del arms[side]
+                src["腕の影"] = "shadow"
+        if side in arms:
             elbows[s], wrists[s] = (float(arms[side][0][0]), float(arms[side][0][1])), (float(arms[side][1][0]), float(arms[side][1][1]))
             src["腕"] = "mask"
         else:
-            got_ = _skin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, chin, H, knee_y if foot is not None else bottom, skin, hip_y)
+            got_ = _thin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, H, knee_y if foot is not None else bottom, hair,
+                             shoulders["左" if s == "右" else "右"], region=skin)
+            if got_ is None:
+                got_ = _skin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, chin, H, knee_y if foot is not None else bottom, skin, hip_y)
             if got_ is not None:
                 elbows[s], wrists[s] = got_
                 src["腕"] = "skin"
