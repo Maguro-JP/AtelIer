@@ -39,8 +39,8 @@ class ProUnderpaintStallTest(unittest.TestCase):
             keep = Path(d) / "k"
             result = pro_stop.draw(Rec(), "red apple", 7, (64, 96), keep,
                                    checks=ShapeCheck, prefer_quality=True, say=log.append, pause_key="stall")
-            # 細かい塗り分け（縁を守り清書の線で分ける）を 1 回。同じ塗り分けは同じ絵しか出さないので、崩れの所を直す段へ上げる
-            self.assertEqual(options, [(True, True)], log[-20:])
+            # 塗り分け 3 つ（面に分ける・縁を守る・線でも分ける）を 1 回ずつ。同じ塗り分けは同じ絵しか出さないので、崩れの所を直す段へ上げる
+            self.assertEqual(options, [(False, False), (True, False), (True, True)], log[-20:])
             self.assertTrue(any(underpaint_mend.SAY["元の色を置く"] in m for m in log), log[-20:])
             self.assertFalse(any("保留" in m for m in log), [m for m in log if "保留" in m])
             report = json.loads((keep / "progress.json").read_text(encoding="utf-8"))

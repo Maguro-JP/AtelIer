@@ -43,8 +43,8 @@ class ProUnderpaintOtherMethodTest(unittest.TestCase):
                 patch.object(pause_keep, "ROOT", Path(d) / "paused"):
             pro_stop.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k",
                           checks=ShapeCheck, prefer_quality=True, say=log.append, pause_key="othermethod")
-        # 細かい塗り分けを 1 回。同じ塗り分けは同じ絵しか出さないので、崩れの所だけを塗り直す直し方へ移る（塗り分けはもう呼ばない）
-        self.assertEqual(calls, [(True, True)], log[-10:])
+        # 塗り分け 3 つ（面に分ける・縁を守る・線でも分ける）を 1 回ずつ。同じ塗り分けは同じ絵しか出さないので、崩れの所だけを塗り直す直し方へ移る（塗り分けはもう呼ばない）
+        self.assertEqual(calls, [(False, False), (True, False), (True, True)], log[-10:])
         self.assertTrue(any(underpaint_mend.SAY["狭く"] in m for m in log), log[-20:])
         self.assertFalse(any("下塗り" in m and "保留" in m for m in log), log[-20:])
         steps = [m for m in log if m.startswith("工程 ")]

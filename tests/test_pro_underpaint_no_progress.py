@@ -58,8 +58,8 @@ class ProUnderpaintNoProgressTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             keep = Path(d) / "k"
             run(self.fill_counter(options), log, keep)
-            # 細かい塗り分けを 1 回。同じ塗り分けは同じ絵しか出さないので、崩れの所を直す段へ上がり、元絵の色を置く段で崩れが消えて影へ進む
-            self.assertEqual(options, [(True, True)], log[-10:])
+            # 塗り分け 3 つ（面に分ける・縁を守る・線でも分ける）を 1 回ずつ。同じ塗り分けは同じ絵しか出さないので、崩れの所を直す段へ上がり、元絵の色を置く段で崩れが消えて影へ進む
+            self.assertEqual(options, [(False, False), (True, False), (True, True)], log[-10:])
             self.assertTrue(any(underpaint_mend.SAY["元の色を置く"] in m for m in log), log[-20:])
             self.assertTrue(any("「下塗り」の検品: 崩れは見つかりませんでした" in m for m in log), log[-20:])
             self.assertFalse(any("検品の読み違い" in m for m in log))
@@ -84,7 +84,7 @@ class ProUnderpaintNoProgressTest(unittest.TestCase):
         with TemporaryDirectory() as d, patch.object(underpaint_mend, "mend", side_effect=mend):
             keep = Path(d) / "k"
             run(self.fill_counter(options), log, keep)
-            self.assertEqual(options, [(True, True)], log[-10:])
+            self.assertEqual(options, [(False, False), (True, False), (True, True)], log[-10:])
             moved = [m for m in log if "別の直し方に移ります" in m]
             said = [next(k for k, v in underpaint_mend.SAY.items() if v in m) for m in moved]
             self.assertEqual(said, list(underpaint_mend.METHODS), moved)   # 段は必ず上がり、同じ段へ戻らない

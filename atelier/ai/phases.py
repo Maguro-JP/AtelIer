@@ -2688,12 +2688,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             else:
                 parts = pt.parts(reference) if figure else None
                 say("下塗りを一つの面ずつ塗っています")
-                # 初めの塗り分けから、縁を守り清書の線で面を分ける細かい塗り分けにする。前は初めの回を粗い塗り分け
-                # （縮めて大きな面にまとめ、ぼかす）にしていて、目・眼鏡・耳のような小さい物を周りの面の色で塗りつぶし、
-                # 形・数の検品に「描かれていない」と言われて下塗りへ戻るのを繰り返した（人物の絵 38 枚で、粗い塗り分けは
-                # 12 枚で 20 語を消し、細かい塗り分けは 0 語。docs/knowledge/accuracy.md の B-395）
                 color, color_regions = scene_strokes.flat_color(
-                    reference, img.size, stop=stop, parts=parts, figure=figure, protect_edges=True, ink_guide=img)
+                    reference, img.size, stop=stop, parts=parts, figure=figure,
+                    **({"protect_edges": True} if st.get("base_retry") else {}),
+                    **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
+                )
         elif prefer_quality:
             return {"image": img, "words": words,
                     "note": "色の元にする参照の絵が無いので、清書の線のまま色を確かめます（下塗りでは画像生成をしません）"}
@@ -4880,14 +4879,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # ここでは見ない（tests/test_pro_stage_recovery.py）
             import hashlib
             seen = memo.setdefault("recovery_seen", {}).setdefault(stage, set())
-            # 下塗りの直し方の番号。2 以下は塗り分け（初めから縁を守り清書の線で分ける 1 通り）、3 から先は
+            # 下塗りの直し方の番号。0〜2 は塗り分け（面に分ける・縁を守る・清書の線でも分ける）、3 から先は
             # 崩れの所だけを塗り直す直し方（underpaint_mend.METHODS の順）
-            how = st.get("base_method", 2) if stage == "下塗り" else None
+            how = st.get("base_method", min(st.get("base_retry", 0), 2)) if stage == "下塗り" else None
             key = (hashlib.md5(rejected.tobytes()).hexdigest(), rejected.size, tuple(sorted(str(f) for f in failures)), how)
             no_progress = key in seen
-            if stage == "下塗り" and how < 3:
-                # 塗り分けは種を使わず、同じ手本と同じ清書からは同じ絵しか出ない。もう一度塗り分けても同じ崩れになるので、
-                # 崩れの所を直す直し方へすぐ移る（同じ絵を塗り直す回を作らない）
+            if stage == "下塗り" and how == 2:
+                # 塗り分けは種を使わず、同じ手本と同じ清書からは同じ絵しか出ない。前は 3 つ目の塗り分け（線でも分ける）で
+                # 崩れても同じ塗り分けをもう一度描き、同じ崩れを確かめてから次へ移った（同じ崩れが繰り返し出る原因の 1 つ）。
+                # 3 つ目で崩れたら、崩れの所を直す直し方へすぐ移る
                 no_progress = True
             if stage == "下塗り":
                 # 塗り直すたびに数画素だけ違う絵が出ると、上の「同じ絵」には当たらず、崩れが減らないまま同じ直し方を
