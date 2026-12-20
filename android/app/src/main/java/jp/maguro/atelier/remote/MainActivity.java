@@ -1,17 +1,22 @@
 package jp.maguro.atelier.remote;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.URLUtil;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -22,6 +27,15 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /**
  * PC の AtelIer（「ファイル」→「スマホから頼む」）か Company（「スマホをつなぐ」）に出た URL を 1 度だけ打ち、
@@ -310,6 +324,8 @@ public class MainActivity extends Activity {
                 }
             }
         });
+        // 「スマホに受け取る」「保存」のリンク。WebView は自分では落とさないので、ここで受けて端末に残す
+        web.setDownloadListener((dlUrl, userAgent, disposition, mimetype, length) -> saveDownload(dlUrl, disposition, mimetype));
         box.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         // 下の帯に、常時表示の切り替えと URL を変えるボタンを並べる
         LinearLayout bar = new LinearLayout(this);
@@ -320,6 +336,92 @@ public class MainActivity extends Activity {
         box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(box);
         web.loadUrl(url);
+    }
+
+    /**
+     * PC の AtelIer が添付で返した絵を、端末の「ピクチャ」の AtelIer-Remote に残す。
+     * URL は合言葉の付いたまま（PC は合言葉の無い絵を渡さない）。PC の住所の外の URL は落とさない。
+     * Android 10 以上は MediaStore に足す（自分のアプリが足す絵には権限が要らない）。Android 9 以下は
+     * 権限なしで書けるアプリ専用の置き場（getExternalFilesDir の Pictures）に書く（共有の置き場は書く権限が要るため）。
+     */
+    private void saveDownload(String dlUrl, String disposition, String mimetype) {
+        Uri u = Uri.parse(dlUrl);
+        if (!host.equals(u.getHost())) {
+            Toast.makeText(this, "PC の AtelIer の絵ではないので保存しませんでした", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String mime = mimetype == null || !mimetype.startsWith("image/") ? "image/png" : mimetype;
+        String name = URLUtil.guessFileName(dlUrl, disposition, mime);
+        Toast.makeText(this, "受け取っています: " + name, Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String done;
+            try {
+                done = writePicture(dlUrl, name, mime);
+            } catch (Exception e) {
+                done = null;
+            }
+            final String where = done;
+            runOnUiThread(() -> Toast.makeText(this,
+                    where != null ? "保存しました: " + where : "保存できませんでした。PC と同じ Wi-Fi か確かめてください",
+                    Toast.LENGTH_LONG).show());
+        }, "atelier-download").start();
+    }
+
+    private String writePicture(String dlUrl, String name, String mime) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(dlUrl).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(30000);
+        try {
+            if (c.getResponseCode() != 200) {
+                throw new IOException("HTTP " + c.getResponseCode());
+            }
+            try (InputStream in = c.getInputStream()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = getContentResolver();
+                    ContentValues v = new ContentValues();
+                    v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                    v.put(MediaStore.Images.Media.MIME_TYPE, mime);
+                    v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AtelIer-Remote");
+                    v.put(MediaStore.Images.Media.IS_PENDING, 1);   // 書き終えるまでほかのアプリに見せない
+                    Uri item = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
+                    if (item == null) {
+                        throw new IOException("MediaStore に足せませんでした");
+                    }
+                    try (OutputStream out = resolver.openOutputStream(item)) {
+                        if (out == null) {
+                            throw new IOException("書き込めませんでした");
+                        }
+                        copy(in, out);
+                    } catch (IOException e) {
+                        resolver.delete(item, null, null);   // 書きかけの絵を残さない
+                        throw e;
+                    }
+                    v.clear();
+                    v.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    resolver.update(item, v, null, null);
+                    return "ピクチャ/AtelIer-Remote/" + name;
+                }
+                File dir = new File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "AtelIer-Remote");
+                if (!dir.isDirectory() && !dir.mkdirs()) {
+                    throw new IOException("置き場を作れませんでした");
+                }
+                File f = new File(dir, name);
+                try (OutputStream out = new FileOutputStream(f)) {
+                    copy(in, out);
+                }
+                return f.getAbsolutePath();
+            }
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+        }
     }
 
     @Override
