@@ -140,7 +140,7 @@ let scale = 1, tx = 0, ty = 0;
 function applyZoom() { vimg.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")"; }
 function resetZoom() { scale = 1; tx = 0; ty = 0; applyZoom(); }   // 絵を替えたら・閉じたら倍率は戻す（次の絵と混同しない）
 function imageUrl(id) { return "/image/" + (id in index ? index[id] : 0) + q + "&id=" + encodeURIComponent(id); }
-function showCur() {
+function showCur(keepZoom) {
   const pos = order.indexOf(cur);
   const save = document.getElementById("vsave");
   if (pos < 0) {   // 開いていた絵が最新の一覧から外れた。別の絵を代わりに出さず、外れたことを知らせる
@@ -154,7 +154,7 @@ function showCur() {
   }
   document.getElementById("vprev").disabled = pos <= 0;
   document.getElementById("vnext").disabled = pos < 0 || pos >= order.length - 1;
-  resetZoom();
+  if (!(keepZoom && pos >= 0)) resetZoom();   // 同じ絵のまま一覧だけ更新したときは、倍率と位置を保つ
 }
 function openViewer(id) { cur = id; viewer.hidden = false; showCur(); }
 function closeViewer() { viewer.hidden = true; resetZoom(); }
@@ -305,7 +305,7 @@ function show(s, force) {
         a.appendChild(img); grid.appendChild(a);
       }
       document.getElementById("empty").style.display = s.names.length ? "none" : "block";
-      if (!viewer.hidden && cur) showCur();   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない。外れたら知らせる）
+      if (!viewer.hidden && cur) showCur(true);   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない。外れたら知らせる）
     }
 }
 // ---- 手で更新する。「更新」のボタンと、画面を下に引く操作 ----

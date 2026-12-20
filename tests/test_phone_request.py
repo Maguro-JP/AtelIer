@@ -224,6 +224,14 @@ class PhoneServerTest(unittest.TestCase):
         self.assertIn("s.ids", PAGE)
         self.assertIn("一覧から外れました", PAGE)
 
+    def test_list_refresh_keeps_zoom_on_same_picture(self):
+        """#551: 一覧の更新で開いている絵が同じなら倍率と位置を保ち、前後・閉じる・外れたときは戻す"""
+        from atelier.app.phone_page import PAGE
+        self.assertIn("if (!viewer.hidden && cur) showCur(true);", PAGE)
+        self.assertIn("if (!(keepZoom && pos >= 0)) resetZoom();", PAGE)
+        self.assertIn("cur = order[p - 1]; showCur(); }", PAGE)
+        self.assertIn("function closeViewer() { viewer.hidden = true; resetZoom(); }", PAGE)
+
     def test_stop_leaves_no_thread(self):
         self.server.stop()
         self.assertEqual(phone_threads(), [])
