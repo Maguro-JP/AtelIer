@@ -4819,10 +4819,10 @@ class StageStepsTest(unittest.TestCase):
 
     def test_pro_quality_does_not_call_model_redraw_for_atari_or_finishing(self):
         painter = self.run_with(1, on_step=lambda *_: None, prefer_quality=True)
-        # アタリと仕上げでは模型で描き直さない。色の工程（下塗りから仕上げの前まで）の手・足・顔の崩れだけは、その工程の中で
-        # 囲みだけを模型で描き直す（B-456。前はどの工程でも 0 回で、6 本指の手が仕上げまで通った）
+        # アタリと仕上げでは模型で描き直さない。清書と色の工程（下塗りから仕上げの前まで）の手・足・顔の崩れだけは、その工程の中で
+        # 囲みだけを模型で描き直す（B-456。前はどの工程でも 0 回で、6 本指の手が仕上げまで通った）。Pro の線画は直さず清書に任せる
         at = getattr(painter, "seen_at", [])
-        self.assertFalse([m for m in at if not re.search(r"「(下塗り|光源|細部|影|明暗|ハイライト)／直す 手」", m)], at)
+        self.assertFalse([m for m in at if not re.search(r"「(清書|下塗り|光源|細部|影|明暗|ハイライト)／直す 手」", m)], at)
 
 
 class SmallMendCycleTest(unittest.TestCase):
