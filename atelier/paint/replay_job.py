@@ -83,6 +83,7 @@ class ReplayJob:
         self._box = None          # 前に画面へ写してから筆が画素を置いた所の四角 (y0, y1, x0, x1)
         self._part = None         # 筆先が途中まで進んだ区切り [運びの番号, 射影の順の画素, 射影, 置いた数]
         self._shown_value = None  # この回の advance で置いた色 (R, G, B, A)。1 回に 2 色を置かない（#466）
+        self._soft = None         # 明暗の膜の、粒をならした手本に合わせた画素ごとの値（_light_values。human_paint.plan の soft）
 
     # ---- 裏のスレッド: 筆の運びを先に作る ----
     def begin(self):
@@ -102,13 +103,15 @@ class ReplayJob:
                 self.after = after
             self.radius = max(2, round(min(after.size) / 15))   # Plus の筆と同じ太さを、一番太い筆にする
             values = self._layer_values(after).reshape(after.height, after.width, 4)
+            # 明暗の膜のなめらかな所で色を選ぶ値は、膜の値をならした物ではなく、粒をならした手本の明るさに合わせた膜（_light_values）
+            soft = self._soft if self.light else None
             # 筆は 1 本のストロークに 1 色だけを置く（human_paint.plan が色を選び、色ごとの面を塗る）。
             # 画素ごとの値は、色を選ぶための手本としてだけ渡す（筆の丸の中に手本の画素を写さない。#432）
             # 差は下の見え方に重ねた結果で測る（半透明の膜の色を、膜の値の近さだけで選ぶと、重ねた結果が手本から外れた。#465）
             below = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
                                              under=self.under, values=values, below=below, exact=self.exact,
-                                             cover=self.opaque, smooth=self.exact or self.light):
+                                             cover=self.opaque, smooth=self.exact or self.light, soft=soft):
                 with self._lock:
                     self._events.append(event)
         except Exception as error:   # noqa: BLE001  画面のスレッドの advance で、同じ失敗として出し直す
@@ -146,19 +149,33 @@ class ReplayJob:
 
     def _light_values(self, t, b, out):
         """明度の効果だけの画素（影・明暗。#449）。暗くする所は黒の膜、明るくする所は白の膜で、濃さ（不透明度）だけを手本の明るさに
-        合わせる。黒の膜は下の色を同じ割合で暗くし（色味は変えない）、白の膜は下の色を白へ寄せる。下塗りの固有色は変えない"""
+        合わせる。黒の膜は下の色を同じ割合で暗くし（色味は変えない）、白の膜は下の色を白へ寄せる。下塗りの固有色は変えない。
+        粒をならした手本の明るさに合わせた膜も self._soft に残す（human_paint.plan がなめらかな所の色を選ぶ値）"""
         wts = np.array([0.299, 0.587, 0.114], np.float32)
-        from atelier.paint.human_paint import _blur
+        from atelier.paint.human_paint import _blur, _smooth_area
         lt = t @ wts
         lb = b @ wts
-        # 暗くするか明るくするかは、ならした差の向きで決める（模型の絵の粒で 1 画素ずつ黒と白の膜が入れ替わると、水玉のように見えた）。
+        # 暗くするか明るくするかは、ならした向きで決める（模型の絵の粒で 1 画素ずつ黒と白の膜が入れ替わると、水玉のように見えた）。
+        # 手本がなめらかな所（human_paint._smooth_area）は、ならすのを手本の明るさだけにする。差（手本 − 下）をならすと、下の塗りの
+        # 面の境（下塗りの色の段。布で 63 と 88）で両側の差が混ざり、境の脇の 1〜2 画素が逆の向きになって膜を置けず、手本では
+        # なめらかな所に段がそのまま残った。手本だけをならせば、逆の向きで膜を置かない画素の手本との差は、手本の粒の大きさまでに収まる。
+        # 手本にも縁がある所（肌の顔の外の縁）は差をならす。手本だけをならすと、縁の外の明るさが混ざって縁の内側の 1 画素が逆の向きになった
         # 濃さは画素の明るさのまま合わせる（明るさをならして合わせると、細い影の縁で手本と明るさが 18 ほど違った）
-        dark = _blur(lt - lb, 1) < 0
-        a = np.where(dark, 1.0 - lt / np.maximum(lb, 1.0), (lt - lb) / np.maximum(255.0 - lb, 1.0))
-        a = np.clip(a, 0.0, 1.0)   # ならした向きと逆の画素は膜を置かない（0）
-        a8 = np.clip(np.round(a * 255.0), 0, 255)
+        ls = _blur(lt, 1)
+        dark = np.where(_smooth_area(t), ls < lb, _blur(lt - lb, 1) < 0)
+
+        def film(lum):
+            a = np.where(dark, 1.0 - lum / np.maximum(lb, 1.0), (lum - lb) / np.maximum(255.0 - lb, 1.0))
+            return np.clip(np.round(np.clip(a, 0.0, 1.0) * 255.0), 0, 255)   # 向きと逆の画素は膜を置かない（0）
+
         out[..., :3] = np.where(dark[..., None], 0, 255).astype(np.uint8)
-        out[..., 3] = a8.astype(np.uint8)
+        soft = out.copy()
+        out[..., 3] = film(lt).astype(np.uint8)
+        # なめらかな所の色を選ぶ値は、ならした手本の明るさに合わせた膜にする。膜の値（黒か白と濃さ）をならすと、下の面の境で
+        # 黒と白の膜が混ざった灰色の膜になり、それを選んだ所は明るくするはずの画素を暗くし、暗くするはずの画素を明るくした
+        # （布の明暗の膜で、手本に無い段 54,373 画素）。下の段は膜の値に入っていて、ならすと段の両側の差が混ざる
+        soft[..., 3] = film(ls).astype(np.uint8)
+        self._soft = soft
         return out.reshape(-1, 4)
 
     # ---- 画面のスレッド: 出来た運びを一定の速さでたどる ----

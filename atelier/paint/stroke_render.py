@@ -158,6 +158,11 @@ def _render_pil(strokes, size, on_stroke=None, paper=(255, 255, 255), _sheet=Non
         _sheet["sheet"] = sheet_now
     for k, st in enumerate(strokes):
         pts = st.get("points") or []
+        clip = st.get("clip")
+        if clip is not None:
+            # clip のあるストロークは、別の下書きに描いてから clip の外を透明にして重ねる（Qt の経路の _clip_at と同じ）
+            sheet = Image.new("RGBA", size, (0, 0, 0, 0))
+            draw = ImageDraw.Draw(sheet, "RGBA")
         if pts:
             prm = _PIL_BRUSH.get(st.get("tool"), _PIL_BRUSH["pencil"])
             width = float(st["width"])
@@ -189,6 +194,15 @@ def _render_pil(strokes, size, on_stroke=None, paper=(255, 255, 255), _sheet=Non
             wpx = max(1, int(round(d)))
             draw.ellipse([seq[0][0][0] - wpx / 2, seq[0][0][1] - wpx / 2,
                           seq[0][0][0] + wpx / 2, seq[0][0][1] + wpx / 2], fill=fill)
+        if clip is not None:
+            import numpy as np
+            part = np.array(sheet)
+            keep = np.zeros(part.shape[:2], bool)
+            got = np.asarray(clip, bool)[:size[1], :size[0]]
+            keep[:got.shape[0], :got.shape[1]] = got
+            part[~keep] = 0
+            ink.alpha_composite(Image.fromarray(part, "RGBA"))
+            draw = ImageDraw.Draw(ink, "RGBA")
         if on_stroke is not None:
             on_stroke(k, st)
     return sheet_now()
@@ -227,6 +241,7 @@ class _Ink:
         self.image.fill(0)
         self.dabs = Dabs()
         self.buffer = None
+        self.clip = None
 
     def draw(self, st, *, step=None):
         from PySide6.QtCore import QPoint
@@ -242,11 +257,13 @@ class _Ink:
         if ex <= ox or ey <= oy:
             return
         self.origin = QPoint(ox, oy)
+        self.clip = st.get("clip")   # 描いている途中のコマ（Replay.frame）も、clip の外を見せない
         self.buffer = QImage(ex - ox, ey - oy, QImage.Format_ARGB32_Premultiplied)
         self.buffer.fill(0)
         brush = brush_for(st["tool"])
         yield from _stamp_path(self.buffer, brush, self.dabs, ox, oy, pts, width,
                                QColor(*[int(v) for v in st["color"]]), step=step)
+        _clip_at(self.buffer, ox, oy, st.get("clip"))
         if brush.grain > 0 or brush.max_alpha < 1.0:
             # 窓のキャンバスと同じく、鉛筆の黒鉛は紙の凸にだけ付ける（canvas の apply_tooth）。ここで掛けないと、
             # 細い鉛筆の線（点の大きさ 2 画素以下は点の粒が付かない）が、なめらかなデジタルの灰色の線に見えた
@@ -255,6 +272,26 @@ class _Ink:
         painter.drawImage(self.origin, self.buffer)
         painter.end()
         self.buffer = None
+        self.clip = None
+
+
+def _clip_at(buffer, ox: int, oy: int, clip):
+    """下書き buffer（前乗算の ARGB32、絵の (ox, oy) に置く）の、clip（絵の大きさの bool の (h, w)）の外の画素を透明にする。
+    ストロークの clip は、筆が色を置いてよい所（細部の筆が手本のなめらかな所へ伸びた部分を置かない。scene_strokes.detail_clip）。
+    描いた工程の絵（render）と窓の再生（Replay）は同じ _Ink で描くので、どちらも同じ画素になる"""
+    if clip is None:
+        return
+    import numpy as np
+    clip = np.asarray(clip, bool)
+    w, h = buffer.width(), buffer.height()
+    if w <= 0 or h <= 0:
+        return
+    keep = np.zeros((h, w), bool)
+    part = clip[oy:oy + h, ox:ox + w]
+    keep[:part.shape[0], :part.shape[1]] = part
+    bpl = buffer.bytesPerLine() // 4
+    view = np.frombuffer(buffer.bits(), np.uint8).reshape(h, bpl, 4)[:, :w]
+    view[~keep] = 0
 
 
 TOOTH_SOFT = 0.15   # 紙の目の一番深い凹に残る濃さの割合の下限。0 なら凹は真っ白（私の推測）
@@ -393,7 +430,12 @@ class Replay:
         if self.ink.buffer is not None:
             ink = ink.copy()
             painter = QPainter(ink)
-            painter.drawImage(self.ink.origin, self.ink.buffer)
+            buffer = self.ink.buffer
+            if self.ink.clip is not None:
+                # 途中の線も、描き終えた線と同じく clip の外を透明にして見せる（描いている間だけ外にはみ出して見えないように）
+                buffer = buffer.copy()
+                _clip_at(buffer, self.ink.origin.x(), self.ink.origin.y(), self.ink.clip)
+            painter.drawImage(self.ink.origin, buffer)
             painter.end()
         if self.transparent:
             from PySide6.QtGui import QImage
