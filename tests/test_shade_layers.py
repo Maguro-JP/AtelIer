@@ -287,8 +287,10 @@ class FillAloneTest(unittest.TestCase):
             self.assertEqual(0, int((np.abs(whole - last).max(axis=2) > FINISH_TOL).sum()))
             layers = {l.name: l for l in w.canvas.layers}
             for name in SHADES + ("細部", "仕上げ"):   # 塗りだけの見え方（#453 で細部は塗りの上の自分のレイヤーに描く）
-                if name in layers:
-                    layers[name].visible = False
+                for lay_name, lay in layers.items():
+                    # 「影（直し）」などは影の工程の直し（B-455 の描き終えたあとの確かめの塗り直しを含む）で、影と一緒に隠す
+                    if lay_name == name or lay_name.startswith(f"{name}（直し"):
+                        lay.visible = False
             paint = next(im for im in reversed(shown) if im.info[phases.PHASE_TAG]["layer"] == "塗り")
             view = qimage_to_pil(w.canvas.flatten())
             got = fill_alone_numbers(view, paint)

@@ -115,6 +115,21 @@ def defects(final: np.ndarray, ref: np.ndarray) -> dict:
             "masks": {"black_speck": speck, "white_line": thin, "step": step, "unpainted": unpainted}}
 
 
+def canvas_gap(w, canvas) -> dict:
+    """キャンバスの見え方と、窓が受けた一番新しい工程の手本の、違う塊（atelier/paint/canvas_confirm.py の基準）。
+    黒い斑点・白い線・段差・塗り残しの 4 つは土台と比べるので、手本と違う色の塊（茶色のマフラー、黒い靴）を数えなかった（B-455）"""
+    from atelier.paint import canvas_confirm
+    from atelier.paint import pro_layers as pro
+    last = getattr(w, "_pro_last_target", None)
+    if last is None:
+        return {"read": False}
+    kind, target = last
+    placed = pro.fit(target, canvas.size)
+    found = canvas_confirm.inspect(kind, canvas, None, placed.convert("RGB"), np.asarray(placed)[..., 3] > 0)
+    return {"read": True, "kind": kind, "regions": len(found["regions"]), "px": found["px"],
+            "worst": found["regions"][:5], "log": [e["say"] for e in getattr(w, "_pro_confirm", [])][-20:]}
+
+
 def marks(final: np.ndarray, masks: dict) -> np.ndarray:
     """崩れの所に色を置いた絵（黒い斑点は赤、白い線は青、段差は黄、塗り残しは緑）。人が元の大きさで見て場所を探すため"""
     from scipy import ndimage
@@ -389,6 +404,7 @@ def run(out: Path) -> dict:
                 if painter.first is not None:
                     got = defects(np.asarray(mid), np.asarray(on_paper(pro.fit(painter.first, mid.size))))
                     got.pop("masks")
+                    got["canvas_vs_target"] = canvas_gap(w, mid)
                     (out / "midway.json").write_text(json.dumps({"minutes": round((last_note - t0) / 60, 1), "said": said[-5:],
                                                                 "defects": got}, ensure_ascii=False, indent=1), encoding="utf-8")
         for _ in range(50):
@@ -416,6 +432,7 @@ def run(out: Path) -> dict:
         except Exception as e:   # noqa: BLE001
             print("レイヤーの絵を残せませんでした:", layer.name, e, flush=True)
     got = defects(np.asarray(final), np.asarray(paper))
+    got["canvas_vs_target"] = canvas_gap(w, final)
     Image.fromarray(marks(np.asarray(final), got.pop("masks"))).save(out / "marks.png")
     passed = any("全部の工程が検品を通りました" in m for m in said)
     result = {"model": model, "fake": fake, "prompt": prompt, "seed": seed, "draw_size": list(draw_size),
