@@ -53,23 +53,35 @@ def inspect(kind: str, canvas, aimed=None, stage=None, inside=None) -> dict:
     why = np.zeros((h, w), np.uint8)   # 1: 筆が目指した見え方と違う、2: 色味が工程の絵と違う、3: 色が工程の絵と違う
     target = c.copy()
     sc = _blur(c)
+    s = ss = None
+    if stage is not None:
+        s = np.asarray(stage.convert("RGB"), np.float32)
+        ss = _blur(s)
+
+    def off_stage(x):
+        """ならした見え方 x が、工程の絵と違うとみる所（影から後の工程だけ。前の工程は工程の絵と比べない）"""
+        if ss is None:
+            return np.zeros((h, w), bool)
+        if _order(kind, FULL_FROM):
+            return np.abs(x - ss).max(axis=2) > DIFF
+        if _order(kind, SHADE_FROM):
+            return (_hue_gap(x, ss) > HUE) & (np.abs(x - ss).max(axis=2) > DIFF)
+        return np.zeros((h, w), bool)
     if aimed is not None:
         a = np.asarray(aimed.convert("RGB"), np.float32)
-        gap = np.abs(sc - _blur(a)).max(axis=2) > DIFF
+        sa = _blur(a)
+        gap = np.abs(sc - sa).max(axis=2) > DIFF
+        # 筆が目指した見え方そのものが工程の絵と違うとみられる所（ハイライトの手本は下より明るい所だけで、工程の絵が下より暗い所は
+        # 下の見え方のまま）は、筆の手本と工程の絵が食い違う。そこは工程の絵の比べだけで見る（直す先は工程の絵）。
+        # 前は両方で見たので、筆の手本へ塗り直すと次の確かめが工程の絵と違うと見つけ、工程の絵へ塗り直すと筆の手本と違うと見つけ、
+        # 2 つの手本の間を行き来して同じ所を塗り直し続けた（285×350 の剣士のハイライトで 9 回、違う画素は 1,632 → 1,273）
+        gap &= ~off_stage(sa)
         bad |= gap
         why[gap] = 1
         target = np.where(gap[..., None], a, target)
     if stage is not None:
-        s = np.asarray(stage.convert("RGB"), np.float32)
-        ss = _blur(s)
-        if _order(kind, FULL_FROM):
-            gap = (np.abs(sc - ss).max(axis=2) > DIFF) & ~bad
-            why[gap] = 3
-        elif _order(kind, SHADE_FROM):
-            gap = (_hue_gap(sc, ss) > HUE) & (np.abs(sc - ss).max(axis=2) > DIFF) & ~bad
-            why[gap] = 2
-        else:
-            gap = np.zeros((h, w), bool)
+        gap = off_stage(sc) & ~bad
+        why[gap] = 3 if _order(kind, FULL_FROM) else 2
         bad |= gap
         target = np.where(gap[..., None], s, target)
     if inside is not None:
