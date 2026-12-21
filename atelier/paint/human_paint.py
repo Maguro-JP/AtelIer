@@ -85,7 +85,7 @@ def todo_of(cur, goal, allow_white=False, smooth=False):
 
 
 def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None, values=None, below=None,
-         exact: bool = False, cover: bool = False, smooth: bool | None = None):
+         exact: bool = False, cover: bool = False, smooth: bool | None = None, soft=None):
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
     ("lift",)  筆を上げる
     ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）。
@@ -96,6 +96,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     exact は手本と見分けられない所まで合わせる工程（仕上げ）。重ねた結果が FINISH より違う画素が無くなるまで色を足す。
     smooth はなめらかな所（_smooth_area）を、さらに SMOOTH_FIT の細かさで合わせるか（色の変化を段にしない）。無ければ exact と同じ。
     cover は塗りの工程の不透明な面。色の上にも白を置いてよい（白い面の下の線を覆う）。
+    soft は smooth のなめらかな所で色を選ぶ、画素ごとの (R, G, B, A)（h, w, 4）。無ければ values をならした値。
 
     運びは人の塗り方にする（色を選んで、その色の面を塗る）:
     1. 色を選ぶ: 塗る所の values を、色の数を増やしながら k 平均で分け（PALETTE_ERR に収まるまで）、色ごとの面にする
@@ -123,7 +124,12 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         # 面の境が線のように見えた（立った人物・雪女の描き終わりで、手本に無い段が 1,078・6,937 画素。明暗の黒い膜も、濃さを
         # FINISH の刻みで選ぶと肌のグラデーションが段になった）。1 画素ずつの値を細かく合わせると、
         # 粒まで追って筆の数が 25 倍になった。ならした値と FINISH より違う画素（形の縁・細い線）は、1 画素の値のまま合わせる（縁はならさない）
-        soft = _features(_blur(np.asarray(values, np.float32), 1).reshape(-1, 4))
+        # 明暗の膜は、膜の値をならさず、ならした手本に合わせた膜（soft）を渡す（replay_job._light_values。下の面の境で黒と白の膜が
+        # 混ざらないように）
+        if soft is not None and np.shape(soft)[:2] == (h, w):
+            soft = _features(np.asarray(soft, np.float32).reshape(-1, 4))
+        else:
+            soft = _features(_blur(np.asarray(values, np.float32), 1).reshape(-1, 4))
         near = np.abs(soft - feat).max(axis=1) <= FINISH
         flat_px = _smooth_area(goal).reshape(-1)
         fit = np.where((near & flat_px)[:, None], soft, feat).astype(np.float32)
@@ -142,8 +148,10 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     redo = REDO - VALUE_SLACK if exact else REDO
     # 仕上げのなめらかな所では、重ねた見え方に手本に無い段（隣との明るさの差が STEP_JUMP を超え、手本では STEP_FLAT 以下）が
     # 残る画素も、次の回で塗り直す。画素ごとの差を FINISH の内に収めても、隣どうしが逆の向きに外れると段に見え、布・髪・背景の
-    # グラデーションに筆の跡の筋が残った（256×320 の布で、描き終わりの段 1,676 画素。B-418）
-    watch = exact and smooth
+    # グラデーションに筆の跡の筋が残った（256×320 の布で、描き終わりの段 1,676 画素。B-418）。
+    # 明暗の膜（smooth で exact でない）も見る。下の塗りの面の境の段（明るさの差 4〜5）は、手本との差が SMOOTH_FIT の内でも段のまま
+    # 残った（832×1216 の布の 256×256 の切り抜きの明暗の膜で、膜の値の選び方を直したあとも 1,651 画素。B-451）
+    watch = smooth
     if watch:
         comp = cur.reshape(-1, 3).astype(np.float32)
         lum8 = np.array([0.299, 0.587, 0.114], np.float32)

@@ -1085,13 +1085,61 @@ def detail_strokes(reference, painting, *, allowed=None):
             continue
         local = np.median(painted[yy, xx], axis=0)
         sample = np.median(source[yy, xx], axis=0)
-        color = tuple(map(int, (local + 0.7 * (sample - local)).round()))
+        mix = local + 0.7 * (sample - local)
+        # 明るさの細部（手本の明るさが細かく変わる所）でない印は、色味だけの細部。明るさは塗りの明るさのままにする（明るさの
+        # 違いは影・明暗・ハイライトの工程が受け持つ。上の注）。手本の明るさがなめらかな所に、塗りと明るさの違う 1 色の筆を置くと、
+        # 筆の縁が手本に無い明るさの段になった（B-450）
+        relief_mark = float(relief[yy, xx].mean()) > 12
+        if not relief_mark:
+            mix = mix + float((local - mix) @ luminance)
+        color = tuple(map(int, np.clip(mix, 0, 255).round()))
         width = max(1.8, min(4.0, float(minor) * 0.70)) / scale
         path = _drawing_order([(a[0] * xs, a[1] * ys), (b[0] * xs, b[1] * ys)], closed=False)
         stroke = sh.stroke("brush", color, width, path, "形に沿う細部", w, h, low=0.65, high=0.96)
-        choices.append((float(contrast[yy, xx].mean()) * major, stroke))
+        choices.append((float(contrast[yy, xx].mean()) * major, stroke, relief_mark))
     choices.sort(key=lambda item: item[0], reverse=True)
-    return [stroke for _, stroke in choices[:16 if allowed is None else 8]]
+    picked = choices[:16 if allowed is None else 8]
+    clips = {}
+    for _, stroke, relief_mark in picked:
+        # 明るさの細部の筆は、手本の明るさがなめらかでない所にだけ置く。色味だけの筆は、どれかの色がなめらかでない所に置く
+        if relief_mark not in clips:
+            clips[relief_mark] = detail_clip(reference, (w, h), by_color=not relief_mark)
+        stroke["clip"] = clips[relief_mark]
+    return [stroke for _, stroke, _ in picked]
+
+
+def detail_clip(reference, size, *, by_color=False):
+    """細部の筆が色を置いてよい所（bool の (h, w)）。手本のなめらかな所（human_paint._smooth_area。肌・空・布・金属の
+    なめらかな色の変化。by_color なら色ごとに見て、どの色もなめらかな所）の外で、上下左右の隣もなめらかな所の外の画素。
+    筆はこの外に色を置かない（stroke_render の clip）。
+
+    細部の筆は 1 本に 1 色で、縁は 1〜2 画素で変わる。手本ではなめらかな所に筆の縁がかかると、手本に無い段になった（832×1216 の
+    模型の絵 5 枚の細部の工程の絵で、なめらかな所に 166〜607 画素）。手本のなめらかな所には描き足す細部が無い（明るさの幅が
+    SMOOTH_RANGE 以下）ので、そこへ伸びた筆の部分だけを置かない。筆を柔らかくしたり色を薄めたりすると、段は減っても細部の所の
+    色まで手本から遠くなった（カピバラで、細部の所の手本との差 24.5 → 14.9 が 23.3 まで戻った）。隣もなめらかな所の外に限るのは、
+    筆の色の端となめらかな所の画素が隣り合うと、そこが段になったため"""
+    import numpy as np
+    from PIL import Image
+    from atelier.paint.human_paint import _smooth_area
+
+    w, h = size
+    ref = reference.convert("RGB")
+    if ref.size != (w, h):
+        ref = ref.resize((w, h), Image.Resampling.LANCZOS)
+    a = np.asarray(ref, dtype=np.float32)
+    if by_color:
+        # 色味だけの細部の筆（明るさは塗りのまま）は、明るさが同じで色味だけが違う手本の細部にも置く。なめらかさは色ごとに見る
+        rough = np.zeros(a.shape[:2], bool)
+        for c in range(3):
+            rough |= ~_smooth_area(np.repeat(a[..., c:c + 1], 3, axis=2))
+    else:
+        rough = ~_smooth_area(a)
+    inner = rough.copy()
+    inner[1:] &= rough[:-1]
+    inner[:-1] &= rough[1:]
+    inner[:, 1:] &= rough[:, :-1]
+    inner[:, :-1] &= rough[:, 1:]
+    return inner
 
 
 def pen_reference(base, draft):
