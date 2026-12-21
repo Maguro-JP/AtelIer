@@ -111,6 +111,18 @@ Var Updating
   !insertmacro MoveAppItem "${FROM}" "${TO}" "README.md"
 !macroend
 
+; 控えへ移せなかったら、移した物を元へ戻し、少し待ってから移し直す。閉じたアプリ（と子の処理）が掴んだファイルは、
+; 閉じてすぐには離れないことがある（Actions の Windows で、閉じた直後に移せず「インストールの中止」で止まった）
+!macro MoveOldAgain
+  ${If} $R9 == "1"
+    StrCpy $R9 ""
+    !insertmacro MoveAppItems "${OLD}" "$INSTDIR"
+    Sleep 2000
+    StrCpy $R9 ""
+    !insertmacro MoveAppItems "$INSTDIR" "${OLD}"
+  ${EndIf}
+!macroend
+
 ; 途中まで置いた新しい版を消して、控えの前の版を元の名前へ戻す。戻しきれたら控えの印を消す
 Function RestoreOld
   ${If} $Updating == "1"
@@ -140,8 +152,9 @@ Section "AtelIer" SecMain
   ; 前の版のアプリ（pythonw.exe）が動いていると python\ の中が消せず、上書きで「書き込めません」の窓が出て入れられない。
   ; 「更新を確かめる」から開いたときや、前の Setup.exe の終わりで起動したままのときに起きる。入れた所の python から動く物だけを閉じる
   ; 動いているかを見て、動いていれば閉じてよいかを聞く（黙って入れる /S のときは閉じる）
-  StrCpy $3 "$INSTDIR\python\"
-  StrCpy $4 "$$p = @(Get-Process python,pythonw -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith('$3', 'OrdinalIgnoreCase') })"
+  ; 名前で絞らず、インストール先から動いている物を全部見る（アプリの子の処理が python 以外の名前でファイルを掴んでいることがある）
+  StrCpy $3 "$INSTDIR\"
+  StrCpy $4 "$$p = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith('$3', 'OrdinalIgnoreCase') })"
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$4; exit $$p.Count"'
   Pop $0
   ${If} $0 != "0"
@@ -150,7 +163,7 @@ Section "AtelIer" SecMain
     MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "AtelIer が動いています。閉じてから入れます。$\r$\n保存していない絵があれば、「キャンセル」を押してアプリで保存してから、もう一度 Setup.exe を開いてください。" /SD IDOK IDOK close_app
       Abort "AtelIer が動いていたので、入れるのをやめました"
     close_app:
-    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$4; $$p | Stop-Process -Force; Start-Sleep -Seconds 2"'
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command "$4; $$p | Stop-Process -Force; $$p | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2"'
     Pop $0
     DetailPrint "動いていた AtelIer を閉じました"
   ${EndIf}
@@ -174,6 +187,11 @@ Section "AtelIer" SecMain
     StrCpy $R9 ""
     StrCpy $Updating "1"
     !insertmacro MoveAppItems "$INSTDIR" "${OLD}"
+    !insertmacro MoveOldAgain
+    !insertmacro MoveOldAgain
+    !insertmacro MoveOldAgain
+    !insertmacro MoveOldAgain
+    !insertmacro MoveOldAgain
     ${If} $R9 == "1"
       ; まだ何も置いていないので、移した物だけを元へ戻す（RestoreOld は置いた物を消すので、移せずに残った前の版まで消してしまう）
       StrCpy $R9 ""

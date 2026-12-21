@@ -31,9 +31,11 @@ class _Abort(Exception):
 class Nsis:
     """installer.nsi の更新の段に出る命令だけを読む小さな読み手"""
 
-    def __init__(self, text, inst, fail_after=None, on_fail="abort", locked=()):
+    def __init__(self, text, inst, fail_after=None, on_fail="abort", locked=(), release_after_sleeps=None):
         self.inst, self.fail_after, self.on_fail = inst, fail_after, on_fail
         self.locked = {inst / n for n in locked}     # 使われていて付け替えも消すのもできない物
+        # 閉じたアプリがファイルを離すまでの Sleep の回数（None は離さないまま）
+        self.release_after_sleeps, self.sleeps = release_after_sleeps, 0
         self.defines, self.macros, self.funcs, self.vars = {}, {}, {}, {}
         self.errors = False
         lines = [l.strip() for l in text.splitlines()]
@@ -127,6 +129,10 @@ class Nsis:
             self.run([re.sub(r"\$\{(\w+)\}", lambda m: sub.get(m.group(1), m.group(0)), b) for b in body])
         elif cmd == "Call":
             self.run(self.funcs[args[0]])
+        elif cmd == "Sleep":
+            self.sleeps += 1
+            if self.release_after_sleeps is not None and self.sleeps >= self.release_after_sleeps:
+                self.locked = set()
         elif cmd == "ClearErrors":
             self.errors = False
         elif cmd == "StrCpy":
@@ -240,6 +246,11 @@ class InstallerUpdateRollbackTest(unittest.TestCase):
         self.assertEqual(Nsis(self.text, self.inst, locked=("python",)).install(), "failed")
         self.old_left_whole()
         self.assertFalse((self.inst / ".update-old").exists())
+
+    def test_item_released_soon_after_closing_is_moved(self):
+        """閉じたアプリがファイルを少し遅れて離すときは、待って移し直して入れきる（すぐ中止にしない）"""
+        self.assertEqual(Nsis(self.text, self.inst, locked=("python",), release_after_sleeps=2).install(), "ok")
+        self.assertEqual(tree(self.inst), {**NEW_FILES, **USER_FILES, "Uninstall.exe": "u"})
 
     def test_fresh_install_failure_does_not_touch_user_files(self):
         for rel in OLD_FILES:
