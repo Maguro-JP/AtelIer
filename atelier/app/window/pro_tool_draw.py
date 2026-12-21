@@ -120,8 +120,13 @@ class ProToolDrawMixin:
             # 見張りが捨てた工程の出力の代わりに、工程の入り口の絵が届いた。捨てた出力を筆で描いたレイヤー（と直しのレイヤー）を外し、
             # キャンバスを工程の入り口の見え方に戻す。前はこの絵を同じ工程の直しとして明るさの膜で重ね、捨てた膜が下に残った
             # （赤いマフラーが茶色、灰色のスカートが紺。B-455）。次にこの工程を描くときは新しいレイヤーに描く
+            # 外す前に、描いた画素を消しゴムでなぞって消す（書いてから一度に剥がさず、消す線を消しゴムでなぞる）。
+            # 前はレイヤーを 1 コマで外し、塗った面が一度に紙に戻った（test_pro_only_brush_adds で 1 コマに 0.217）
             src.pop(kind, None)
-            self._tool_queue().add(f"{kind}を外す", lambda: self._tool_drop(kind))
+            # 消すレイヤーは消し始めるときに探す（届いたときには、捨てた工程をまだ描き始めておらず、レイヤーが無いことがある）
+            queue = self._tool_queue()
+            queue.add(f"{kind}を消す", lambda: self._tool_erase(kind, set()))
+            queue.add(f"{kind}を外す", lambda: self._tool_drop(kind))
             self.stop_button.setEnabled(True)
             return
         previous = src.get(kind)   # 同じ工程の前の絵（確かめのあとの直しの絵なら、直した所を前の絵との違いで知る）
@@ -396,6 +401,26 @@ class ProToolDrawMixin:
 
     UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）
 
+    def _tool_erase(self, kind: str, done: set):
+        """ToolQueue の prepare。捨てた工程 kind のレイヤー（と直しのレイヤー）の画素を、1 枚ずつ消しゴムでなぞって消す頼み
+        （atelier/paint/erase_job.py）を返す。1 枚を消し終えたら次の 1 枚を探す（done は消し終えたレイヤー）。
+        元に戻すは、最初に消し始める所で並びの丸ごとを 1 手積む（消す前の絵に戻る）"""
+        from atelier.paint.erase_job import EraseJob
+        canvas = self.canvas
+        live = self._run_layers()
+        for name in [k for k in list(live) if k == kind or k.startswith(f"{kind}（直し")]:
+            layer = live[name]
+            index = next((i for i, x in enumerate(canvas.layers) if x is layer), -1)
+            if id(layer) in done or index < 0 or not canvas.editable(index) or not self._painted(layer):
+                continue   # 隠したレイヤーは消しても見え方が変わらないので、_tool_drop がそのまま外す
+            done.add(id(layer))
+            if getattr(self, "_pro_erasing", None) != kind:
+                self._pro_erasing = kind
+                canvas.snapshot_all()
+            self._tool_queue().items.appendleft((f"{kind}を消す", lambda: self._tool_erase(kind, done)))
+            return index, EraseJob()
+        return None
+
     def _tool_drop(self, kind: str):
         """ToolQueue の prepare（描く物は無い）。kind の工程のレイヤーと、その直しのレイヤーをキャンバスから外す（元に戻すで戻せる）。
         見張りが捨てた工程の出力を筆で描いた物を残さない（B-455）"""
@@ -403,9 +428,12 @@ class ProToolDrawMixin:
         canvas = self.canvas
         names = [k for k in list(live) if k == kind or k.startswith(f"{kind}（直し")]
         gone = [live.pop(k) for k in names]
+        erased = getattr(self, "_pro_erasing", None) == kind
+        self._pro_erasing = None
         if not gone:
             return None
-        canvas.snapshot_all()
+        if not erased:
+            canvas.snapshot_all()   # 消しゴムで消し始めた所で積んでいなければ、外す前の並びを積む
         selected = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
         canvas.layers[:] = [x for x in canvas.layers if not any(x is g for g in gone)]
         if selected is not None and any(selected is x for x in canvas.layers):
@@ -416,7 +444,7 @@ class ProToolDrawMixin:
         canvas.rebuild()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
-        self._tool_confirm_log(f"「{kind}」は見張りが出力を捨てたので、描いたレイヤー {len(gone)} 枚を外し、工程の入り口の見え方に戻しました")
+        self._tool_confirm_log(f"「{kind}」は見張りが出力を捨てたので、描いた所を消しゴムで消し、レイヤー {len(gone)} 枚を外し、工程の入り口の見え方に戻しました")
         return None
 
     def _tool_confirm_log(self, text: str, found: dict | None = None):
