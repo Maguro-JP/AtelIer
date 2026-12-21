@@ -1121,20 +1121,72 @@ def _stroke_across(point, region, origin, rr):
     return [a, tuple(point), b]
 
 
+WALK_CELL = 8   # _walk_nearest の升の一辺（画素）
+
+
 def _walk_nearest(xs, ys, start):
-    """点の表を、start（無ければ最初の点）から、まだ通っていない一番近い点へ順にたどる並びにする"""
+    """点の表を、start（無ければ最初の点）から、まだ通っていない一番近い点へ順にたどる並びにする。
+
+    距離が同じ点が並んだら、表の前の方の点を選ぶ（numpy の argmin と同じ）。前は 1 歩ごとに残りの点を全部測り直し
+    （点の数の 2 乗）、実寸（832×1216）の Plus の仕上げで、縁の画素を 1 つずつ並べた数万点の帯が 1 本に数十秒から
+    数分かかった。裏の塗りが表示に追いつかず、筆を上げたまま 17 分止まった。いまは点を升に分け、今の所の升から外へ
+    升の輪を広げて探し、見つけた点より近い点が残りの升に無いと分かった所で止める。選ぶ点と順は前と 1 点も変わらない"""
     import numpy as np
-    pts = np.stack([np.asarray(xs, np.float64), np.asarray(ys, np.float64)], 1)
-    left = np.ones(len(pts), bool)
+    px = np.asarray(xs, np.float64).reshape(-1)
+    py = np.asarray(ys, np.float64).reshape(-1)
+    n = len(px)
+    if not n:
+        return []
+    fx, fy = px.tolist(), py.tolist()
+    cx = np.floor(px / WALK_CELL).astype(np.int64).tolist()
+    cy = np.floor(py / WALK_CELL).astype(np.int64).tolist()
+    cells = {}
+    for i in range(n):
+        cells.setdefault((cx[i], cy[i]), []).append(i)   # 升の中は表の順（番号の小さい順）
+    left = np.ones(n, bool)
     out = []
-    at = None if start is None else np.asarray(start[:2], np.float64)
-    for _ in range(len(pts)):
-        idx = np.flatnonzero(left)
-        j = idx[0] if at is None else idx[int(np.argmin(((pts[idx] - at) ** 2).sum(1)))]
+    at = None if start is None else (float(start[0]), float(start[1]))
+    for done in range(n):
+        j = 0 if at is None else _nearest_left(at, cells, fx, fy, left, n - done, px, py)
         left[j] = False
-        at = pts[j]
-        out.append((int(at[0]), int(at[1])))
+        bucket = cells[(cx[j], cy[j])]
+        bucket.remove(j)
+        if not bucket:
+            del cells[(cx[j], cy[j])]
+        at = (fx[j], fy[j])
+        out.append((int(fx[j]), int(fy[j])))
     return out
+
+
+def _nearest_left(at, cells, fx, fy, left, remaining, px, py):
+    """_walk_nearest の 1 歩。at から一番近い残りの点の番号（同じ距離なら番号の小さい点）"""
+    ax, ay = at
+    acx, acy = math.floor(ax / WALK_CELL), math.floor(ay / WALK_CELL)
+    best = best_d = None
+    scanned = r = 0
+    while True:
+        if r == 0:
+            ring = ((acx, acy),)
+        else:
+            ring = [(acx + d, acy - r) for d in range(-r, r + 1)] + [(acx + d, acy + r) for d in range(-r, r + 1)] \
+                + [(acx - r, acy + d) for d in range(1 - r, r)] + [(acx + r, acy + d) for d in range(1 - r, r)]
+        for key in ring:
+            for i in cells.get(key, ()):
+                dx, dy = fx[i] - ax, fy[i] - ay
+                d = dx * dx + dy * dy   # numpy の (pts - at) ** 2 の和と同じ丸め
+                if best_d is None or d < best_d or (d == best_d and i < best):
+                    best, best_d = i, d
+        # 輪 r までを見た。まだ見ていない升の点は、at から r 升分（r * WALK_CELL 画素）より離れている
+        if best_d is not None and best_d < (r * WALK_CELL) ** 2:
+            return best
+        scanned += len(ring)
+        if scanned > remaining + len(cells) + 64:
+            # 残りが遠くにしか無い（升の輪が空のまま広がる）。残りの点を全部測る方が速い（前と同じ測り方）
+            import numpy as np
+            idx = np.flatnonzero(left)
+            dist = (px[idx] - ax) ** 2 + (py[idx] - ay) ** 2
+            return int(idx[int(np.argmin(dist))])
+        r += 1
 
 
 class InkTraceReplay(_PathReplay):

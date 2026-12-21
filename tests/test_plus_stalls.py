@@ -69,6 +69,9 @@ def play(replay, pace):
             finally:
                 time.monotonic = real
             if getattr(replay, "waiting", False):
+                # 裏の塗りを待つコマは数えない。窓では次のコマまで 16 ミリ秒空くので、ここでも本当の時間を少し譲る
+                # （譲らずに回し続けると、裏の糸が GIL を取れないまま 20 万回を使い切り、遅い CI で 1 コマも出ない）
+                time.sleep(0.001)
                 continue
             frames += 1
             if replay.take_dirty() is None:
