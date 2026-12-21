@@ -169,7 +169,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             basis = np.where(tried[pending][:, None], feat[pending], fit[pending])
             exhausted[pending[tried[pending]]] = True
             tried[pending] = True
-            uniq, inv = np.unique(np.round(basis).astype(np.int32), axis=0, return_inverse=True)
+            uniq, inv = _unique_rows(basis)
             centers, labels = uniq.astype(np.float32), inv.reshape(-1)
         else:
             basis = fit[pending]
@@ -388,10 +388,25 @@ def _kmeans(x: np.ndarray, k: int, rng, iters: int = 8) -> np.ndarray:
     return c
 
 
+def _unique_rows(x: np.ndarray):
+    """x を丸めた行ごとの種類と、行ごとの番号（np.unique(axis=0) と同じ並び）。
+    4 つの値を 1 つの 64 bit の数に詰めて 1 列で比べる。np.unique(axis=0) は行を構造体として並べ替え、その間 GIL を
+    握ったままになり、裏の計算が画面のスレッドを 0.3 秒（CI では 0.8 秒）止めた"""
+    r = np.round(np.asarray(x)).astype(np.int64)
+    if r.ndim != 2 or r.shape[1] > 4 or len(r) == 0 or r.min() < -32768 or r.max() > 32767:
+        u, inv = np.unique(r.astype(np.int32), axis=0, return_inverse=True)
+        return u, inv.reshape(-1)
+    key = np.zeros(len(r), np.uint64)
+    for j in range(r.shape[1]):
+        key = (key << np.uint64(16)) | (r[:, j] + 32768).astype(np.uint64)
+    ukey, first, inv = np.unique(key, return_index=True, return_inverse=True)
+    return r[first].astype(np.int32), inv.reshape(-1)
+
+
 def _palette(x: np.ndarray, rng, tol: float = FINISH):
     """x（画素の _features）から選ぶ色と、画素ごとの色の番号。値の種類が少なければ、値ごとに 1 色にする。
     色の数は、選んだ色と tol より違う画素が PALETTE_ERR 以下になるまで増やす"""
-    uniq, inv = np.unique(np.round(x).astype(np.int32), axis=0, return_inverse=True)
+    uniq, inv = _unique_rows(x)
     inv = inv.reshape(-1)
     if len(uniq) <= PALETTE_K[0]:
         return uniq.astype(np.float32), inv

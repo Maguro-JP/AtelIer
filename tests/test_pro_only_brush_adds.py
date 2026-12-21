@@ -97,7 +97,12 @@ class ProOnlyBrushAddsTest(unittest.TestCase):
                             alpha = np.asarray(qimage_to_pil_rgba(l.image))[..., 3] > 0
                             faded = alpha if faded is None or faded.shape != alpha.shape else faded | alpha
                     opacity = {id(l): l.opacity for l in c.layers}
-                    frames.append((round(time.time() - t0, 2), im, [(l.name, l.visible, round(l.opacity, 2)) for l in c.layers], faded))
+                    # ハイライトのレイヤーに置いた白い光。紙の白と同じ明るさなので、明るさだけでは消えたのと見分けられない
+                    lit = None
+                    for l in c.layers:
+                        if l.visible and l.name.startswith("ハイライト"):
+                            lit = np.asarray(qimage_to_pil_rgba(l.image))[..., 3] > 0
+                    frames.append((round(time.time() - t0, 2), im, [(l.name, l.visible, round(l.opacity, 2)) for l in c.layers], (faded, lit)))
                     last = im
                 pp = getattr(w, "_phase_player", None)
                 if (w.thread is None and not (pp is not None and pp.active()) and not w._tool_drawing()
@@ -109,7 +114,7 @@ class ProOnlyBrushAddsTest(unittest.TestCase):
         drawn = [f for f in frames if f[1].shape == frames[-1][1].shape]
         self.assertGreater(len(drawn), 30, "筆が描き足すコマが無い")
         worst_lost = worst_gain = (0.0, None)
-        for (_ta, a, la, _fa), (tb, b, lb, faded) in zip(drawn, drawn[1:]):
+        for (_ta, a, la, (_fa, lit_a)), (tb, b, lb, (faded, lit_b)) in zip(drawn, drawn[1:]):
             gone = {n for n, v, _o in la if v} - {n for n, v, _o in lb if v}
             if gone and gone <= {"構図ラフ", "アタリ", "描き込みラフ", "線画"} and any(n.startswith(("清書", "塗り")) for n, _v, _o in lb):
                 continue   # 清書から後は、線画までの下描き（#453 の描き込みラフを含む）を隠す決まり（pro.HIDE）。工程の切り替わりの 1 回だけ
@@ -118,6 +123,10 @@ class ProOnlyBrushAddsTest(unittest.TestCase):
             back = (a < DRAWN) & (b >= PAPER)
             if faded is not None and faded.shape == back.shape:
                 back &= ~faded
+            if lit_b is not None and lit_b.shape == back.shape:
+                # このコマでハイライトの筆が白を置いた所は、描き足した所で、紙に戻った所ではない
+                before = lit_a if lit_a is not None and lit_a.shape == lit_b.shape else np.zeros_like(lit_b)
+                back &= ~(lit_b & ~before)
             lost = float(back.mean())
             gain = float(((a >= PAPER) & (b < DRAWN)).mean())
             worst_lost = max(worst_lost, (lost, (tb, lb)), key=lambda x: x[0])
