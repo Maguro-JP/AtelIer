@@ -31,7 +31,7 @@ def two_eyes(left=(50, 90, 190), right=(170, 60, 40)):
 
 class EyeColorFixTest(unittest.TestCase):
     def setUp(self):
-        p = mock.patch.object(pt, "eyes_on", lambda image, points: [])   # 体の点のまま見る（作り物の目は瞳の形が単純）
+        p = mock.patch.object(pt, "eyes_on", lambda image, points, **_kw: [])   # 体の点のまま見る（作り物の目は瞳の形が単純）
         p.start()
         self.addCleanup(p.stop)
 

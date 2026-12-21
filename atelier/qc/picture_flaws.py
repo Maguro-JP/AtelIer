@@ -190,7 +190,7 @@ def edge_streaks(image) -> dict:
     return {"readable": True, "boxes": boxes, "share": round(worst, 3)}
 
 
-def eye_colors(image, points: dict) -> dict:
+def eye_colors(image, points: dict, person: bool = False) -> dict:
     """左右の瞳の色と、その差。体の点の目のまわりの暗く色の付いた画素から中央値を取り、明るさをそろえて比べる。
     点が目に乗っていない（目の囲みに瞳らしい画素が少ない、左右で瞳らしい画素の割合が大きく違う）ときは読めない。
     前は点が肌に乗った絵（差 95〜223）を、目の色の違いと読み違えた。返すのは {"readable", "left", "right", "diff", "bad"}。
@@ -207,7 +207,7 @@ def eye_colors(image, points: dict) -> dict:
     seen = None   # 瞳が見つかった目の数。探せなかったときは None（瞳が無いとは言えないので absent にしない）
     try:
         from atelier.ai import phase_tools as pt
-        eyes = pt.eyes_on(image, points)
+        eyes = pt.eyes_on(image, points, person=person)
         seen = sum(1 for _b, f in eyes if f)
         if len(eyes) == 2 and all(f for _b, f in eyes):
             (lx, ly), (rx, ry) = [((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0) for b, _f in eyes]
