@@ -156,7 +156,7 @@ class ProShadowAckWindow(Flow):
                 (pt, "light", {"return_value": {"readable": True, "dx": 7.0, "dy": -8.0, "side": "右"}}),
                 (pt, "shade_second", {"side_effect": generated_shadow}),
                 # Pro の影は手本の明るさの形から描く（light_steps.from_reference）。この試験が見るのは操作の扱いなので、影の中身は同じ偽物にする
-                (light_steps, "from_reference", {"side_effect": lambda img, ref, kind, hold=None, keep_lines=True: (
+                (light_steps, "from_reference", {"side_effect": lambda img, ref, kind, hold=None, keep_lines=True, ink=None: (
                     generated_shadow(img, None) if kind == "影" else real_from_reference(img, ref, kind, hold, keep_lines))}),
             ):
                 patches.enter_context(mock.patch.object(obj, name, **kw))

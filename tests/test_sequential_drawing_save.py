@@ -31,10 +31,12 @@ class SequentialDrawingSave(Flow):
         def phase(image, tag):
             ans = show(image, tag)
             player = self.w._player()
-            for _ in range(20000):
-                if not player.active():
-                    break
+            # 筆の手順は裏の線で組まれ、コマの進みは実際の秒で決まる。回数で回すと、遅い機械では裏の線が終わる前に
+            # 回し終えて「描き終わらない」と落ちた（Actions の regression）。秒で区切って、裏の線を待ちながら回す
+            deadline = time.monotonic() + 120
+            while player.active() and time.monotonic() < deadline:
                 player._tick()
+                time.sleep(0.001)
             self.assertFalse(player.active(), tag)
             return ans
         self.w.show_phase_work = phase
