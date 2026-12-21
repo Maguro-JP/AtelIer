@@ -332,22 +332,28 @@ class ProToolDrawMixin:
             # ラフ画は消しゴムを使わない（描き重ねるだけ）。あとに清書が来る線画（印の draft_line）は初めの描き込みだけで終え、
             # 手本に合わせる描き足しの回は清書に任せる（draft_line_job。線画で清書しない）
             changed = self._line_mend_area(kind, previous, sample, existing) if not fresh else None
+            gone = None
             if changed is not None:
-                # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの画素には
-                # 触らない（消しゴムが消してよいのは同じ工程がいま置いた誤りだけ。前の回の線を消すと出来ていた絵を壊した）。
-                # 色の工程の直しと同じく、すぐ上に直しのレイヤーを立て、手本から消えた線（6 本目の指など）を紙の色の線で覆い、
-                # 直した所の中だけ今の手本の線を引く。前は消しゴムで線画のレイヤーの前の工程の線まで消していた
-                from atelier.paint.line_mend_job import LineMendJob
+                from atelier.paint.line_mend_job import to_cover
                 from atelier.paint.refine_ops import target_ink
                 from atelier.paint.stroke_marks import dilate
-                base = layer
                 # 覆うのは、直した所の中で今のレイヤーに描いてある線（前の直しのレイヤーの線も）のうち、今の手本の線でない所。
                 # 手本の線の差（target_ink）だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた
                 drawn = existing[..., 3] > 0
                 for name in [k for k in live if k.startswith(f"{kind}（直し")]:
                     px = np.asarray(qimage_to_pil_rgba(live[name].image))
-                    drawn = (drawn | ((px[..., 3] > 0) & (px[..., :3].min(axis=2) < 250))) & ~((px[..., 3] > 0) & (px[..., :3].min(axis=2) >= 250))
-                gone = drawn & changed & ~dilate(target_ink(sample), 1)
+                    ink, white = px[..., 3] > 0, px[..., :3].min(axis=2) >= 250
+                    drawn = (drawn | (ink & ~white)) & ~(ink & white)
+                gone = to_cover(drawn & changed & ~dilate(target_ink(sample), 1))
+            if gone is not None and gone.any():
+                # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの画素には
+                # 触らない（消しゴムが消してよいのは同じ工程がいま置いた誤りだけ。前の回の線を消すと出来ていた絵を壊した）。
+                # 色の工程の直しと同じく、すぐ上に直しのレイヤーを立て、手本から消えた線（6 本目の指など）を紙の色の線で覆い、
+                # 直した所の中だけ今の手本の線を引く。前は消しゴムで線画のレイヤーの前の工程の線まで消していた
+                # 手本から消えた線があるときだけ直しのレイヤーを立てる。描き足すだけの描き直し（線が太くなった清書など）は、前のとおり
+                # 工程のレイヤーを使い回し、描いた画素は消さずに描き足す（レイヤーを増やさない。tests/test_pro_tool_layers.py）
+                from atelier.paint.line_mend_job import LineMendJob
+                base = layer
                 layer = self._tool_mend_layer(kind, live)
                 layer.opacity = base.opacity   # 線の直しは下の線と同じ濃さで見せる（工程が進んで線画を薄くするときも一緒に薄くする）
                 index = next(i for i, x in enumerate(canvas.layers) if x is layer)

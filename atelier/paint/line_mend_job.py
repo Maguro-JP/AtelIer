@@ -18,6 +18,21 @@ COVER_TOOL = "pen"   # 覆う線は修正ペンのように不透明な細いペ
 COVER_MARGIN = 2.0   # 覆う線を消える線より太くする幅（直径。線の縁のにじみまで覆う。私の推測）
 
 
+def to_cover(gone) -> np.ndarray:
+    """覆う所（bool）。手本から消えた線の画素から、筆の縁の 1〜2 画素の外れ（SPECK 未満の塊）を除いた所。
+    空なら覆う線は無く、直しは描き足すだけ（窓は直しのレイヤーを立てず、工程のレイヤーを使い回す）"""
+    from atelier.paint.refine_ops import SPECK
+    from atelier.paint.stroke_marks import label
+    mask = np.asarray(gone, bool).copy()
+    lab, n = label(mask)
+    if n:
+        sizes = np.bincount(lab.ravel(), minlength=n + 1)
+        big = sizes >= SPECK
+        big[0] = False
+        mask = big[lab]
+    return mask
+
+
 class LineMendJob(ToolJob):
     """直した所（changed）の中だけを描く線の頼み。gone は手本から消えた線の画素（紙の色で覆う所）"""
 
@@ -27,17 +42,9 @@ class LineMendJob(ToolJob):
         self.gone = np.asarray(gone, bool)
 
     def _cover_ops(self, start):
-        from atelier.paint.refine_ops import SPECK
-        from atelier.paint.stroke_marks import label
         from atelier.paint.stroke_paths import cell_size, pieces, trace
         from atelier.paint.tool_ops import stroke_to_op
-        mask = self.gone.copy()
-        lab, n = label(mask)
-        if n:
-            sizes = np.bincount(lab.ravel(), minlength=n + 1)
-            big = sizes >= SPECK
-            big[0] = False
-            mask = big[lab]
+        mask = to_cover(self.gone)
         if not mask.any():
             return []
         h, w = mask.shape
