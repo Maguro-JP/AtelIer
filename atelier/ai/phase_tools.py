@@ -81,6 +81,9 @@ EYE_PUPIL_LEAST = 0.1   # 目を探す: 瞳の塊の幅と高さが、目の距�
 EYE_PAIR_PAD = 0.8     # 両目を一緒に探す窓: 両目の点の外へ、目の距離のこの倍まで見る（体の点の目の幅は本物の絵で実際の 0.7〜1.4 倍。私の推測）
 EYE_PAIR_TILT = 0.4    # 両目を一緒に探す: 2 つの瞳の縦のずれが横の離れのこの倍を超える組は目ではない（私の推測）
 EYE_PAIR_SIZE = 2.5    # 両目を一緒に探す: 2 つの瞳の面積の比がこれを超える組は目ではない（私の推測）
+EYE_LASH_TALL = 0.6     # 瞳を探す: 太い上のまつげと一つながりの瞳は、塊の一番高い列のこの割合より低い列（まつげだけの列）を外して見る（剣士 832×1216 で瞳の列 33 画素、まつげだけの列 12 画素前後。私の推測）
+EYE_LASH_BAND = 0.25    # 瞳を探す: 残した瞳の列は、外したまつげだけの列の一番下より、瞳の列の高さのこの割合以上下へ垂れ下がる（剣士 832×1216 で 0.39。私の推測）
+EYE_BROW_BELOW = 1.0    # 目を探す: 塊のすぐ下（塊の高さのこの倍まで、塊の幅の中）に塊より多い暗い画素があれば、塊は眉（下に目がある）とみる（私の推測）
 EYE_PUPIL_MOST = 0.5    # 目を探す: 瞳の塊の幅と高さが、目の距離のこの割合より大きければ瞳ではない（髪の束。私の推測）
 SHRINK = 8            # 縮めて見る倍率
 SHRINK_CONTRAST = 12  # 縮めた絵で人物と紙の明るさの差がこれより小さければ、主役が目立たない
@@ -2054,10 +2057,35 @@ def _round_bottom(blob):
     return out
 
 
-def _eye_blobs(L, win, dark_below, least_area, hair_r, thin_r, sizes=None, deep=True):
+def _tall_part(mask):
+    """暗い塊ごとに、一番高い列の EYE_LASH_TALL 倍より低い列を外した型。太い上のまつげは瞳の左右へ横に長く伸び、瞳と一つながりの
+    塊は横に長い・窓の縁に触れる塊として捨てられた（剣士 832×1216 の絵の左の目。まつげの帯は細い所を外す半径より太い）。
+    まつげだけの列は低く、瞳の列は瞳の高さまで暗いので、高い列だけを残すと瞳（とその上のまつげ）が残る"""
+    import numpy as np
+    from scipy import ndimage
+    lab, _n = ndimage.label(mask)
+    out = np.zeros_like(mask)
+    for j, sl in enumerate(ndimage.find_objects(lab), 1):
+        blob = lab[sl] == j
+        cols = blob.sum(axis=0)
+        kept = blob & (cols >= cols.max() * EYE_LASH_TALL)[None, :]
+        rest = blob & ~kept
+        if not rest.any():
+            continue   # 外す列が無い塊は、切らない探し方（2）で見ている
+        ky = np.nonzero(kept.any(axis=1))[0]
+        # 外した所がまつげの帯なら、瞳はその下へ垂れ下がる。外した所が瞳の下の端の近くまで続く塊（髪・顔の影と一つながり）は切らない
+        # （目全体が暗い絵で、髪の列を瞳とみて目尻の外に光の点を置いた）
+        if np.nonzero(rest.any(axis=1))[0].max() > ky.max() - (ky.max() - ky.min() + 1) * EYE_LASH_BAND:
+            continue
+        out[sl] |= kept
+    return out
+
+
+def _eye_blobs(L, win, dark_below, least_area, hair_r, thin_r, sizes=None, deep=True, tall=False):
     """窓（x0, y0, x1, y1）の中の、瞳らしい暗い塊。返すのは [(画素の数, 窓の中の座標の真偽の配列)] で、確かな探し方の順。
     1. 暗い所（dark_below より暗い）の塊そのもの。deep=False はここまで。
     2. 細い所（まつ毛・眉・髪の筋。半径 thin_r）を外して、瞳と縁のつながりを切った塊。
+    2'. tall のとき、2 の塊から、まつげだけの低い列を外した塊（_tall_part）。太い上のまつげと一つながりの瞳は、2 では横に長いまま窓の縁に触れる。
     3. 太い髪の塊（半径 hair_r の円が入る暗い所。窓の外まで見る）を外した残りの、下の丸い所。瞳がまつ毛ごと前髪に埋まっている目は、
        前髪から下へ突き出た半島になっていて、1 と 2 では髪と一つながりのまま窓の縁に触れる。3 は前髪の先（下へ尖る）も
        切り出すので、下の方まで幅のある丸い塊（瞳の底は丸い）だけを採る。
@@ -2115,7 +2143,12 @@ def _eye_blobs(L, win, dark_below, least_area, hair_r, thin_r, sizes=None, deep=
     if not deep:
         return out
     thin = max(1, thin_r)
-    out += pick(_disk_open(dark, thin))
+    opened = _disk_open(dark, thin)
+    out += pick(opened)
+    if tall:
+        # 太い上のまつげと一つながりの瞳: まつげだけの低い列を外して見る（_tall_part）。両目を一緒に探す広い窓（_seek_pair）では
+        # 使わない（前髪の束の切れ端も高い列として残り、組の選び方が変わって両目を見失った）
+        out += pick(_tall_part(opened))
     # 見ている範囲の外へ続く暗い所は、外でも暗いとみる（前髪は範囲の上へ続く。範囲で切れた髪を細い物と見誤ると、瞳と一つながりのまま残る）
     # 円の収縮と膨張は距離変換で求める（_disk_erode。scipy の二値の収縮は半径 76 の円で数 GB を取って落ちた）
     big = max(2, hair_r)
@@ -2143,7 +2176,7 @@ def _pupil(L, box, sure: bool = False):
     if sure:
         # 暗さの境は肌の明るさ（囲みの明るい側）から決める。囲みの中ほどの明るさ（中央の値）から決めると、囲みの半分より多くが
         # 前髪の目では中央の値が髪の暗さになり、境が下がって瞳が輪郭の線だけになった（本物の絵の右目で、中央の値 84・境 48）
-        got = _eye_blobs(L, box, float(np.percentile(part, 90)) * EYE_DARK, least, hair_r, thin_r)
+        got = _eye_blobs(L, box, float(np.percentile(part, 90)) * EYE_DARK, least, hair_r, thin_r, tall=True)
     else:
         # 囲みの中ほどの明るさ（中央の値）と一番暗い所の間より暗い所。一色の瞳でも空にならない
         lo = float(part.min())
@@ -2247,6 +2280,16 @@ def _seek_pair(L, left, right, d, skin, w, h):
     return boxes
 
 
+def _brow_like(dark, blob):
+    """塊（窓の中の型）のすぐ下、塊の高さの EYE_BROW_BELOW 倍までの塊の幅の中に、塊より多い暗い画素があるか（眉の下の目）。
+    瞳の下は頬の肌で、下のまつげは細いので数が届かない"""
+    import numpy as np
+    ys, xs = np.nonzero(blob)
+    top, bottom = int(ys.min()), int(ys.max()) + 1
+    below = dark[bottom + 1:bottom + 1 + int(np.ceil((bottom - top) * EYE_BROW_BELOW)), int(xs.min()):int(xs.max()) + 1]
+    return int(below.sum()) > int(blob.sum())
+
+
 def _seek_eye(L, px, py, d, r, skin, w, h):
     """体の点の目（px, py）の周りの窓で瞳を探し、瞳の真ん中に置いた半径 r の囲みを返す。無ければ None。
     d は窓と瞳の大きさを決める目の距離"""
@@ -2256,8 +2299,12 @@ def _seek_eye(L, px, py, d, r, skin, w, h):
     found = None
     if x1 - x0 >= 6 and y1 - y0 >= 6:
         cands = _eye_blobs(L, (x0, y0, x1, y1), skin * EYE_DARK, 6, max(2, int(round(2 * r * EYE_HAIR))),
-                           max(1, int(round(2 * r * EYE_OPEN))), sizes=(EYE_PUPIL_LEAST * d, EYE_PUPIL_MOST * d))
+                           max(1, int(round(2 * r * EYE_OPEN))), sizes=(EYE_PUPIL_LEAST * d, EYE_PUPIL_MOST * d), tall=True)
         # 大きい塊のうち、一番下にある物を目にする（前髪の切れ端は目より上にある）
+        # 眉（すぐ下に目の暗い所がある塊）は外す。目の暗い所が瞳として採れない絵（瞳が太いまつげと一つながり）で、
+        # 上の眉の塊だけが残り、そこを瞳とみて光の点を眉に置いた（剣士 832×1216。B-439）
+        dark = L[y0:y1, x0:x1] < skin * EYE_DARK
+        cands = [(a, m) for a, m in cands if not _brow_like(dark, m)]
         most = max((a for a, _m in cands), default=0)
         rows = []
         for area, m in cands:
