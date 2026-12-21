@@ -313,7 +313,8 @@ class ProposalsTest(Flow):
         self.w.proposal_spin.setValue(4)
         self.painter.hold = {101}
         self.start()
-        self.until(lambda: self.box() is not None and self.box().ready() == 1)
+        # 2 枚目を描き始めてから採用する（1 枚目が出来た直後は 2 枚目がまだ始まっていないことがあり、遅い機械で [100] だけになった）
+        self.until(lambda: self.box() is not None and self.box().ready() == 1 and 101 in self.paints())
         self.pick(ADOPT, 0, wait=False)
         self.assertEqual(self.paints(), [100, 101])               # 3 枚目・4 枚目は描いていない（2 枚目は描いている途中で止めた）
         self.assertIsNone(self.box())
