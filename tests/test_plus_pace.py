@@ -43,11 +43,14 @@ def player():
     return p
 
 
-def play(replay, pace):
+def play(replay, pace, most=200000, wait_s=120.0):
     """1 コマ 16 ミリ秒で最後まで流す。返すのは (筆を下ろしていたコマの数, 筆が画素を置きながら通った道のり, 最後の絵)。
     筆を上げたコマ（区切りが None のコマ）は数えない。道のりは見せたコマの間ではなく、区切りごとに足す。画素を置かない区切り
     （滑らせる・塗り終えた所を通る運び）は描く速さではなく速く運ぶ（B-387）ので、描く速さの物差しから外す。画素を置いたかを
-    知らせない再生（_dirty を持たない）は、どの区切りも数える"""
+    知らせない再生（_dirty を持たない）は、どの区切りも数える。
+    再生が絵の用意（色のまとめ・裏の塗り）を待つだけのコマ（waiting）は most に数えず、窓と同じく本当の時間を譲る。前は待つコマも
+    20 万回に数え、譲らずに回し続けたので、混んだ CI で裏の糸のまとめが終わる前に 20 万回を使い切り、1 コマも描いていない絵を
+    「描き終わりの絵」として比べて落ちた（B-464）。最後まで流れなかったときは、描き終わりの絵として返さずに落とす"""
     from atelier.app.window.image_convert import qimage_to_pil
     p = player()
     p._replay = replay
@@ -66,18 +69,30 @@ def play(replay, pace):
             walked[1] = tip[:2]
         return tip
     replay.step = step
-    frames, picture = 0, None
-    for _ in range(200000):
+    frames, picture, ended, counted = 0, None, False, 0
+    deadline = time.monotonic() + wait_s
+    while counted < most:
         p._pace_last = time.monotonic() - TICK
         try:
             got = p._paced_step(pace)
         except StopIteration:
+            ended = True
             break
         if got is not None:
             picture = got[0]
             if got[1] is None:
+                if getattr(replay, "waiting", False):
+                    # 窓では次のコマまで 16 ミリ秒空き、その間に裏の糸が進む。ここでも本当の時間を少し譲る
+                    if time.monotonic() > deadline:
+                        raise AssertionError(f"再生が絵の用意を {wait_s:.0f} 秒待っても描き始めない")
+                    time.sleep(0.001)
+                    continue
+                counted += 1
                 continue
+        counted += 1
         frames += 1
+    if not ended:
+        raise AssertionError(f"再生が {most} コマで描き終わらない（描いたコマ {frames}）")
     return frames, walked[0], qimage_to_pil(picture).convert("RGB")
 
 
@@ -157,6 +172,42 @@ class PlusPaceTest(unittest.TestCase):
             before = after
         from atelier.ai import plus_pipeline
         self.assertEqual(seen, list(plus_pipeline.PLUS_LINES + plus_pipeline.PLUS_COLORS))   # 細部は Plus でまだ描かない（PLUS_NOT_YET）
+
+    def test_a_long_wait_for_the_color_groups_still_ends_on_the_accepted_picture(self):
+        """色のまとめ（裏の糸）が、再生のコマの上限より長く終わらなくても、再生は待ってから塗り、描き終わりの絵は採用した絵と同じ
+        （B-464）。CI で、ハイライトのまとめを待つコマだけで 20 万回を使い切り、1 コマも描いていない絵を比べて落ちた。ここでは
+        まとめを、上限（most）を超えるコマを待つまで止めて、同じ形を毎回作る"""
+        import threading
+        from atelier.paint.plus_reveal import ColorReplay
+        from atelier.paint.tool_motion import plus_pace_px_s, plus_travel_px_s
+        most = 1000   # この絵を描き終えるのに 400 コマほど（待つコマを除く）
+        gate = threading.Event()
+
+        class Held(ColorReplay):
+            def _groups(self):
+                gate.wait(60)
+                return super()._groups()
+
+        after = self.guide.crop((80, 40, 200, 160))
+        replay = Held(Image.new("RGB", after.size, "white"), after)
+        waited = [0]
+        inner = replay.step
+
+        def step():
+            tip = inner()
+            if replay.waiting:
+                waited[0] += 1
+                if waited[0] > most:
+                    gate.set()
+            return tip
+        replay.step = step
+        pace = plus_pace_px_s("brush", after.size, "ハイライト", 0)
+        replay.pace_px_s = pace
+        replay.travel_px_s = plus_travel_px_s(after.size, "ハイライト", 0)
+        frames, _path, last = play(replay, pace, most=most)
+        self.assertEqual(last.tobytes(), after.tobytes(), "描き終わりの絵が採用した絵と違う")
+        self.assertGreater(waited[0], most, "まとめを待ったコマが上限を超えていない（試験の形が崩れた）")
+        self.assertGreater(frames, 0)
 
     def test_paint_uses_a_thick_brush_and_ends_on_the_same_picture(self):
         """塗りは、粒やぼけで散った同じ色の点ごとに筆を細らせず、太い筆で少ない道のりで塗る（ColorReplay.close_px）。
