@@ -230,6 +230,20 @@ def fetch_checkers():
             print("検品の部品を取れませんでした:", e, flush=True)
 
 
+def fetch_painter(model: str):
+    """絵の模型を先に取る。窓は手元に無い模型では描き始めない（「模型を取る」を促して止まる）ので、
+    Actions の新しい機械では、利用者が「模型を取る」で取ったのと同じ物を先に置く"""
+    from huggingface_hub import snapshot_download
+    from atelier.files.paths import HUB
+    from atelier.models.catalog import SINGLE_BASE, image_model, is_local, single_base_files
+    if is_local(model):
+        return
+    info = image_model(model)
+    snapshot_download(info.hub, cache_dir=str(HUB), **info.files)
+    if info.file and info.family in SINGLE_BASE:
+        snapshot_download(SINGLE_BASE[info.family], cache_dir=str(HUB), **single_base_files(info.family))
+
+
 def on_paper(rgba):
     """キャンバスの大きさに置いた透明の余りのある絵を、白い紙の上に置く（窓の紙と同じ）"""
     from PIL import Image
@@ -266,6 +280,7 @@ def run(out: Path) -> dict:
     from atelier.paint import pro_layers as pro
 
     if not fake:
+        fetch_painter(model)
         fetch_checkers()
     painter = Recorder(FakePainter() if fake else Painter(model))
     studio = Studio(Words(Path("")), painter, out / "studio")
