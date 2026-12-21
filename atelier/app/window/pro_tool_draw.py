@@ -222,6 +222,25 @@ class ProToolDrawMixin:
         box = np.abs(_blur(a, 1) - _blur(b, 1)).max(axis=2) > self.MEND_DIFF
         return _blur(box.astype(np.float32), self.MEND_GROW) > 0
 
+    LINE_MEND_GROW = 3   # _line_mend_area: 線の違う所を広げる幅（画素。線の縁の揺れ。私の推測）
+
+    def _line_mend_area(self, kind: str, previous, sample, existing):
+        """線画・清書の直しの回で、消しゴムを使ってよい所（bool の配列）。前の手本と今の手本で線の有無が違う所を少し広げた所。
+        線画・清書でない、前の手本が無い、レイヤーにまだ何も描いていない、違う所が無いときは None（今までどおり消さない）"""
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.refine_ops import target_ink
+        from atelier.paint.stroke_marks import dilate
+        if kind not in ("線画", "清書") or previous is None or existing is None or not (existing[..., 3] > 0).any():
+            return None
+        a = target_ink(pro.fit(previous, sample.size))   # 透明の余りは白い紙として読む（rgb_on_white）
+        b = target_ink(sample)
+        if a.shape != b.shape or a.shape != existing.shape[:2]:
+            return None
+        diff = a ^ b
+        if not diff.any():
+            return None
+        return dilate(diff, self.LINE_MEND_GROW)
+
     @staticmethod
     def _painted(layer) -> bool:
         """レイヤーに描いた画素（透明でない画素）があるか"""
@@ -310,6 +329,13 @@ class ProToolDrawMixin:
                 from atelier.paint.draft_line_job import DraftLineJob as make
             job = make(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts, plan=plan, pace_x=pace_x)
             job.line_x = None if rounds is None else tool_motion.line_ratio(kind, rounds)
+            changed = self._line_mend_area(kind, previous, sample, existing) if not fresh else None
+            if changed is not None:
+                # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの線は、
+                # 直した所（前の手本と線が違う所）の中だけ消しゴムでなぞって消し、新しい手本の線を描く。囲みの外の線は消さない。
+                # 前は線の工程で消しゴムを使わず、描いた線を全部守ったので、6 本目の指の線が窓のレイヤーに残った
+                job.erase = True
+                job.protect = (existing[..., 3] > 0) & ~changed
             return index, job
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md
