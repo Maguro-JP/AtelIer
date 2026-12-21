@@ -4640,6 +4640,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # （利用者の規則: パーツの直しはアタリと仕上げでやる）。仕上げの直しにも門・責任の判定・
             # 進まなかった直しの数えが効くので、空振りすれば戻して残った崩れにする（無制限には繰り返さない）。
             # 黙って捨てない。見つけた崩れは知らせ、残った崩れとして最後に出す（完成にしない）
+            # 前に色の工程のパーツの直し（own_parts）で差し込んだ直しと確かめ直しが残っていれば外す。囲めなかった直し（主役に
+            # 重ならない枠）のあとで確かめ直しだけが残ると、確かめ直す→直しを差し込む→囲めない、を止まらずに繰り返した
+            for x in list(plan.steps[plan.pos + 1:]):
+                if x["phase"] == i and x.get("item") == item and x["kind"] in ("mend", "recheck") and x["status"] == "todo":
+                    plan.steps.remove(x)
             remaining[item] = [f"{names[i]}: {f}" for f in flaws]
             say(f"「{names[i]}」の「{item}」はこの工程では直しません（形・数は構図ラフとアタリで直す。線画から後は確かめるだけ）。"
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))

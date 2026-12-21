@@ -4762,6 +4762,7 @@ class StageStepsTest(unittest.TestCase):
 
     def run_with(self, bad_from, on_step=None, shrink=False, prefer_quality=False):
         seen = {"hands": 0}
+        heard = []   # 知らせの行（模型の描き直しがどの工程の何の直しで呼ばれたかを見る）
 
         class C:
             @staticmethod
@@ -4793,6 +4794,7 @@ class StageStepsTest(unittest.TestCase):
 
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 self.seen_steps = getattr(self, "seen_steps", []) + [self.steps]
+                self.seen_at = getattr(self, "seen_at", []) + [next((m for m in reversed(heard) if m.startswith("工程 ")), "")]
                 self.seen_preview = getattr(self, "seen_preview", []) + [on_step is not None]
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
@@ -4800,7 +4802,7 @@ class StageStepsTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "shrink_view", (lambda _im: {"readable": True, "contrast": 0.0}) if shrink else pt.shrink_view):
             pro_stop.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
-                          say=lambda _s: None, checks=C, on_step=on_step, prefer_quality=prefer_quality)
+                          say=heard.append, checks=C, on_step=on_step, prefer_quality=prefer_quality)
         return painter
 
     def test_atari_mends_use_full_steps_and_are_previewed(self):
@@ -4817,7 +4819,10 @@ class StageStepsTest(unittest.TestCase):
 
     def test_pro_quality_does_not_call_model_redraw_for_atari_or_finishing(self):
         painter = self.run_with(1, on_step=lambda *_: None, prefer_quality=True)
-        self.assertEqual(getattr(painter, "seen_steps", []), [])
+        # アタリと仕上げでは模型で描き直さない。色の工程（下塗りから仕上げの前まで）の手・足・顔の崩れだけは、その工程の中で
+        # 囲みだけを模型で描き直す（B-456。前はどの工程でも 0 回で、6 本指の手が仕上げまで通った）
+        at = getattr(painter, "seen_at", [])
+        self.assertFalse([m for m in at if not re.search(r"「(下塗り|光源|細部|影|明暗|ハイライト)／直す 手」", m)], at)
 
 
 class SmallMendCycleTest(unittest.TestCase):
