@@ -30,6 +30,7 @@
 """
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import deque
@@ -736,8 +737,14 @@ class ToolPlayer:
             self.scores.append(job.score(layer))
             self._finish()
 
+    NEAR_X = 2.0   # 1 コマに続けて引いてよい次の線の始めの近さ（道具の太さの倍。これより離れた線は次のコマから。私の推測）
+
+    def _near(self, op) -> float:
+        return max(2.0, float(getattr(op, "size", 1.0) or 1.0) * self.NEAR_X)
+
     def _advance(self, budget: float):
         self._left = budget
+        self._tick_end = None   # このコマで引き終えた線の終わり（離れた所の次の線をこのコマで始めない）
         while self.active():
             if self.phase == "wait":
                 if not self._take():
@@ -755,6 +762,11 @@ class ToolPlayer:
                 if self.t < self.dur - 1e-12:
                     break
                 x, y, p = self.op.at(0.0)
+                end = self._tick_end
+                if end is not None and math.dist(end, (x, y)) > self._near(self.op):
+                    # 筆は 1 本で、画面の 1 コマには 1 か所しか描かない。このコマで引き終えた線から離れた所の線は、次のコマから引く
+                    # （運びはこのコマで終えてある。前は速めた回で、同じコマに離れた 2 か所の線が出た）
+                    break
                 self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p)
                 self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._paper_seconds(self.op), 0.0
                 self.pos = (x, y)
@@ -771,6 +783,7 @@ class ToolPlayer:
                     break
                 self.canvas.tool_stroke_end()
                 self.strokes_done += 1
+                self._tick_end = self.pos
                 self._next()
                 # 速さの表で速めた回（直し・アタリ）も、その速さまでは 1 コマに 1 本のまま（跳ばない）
                 if self.pace <= max(tool_motion.PRO_SPEED, self._paper_speed()) and not (self.phase == "travel" and self.rest_t >= budget > 0):

@@ -740,10 +740,16 @@ def _paper_like(a: np.ndarray) -> np.ndarray:
     return ((lum >= PAPER_LIGHT) & ((rgb.max(axis=-1) - rgb.min(axis=-1)) <= PAPER_GRAY)) | (rgb.min(axis=-1) >= PAPER_MIN)
 
 
-def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray | None = None) -> Image.Image:
+def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray | None = None,
+                     under: np.ndarray | None = None) -> Image.Image:
     """ink（線の芯の bool の配列）の画素のうち、手本が線の色（ink_rgb。清書のレイヤーの色）で描かれている画素を、
     周りの線でない画素の色で埋めた絵。色のレイヤーの手本に使う。
-    色のレイヤーは線の下も面として塗り（線の形の穴を開けない）、色の筆が線をなぞらない。線は上の清書のレイヤーが受け持つ"""
+    色のレイヤーは線の下も面として塗り（線の形の穴を開けない）、色の筆が線をなぞらない。線は上の清書のレイヤーが受け持つ。
+    under（(h, w, 3) の下の見え方）を渡すと、線の芯の画素を、下の見え方が同じ面の色（UNDER_SAME の内）の隣からだけ埋め、
+    そういう隣の無い画素は下の見え方のまま（膜を置かない）にする。影から後の明度の膜（影・明暗）とハイライトに使う。
+    下の塗りは外の線の下を人物の面の色で塗っているので、線の芯の膜は、その面の膜と同じでなければならない。
+    隣を選ばずに埋めると、工程の絵が人物の外の紙や線の縁のぼけを灰色（明るさ 200 前後。紙ほど明るくない）にした所が
+    「色のある隣」に選ばれ、外の線の下を面より明るい灰色で埋めた。明度の膜はそこを白い膜で明るくし、外の線の所に白い線が出た（B-457）"""
     a = np.asarray(picture.convert("RGB"), np.float32).copy()
     todo = np.asarray(ink, bool).copy()
     if todo.shape != a.shape[:2] or not todo.any():
@@ -758,10 +764,22 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
     face = todo & (_near_face(orig, todo) < to_ink)
     todo &= ~face
     known = ~todo
+    h, w = known.shape
+    dirs = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+    same = None
+    if under is not None:
+        u = np.asarray(under, np.int16)[..., :3]
+        if u.shape[:2] != (h, w):
+            u = None
+    else:
+        u = None
+    if u is not None:
+        pu = np.pad(u, ((1, 1), (1, 1), (0, 0)), constant_values=-999)
+        # 向きごとに、隣の下の見え方がこの画素の下の見え方と同じ面の色か
+        same = [np.abs(pu[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] - u).max(axis=2) <= UNDER_SAME for dy, dx in dirs]
     for _ in range(max(a.shape[:2])):
         if not todo.any():
             break
-        h, w = known.shape
         # 紙の白の画素の重みは小さくする。外の線の下は人物の側の色で埋める（人の塗り方と同じく、面の色を線の下まで塗る）。
         # 同じ重みで平均すると、外の線の外寄りの画素が紙の色になり、清書を隠すと人物の縁に白い穴が開いた
         paper = _paper_like(a)
@@ -772,10 +790,17 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
         acc = np.zeros_like(a)
         cnt = np.zeros(a.shape[:2], np.float32)
         near = np.zeros(a.shape[:2], bool)
-        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
-            acc += pa[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
-            cnt += pk[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
-            near |= pc[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+        for i, (dy, dx) in enumerate(dirs):
+            k = pk[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+            v = pa[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+            c = pc[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+            if same is not None:
+                k = k * same[i]
+                v = v * same[i][..., None]
+                c = c & same[i]
+            acc += v
+            cnt += k
+            near |= c
         # 色のある隣を持つ画素から埋め、紙の側（紙と境目のぼけ）からは、色のある側から届かない画素だけを埋める。
         # 同じ回に両側から埋めると、外の線の外寄りの半分が紙と境目のぼけの色になり、塗りが外の線の上に白い筋を置いた
         grow = todo & near
@@ -786,6 +811,8 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
         a[grow] = acc[grow] / cnt[grow][:, None]
         known = known | grow
         todo = todo & ~grow
+    if u is not None and todo.any():
+        a[todo] = u[todo]   # 同じ面の隣が無い線の芯は、下の見え方のまま（膜を置かない）
     # 埋めるのは、手本がそこで線の色で描かれている画素だけ（手本が線の下も面の色で描いていれば、その色のまま）。
     # 明るさだけで線とみると、紙の隣の青い服や肌の縁まで紙の色で埋めて、塗りのレイヤーに穴が開いた
     line = to_ink <= LINE_NEAR
@@ -822,6 +849,7 @@ PAPER_MIN = 250    # fill_under_lines: 紙の白とみる画素（各色の最�
 PAPER_WEIGHT = 0.01   # fill_under_lines: 紙の白の画素の重み（色のある画素が隣に 1 つでもあれば、その色で埋める。私の推測）
 FACE_REACH = 3     # fill_under_lines: 線の芯の画素が面の色かを、この画素数の内の線でない画素の色と比べて決める（私の推測）
 LINE_NEAR = 48     # fill_under_lines: 清書の線の色とこれ以内の手本の画素を、線が描かれた画素とみる（各色の差の最大。私の推測）
+UNDER_SAME = 24    # fill_under_lines の under: 下の見え方の差（各色の差の最大）がこれ以内の隣を、同じ面とみる（私の推測）
 
 
 def fit(img: Image.Image, size: tuple[int, int]) -> Image.Image:

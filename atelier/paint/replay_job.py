@@ -260,11 +260,15 @@ class ReplayJob:
         # この回（画面の 1 回のコマ）に置いた色。画面のコマが遅れて n が 2 以上でも、前の色の終わりと次の色の始めを同じ回に
         # まとめない（色を替えるのは、前の色のストロークを描き終えて筆を上げた次の回。#466）
         self._shown_value = None
+        # 筆は 1 本で、画面の 1 コマには 1 か所しか塗らない。n コマを 1 回で進めるとき（画面のコマが遅れた・速さの倍率を上げた）、
+        # 前はコマごとにストロークの終わりで止めるだけで、次のコマが離れた所で次のストロークを塗り始め、画面には同じコマに
+        # 2〜4 か所の塗りが出た（筆が分かれて同時に塗っているように見えた）。画素を置いたあとは、筆を上げる所と、塗らずに運ぶ所で
+        # この回を終える（運びと置く画素は捨てない。残りの道のりを捨てて遅れるだけ）
+        put = False   # この回（n コマ）で画素を置いたか
         for _ in range(max(1, int(n))):
             self._budget = min(self._budget, 0.0) + self.speed
             self.frames += 1
             moved = False
-            painted = False   # このコマで画素を置いたか
             while True:
                 planned = self._planned   # 先に読む（読んだあとに計算が最後の運びを足して終えても、取りこぼさない）
                 with self._lock:
@@ -281,12 +285,16 @@ class ReplayJob:
                 if event[0] == "lift":
                     self._at += 1
                     self._up = True   # 筆を紙から上げる。次のストロークの始めまで、上げたまま運ぶ
+                    if put:
+                        return self._pos   # 塗ったストロークを終えた。次のストロークは次の回から（同じコマに 2 か所を塗らない）
                     if moved:
                         break   # ストロークを終えたコマは、筆を上げた所で止める（塗った所から離れた所に筆を見せない）
                     continue
                 _kind, tip, idx, capsules, color = event
-                if painted and not len(idx) and not self._up:
-                    break   # 画素を置いたコマは、置く画素の無い区切りを速く運ぶ前で止める（置いた所から離れた所に筆を進めない）
+                if put and not len(idx) and not self._up:
+                    # 画素を置いたあとは、置く画素の無い区切りを速く運ぶ前で止める（置いた所から離れた所に筆を進めない）。
+                    # 前はコマだけを止め、同じ回の次のコマが区切りを運んだ先を塗った
+                    return self._pos
                 if color is not None and self._shown_value is not None and self._rgba(color) != self._shown_value:
                     return self._pos   # 次の色は次の回から（この回は前の色のストロークを終えて筆を上げた所で止める）
                 if self._pos is not None:
@@ -309,7 +317,7 @@ class ReplayJob:
                             if color is not None:
                                 self._take_color(color)
                             self._put_upto(idx, capsules, self._pos)
-                            painted = True
+                            put = True
                         break
                     self._budget -= gap / rate
                 self._at += 1
@@ -324,7 +332,7 @@ class ReplayJob:
                 if len(idx):
                     self._put(idx)
                     self.dabs.extend(capsules)
-                    painted = True
+                    put = True
         return self._pos
 
     @staticmethod
