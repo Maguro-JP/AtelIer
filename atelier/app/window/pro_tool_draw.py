@@ -128,7 +128,7 @@ class ProToolDrawMixin:
             queue.add(f"{kind}を消す", lambda: self._tool_erase(kind, set()))
             queue.add(f"{kind}を外す", lambda: self._tool_drop(kind))
             # 外しただけでは、キャンバスは前の工程を筆で描き終えた見え方に戻るだけで、届いた前の絵にはならない（影・明暗の明るさの膜は
-            # 下の色味を戻せず、捨てた工程の筆が塗り直していた色も一緒に消える。B-459）。前の絵へ、前の工程の直しとして塗り直す
+            # 下の色味を戻せず、捨てた工程の筆が塗り直していた色も一緒に消える。B-460）。前の絵へ、前の工程の直しとして塗り直す
             back = img.copy()
             queue.add(f"{kind}の前の絵", lambda: self._tool_back_paint(kind, back))
             self.stop_button.setEnabled(True)
@@ -486,7 +486,7 @@ class ProToolDrawMixin:
         見え方へ塗り直す筆の頼みを返す。前の絵は、その前の色の工程が採った出力なので、塗るのはその工程の直しのレイヤー
         （捨てた工程の名前のレイヤーは残さない。B-455）。前の色の工程が無ければ（下塗りを捨てた）、外したキャンバスが入り口の見え方
         （線だけ）なので何もしない。筆は前の絵と今の見え方の違う所だけに置く（ReplayJob は同じ所に筆を出さない）。
-        前は外しただけで終え、ハイライトの筆が肌の色味を手本に戻していた所が、仕上げまで下塗りの色のまま見えた（B-459）"""
+        前は外しただけで終え、ハイライトの筆が肌の色味を手本に戻していた所が、仕上げまで下塗りの色のまま見えた（B-460）"""
         import numpy as np
         from PIL import Image
         from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
