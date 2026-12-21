@@ -110,11 +110,14 @@
 | （AtelIer で足した） | `paint/tone_layer.py`（Pro の「トーン」レイヤーの模様と配置量を、あとから別々に変えて描き直す計算と、作業ファイルに書く形） |
 | （AtelIer で足した） | `paint/layer_groups.py`（レイヤーのグループの形。平らな並びのまま、グループの表示・不透明度・ロックを合成のときに掛ける） |
 | （AtelIer で足した） | `paint/group_ops.py`（キャンバスのグループの操作。作る・解く・名前・開く閉じる・隠す・ロック・不透明度・動かす・複製・消す） |
+| （AtelIer で足した） | `paint/layer_mask.py`（レイヤーマスクの画素の計算。隠す量の絵を作る・掛ける・焼き込む・白黒の濃淡で保存する形にする） |
+| （AtelIer で足した） | `paint/mask_ops.py`（キャンバスのレイヤーマスクの操作。足す・消す・一時的に無効にする・適用する・マスクに描くかの切り替えと、筆が変える絵（絵かマスク）の選び） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
 | （AtelIer で足した） | `paint/stroke_render.py`（ストロークの並びを、窓なしで筆の部品で 1 本ずつ順に描く。Pro モードのラフ画とアタリ） |
 | `colorpanel.py` | `panels/color_panel.py` |
 | `layerpanel.py` | `panels/layer_panel.py` |
 | （AtelIer で足した） | `panels/layer_group_rows.py`（レイヤーの欄のグループの見出しの行・字下げ・まとめて選ぶ・ドラッグでの出し入れ・右クリック・帯のボタン） |
+| （AtelIer で足した） | `panels/layer_mask_rows.py`（レイヤーマスクの入口。窓の「レイヤー」→「レイヤーマスク」と欄の「◐」ボタン・右クリックの項目、行の縮小の絵に重ねるマスクの絵と、マスクに描いているかの表示） |
 | `brushpreview.py` | `panels/brush_preview.py` |
 | `activity.py` | `panels/activity_panel.py` |
 | `aipanel.py` | `panels/ai_panel.py` |

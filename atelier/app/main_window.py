@@ -930,6 +930,12 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         layer_menu.addAction(S["group_layers"])
         layer_menu.addAction(S["ungroup_layers"])
         layer_menu.addSeparator()
+        from atelier.panels import layer_mask_rows
+        self.mask_actions = layer_mask_rows.make_actions(self.canvas, self)
+        mask_menu = layer_menu.addMenu("レイヤーマスク")
+        mask_menu.aboutToShow.connect(lambda: layer_mask_rows.sync(self.mask_actions, self.canvas))
+        layer_mask_rows.fill_menu(mask_menu, self.mask_actions)
+        layer_menu.addSeparator()
         layer_menu.addAction(S["merge_down"])
         layer_menu.addAction(QAction("見えているレイヤーを結合", self, shortcut="Ctrl+Shift+E", triggered=self.canvas.merge_visible))
         layer_menu.addAction(QAction("結合して元の画像に上書き保存…", self, triggered=self.merge_and_overwrite))

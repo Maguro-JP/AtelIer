@@ -461,7 +461,8 @@ class AiDrawingMixin:
             path, _ = QFileDialog.getSaveFileName(self, "レイヤーを PNG で保存", str(Path(self.settings.get("output_dir")) / f"{layer.name}.png"), "PNG (*.png)")
             if not path:
                 return ""
-        if not layer.image.save(path, "PNG"):
+        from atelier.paint import layer_mask
+        if not layer_mask.baked(layer).save(path, "PNG"):   # マスクで隠した所は透明で書く（見えているとおり）
             self.notify("レイヤーを保存できませんでした", "error", f"{path}\n保存先に書き込めるか、ディスクに空きがあるかを確かめて、別の場所を選び直してください")
             return ""
         self.statusBar().showMessage(f"{layer.name} を保存しました: {path}", 6000)
@@ -481,7 +482,8 @@ class AiDrawingMixin:
         for i, layer in enumerate(c.layers, 1):
             safe = re.sub(r'[\\/:*?"<>|]', "_", layer.name).strip() or "layer"
             path = str(Path(folder) / f"{i:02d}-{safe}.png")
-            if layer.image.save(path, "PNG"):
+            from atelier.paint import layer_mask
+            if layer_mask.baked(layer).save(path, "PNG"):   # マスクで隠した所は透明で書く（見えているとおり）
                 out.append(path)
         self.statusBar().showMessage(f"{len(out)} 枚のレイヤーを書き出しました: {folder}", 6000)
         return out
