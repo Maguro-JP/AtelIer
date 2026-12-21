@@ -48,28 +48,40 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
         self.assertAlmostEqual(human, job.speed, delta=human * 1e-6, msg="筆の速さが決めた速さ（人の筆の PRO_SPEED 倍）と違う")
         moves, prev = [], None
         while not job.done:
-            strokes, at = job.strokes, job._at
+            strokes, at, cut, waited = job.strokes, job._at, job.trimmed, job.wait_frames
             job.advance(1)
             tip = job.tip if job.touching else None
             # 置く画素の無い区切り（塗り終えた所を通ってつなぐ所）は画面が変わらないので速く運ぶ（B-374）。そのコマは塗る速さに数えない
-            passed = job._events[at:job._at + 1]
+            # 先に作った運びは TRIM_AT ごとに前を捨てて番号を詰める（replay_job._release）。詰めたコマは、詰めた数だけ戻して読む。
+            # 戻せない（このコマに通った運びを捨てた）コマは、通った区切りが読めないので、置く画素の無い区切りを通ったとみなす
+            at -= job.trimmed - cut
+            passed = job._events[max(at, 0):job._at + 1] + ([("move", (0, 0, 0), [], [], None)] if at < 0 else [])
             glided = any(e[0] == "move" and not len(e[2]) for e in passed)
             # 紙に付けたまま 1 コマを通したコマだけを見る（筆を上げて運び、置き直したコマは運ぶ速さが混ざる）
-            if tip is not None and prev is not None and job.strokes == strokes and not glided:
+            # 裏の計算に追いついて待ったコマ（wait_frames）は筆が進まないので、速さに数えない。運びが AHEAD_MAX を超える絵では、
+            # 計算を作り終える前に進め始める（上の待ちは 300 秒まで）。この試験はコマの間を空けずに進めるので、画面の 60 コマ毎秒より速く
+            # 運びを読み、計算に追いつく（場所の幅で筆を選ぶ運びは、この絵で運びが AHEAD_MAX を超えた）
+            if tip is not None and prev is not None and job.strokes == strokes and not glided and job.wait_frames == waited:
                 # 筆圧で 1 本の中でも区切りごとに半径が変わる（0.1.466）。1 コマの道のりの上限は、そのコマで通った区切りの
                 # いちばん太い筆の STEP_R 倍（区切りごとに、その区切りの半径で進む）。前は両端の半径だけで見て、間の太い区切りを数えなかった
                 widest = max([tip[2], prev[2]] + [e[1][2] for e in passed if e[0] == "move"])
-                limit = min(human, ReplayJob.STEP_R * widest)
-                moves.append(math.dist(prev[:2], tip[:2]) / limit)
+                # 細い筆も人の筆の FINE_FLOOR 倍までは進む（筆の半径の STEP_R 倍だけでは、半径 2 画素ほどの筆が人の 10 分の 1 の速さになった）
+                limit = min(human, max(ReplayJob.STEP_R * widest, ReplayJob.FINE_FLOOR * human))
+                # 1 コマの道のりは、筆先が通った区切りの角をたどった長さで測る。場所の幅で筆を選ぶと、細い筆が形に沿って短い区切りを
+                # 折れながら進み、1 コマに角が 2 つ以上入る（この絵で 98%）。前の筆先との直線の距離では角の分だけ短く見え、
+                # 決めた速さで進んでいても 0.88 になった（角をたどった長さでは中央値も 10 パーセンタイルも 1.00）
+                at_end = [prev[:2]] + [e[1][:2] for e in passed[:-1] if e[0] == "move"] + [tip[:2]]
+                moves.append(sum(math.dist(a, b) for a, b in zip(at_end, at_end[1:])) / limit)
             prev = tip if tip is not None else None
         moves = np.array(moves)
         human = 1.0   # 以下は、そのコマの筆の 1 コマの道のりを 1 とした移り
         # 筆を人の 4 倍の速さ（tool_motion.PRO_SPEED）にしてから、紙に付けたまま通すコマは 200 ほど（2 倍のときは 408）。
         # 速さを見るのに足りる数の下限
         self.assertGreater(len(moves), 600 / tool_motion.PRO_SPEED, "塗っているコマが少ない（実寸の道のりで試せていない）")
-        # 区切りの角で筆先は折れて進むので、1 コマの直線の移りは人の筆の道のり以下になる。超えれば人より速い
+        # 角をたどった道のりは、直線の移り以上になる。その道のりが 1 コマの道のりを超えれば人より速い
         self.assertLessEqual(float(moves.max()), human * 1.001, "人の筆の PRO_SPEED 倍か、筆の半径の STEP_R 倍より速く動いた")
-        self.assertGreaterEqual(float(np.median(moves)), human * 0.9, "筆が人の速さより遅い（一定の速さで進んでいない）")
+        # 角をたどって測るので、角の分の余裕（前は直線の距離で 0.9）は要らない。決めた速さで進めば 1 になる
+        self.assertGreaterEqual(float(np.median(moves)), human * 0.99, "筆が人の速さより遅い（一定の速さで進んでいない）")
 
     def test_brush_follows_the_stage_and_round_table(self):
         """窓が渡す速さの表の値（ReplayJob の pace_x。初回 4・直しの 1 回目 6・直しの n 回目 8 倍）で、筆の 1 コマの道のりが決まる。
