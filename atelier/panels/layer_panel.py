@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLis
                                QSlider, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget)
 
 from atelier.panels import layer_group_rows as group_rows
+from atelier.panels import layer_mask_rows as mask_rows
 
 THUMB = 40
 ROLE_INDEX = Qt.UserRole
@@ -248,6 +249,7 @@ class LayerPanel(QWidget):
         self.more.setMenu(menu)
         row.addWidget(self.more)
         group_rows.add_buttons(self, row)
+        mask_rows.add_button(self, row)
         row.addStretch()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
@@ -464,6 +466,7 @@ class LayerPanel(QWidget):
         self.buttons["down_b"].setEnabled(c.current > 0)
         self.buttons["down"].setEnabled(c.current > 0)
         group_rows.decorate(self)
+        mask_rows.decorate(self)
         self.list.blockSignals(False)
         if drawing >= 0 and not self.glow.isActive():
             self.glow.start()
@@ -572,6 +575,7 @@ class LayerPanel(QWidget):
                 m.addAction("名前を変える", self.rename_current)
                 m.addAction("ロックを切り替える", self.toggle_lock)
                 group_rows.layer_menu_items(self, m)
+                mask_rows.menu_items(self, m)
         m.addAction("見えているレイヤーを結合", self.canvas.merge_visible)
         w = self.window()   # 欄は窓の中の dock にあるので、上の窓が Window
         if hasattr(w, "edit_context_menu"):   # 項目を出す・隠す・並べ替える（atelier/ui/menu_editor.py）
