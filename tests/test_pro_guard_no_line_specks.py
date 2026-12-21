@@ -155,6 +155,32 @@ class ProSpeckSourcesTest(unittest.TestCase):
         self.assertGreaterEqual(int(white.max()), pt.CATCHLIGHT, "置いた目の光を検品が見つけない")
         self.assertEqual(int(whites(out, im).sum()), 0, "瞳の中に紙の白の点を置いた")
 
+    def test_catchlight_on_iris_not_brow(self):
+        """B-439: 剣士をアプリの既定の大きさ 832×1216 に広げた絵で、絵の左の目は茶色の瞳が太い上のまつげと一つながりで、
+        瞳の探し方（_seek_eye）が瞳を採れず、上の紺の眉の塊を瞳とみて光の点を置いた。光の点は瞳の茶色の上に置く"""
+        from atelier.ai import phase_tools as pt
+        src = Image.open(ROOT / "tests" / "fixtures" / "swordswoman-front.png").convert("RGB")
+        nh = round(src.height * 832 / src.width)
+        im = Image.new("RGB", (832, 1216), (255, 255, 255))
+        im.paste(src.resize((832, nh), Image.LANCZOS), (0, (1216 - nh) // 2))
+        points = {"left_eye": (463.97, 432.05), "right_eye": (346.11, 431.51)}   # VitPose がこの絵で読んだ体の点
+        eyes = pt.eyes_on(im, points)
+        self.assertEqual([f for _b, f in eyes], [True, True], "瞳を見つけられない目がある")
+        out, hit = pt.add_catchlights(im, [b for b, _f in eyes], sure=True)
+        self.assertGreater(hit, 0)
+        a, b = np.asarray(im, np.int16), np.asarray(out, np.int16)
+        changed = np.abs(b - a).max(axis=2) > 0
+        for (x0, y0, x1, y1), _f in eyes:
+            ys, xs = np.nonzero(changed[y0:y1, x0:x1])
+            self.assertTrue(len(ys), "目に光の点を置いていない")
+            cy, cx = int(ys.mean()) + y0, int(xs.mean()) + x0
+            self.assertGreaterEqual(cy, 412, f"光の点 ({cx},{cy}) が目より上（眉の塊）にある")
+            under = a[cy - 6:cy + 7, cx - 6:cx + 7].reshape(-1, 3)
+            under = under[~changed[cy - 6:cy + 7, cx - 6:cx + 7].ravel()]
+            r, g, bl = np.median(under, axis=0)
+            self.assertGreater(r, bl, f"光の点 ({cx},{cy}) の周りが瞳の茶色でない（{r},{g},{bl}）")
+        self.assertGreaterEqual(int(pt.catchlights(out, points)["eye_max"][1]), pt.CATCHLIGHT, "置いた目の光を検品が見つけない")
+
 
 if __name__ == "__main__":
     unittest.main()
