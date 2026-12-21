@@ -4614,6 +4614,32 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             plan.insert([step("check", 2, it, visit=visits[2]) for it in more], plan.end_of_phase(2))
             grew(old)
 
+    def part_inherited(i, item):
+        """色の工程で見つけた手・足・顔の崩れが、工程の比べる相手（出口の形・数の見張り shape_guard と同じ: 線の絵に初めて
+        色を付けた工程は土台、ほかは工程の入り口の絵）に既にあったか。既にあった崩れ（土台からある 6 本指。B-456）は出口の見張りが
+        「新しく出た」と見ないので、工程の中で囲みを模型で描き直す。この工程が新しく崩した物は、出口の見張りが囲みを入り口の絵へ
+        戻すか工程を塗り直して直す。新しい崩れを模型で描き直すと、入り口の絵に戻せば消える崩れの上に描き重ね、崩れの消えない
+        描き直しを同じ囲みに 3 回掛けてから、出口の見張りが結局その工程を捨てた（tests/test_pro_finish_loop.py）。
+        比べる相手が無い・読めないときは、新しいとは言えないので、既にあったとして工程の中で直す"""
+        ent = (entry.get(i) or {}).get("image")
+        cur = st.get("image")
+        if ent is None or cur is None:
+            return True
+        ref = ent
+        if pt.line_like(ent) and not pt.line_like(cur):
+            ref = (st.get("base") or {}).get("image")
+        if ref is None or pt.line_like(ref):
+            return True
+        got = memo.get("part_ref")
+        if got is not None and got[0] is ref and got[1] == st["prompt"]:
+            hr = got[2]
+        else:
+            hr = hands_of(ref, st.get("base_tags"))
+            memo["part_ref"] = (ref, st["prompt"], hr)
+        if not hr.get("readable") and not hr.get("bad"):
+            return True
+        return any(items.item_of(f) == item for f in hr.get("bad", []))
+
     def queue_fix(i, item, flaws, res, k, why=None):
         """崩れを囲みの中だけで直す工程と、その項目の確かめ直しを差し込む。囲めない・手を替え尽くした崩れは、
         絵を前のまま残し、「残った崩れ」として次の工程へ進む（利用者に聞いて止まらない。絵の全体も描き直さない）。
@@ -4629,9 +4655,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             why = f"この工程で {NO_PROGRESS} 回続けて手を替えても、崩れの重さが変わりませんでした"
         if why is None and item in REPORT_ONLY:
             why = REPORT_ONLY[item]
-        own_parts = (prefer_quality and item in items.REGION_ITEMS and item in covers[i] and names[i] != "仕上げ"
-                     and i >= names.index("下塗り")
-                     and any(t == {"手": "hand", "足": "foot", "顔": "face"}[item] for _b, t in (res.get("regions") or [])))
+        part_box = (prefer_quality and item in items.REGION_ITEMS and item in covers[i] and names[i] != "仕上げ"
+                    and i >= names.index("下塗り")
+                    and any(t == {"手": "hand", "足": "foot", "顔": "face"}[item] for _b, t in (res.get("regions") or [])))
+        own_parts = part_box and part_inherited(i, item)
         if i >= 3 and item in items.SHAPE_ITEMS and not only_draw and not own_parts \
                 and not (names[i] == "仕上げ" and item in items.REGION_ITEMS):
             # 線画から後の工程では形・数の項目を直さない（アタリで直しにいっている。後の工程で新しく出た形の崩れは、
@@ -4646,7 +4673,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if x["phase"] == i and x.get("item") == item and x["kind"] in ("mend", "recheck") and x["status"] == "todo":
                     plan.steps.remove(x)
             remaining[item] = [f"{names[i]}: {f}" for f in flaws]
-            say(f"「{names[i]}」の「{item}」はこの工程では直しません（形・数は構図ラフとアタリで直す。線画から後は確かめるだけ）。"
+            where = ("この工程で新しく崩れた所なので、工程の出口の見張りが入り口の絵へ戻すか塗り直す"
+                     if part_box else "形・数は構図ラフとアタリで直す。線画から後は確かめるだけ")
+            say(f"「{names[i]}」の「{item}」はこの工程では直しません（{where}）。"
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
             grew(old)
             return
