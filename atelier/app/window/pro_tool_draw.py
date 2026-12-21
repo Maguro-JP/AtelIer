@@ -348,6 +348,10 @@ class ProToolDrawMixin:
             own = [x for x in canvas.layers if any(x is v for k, v in live.items() if k == kind or k.startswith(f"{kind}（直し"))]
             base_below = qimage_to_pil(canvas.flatten(without=[layer, *hide, *own])).convert("RGB")
 
+        # 影から後の明度の膜（影・明暗）とハイライトは、線の芯を、下の見え方が同じ面の色の隣からだけ埋める（pro.fill_under_lines の
+        # under）。工程の絵が人物の外の紙を灰色に暗くした所から埋めると、外の線の所に白い膜が乗り、白い線になった（B-457）
+        face_under = np.asarray(base_below) if kind in pro.SHADE_KINDS else None
+
         def target():
             got = pro.layer_target(kind, sample_rgb, base_below, fill).convert("RGB")
             # 仕上げは描き終わりの絵（模型の絵）に見分けられない所まで合わせるので、線の芯を面の色で埋めない。清書の線は不透明な
@@ -355,7 +359,7 @@ class ProToolDrawMixin:
             # 外の線が途切れた（剣士 570×700 で、仕上げの絵と 60 より違う画素 159）
             if kind != "仕上げ" and ink is not None and ink[0].shape == (got.height, got.width):
                 kept = (np.asarray(got) == np.asarray(base_below)).all(axis=2) if kind == "細部" else None
-                got = pro.fill_under_lines(got, *ink)
+                got = pro.fill_under_lines(got, *ink, under=face_under)
                 if kept is not None and kept.any():
                     # 細部は描き足した所だけを持つ（pro.layer_target）。描き足していない所（下の見え方のまま残した所）の線の芯まで
                     # 面の色で埋めると、細部の工程が 1 画素も変えていない回でも、細部のレイヤーが線の上に面の色を置いた
