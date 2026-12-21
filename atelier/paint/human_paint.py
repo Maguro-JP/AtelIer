@@ -3,7 +3,8 @@
 人の塗り方（docs/knowledge/tech/2026-12-13-paint-layers.md）:
 - 描いた物（線・前の工程の色）は消さない。上のレイヤーに重ねて描く。影は暗くする所だけ、ハイライトは明るくする所だけに置く
 - 手本を見て色を選び、その 1 色の筆で、その色の面を塗る。1 本のストロークの中で色は変えない（#432）
-- 一色ずつ、面ごとに塗る。大きな面は太い筆で形の流れに沿って長く塗り、残った縁だけを細い筆の少ない手数で塗る
+- 一色ずつ、面ごとに塗る。筆の太さは塗る場所の幅で選ぶ。広い所は太い筆で形の流れに沿って長く塗り、そのあと狭い所・細い所・境目・
+  色の変わり目の込み入った所（顔・手・小物）を、そこに収まる細い筆で塗る。一番細い筆は絵の大きさに比例させる（min_radius）
 - 下塗りの「透明部分をロック」「クリッピング」と同じく、筆は塗る色の面の中だけに色を置く（はみ出しを消して整えない）
 
 前の作り（2026-12-13 から 0.1.363 まで）は、筆の丸の中の画素に、画素ごとの手本の色を写した。1 本のストロークの通った所に手本の
@@ -24,11 +25,19 @@ import math
 import numpy as np
 
 NEED = 6                   # ならした今の見え方と手本の差がこれを超える所を塗る（模型の絵の粒は 4〜6 ほど違う。私の推測）
-SIZES = (1.0, 0.55)        # 大きく塗る段の筆の半径（基の半径に掛ける）。私の推測
+STEP_DOWN = 0.6            # 筆の段の半径を、前の段のこの倍ずつ細くする（55 → 33 → 20 → 12 → 7 → 4 → 2.6 → 最小）。私の推測
+MIN_SHARE = 1 / 512        # 一番細い筆の半径の、絵の短い辺に対する割合（832×1216 で 1.6 画素、1024×1536 で 2 画素。私の推測）
+DETAIL_EDGE = 12           # 手本の隣どうしの色の差がこれを超える所を、色の変わり目とみる（模型の絵の粒は 4〜6。私の推測）
+DETAIL_DENSE = 0.3         # 筆の太さほどの広さの中の色の変わり目の割合がこれに届く所は、一番細い筆で塗る（顔・手・小物。私の推測）
+GAP = 3                    # 面の幅を測るとき、一番細い筆の半径のこの倍までの面のすき間を埋める（粒の散らばりを 1 つの広がりとみる。私の推測）
+SPREAD = 0.1               # 面の幅を測るとき、まわりのこの割合以上がその色の所を、その色の広がりとみる（私の推測）
+LONG_MIN = 2.5             # 形の流れに沿って長く塗る段は、一番細い筆の半径のこの倍より太い筆だけ。細い所は _mend が残りを
+                           # 筆を上げずにつないで塗る（細い段も長く塗る段にすると、粒の散らばりで短いストロークが増えた）
+SMALL_FACE = 48            # これより画素の少ない面は太さを測らず、一番細い筆で拾う（値ごとの色の数十万の小さな面で、測る手間を掛けない）
 FIT = 0.2                  # 大きく塗る段で、筆の丸の中の塗る所の割合がこれ以上の所からだけ始める（私の推測）
 KEEP = 0.1                 # 大きく塗るストロークは、筆の丸の中の塗る所の割合がこれを下回るまで伸ばす（塗った所の上を少し越えてよい）
 MAX_STEPS = 40             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
-MEND = 0.3                 # 縁の筆の半径（基の半径に掛ける）。大きく塗った残りだけを、同じ色の細い筆で拾う
+MEND = 0.3                 # 縁の筆の半径の上限（基の半径に掛ける）。大きく塗った残りを、その場の面の幅に合う同じ色の筆で拾う
 REACH = 3.0                # 直しのストロークは、次の残りが筆の半径のこの倍より近ければ筆を上げずにそこまで運ぶ
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
 FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
@@ -100,7 +109,8 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
 
     運びは人の塗り方にする（色を選んで、その色の面を塗る）:
     1. 色を選ぶ: 塗る所の values を、色の数を増やしながら k 平均で分け（PALETTE_ERR に収まるまで）、色ごとの面にする
-    2. 一色ずつ塗る: 面の広い色から順に、その色 1 色の筆で、太い筆から細い筆へ、形の流れに沿った長いストロークで面の中だけを塗る
+    2. 一色ずつ塗る: 面の広い色から順に、その色 1 色の筆で、太い筆から細い筆へ、形の流れに沿った長いストロークで面の中だけを塗る。
+       どの太さの筆も、筆の丸がその場の面の幅に収まる所だけを塗る（_paint_face の room）
        （「透明部分をロック」と同じく、筆はその色の面の外に色を置かない）。その色の面を塗り終えてから次の色へ移る
     3. 色を足す: 選んだ色と FINISH より違う画素が残れば、その画素だけで色を選び直し、同じく一色ずつ細い筆で塗り重ねる
     前は筆の丸の中の画素に、画素ごとの手本の色を写した（1 本のストロークから手本の何百もの色が出た。#432）"""
@@ -108,6 +118,12 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     goal = np.asarray(target, np.int16)
     h, w = goal.shape[:2]
     rng = np.random.default_rng(seed)
+    # 筆の太さは塗る場所で選ぶ（人は広い面を太い筆で、狭い所・境目・細部を細い筆で塗る）。前は太い筆 2 段（基の半径の 1 倍と
+    # 0.55 倍）と縁の筆（0.3 倍）の 3 つだけで、832×1216 の塗りの工程で一番細い筆が半径 16 画素だった（幅 8 画素未満の面の
+    # 12.3 万画素を、どれも半径 8 画素より太い筆で塗った）
+    rmin = min(float(radius), min_radius(w, h))
+    ladder = _ladder(float(radius), rmin)
+    cap = _detail_cap(goal, float(radius), rmin)
     smooth = exact if smooth is None else smooth
     # cover（塗りの工程の不透明な面）は、白い面の下の線も面の色で覆う。色の上に白を置かない決まりのままだと、白にまとめた面
     # （白い星・白い鎧）の下で清書の線が塗り残しになって透け、境がひび割れのように見えた（剣士 570×700 で 50 画素）。
@@ -201,8 +217,9 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             err = np.where(flat_px[pending], spread, err)
             err = np.where(raw > redo, np.maximum(err, raw), err * (redo / fit_tol[pending]))
         order = np.argsort(-np.bincount(labels, minlength=len(centers)), kind="stable")
-        # 色を足す回（2 回目から）は細い筆だけで塗る（残りは選んだ色と違う所の小さな集まり）
-        sizes = SIZES if rnd == 0 else ()
+        # 色を足す回（2 回目から）は、一番太い筆を使わない（残りは選んだ色と違う所の小さな集まり）。どの回も、筆はその場の面の幅に
+        # 収まる太さの段からだけ塗る（_paint_face）。前は色を足す回をどれも縁の筆（基の半径の 0.3 倍）だけで塗った
+        sizes = ladder if rnd == 0 else ladder[1:]
         for c in order:
             sel = pending[labels == c]
             if not len(sel):
@@ -211,7 +228,8 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             mask[sel] = True
             mask = mask.reshape(h, w)
             value = chosen[c]
-            for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=(sel // w, sel % w)):
+            for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=(sel // w, sel % w),
+                                     rmin=rmin, cap=cap):
                 if event[0] == "move":
                     pos = event[1][:2]
                 yield event
@@ -422,28 +440,106 @@ def _palette(x: np.ndarray, rng, tol: float = FINISH):
     return best
 
 
-def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=None):
-    """mask の面を value の 1 色で塗る運び。太い筆（sizes）で形の流れに沿って長く塗り、残りを細い筆（MEND）で拾う。
+def min_radius(w: int, h: int) -> float:
+    """一番細い筆の半径。絵の大きさに比例させる（832×1216 で 1.6 画素、1024×1536 で 2 画素。1 画素より細くしない）"""
+    return max(1.0, min(w, h) * MIN_SHARE)
+
+
+def _ladder(radius: float, rmin: float) -> tuple:
+    """太い筆から細い筆への半径の段。一番太いのが radius、一番細いのが rmin"""
+    out, r = [], float(radius)
+    while r > rmin * 1.3:
+        out.append(r)
+        r *= STEP_DOWN
+    out.append(float(rmin))
+    return tuple(out)
+
+
+def _detail_cap(goal: np.ndarray, radius: float, rmin: float) -> np.ndarray:
+    """画素ごとの筆の半径の上限（h, w）。手本の色の変わり目が込み入った所（顔・手・小物・模様）ほど細くする。
+    面の幅が広くても、まわりに色の変わり目が多い所を太い筆で塗ると、細部を一度に塗りつぶす動きになる"""
+    g = _blur(goal.astype(np.float32), 1)
+    edge = np.zeros(goal.shape[:2], np.float32)
+    dy = np.abs(np.diff(g, axis=0)).max(axis=2) > DETAIL_EDGE
+    dx = np.abs(np.diff(g, axis=1)).max(axis=2) > DETAIL_EDGE
+    edge[1:] += dy
+    edge[:, 1:] += dx
+    dense = _blur(np.minimum(edge, 1.0), max(1, int(round(radius / 2))))
+    return np.clip(radius * (1.0 - dense / DETAIL_DENSE), rmin, radius).astype(np.float32)
+
+
+def _inside_dist(m: np.ndarray, cap: float) -> np.ndarray:
+    """m（bool の (h, w)）の中の画素から、m の外の一番近い画素までの距離（ユークリッド。cap + 1 で頭打ち）。外の画素は 0。
+    配列の端は外とみない（絵の端まで続く面は、端の先にも続くとみる）。使うのは numpy だけ"""
+    h, w = m.shape
+    big = float(int(cap) + 2)
+    g = np.empty((h, w), np.float32)
+    run = np.full(w, big, np.float32)
+    for y in range(h):
+        run = np.where(m[y], np.minimum(run + 1, big), 0.0)
+        g[y] = run
+    run = np.full(w, big, np.float32)
+    for y in range(h - 1, -1, -1):
+        run = np.where(m[y], np.minimum(run + 1, big), 0.0)
+        g[y] = np.minimum(g[y], run)
+    g2 = g * g
+    d2 = g2.copy()
+    for dx in range(1, int(big) + 1):
+        if dx * dx >= float(d2.max()):
+            break   # これより横に離れた外の画素は、どの画素の一番近い外にもならない
+        add = np.float32(dx * dx)
+        np.minimum(d2[:, dx:], g2[:, :-dx] + add, out=d2[:, dx:])
+        np.minimum(d2[:, :-dx], g2[:, dx:] + add, out=d2[:, :-dx])
+    return np.sqrt(d2)
+
+
+def _room(m: np.ndarray, radius: float, rmin: float) -> np.ndarray:
+    """面 m（bool）の画素ごとの、筆の丸が収まる半径。面の幅は、面のすき間（GAP × 一番細い筆の半径まで）を埋めた形で測る。
+    模型の絵の粒で、1 色の面は同じ色の画素の散らばりになる。散らばりの画素だけで幅を測ると、広い面も細い所に数えて
+    一番細い筆で点ごとに塗った（256×384 の塗りの工程で、6 割の画素を半径 1 の筆で塗り、ストロークが 7,000 本を超えた）。
+    人は、その色の広がりを見て筆を選ぶ（筆は 1 色の面の中だけに色を置くので、すき間には置かない）"""
+    g = max(1, int(round(GAP * rmin)))
+    # 広がり: まわり（半径 g ほど）の SPREAD 以上がその色の所。すき間を太らせて埋めるだけだと、散らばりに 1 つ穴が残るだけで
+    # 広い面の幅が穴までの距離に縮んだ。広がりは面の縁から g ほど外へ出るので、測った幅から g を引く
+    grown = m | (_blur(m.astype(np.float32), g) >= SPREAD)
+    return np.maximum(_inside_dist(grown, radius + g) - g, 0.0)
+
+
+def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=None, rmin=None, cap=None):
+    """mask の面を value の 1 色で塗る運び。筆の段（sizes。太い順の半径）を太い方から使い、筆の丸がその場の面の幅に収まる所
+    （面の外までの距離が筆の半径以上で、色の変わり目の込み入り（cap）が許す所）だけを形の流れに沿って長く塗る。広い所を太い筆で
+    塗ってから、細い所・境目・角を細い筆で塗り、最後の残りを、その場の幅に合う細い筆（_mend）で拾う。
     どのストロークも value の 1 色で、mask の外には色を置かない。at は mask の画素の (行, 列)（行の順。無ければ数える）"""
     left = mask.copy()
     ctuple = tuple(int(v) for v in value)
     ys0, xs0 = np.nonzero(mask) if at is None else at
-    for stage, k in enumerate(sizes):
+    rmin = float(radius) * MEND if rmin is None else float(rmin)
+    # 筆の丸が収まる広さ（room）: 面の外までの距離と、色の変わり目の込み入りによる上限の小さい方。面の四角の中だけで測る
+    m = int(math.ceil(max(sizes) if sizes else rmin)) + 2
+    y0, y1 = max(0, int(ys0.min()) - m), min(h, int(ys0.max()) + m + 1)
+    x0, x1 = max(0, int(xs0.min()) - m), min(w, int(xs0.max()) + m + 1)
+    room = np.zeros((h, w), np.float32)
+    if len(ys0) >= SMALL_FACE:
+        room[y0:y1, x0:x1] = _room((mask | under)[y0:y1, x0:x1], float(radius), rmin)
+        if cap is not None:
+            room[y0:y1, x0:x1] = np.minimum(room[y0:y1, x0:x1], cap[y0:y1, x0:x1])
+    top = float(room[y0:y1, x0:x1].max()) if len(ys0) >= SMALL_FACE else 0.0
+    for r in sizes:
         if not left.any():
             break
-        r = max(1.5, float(radius) * k)
-        if stage not in flows:
-            flows[stage] = _flow(_blur(goal, max(1, int(round(r)))), r)[:2]
-        fx, fy = flows[stage]
-        # 面の四角の中だけで、筆の丸の中の面の割合を測る（絵全体を色ごとにならすと遅い）
-        m = int(math.ceil(r)) + 2
-        y0, y1 = max(0, int(ys0.min()) - m), min(h, int(ys0.max()) + m + 1)
-        x0, x1 = max(0, int(xs0.min()) - m), min(w, int(xs0.max()) + m + 1)
+        if r > top or r < rmin * LONG_MIN:
+            continue   # 筆の丸が面のどこにも収まらない太さは使わない。細い筆は _mend が、その場の幅に合わせて受け持つ
+        key = round(float(r), 2)
+        if key not in flows:
+            flows[key] = _flow(_blur(goal, max(1, int(round(r)))), r)[:2]
+        fx, fy = flows[key]
+        fits = room >= r
         fit = np.zeros((h, w), np.float32)
         fit[y0:y1, x0:x1] = _blur((left | under)[y0:y1, x0:x1].astype(np.float32), max(1, int(round(r * 0.7))))
-        ok = left & (fit >= FIT)
+        ok = left & fits & (fit >= FIT)
         if not ok.any():
             continue
+        nothing = np.zeros_like(fits)   # 筆の真ん中は、筆の丸が収まる所（fits。線の下も入る）の中だけを進む
         cell = max(1, int(round(r)))
         ys, xs = np.nonzero(ok)
         key = (ys // cell) * (w // cell + 2) + xs // cell
@@ -463,7 +559,7 @@ def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, 
             sx, sy = int(cx[j]), int(cy[j])
             if not left[sy, sx]:
                 continue   # 前のストロークが塗った
-            pts = _face_path(sx, sy, r, mask, fx, fy, w, h, fit, KEEP, under)
+            pts = _face_path(sx, sy, r, fits, fx, fy, w, h, fit, KEEP, nothing)
             events = list(_lay(pts, r, ctuple, left, w, h, radii=_pressed(pts, r)))
             while len(events) > 1 and not len(events[-1][2]):
                 events.pop()   # 何も置かない終わりの区切りは筆を運ばない
@@ -473,14 +569,19 @@ def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, 
                 yield ("lift",)
             yield from events
             pos = events[-1][1][:2]
-    yield from _mend(left, ctuple, max(1.5, float(radius) * MEND), w, h, pos, at=(ys0, xs0))
+    hi = max(rmin, float(radius) * MEND)
+    yield from _mend(left, ctuple, rmin, w, h, pos, at=(ys0, xs0), reach=hi * REACH,
+                     size=lambda x, y: min(hi, max(rmin, float(room[int(round(y)), int(round(x))]))))
 
 
-def _mend(left, ctuple, r, w, h, pos, at=None):
-    """大きく塗った残り（left）を、同じ 1 色（ctuple）の細い筆で拾う運び。
-    次の残りが REACH × 半径より近ければ、筆を上げずにそこへ向かって半径の 0.9 倍ずつ進み、遠ければ筆を上げて一番近い残りへ移る"""
-    step = max(1.0, r * 0.9)
-    reach = r * REACH
+def _mend(left, ctuple, r, w, h, pos, at=None, size=None, reach=None):
+    """大きく塗った残り（left）を、同じ 1 色（ctuple）の細い筆で拾う運び。筆の半径は size(x, y)（その場の面の幅に収まる太さ。
+    無ければどこも r）で、区切りごとに選び直す（境目・細い所では細く、広い所の残りでは太く）。
+    次の残りが reach（無ければ REACH × r）より近ければ、筆を上げずにそこへ向かって半径の 0.9 倍ずつ進み、遠ければ筆を上げて
+    一番近い残りへ移る。reach は筆の太さによらない（細い筆でも、手の届く近くの残りは筆を上げずに続けて塗る。細い筆の半径で
+    測ると、粒の残りを 1 点ずつ筆を上げて塗り、256×384 の影の工程のストロークが 1,280 本から 1 万本を超えた）"""
+    size = (lambda x, y: float(r)) if size is None else size
+    reach = float(r) * REACH if reach is None else float(reach)
     # 残りの画素の場所は初めに 1 回だけ数え（at があればそれを使い）、塗った所を外していく（行の順のまま）。前は残りの塊ごとに
     # 絵全体を数え直し、仕上げの値ごとの色（1 色が数画素で、色の数が数十万）で、絵の画素の数 × 残りの画素の数の手間になった
     ys, xs = np.nonzero(left) if at is None else at
@@ -493,11 +594,15 @@ def _mend(left, ctuple, r, w, h, pos, at=None):
         x, y = float(xs[i]), float(ys[i])
         if pos is not None:
             yield ("lift",)
+        rr = size(x, y)
         # 置いたところは軽く触れる（入り）。半径は狭めても、置く所の画素は丸の真ん中なので必ず拾う
-        r0 = max(0.75, r * _width(_FILL_LOW()))
+        r0 = max(0.75, rr * _width(_FILL_LOW()))
         idx = _seg(left, (x, y), (x, y), r0, w, h)
         yield ("move", (x, y, float(r0)), idx, [((x, y), (x, y), float(r0))] if len(idx) else [], ctuple)
-        for _ in range(MAX_STEPS * 4):
+        # 1 本の長さは、筆の太さによらず同じ道のりまで（区切りの数で切ると、細い筆のストロークが短く切れて本数が増えた）
+        way = MAX_STEPS * 4 * max(1.0, 0.9 * reach / REACH)
+        while way > 0:
+            rr = size(x, y)
             x0, x1 = max(0, int(x - reach) - 1), min(w, int(x + reach) + 2)
             y0, y1 = max(0, int(y - reach) - 1), min(h, int(y + reach) + 2)
             sy, sx = np.nonzero(left[y0:y1, x0:x1])
@@ -510,11 +615,13 @@ def _mend(left, ctuple, r, w, h, pos, at=None):
                 break
             tx, ty = float(sx[k] + x0), float(sy[k] + y0)
             # 残りが筆の丸の縁に入るところまで進む（1 区切りは半径の 0.9 倍まで）
-            go = min(step, max(1.0, dist - r * 0.8))
+            go = min(max(1.0, rr * 0.9), max(1.0, dist - rr * 0.8))
             nx, ny = x + (tx - x) * go / dist, y + (ty - y) * go / dist
-            idx = _seg(left, (x, y), (nx, ny), r, w, h)
-            yield ("move", (nx, ny, float(r)), idx, [((x, y), (nx, ny), float(r))] if len(idx) else [], ctuple)
+            rn = min(rr, size(nx, ny))   # 区切りの先が細い所なら、そこに収まる太さで運ぶ
+            idx = _seg(left, (x, y), (nx, ny), rn, w, h)
+            yield ("move", (nx, ny, float(rn)), idx, [((x, y), (nx, ny), float(rn))] if len(idx) else [], ctuple)
             x, y = nx, ny
+            way -= go
         pos = (x, y)
 
 
