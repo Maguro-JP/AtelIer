@@ -127,6 +127,10 @@ class ProToolDrawMixin:
             queue = self._tool_queue()
             queue.add(f"{kind}を消す", lambda: self._tool_erase(kind, set()))
             queue.add(f"{kind}を外す", lambda: self._tool_drop(kind))
+            # 外しただけでは、キャンバスは前の工程を筆で描き終えた見え方に戻るだけで、届いた前の絵にはならない（影・明暗の明るさの膜は
+            # 下の色味を戻せず、捨てた工程の筆が塗り直していた色も一緒に消える。B-459）。前の絵へ、前の工程の直しとして塗り直す
+            back = img.copy()
+            queue.add(f"{kind}の前の絵", lambda: self._tool_back_paint(kind, back))
             self.stop_button.setEnabled(True)
             return
         previous = src.get(kind)   # 同じ工程の前の絵（確かめのあとの直しの絵なら、直した所を前の絵との違いで知る）
@@ -450,6 +454,48 @@ class ProToolDrawMixin:
             self._refresh_layers()
         self._tool_confirm_log(f"「{kind}」は見張りが出力を捨てたので、描いた所を消しゴムで消し、レイヤー {len(gone)} 枚を外し、工程の入り口の見え方に戻しました")
         return None
+
+    def _tool_back_paint(self, kind: str, picture):
+        """ToolQueue の prepare。見張りが捨てた工程 kind のレイヤーを外したあと、キャンバスを届いた前の絵（工程の入り口の絵）の
+        見え方へ塗り直す筆の頼みを返す。前の絵は、その前の色の工程が採った出力なので、塗るのはその工程の直しのレイヤー
+        （捨てた工程の名前のレイヤーは残さない。B-455）。前の色の工程が無ければ（下塗りを捨てた）、外したキャンバスが入り口の見え方
+        （線だけ）なので何もしない。筆は前の絵と今の見え方の違う所だけに置く（ReplayJob は同じ所に筆を出さない）。
+        前は外しただけで終え、ハイライトの筆が肌の色味を手本に戻していた所が、仕上げまで下塗りの色のまま見えた（B-459）"""
+        import numpy as np
+        from PIL import Image
+        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.replay_job import ReplayJob
+        live = self._run_layers()
+        kinds = list(pro.COLOR_KINDS)
+        if kind not in kinds:
+            return None
+        before = [k for k in kinds[:kinds.index(kind)] if k in live]
+        if not before:
+            return None
+        owner = before[-1]
+        canvas = self.canvas
+        size = canvas.size_px()
+        flat = qimage_to_pil(canvas.flatten()).convert("RGB")
+
+        def target():
+            placed = pro.fit(picture, size)
+            inside = np.asarray(placed)[..., 3:4] > 0
+            # 前の絵が置かれていない所（キャンバスの余り）は今の見え方のまま
+            return Image.fromarray(np.where(inside, np.asarray(placed.convert("RGB")), np.asarray(flat)).astype(np.uint8))
+        # 元に戻すには積まない。捨てた工程を消し始めたとき（_tool_erase）か外したとき（_tool_drop）に積んだ 1 手で戻る
+        layer = self._tool_mend_layer(owner, live)
+        index = next(i for i, x in enumerate(canvas.layers) if x is layer)
+        canvas.rebuild()
+        if hasattr(self, "_refresh_layers"):
+            self._refresh_layers()
+        existing = np.asarray(qimage_to_pil_rgba(layer.image))
+        # 色味も戻せる半透明の画素で塗る（明るさの膜だけでは下の色が違う所を戻せない）。白も置いてよい（_tool_confirm と同じ筆）
+        job = ReplayJob(flat, target, existing, below=flat, tool="brush", allow_white=True, light=False)
+        self._tool_confirm_log(f"「{kind}」を外したキャンバスを、届いた前の絵へ「{owner}」の直しとして塗り直します")
+        # 塗り終えたら、筆が 1 本も置かなかった直しのレイヤー（前の絵と見え方が同じだった回）を外す（_tool_confirm_next の後始末）
+        self._tool_queue().items.appendleft((f"{kind}の前の絵", lambda: self._tool_confirm_next(owner, None, {}, layer, None, None)))
+        return index, job
 
     def _tool_confirm_log(self, text: str, found: dict | None = None):
         log = getattr(self, "_pro_confirm", None)
