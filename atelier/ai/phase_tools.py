@@ -2634,9 +2634,10 @@ def _box_weight(size, box, feather):
 REF_FAR = 8.0   # 手本へ戻す囲みの縁で、手本との差（色の 1 成分）がこれより大きい画素は崩れとして戻しきる。これ以下の差は継ぎ目が見えない（私の推測）
 
 
-def restore_boxes_from_reference(image, reference, boxes):
+def restore_boxes_from_reference(image, reference, boxes, keep_lines=True):
     """囲みの中を手本（土台の絵）の画素に戻す。縁は数画素でなめらかにつなぐ。囲みの外は 1 画素も変えない。
-    返すのは (絵, 変えた画素の数)。手本の大きさが違えば合わせる"""
+    返すのは (絵, 変えた画素の数)。手本の大きさが違えば合わせる。
+    keep_lines=False は手本も線の絵のとき（清書の囲みを線画の形へ戻す）。今の絵の線も手本の線へ置き換える（6 本目の指の線を残さない）"""
     import numpy as np
     from PIL import Image
     if reference is None or not boxes:
@@ -2652,8 +2653,9 @@ def restore_boxes_from_reference(image, reference, boxes):
         weight = np.maximum(weight, _box_weight(image.size, b, feather))
     # 今の絵の線（明るさ 80 未満）は手本へ戻しても薄めない。手本（土台の絵）には線画・清書の線が無いので、そのまま戻すと
     # 囲みの中の線が消え、工程の出口の見張りが「線画の線が消えた」として出力ごと採らず、同じ直しを繰り返した（B-412）
-    line = (cur @ np.array([0.299, 0.587, 0.114], np.float32) < 80)[..., None]
-    r = np.where(line, np.minimum(cur, r), r)
+    if keep_lines:
+        line = (cur @ np.array([0.299, 0.587, 0.114], np.float32) < 80)[..., None]
+        r = np.where(line, np.minimum(cur, r), r)
     # 囲みの縁のなめらかなつなぎは、手本とほとんど同じ画素だけに掛ける。手本から大きく離れた画素（崩れそのもの）は縁でも
     # 手本へ戻しきる。前は縁の 1 画素の輪を半分しか戻さず、崩れの差が 70 → 19 にしか下がらないで検品に崩れが残った
     far = (np.abs(r - cur).max(axis=2) > REF_FAR) & (weight > 0)

@@ -11,6 +11,7 @@
   確かめる工程が崩れを見つけたら、直す工程と確かめ直す工程を表に差し込む。表示・一時停止・聞く所・記録は全部この表から出す
 - 描く工程は測らない・直さない。測るのは確かめる工程、直すのは直す工程だけ（前は 1 つの工程の中で描く・測る・直すを全部していた）
 - 構図（構図ラフ）を選んだあとは、ゼロから描かない。ただし形・構図・数の崩れ（phase_items.SHAPE_ITEMS）は、構図ラフとアタリで直しきる。
+  Pro の線画は、線の太さと色のほかはほぼ完成した絵。形・数の崩れは線画でも確かめて直しきり、清書は形を変えない。
   アタリを描き始める前に、確かめる物の一覧（make_checklist）を作る。工程の途中では、土台・構図ラフ・アタリはどれも 1 回だけ描き、
   種を替えた描き直しも、アタリから構図ラフへ戻る描き直しもしない。囲みの直しで直りきらない形の崩れは、残った崩れとして
   知らせて先へ進む。全部の工程が済んでも検品を通っていなければ、その崩れを決めた工程（形・数はアタリ、線は清書、
@@ -1177,8 +1178,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     pro_cleanup_follows = prefer_quality and not line_art   # Pro で線画の後に清書が来る（線画で終わる頼みは線画が仕上げの線）
     if pro_cleanup_follows:
         # Pro の線画は細いペンでなぞるまで。ゴミを消す・線の途切れをつなぐ直しは清書の役目なので、線画では確かめて直さない
-        # （清書が同じ項目を清書した線で確かめて直す）。前は線画でも同じ直しを掛け、線画で清書していた（利用者の指摘）
-        items_by_phase = {**(items_by_phase or {}), names.index("線画"): []}
+        # （清書が同じ項目を清書した線で確かめて直す）。前は線画でも同じ直しを掛け、線画で清書していた（利用者の指摘）。
+        # ただし形・数（items.SHAPE_ITEMS。手・足・顔の指の数も）は線画で確かめて直しきる。線画は清書の前段階で、線の太さと色の
+        # ほかはほぼ完成した絵（利用者の設計）。清書は線の太さ・色・きれいさだけを変え、形を直さない。前は線画では測るだけで、
+        # 6 本指の手を清書で描き直していた
+        drop = items.FIGURE_ITEMS.get(subject_kind(prompt), ())
+        items_by_phase = {**(items_by_phase or {}), names.index("線画"): [it for it in items.SHAPE_ITEMS if it not in drop]}
     if only_draw:
         # 光源だけは測る（画素を数えるだけで模型を使わない）。光の向きが決まらないと、影の工程が何も描かない
         items_by_phase = {i: (["光の向き"] if names[i] == "光源" else []) for i in range(len(names))}
@@ -3910,6 +3915,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     elif prefer_quality:
         # Pro の線画で見つけた途切れとゴミは、清書で直す・確かめる物として知らせる（線画では直さない）
         covers[LATE_FROM] = [it for it in covers[LATE_FROM] if it not in ("線の途切れ", "ゴミ")]
+        # 形・数は線画で確かめて直しきる（m_lines は体の検品 m_atari で形・数を測っている）。清書は形を直さない
+        covers[LATE_FROM] = list(dict.fromkeys([*covers[LATE_FROM], *items.SHAPE_ITEMS]))
     assert len(measurer) == n and len(covers) == n
     PARTS = ("手", "足", "顔")
     if prefer_quality and not only_draw and not line_art:
@@ -4409,6 +4416,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if regs and rest and k == 0:
                 out.append(step("mend", i, item, flaws=rest, k=k, how={"op": "region_reference", "regions": regs}))
             return out
+        if prefer_quality and not line_art and names[i] == "清書" and item in items.REGION_ITEMS:
+            # 清書は形を直さない（線の太さ・色・きれいさだけを変える）。清書で崩れた手・足・顔は、囲みの中を線画（形を直しきった絵）の
+            # 画素へ戻す。同じ入力から同じ絵しか出ないので 1 段だけ。線画から持ち越した崩れは戻しても消えず、残った崩れになる
+            kind = {"手": "hand", "足": "foot", "顔": "face"}[item]
+            regs = [[list(b), t] for b, t in (res.get("regions") or []) if t == kind]
+            drawn = (st.get("layers") or {}).get("線画")
+            if drawn is not None and any(items.item_of(f) == item for f in parts_of(drawn)):
+                return []   # 線画で直しきれずに持ち越した崩れ。線画へ戻しても消えないので、清書の線を崩さずに残った崩れにする
+            if regs and k == 0 and drawn is not None:
+                return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "region_reference", "regions": regs, "ref": "line"})]
+            return []
         if item in items.REGION_ITEMS and res.get("regions"):
             # 枠は項目の種類で絞る。絞らないと手の直しに足の枠まで入り、同じ枠を
             # 項目ごとに直すことになって世代が倍になる（検証 #44: 手・足それぞれ同じ 4 枠）。
@@ -4648,6 +4666,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return True
         return any(items.item_of(f) == item for f in hr.get("bad", []))
 
+    def line_shape(i, item):
+        """Pro の線画で、形・数の項目（items.SHAPE_ITEMS）を直す所か。線画は清書の前段階で、線の太さと色のほかはほぼ完成した絵
+        （利用者の設計）。形・数・崩れ（指の本数、手足、顔、持ち物、体の比）は線画で直しきり、清書では形を直さない"""
+        return (prefer_quality and not line_art and not only_draw and 0 <= i < n and names[i] == "線画"
+                and item in items.SHAPE_ITEMS)
+
+    def model_parts_at(i):
+        """手・足・顔の囲みを模型で描き直してよい工程か（Pro）。線画と色の工程（下塗りから仕上げの前まで）。清書は線の太さ・色・
+        きれいさだけを変える工程なので描き直さず、崩れた囲みを線画の形へ戻す（mends_for の region_reference の ref="line"）"""
+        if not prefer_quality or line_art or not 0 <= i < n - 1:
+            return False
+        return names[i] == "線画" or ("下塗り" in names and i >= names.index("下塗り"))
+
     def queue_fix(i, item, flaws, res, k, why=None):
         """崩れを囲みの中だけで直す工程と、その項目の確かめ直しを差し込む。囲めない・手を替え尽くした崩れは、
         絵を前のまま残し、「残った崩れ」として次の工程へ進む（利用者に聞いて止まらない。絵の全体も描き直さない）。
@@ -4667,7 +4698,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     and i >= LATE_FROM
                     and any(t == {"手": "hand", "足": "foot", "顔": "face"}[item] for _b, t in (res.get("regions") or [])))
         own_parts = part_box and part_inherited(i, item)
-        if i >= 3 and item in items.SHAPE_ITEMS and not only_draw and not own_parts \
+        shape_here = line_shape(i, item)
+        if i >= 3 and item in items.SHAPE_ITEMS and not only_draw and not own_parts and not shape_here \
                 and not (names[i] == "仕上げ" and item in items.REGION_ITEMS):
             # 線画から後の工程では形・数の項目を直さない（アタリで直しにいっている。後の工程で新しく出た形の崩れは、
             # 工程の出口の shape_guard がその工程の出力を採らない形で扱う）。直そうとすると色の絵の上で空振りして絵を崩した。
@@ -4688,10 +4720,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             grew(old)
             return
         new = mends_for(i, item, flaws, res, k) if why is None else []
-        if prefer_quality:
-            # 色の工程のパーツの崩れは、その囲みだけを模型で描き直す（how の mask が regions。囲みの外は 1 画素も変えない。B-456）
+        if shape_here:
+            # 線画の形・数の崩れは、崩れた囲みだけを模型で描き直す（囲みの外は 1 画素も変えない）。絵全体を回す・描き直す手は使わない
+            new = [candidate for candidate in new if candidate["how"].get("op") is None
+                   and candidate["how"].get("mask") in ("regions", "boxes")]
+        elif prefer_quality:
+            # 色の工程のパーツの崩れは、その囲みだけを模型で描き直す（how の mask が regions。囲みの外は 1 画素も変えない。B-456）。
+            # 清書は模型で描き直さない（形は線画で直しきる。清書の直しは線画の形へ戻す region_reference だけ）
             new = [candidate for candidate in new if candidate["how"].get("op") in PURE_OPS
-                   or (own_parts and candidate["how"].get("mask") == "regions")]
+                   or (own_parts and candidate["how"].get("mask") == "regions" and model_parts_at(i))]
         if why is None and not new:
             # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す。残った崩れにする
             why = "この崩れを直す手がありません"
@@ -4875,6 +4912,72 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("陰と光でしか読めない頼んだ物（" + "、".join(f.split(": ", 1)[-1] for f in owed[:4])
                 + "）は、下塗りでは求めず、影・明暗・ハイライトで確かめます")
         return owed
+
+    def line_shape_exit(i):
+        """Pro の線画の出口の見張り。線画は線の太さと色のほかはほぼ完成した絵なので、形・数の崩れ（手・足・顔の指の数、
+        数えられない手も）が残ったまま清書へ進ませない。今の線画を測り直し、まだ手を替えられる崩れがあれば線画の直しと
+        確かめ直しを足して True を返す（清書へ進まない）。止めるのは進みが無いとき（NO_PROGRESS）と直す手が無いときだけで、
+        そのときは queue_fix が残った崩れにする。回数や秒では切らない。線画の確かめが既に同じ崩れで手を尽くした項目は、
+        同じ知らせを繰り返さない"""
+        if not (prefer_quality and not line_art and not only_draw and names[i] == "線画") or st.get("image") is None:
+            return False
+        res = measure(i, fresh=True)
+        decided = phase_left.setdefault(str(i), {})
+        added = False
+        for item in items.SHAPE_ITEMS:
+            flaws = [f for f in res["by_item"].get(item, []) if f != items.UNREADABLE]
+            if not flaws or decided.get(item) == flaws or plan.pending("mend", i, item) or plan.pending("recheck", i, item):
+                continue
+            decided[item] = flaws
+            before = len(plan.steps)
+            k = tries.get(tkey(i, item), -1) + 1
+            tries[tkey(i, item)] = k
+            queue_fix(i, item, flaws, res, k)
+            if len(plan.steps) > before:
+                added = True
+                say(f"「線画」の出口で形の崩れが残っています（{item}: {'、'.join(flaws[:3])}）。清書へ進まず、線画で直します")
+        return added
+
+    def parts_of(img):
+        """線の絵でも数える手・足・顔の崩れ（線画・清書の検品 with_parts と同じ物差し）。人物でなければ顔・目・足だけ"""
+        res = hands_of(img, st.get("base_tags"))
+        bad = list(res.get("bad", [])) if _is_person() else _face_bad(res)
+        return [f for f in bad if items.item_of(f) in items.REGION_ITEMS]
+
+    def clean_shape_exit(i, row):
+        """Pro の清書の出口で、清書が線画の形を変えていないかを見る。清書は線の太さ・色・きれいさだけを変える工程なので、
+        線画（工程の入り口の絵）に無かった手・足・顔の崩れが出ていたら、清書が崩した物。崩れた囲みの中を線画の画素へ戻し
+        （囲みの外の清書の線はそのまま）、それでも消えなければ清書の絵を線画の形（線画の絵）へ戻す。清書を描き直す輪にはしない
+        （同じ線画から同じ清書を描いては捨てる輪で、清書が終わらなかった）"""
+        if not (prefer_quality and not line_art and not only_draw and names[i] == "清書"):
+            return
+        ent = (entry.get(i) or {}).get("image")
+        cur = st.get("image")
+        if ent is None or cur is None or cur is ent or cur.size != ent.size:
+            return
+        before = items.split(parts_of(ent))
+
+        def new_in(img):
+            return [f for it, fl in items.split(parts_of(img)).items()
+                    if _severity(fl) > _severity(before.get(it, ())) + 0.5 for f in fl]
+
+        new = new_in(cur)
+        if not new:
+            return
+        boxes = new_region_boxes(cur, new)
+        mended, back_px = pt.restore_boxes_from_reference(cur, ent, boxes, keep_lines=False) if boxes else (cur, 0)
+        if back_px and not new_in(mended):
+            st["image"] = mended
+            row["shape_mended"] = back_px
+            gate_log.append({"where": "「清書」の出口（線画との形の差）", "why": new[:5], "mended": back_px})
+            say(f"「清書」で線画と形がずれた所（{'、'.join(new[:3])}）の囲みを、線画の形へ戻しました（{back_px} 画素）")
+        else:
+            st["image"] = ent
+            row["line_shape_back"] = list(new)   # shape_back にしない（清書の直し方の段で描き直す輪に入れない）
+            gate_log.append({"where": "「清書」の出口（線画との形の差）", "why": new[:5], "line_shape": True})
+            say(f"「清書」で線画と形がずれ、囲みを戻しても消えなかったので（{'、'.join(new[:3])}）、清書の絵を線画の形へ戻しました")
+        if row.get("image"):
+            row["image"] = save_img(st["image"], i, names[i])
 
     def shape_guard(i, row):
         """線画から後の工程の出口で、形・数の崩れが新しく出ていないかを見る。形・数は構図ラフとアタリで直しきっているので、
@@ -5385,6 +5488,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def finish_phase(i, row):
         """工程（13 の工程の 1 つ）の最後の工程が済んだ。記録をまとめ、確かめ（confirm）を受ける。描き直しを頼まれたら True"""
         nonlocal backs
+        if line_shape_exit(i):
+            return True   # 形の崩れが残っている。清書へ進まず、線画の直しを足した（計画は今の位置のあとに積んである）
+        clean_shape_exit(i, row)
         checked_image = st.get("image")
         checked_layers = dict(st.get("layers") or {})
         shape_guard(i, row)
@@ -6228,7 +6334,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             say("囲った中で道具による修正を確認できませんでした。元の絵を残します")
                     elif prefer_quality and op not in PURE_OPS and not (
                             item in items.REGION_ITEMS and how.get("mask") == "regions" and item in covers[i]
-                            and LATE_FROM <= i < n - 1 and not line_art):
+                            and model_parts_at(i)) and not (
+                            line_shape(i, item) and how.get("mask") in ("regions", "boxes")):
                         # Older saved plans can contain a pending model repair.
                         s["status"] = "skipped"
                         queue_fix(i, item, s.get("flaws", []), {}, k, why="この工程で使える道具ではこの崩れを直せません")
@@ -6254,7 +6361,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             mask = _box_mask(cur.size, boxes)
                             raw_ref = (st.get("base") or {}).get("image")
                             tried, _hit = cur, 0
-                            if op == "region_reference":
+                            if op == "region_reference" and how.get("ref") == "line":
+                                # 清書で崩れた囲みを、形を直しきった線画の画素へ戻す（清書は形を変えない）
+                                raw_ref = (st.get("layers") or {}).get("線画")
+                                say("清書で崩れた手・足・顔の囲みの中を、線画の形へ戻しています: " + "、".join(s.get("flaws", [])[:3]))
+                                tried, _hit = (pt.restore_boxes_from_reference(cur, raw_ref, boxes, keep_lines=False)
+                                               if raw_ref is not None else (cur, 0))
+                            elif op == "region_reference":
                                 say("崩れた手・足・顔の囲みの中を、手本（土台の絵）の画素へ戻しています: " + "、".join(s.get("flaws", [])[:3]))
                                 tried, _hit = pt.restore_boxes_from_reference(cur, raw_ref, boxes)
                             else:
