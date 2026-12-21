@@ -24,6 +24,8 @@ jobs:
   # 初めて起動した人の模型の選びは、設定が無ければこのおすすめに印が付く（first_setup の best_repo）ので、利用者の配る既定に一番近い。
   # SDXL は CPU でも描ける（precise-real が同じ模型を ubuntu-latest の CPU で描き切っている）。
   # 描く回数・秒は切らない。止めるのは時間の上限だけで、その前に段の上限で止めて、途中の絵と数字（midway）を残してから artifact に上げる
+  # 台は裏で動かし、45 分ごとに途中の絵（工程ごとの絵 stages/、midway）を artifact に上げ直す。機械がメモリを使い切って落ちると
+  # （165 分で shutdown signal）、if: always() の後の段も動かず、絵が 1 枚も残らなかった
   hires-bench:
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -39,8 +41,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q libegl1
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6 pyyaml psutil segno
-      - name: 既定の大きさで Pro を 1 枚描き切り、崩れを数える
-        timeout-minutes: 335
+      - name: 既定の大きさで Pro を 1 枚描き切り、崩れを数える（裏で動かす）
         env:
           QT_QPA_PLATFORM: offscreen
           LLM_HOME: ${{ runner.temp }}/llm
@@ -48,10 +49,117 @@ jobs:
           ATELIER_FETCH: "1"
           BENCH_MODEL: ${{ inputs.model }}
           BENCH_SEED: ${{ inputs.seed }}
-        run: python -u -m atelier.bench.hires_bench hires-out
+        run: |
+          mkdir -p hires-out
+          nohup bash -c 'python -u -m atelier.bench.hires_bench hires-out > hires-out/run.log 2>&1; echo $? > hires-out/exit' > /dev/null 2>&1 &
+      - name: 待つ（1 回目、45 分まで）
+        id: wait1
+        if: always()
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait hires-out 45
+      - name: 途中の絵を上げる（1 回目）
+        if: always() && steps.wait1.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hires-bench
+          path: hires-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（2 回目、45 分まで）
+        id: wait2
+        if: always() && steps.wait1.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait hires-out 45
+      - name: 途中の絵を上げる（2 回目）
+        if: always() && steps.wait2.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hires-bench
+          path: hires-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（3 回目、45 分まで）
+        id: wait3
+        if: always() && steps.wait2.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait hires-out 45
+      - name: 途中の絵を上げる（3 回目）
+        if: always() && steps.wait3.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hires-bench
+          path: hires-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（4 回目、45 分まで）
+        id: wait4
+        if: always() && steps.wait3.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait hires-out 45
+      - name: 途中の絵を上げる（4 回目）
+        if: always() && steps.wait4.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hires-bench
+          path: hires-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（5 回目、45 分まで）
+        id: wait5
+        if: always() && steps.wait4.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait hires-out 45
+      - name: 途中の絵を上げる（5 回目）
+        if: always() && steps.wait5.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hires-bench
+          path: hires-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（6 回目、45 分まで）
+        id: wait6
+        if: always() && steps.wait5.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait hires-out 45
+      - name: 途中の絵を上げる（6 回目）
+        if: always() && steps.wait6.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hires-bench
+          path: hires-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（7 回目、45 分まで）
+        id: wait7
+        if: always() && steps.wait6.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait hires-out 45
+      - name: 途中の絵を上げる（7 回目）
+        if: always() && steps.wait7.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hires-bench
+          path: hires-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: hires-bench
           path: hires-out
+          overwrite: true
+          include-hidden-files: true
           retention-days: 14
+      - name: 台の終わり方を見る
+        if: always()
+        run: |
+          test -f hires-out/exit || { echo "台が時間内に終わりませんでした"; exit 1; }
+          code=$(cat hires-out/exit); echo "台の終了コード $code"; test "$code" = 0

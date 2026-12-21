@@ -43,6 +43,12 @@ class ReplayJob:
     # コマごとに現れ、筆を上げて運ぶ所は 1 コマに 76 画素（半径の 4.2 倍）飛んだ。太い筆の人の筆の速さは 1 コマに半径の 0.42 倍ほど
     STEP_R = 0.5
     START_AHEAD = 2.0   # 塗る順を作り終える前に描き始めるとき、先に貯めておく運びの秒（塗る速さで数える。私の推測）
+    # 裏の計算が先に作っておく運びの数の上限。計算は画面の筆より速く進むので、上限が無いと工程の運びを全部持ったままになる。
+    # 1 つの運びはおよそ 1.1 KB で、832×1216 の絵を 1200×1600 のキャンバスで仕上げた回は運びが 200 万を超え（1 本の工程で 2 GB を超える）、絵の模型と同じ機械で
+    # メモリを使い切った（hires-bench が 165 分で落ちた）。上限に届いたら、筆が追いつくまで計算を待たせる（運びは捨てない）
+    AHEAD_MAX = 200_000
+    # 筆がたどり終えた運びは、この数を超えたら手放す（画面は二度とたどらない）。小さい工程は全部持ったままにする（試験が運びを見る）
+    TRIM_AT = 100_000
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
                  allow_white: bool = False, under=None, exact: bool = False, light: bool = False, pace_x=None):
@@ -73,6 +79,9 @@ class ReplayJob:
         self._planned = False     # 裏の計算が終わったか
         self._error = None
         self._lock = threading.Lock()
+        self._room = threading.Condition(self._lock)   # 先に作った運びが AHEAD_MAX に届いた計算を、筆が追いつくまで待たせる
+        self._closed = False      # 止めた工程（close）。待っている計算を終わらせる
+        self.trimmed = 0          # 手放した運びの数（_events の番号は、手放した分だけ前へずれる）
         self._at = 0              # 次にたどる運びの番号
         self._pos = None          # 見えている筆先 (x, y, r)。上げているときは None
         self._budget = 0.0        # このコマに残っている道のり（画素）
@@ -112,7 +121,11 @@ class ReplayJob:
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
                                              under=self.under, values=values, below=below, exact=self.exact,
                                              cover=self.opaque, smooth=self.exact or self.light, soft=soft):
-                with self._lock:
+                with self._room:
+                    while not self._closed and len(self._events) - self._at >= self.AHEAD_MAX:
+                        self._room.wait(1.0)
+                    if self._closed:
+                        return
                     self._events.append(event)
         except Exception as error:   # noqa: BLE001  画面のスレッドの advance で、同じ失敗として出し直す
             self._error = error
@@ -201,8 +214,33 @@ class ReplayJob:
         x = float(self.pace_x) if self.pace_x is not None else tool_motion.FAST_SPEED if tool_motion.FAST else tool_motion.PRO_SPEED
         self.speed = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0 * x
 
+    def close(self):
+        """止めた工程の後始末。先に作った運びを待っている裏の計算を終わらせる（終わらないと、計算が持つ絵と運びが残り続ける）"""
+        with self._room:
+            self._closed = True
+            self._room.notify_all()
+
+    def _ahead_full(self) -> bool:
+        with self._lock:
+            return len(self._events) - self._at >= self.AHEAD_MAX
+
+    def _release(self):
+        """たどり終えた運びを TRIM_AT を超えたら手放し、待っている計算に空きを知らせる"""
+        with self._room:
+            if self._at >= self.TRIM_AT and self._part is None:
+                del self._events[:self._at]
+                self.trimmed += self._at
+                self._at = 0
+            self._room.notify_all()
+
     def advance(self, n: int):
         """筆を n コマ進める。返すのは最後のコマの筆の先 (x, y, 半径) か None（上げている・待っている）"""
+        try:
+            return self._advance(n)
+        finally:
+            self._release()
+
+    def _advance(self, n: int):
         if self._error is not None:
             raise self._error
         self.dabs = []
@@ -213,7 +251,8 @@ class ReplayJob:
             # 前は全部を作り終えるまで待ち、色の工程の始めごとに画面が 1〜数秒止まった
             if self.speed is None:
                 self._start_speed()
-            if not self._planned and self._path_ahead(1.0 / self.TRAVEL_X) < self.speed * 60.0 * self.START_AHEAD:
+            if (not self._planned and not self._ahead_full()
+                    and self._path_ahead(1.0 / self.TRAVEL_X) < self.speed * 60.0 * self.START_AHEAD):
                 return None
             if self._error is not None:
                 raise self._error
