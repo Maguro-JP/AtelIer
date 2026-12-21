@@ -200,6 +200,9 @@ class ProToolDrawMixin:
                     previous = pro.FADE.get(stage, {}).get(name, previous)
             if name in live and live[name].opacity == previous:
                 live[name].opacity = value
+                for mend in [k for k in live if k.startswith(f"{name}（直し")]:   # 線の直しのレイヤーも下の線と一緒に薄くする
+                    if live[mend].opacity == previous:
+                        live[mend].opacity = value
         # ラフ画とアタリは線画までの物。清書から後の工程に移るときに 1 回だけ隠す（消さない。確かめる間に隠して出すことはしない）
         from atelier.paint import pro_guard
         pro_guard.retire_sketches(live, kind)
@@ -328,18 +331,36 @@ class ProToolDrawMixin:
             plan = pro.stroke_ops(parts_tag, img.size, canvas.size_px(), tool, color=color) if parts_tag else None
             # ラフ画は消しゴムを使わない（描き重ねるだけ）。あとに清書が来る線画（印の draft_line）は初めの描き込みだけで終え、
             # 手本に合わせる描き足しの回は清書に任せる（draft_line_job。線画で清書しない）
-            make = ToolJob
-            if (parts_tag or {}).get("draft_line"):
-                from atelier.paint.draft_line_job import DraftLineJob as make
-            job = make(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts, plan=plan, pace_x=pace_x)
-            job.line_x = None if rounds is None else tool_motion.line_ratio(kind, rounds)
             changed = self._line_mend_area(kind, previous, sample, existing) if not fresh else None
             if changed is not None:
-                # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの線は、
-                # 直した所（前の手本と線が違う所）の中だけ消しゴムでなぞって消し、新しい手本の線を描く。囲みの外の線は消さない。
-                # 前は線の工程で消しゴムを使わず、描いた線を全部守ったので、6 本目の指の線が窓のレイヤーに残った
-                job.erase = True
-                job.protect = (existing[..., 3] > 0) & ~changed
+                # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの画素には
+                # 触らない（消しゴムが消してよいのは同じ工程がいま置いた誤りだけ。前の回の線を消すと出来ていた絵を壊した）。
+                # 色の工程の直しと同じく、すぐ上に直しのレイヤーを立て、手本から消えた線（6 本目の指など）を紙の色の線で覆い、
+                # 直した所の中だけ今の手本の線を引く。前は消しゴムで線画のレイヤーの前の工程の線まで消していた
+                from atelier.paint.line_mend_job import LineMendJob
+                from atelier.paint.refine_ops import target_ink
+                from atelier.paint.stroke_marks import dilate
+                base = layer
+                # 覆うのは、直した所の中で今のレイヤーに描いてある線（前の直しのレイヤーの線も）のうち、今の手本の線でない所。
+                # 手本の線の差（target_ink）だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた
+                drawn = existing[..., 3] > 0
+                for name in [k for k in live if k.startswith(f"{kind}（直し")]:
+                    px = np.asarray(qimage_to_pil_rgba(live[name].image))
+                    drawn = (drawn | ((px[..., 3] > 0) & (px[..., :3].min(axis=2) < 250))) & ~((px[..., 3] > 0) & (px[..., :3].min(axis=2) >= 250))
+                gone = drawn & changed & ~dilate(target_ink(sample), 1)
+                layer = self._tool_mend_layer(kind, live)
+                layer.opacity = base.opacity   # 線の直しは下の線と同じ濃さで見せる（工程が進んで線画を薄くするときも一緒に薄くする）
+                index = next(i for i, x in enumerate(canvas.layers) if x is layer)
+                canvas.rebuild()
+                if hasattr(self, "_refresh_layers"):
+                    self._refresh_layers()
+                job = LineMendJob(sample, tool, changed, gone, color=color, pace_x=pace_x)
+            else:
+                make = ToolJob
+                if (parts_tag or {}).get("draft_line"):
+                    from atelier.paint.draft_line_job import DraftLineJob as make
+                job = make(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts, plan=plan, pace_x=pace_x)
+            job.line_x = None if rounds is None else tool_motion.line_ratio(kind, rounds)
             return index, job
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md

@@ -57,6 +57,7 @@ import time
 from pathlib import Path
 
 from atelier.ai import pro_design as _design   # 工程・順番・画材・レイヤーの設計の表（ここに書き写さない）
+from atelier.ai import phase_items as _items   # 線画で直す形・数の項目（LINE_SHAPE_ITEMS）を決める表
 
 # 工程の名前、決める物、見る物、判定の数字
 HIDDEN = ("目的", "光源")   # 描かない工程。利用者に見せる番号と名前から外す（atelier/ui/phase_display.py と同じ）。
@@ -332,6 +333,9 @@ COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
 # 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
 FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 4   # 線画の番号（目的 0、構図ラフ 1、アタリ 2、描き込みラフ 3、線画 4）
+# Pro の線画で確かめて直しきる形・数の項目。位置ずれ（体から離れた物）と画角（地平線）は画素から測る物差しで、線だけの絵では
+# 服のしわや背景の線を離れた物・地平線と数える（m_thumbs の注と同じ）。この 2 つは色の絵のアタリで直しきり、線画では直さない
+LINE_SHAPE_ITEMS = tuple(it for it in _items.SHAPE_ITEMS if it not in ("位置ずれ", "画角"))
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
             "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost", "join_lines",
@@ -1183,7 +1187,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # ほかはほぼ完成した絵（利用者の設計）。清書は線の太さ・色・きれいさだけを変え、形を直さない。前は線画では測るだけで、
         # 6 本指の手を清書で描き直していた
         drop = items.FIGURE_ITEMS.get(subject_kind(prompt), ())
-        items_by_phase = {**(items_by_phase or {}), names.index("線画"): [it for it in items.SHAPE_ITEMS if it not in drop]}
+        items_by_phase = {**(items_by_phase or {}), names.index("線画"): [it for it in LINE_SHAPE_ITEMS if it not in drop]}
     if only_draw:
         # 光源だけは測る（画素を数えるだけで模型を使わない）。光の向きが決まらないと、影の工程が何も描かない
         items_by_phase = {i: (["光の向き"] if names[i] == "光源" else []) for i in range(len(names))}
@@ -3916,7 +3920,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # Pro の線画で見つけた途切れとゴミは、清書で直す・確かめる物として知らせる（線画では直さない）
         covers[LATE_FROM] = [it for it in covers[LATE_FROM] if it not in ("線の途切れ", "ゴミ")]
         # 形・数は線画で確かめて直しきる（m_lines は体の検品 m_atari で形・数を測っている）。清書は形を直さない
-        covers[LATE_FROM] = list(dict.fromkeys([*covers[LATE_FROM], *items.SHAPE_ITEMS]))
+        covers[LATE_FROM] = list(dict.fromkeys([*covers[LATE_FROM], *LINE_SHAPE_ITEMS]))
     assert len(measurer) == n and len(covers) == n
     PARTS = ("手", "足", "顔")
     if prefer_quality and not only_draw and not line_art:
@@ -4670,7 +4674,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """Pro の線画で、形・数の項目（items.SHAPE_ITEMS）を直す所か。線画は清書の前段階で、線の太さと色のほかはほぼ完成した絵
         （利用者の設計）。形・数・崩れ（指の本数、手足、顔、持ち物、体の比）は線画で直しきり、清書では形を直さない"""
         return (prefer_quality and not line_art and not only_draw and 0 <= i < n and names[i] == "線画"
-                and item in items.SHAPE_ITEMS)
+                and item in LINE_SHAPE_ITEMS)
 
     def model_parts_at(i):
         """手・足・顔の囲みを模型で描き直してよい工程か（Pro）。線画と色の工程（下塗りから仕上げの前まで）。清書は線の太さ・色・
@@ -4719,6 +4723,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
             grew(old)
             return
+        if why is None and shape_here and not hasattr(painter, "redraw"):
+            # 囲みの中を描き直せない描き手（偽の模型など）は、ほかの工程と同じく直さずに残った崩れにする（落とさない）
+            why = "この模型は囲みの中だけを直せません"
         new = mends_for(i, item, flaws, res, k) if why is None else []
         if shape_here:
             # 線画の形・数の崩れは、崩れた囲みだけを模型で描き直す（囲みの外は 1 画素も変えない）。絵全体を回す・描き直す手は使わない
@@ -4924,7 +4931,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         res = measure(i, fresh=True)
         decided = phase_left.setdefault(str(i), {})
         added = False
-        for item in items.SHAPE_ITEMS:
+        for item in LINE_SHAPE_ITEMS:
             flaws = [f for f in res["by_item"].get(item, []) if f != items.UNREADABLE]
             if not flaws or decided.get(item) == flaws or plan.pending("mend", i, item) or plan.pending("recheck", i, item):
                 continue
@@ -4967,12 +4974,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         boxes = new_region_boxes(cur, new)
         mended, back_px = pt.restore_boxes_from_reference(cur, ent, boxes, keep_lines=False) if boxes else (cur, 0)
         if back_px and not new_in(mended):
-            st["image"] = mended
+            mended = admit(cur, mended, "「清書」の出口（線画の形へ戻す）")   # 門: 汚れが増える戻しは採らず、下の入り口の絵へ戻す
+        if back_px and mended is not cur and not new_in(mended):
+            st["image"] = mended   # 門を通した絵（上の admit）
             row["shape_mended"] = back_px
             gate_log.append({"where": "「清書」の出口（線画との形の差）", "why": new[:5], "mended": back_px})
             say(f"「清書」で線画と形がずれた所（{'、'.join(new[:3])}）の囲みを、線画の形へ戻しました（{back_px} 画素）")
         else:
-            st["image"] = ent
+            st["image"] = ent   # 門: 清書が形を崩した出力は採らず、門を通った入り口の絵（線画）へ戻す
             row["line_shape_back"] = list(new)   # shape_back にしない（清書の直し方の段で描き直す輪に入れない）
             gate_log.append({"where": "「清書」の出口（線画との形の差）", "why": new[:5], "line_shape": True})
             say(f"「清書」で線画と形がずれ、囲みを戻しても消えなかったので（{'、'.join(new[:3])}）、清書の絵を線画の形へ戻しました")
