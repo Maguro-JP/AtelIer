@@ -2004,6 +2004,38 @@ def _disk(r: int):
     return (yy * yy + xx * xx) <= r * r + 1
 
 
+def _disk_erode(mask, r: int, border_dark: bool):
+    """_disk(r) の円での二値の収縮を、距離変換で求める（scipy の binary_erosion と同じ結果）。
+    border_dark は絵の外を暗い（True）とみるか。scipy の二値の収縮は、構造の画素の数と縁の場合の数の積に比例する表を作るので、
+    大きな顔（目の距離 373 画素、半径 76 の円）で数 GB を取って落ちた。距離変換はメモリーも時間も絵の画素の数に比例し、半径によらない"""
+    import numpy as np
+    from scipy import ndimage
+    if not border_dark:
+        mask = np.pad(mask, 1, constant_values=False)
+    if mask.all():
+        out = np.ones(mask.shape, bool)
+    else:
+        # 一番近い明るい所までの距離の二乗が、円の内側（r*r + 1 以下）に入らない所だけが残る。距離の二乗は整数なので丸めて比べる
+        d2 = np.rint(ndimage.distance_transform_edt(mask) ** 2)
+        out = d2 > r * r + 1
+    return out if border_dark else out[1:-1, 1:-1]
+
+
+def _disk_dilate(mask, r: int):
+    """_disk(r) の円での二値の膨張（絵の外は暗くない）を、距離変換で求める。理由は _disk_erode と同じ"""
+    import numpy as np
+    from scipy import ndimage
+    if not mask.any():
+        return np.zeros(mask.shape, bool)
+    d2 = np.rint(ndimage.distance_transform_edt(~mask) ** 2)
+    return d2 <= r * r + 1
+
+
+def _disk_open(mask, r: int, border_dark: bool = False):
+    """_disk(r) の円での二値の開く処理（収縮のあと膨張）。border_dark=False は scipy の binary_opening と同じ"""
+    return _disk_dilate(_disk_erode(mask, r, border_dark), r)
+
+
 def _round_bottom(blob):
     """暗い塊の、下の丸い所（瞳）だけを残した型。瞳にまつ毛や前髪の筋が上から付いた塊は、下から見ると、
     瞳の幅まで広がったあと、くびれるか、瞳の幅より高く上へ伸びる。下から行ごとの幅を見て、くびれた所
@@ -2082,13 +2114,14 @@ def _eye_blobs(L, win, dark_below, least_area, hair_r, thin_r, sizes=None, deep=
     out = pick(dark)
     if not deep:
         return out
-    thin = _disk(max(1, thin_r))
-    out += pick(ndimage.binary_opening(dark, structure=thin))
+    thin = max(1, thin_r)
+    out += pick(_disk_open(dark, thin))
     # 見ている範囲の外へ続く暗い所は、外でも暗いとみる（前髪は範囲の上へ続く。範囲で切れた髪を細い物と見誤ると、瞳と一つながりのまま残る）
-    big = _disk(max(2, hair_r))
-    hair = ndimage.binary_dilation(ndimage.binary_erosion(dark_ext, structure=big, border_value=1), structure=big)
+    # 円の収縮と膨張は距離変換で求める（_disk_erode。scipy の二値の収縮は半径 76 の円で数 GB を取って落ちた）
+    big = max(2, hair_r)
+    hair = _disk_dilate(_disk_erode(dark_ext, big, border_dark=True), big)
     if hair.any():
-        rest = ndimage.binary_opening(dark_ext & ~ndimage.binary_dilation(hair, iterations=1), structure=thin)
+        rest = _disk_open(dark_ext & ~ndimage.binary_dilation(hair, iterations=1), thin)
         out += pick(rest[crop], round_bottom=True)
     return out
 
