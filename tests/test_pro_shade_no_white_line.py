@@ -69,5 +69,55 @@ class FillUnderLinesUnderTest(unittest.TestCase):
         self.assertTrue((got[:, 5:8] == (32, 36, 72)).all(), got[4])
 
 
+# 832×1216 の灰色の紙の手本を窓の経路で描いたとき、影の工程で白い筋が残った画素 (505, 532) の周りの明るさ（5×5）
+SHADE_EDGE_STAGE = [[10, 24, 70, 120, 153], [23, 51, 107, 161, 184], [52, 94, 147, 193, 201], [79, 136, 183, 206, 203],
+                    [111, 168, 203, 209, 197]]   # 影の工程の絵（暗い面の縁のぼけ）
+SHADE_EDGE_BELOW = [[27, 27, 27, 27, 27], [27, 27, 27, 27, 27], [27, 27, 249, 27, 249], [27, 249, 249, 249, 249],
+                    [27, 249, 249, 249, 249]]   # 下の見え方（下塗りの暗い面と白い面の境の階段）
+
+
+class ShadeEdgeTest(unittest.TestCase):
+    """影の手本は、下塗りの面の境が手本の面の縁からずれた所でも、手本が下より大きく暗い画素を暗くする（B-461）。
+    前はならした明るさだけで比べ、周りの下の暗い画素で下のならした明るさが下がり、手本が下より 102 暗い画素を白い面のまま残した"""
+
+    @staticmethod
+    def _gray(m, dark, light):
+        big = np.zeros((15, 15), np.uint8)
+        big[:5], big[5:], big[:, :5] = dark, light, dark
+        big[5:10, 5:10] = np.array(m, np.uint8)
+        return Image.fromarray(np.repeat(big[..., None], 3, axis=2))
+
+    def test_shade_darkens_the_white_step_beside_a_dark_face(self):
+        from atelier.paint.replay_job import ReplayJob
+        stage, below = self._gray(SHADE_EDGE_STAGE, 10, 205), self._gray(SHADE_EDGE_BELOW, 27, 249)
+        target = pro.layer_target("影", stage, below).convert("RGB")
+        job = ReplayJob(below, target, np.zeros((15, 15, 4), np.uint8), below=below, light=True)
+        v = job._layer_values(target).reshape(15, 15, 4).astype(np.float32)
+        a = v[..., 3:4] / 255.0
+        seen = np.asarray(below, np.float32) * (1 - a) + v[..., :3] * a
+        self.assertEqual(int(np.asarray(target)[7, 7, 0]), 147)   # 前は 249（白い面のまま）
+        self.assertLessEqual(abs(float(seen[7, 7, 0]) - 147), 2)
+
+    # 同じ手本の明暗で、白い面の画素 1 つが暗い面へ出た所（9×9 の明るさ。真ん中が下 221、手本 151）
+    DIR_TARGET = [[236, 200, 147, 104, 82, 74, 71, 69, 49], [246, 221, 182, 134, 91, 66, 62, 68, 49],
+                  [251, 236, 206, 159, 108, 49, 60, 65, 49], [255, 251, 227, 183, 133, 49, 71, 67, 69],
+                  [252, 252, 235, 199, 151, 107, 79, 70, 68], [215, 214, 203, 179, 141, 49, 79, 67, 49],
+                  [146, 141, 135, 123, 103, 80, 66, 49, 48], [75, 68, 68, 66, 60, 54, 49, 47, 45], [36, 31, 32, 33, 34, 37, 41, 45, 44]]
+    DIR_BELOW = [[221, 200, 146, 102, 49, 49, 49, 49, 49], [221, 221, 183, 136, 49, 49, 49, 49, 49],
+                 [221, 221, 204, 160, 49, 49, 49, 49, 49], [221, 221, 221, 183, 49, 49, 49, 49, 49],
+                 [221, 221, 221, 197, 221, 49, 49, 49, 49], [221, 221, 200, 177, 221, 49, 49, 49, 49],
+                 [146, 142, 136, 49, 49, 49, 49, 49, 48], [76, 65, 65, 65, 58, 49, 49, 47, 44], [38, 33, 33, 33, 33, 43, 41, 45, 44]]
+
+    def test_light_film_darkens_a_white_pixel_poking_into_a_dark_face(self):
+        """明度の膜は、手本が下より大きく暗い画素を、周りのならした向きが明るい向きでも暗くする（前は膜を置かず 221 の白のまま）"""
+        from atelier.paint.replay_job import ReplayJob
+        t, b = (Image.fromarray(np.repeat(np.array(m, np.uint8)[..., None], 3, axis=2)) for m in (self.DIR_TARGET, self.DIR_BELOW))
+        job = ReplayJob(b, t, np.zeros((9, 9, 4), np.uint8), below=b, light=True)
+        v = job._layer_values(t).reshape(9, 9, 4).astype(np.float32)
+        a = v[4, 4, 3] / 255.0
+        seen = 221 * (1 - a) + v[4, 4, 0] * a
+        self.assertLessEqual(abs(seen - 151), 2, v[4, 4])
+
+
 if __name__ == "__main__":
     unittest.main()
