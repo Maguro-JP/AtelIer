@@ -164,9 +164,9 @@ class ProSpeckSourcesTest(unittest.TestCase):
         im = Image.new("RGB", (832, 1216), (255, 255, 255))
         im.paste(src.resize((832, nh), Image.LANCZOS), (0, (1216 - nh) // 2))
         points = {"left_eye": (463.97, 432.05), "right_eye": (346.11, 431.51)}   # VitPose がこの絵で読んだ体の点
-        eyes = pt.eyes_on(im, points)
+        eyes = pt.eyes_on(im, points, person=True)
         self.assertEqual([f for _b, f in eyes], [True, True], "瞳を見つけられない目がある")
-        out, hit = pt.add_catchlights(im, [b for b, _f in eyes], sure=True)
+        out, hit = pt.add_catchlights(im, [b for b, _f in eyes], sure=True, person=True)
         self.assertGreater(hit, 0)
         a, b = np.asarray(im, np.int16), np.asarray(out, np.int16)
         changed = np.abs(b - a).max(axis=2) > 0

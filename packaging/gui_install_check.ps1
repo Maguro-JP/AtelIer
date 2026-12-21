@@ -9,6 +9,32 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 New-Item -ItemType Directory -Force $Out | Out-Null
 Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
+# 窓の中の文を Win32 の WM_GETTEXT で読む。UI Automation の Text では、知らせの窓（MessageBox）と NSIS の窓の文が空で返り、
+# 止まった窓が何を言っているかがログに残らなかった（0.1.488 の fresh は「最後の窓: … |  | OK」だけで、中止の理由が写しにしか無かった）
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class WinText {
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, StringBuilder l, uint f, uint t, out IntPtr r);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static string Of(IntPtr top) {
+    var all = new StringBuilder();
+    EnumChildWindows(top, (h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var c = new StringBuilder(64); GetClassName(h, c, 64);
+      if (c.ToString() == "Button") return true;
+      var b = new StringBuilder(1024); IntPtr r;
+      SendMessageTimeout(h, 0x000D, (IntPtr)1024, b, 0x0002, 2000, out r);
+      var t = b.ToString().Replace("\r", " ").Replace("\n", " ").Trim();
+      if (t.Length > 0) { if (all.Length > 0) all.Append(" / "); all.Append(t); }
+      return true;
+    }, IntPtr.Zero);
+    return all.ToString();
+  }
+}
+'@
 $A = [System.Windows.Automation.AutomationElement]
 $T = [System.Windows.Automation.TreeScope]
 $log = Join-Path $Out 'pages.txt'
@@ -37,17 +63,34 @@ function Shot([string] $name) {
 
 $proc = Start-Process -FilePath $Setup -PassThru
 $deadline = (Get-Date).AddSeconds($TimeoutSec)
-$step = 0; $last = ''; $lastKey = ''; $lastAt = Get-Date
+$step = 0; $last = ''; $lastKey = ''; $lastAt = Get-Date; $stuckSince = $null
 while (-not $proc.HasExited) {
-  if ((Get-Date) -gt $deadline) { Shot 'timeout'; KeepNote; $proc.Kill(); throw "Setup.exe が $TimeoutSec 秒で終わらない（最後の窓: $last）" }
+  if ((Get-Date) -gt $deadline) {
+    $now = @($A::RootElement.FindAll($T::Children, (New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id))) |
+      ForEach-Object { "$($_.Current.Name) | $([WinText]::Of([IntPtr]$_.Current.NativeWindowHandle))" }) -join ' || '
+    "今の窓: $now" | Tee-Object -Append -FilePath $log
+    Shot 'timeout'; KeepNote; $proc.Kill(); throw "Setup.exe が $TimeoutSec 秒で終わらない（最後の窓: $last。今の窓: $now）"
+  }
   $cond = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)
   $wins = $A::RootElement.FindAll($T::Children, $cond)
   foreach ($w in $wins) {
-    $texts = ($w.FindAll($T::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
-      Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Text -and $_.Current.Name } |
-      Select-Object -First 4 | ForEach-Object { $_.Current.Name }) -join ' / '
+    $texts = [WinText]::Of([IntPtr]$w.Current.NativeWindowHandle)
+    if ($texts.Length -gt 300) { $texts = $texts.Substring(0, 300) }
     $btnCond = New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, '1')
     $btn = $w.FindFirst($T::Descendants, $btnCond)
+    # 「インストールの中止」の画面: 次へ（番号 1）は押せず、キャンセル（番号 2）だけが押せるまま残る。押す物が無いので
+    # 900 秒待って落ちていた。10 秒続いたら、窓の文（中止の理由）を出してすぐ落とす
+    $cancel = $w.FindFirst($T::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, '2')))
+    if ($btn -and -not $btn.Current.IsEnabled -and $cancel -and $cancel.Current.IsEnabled -and $step -ge 2) {
+      if (-not $stuckSince) { $stuckSince = Get-Date }
+      elseif (((Get-Date) - $stuckSince).TotalSeconds -gt 10) {
+        "止まった窓: $($w.Current.Name) | $texts" | Tee-Object -Append -FilePath $log
+        Shot 'aborted'; KeepNote; $proc.Kill()
+        throw "Setup.exe が中止の画面で止まった（$texts）"
+      }
+      continue
+    }
+    $stuckSince = $null
     if (-not $btn) {
       # MB_OK だけの知らせの窓（「CharacterDesigner を取れませんでした」など）は、OK のボタンの番号が 1 ではなく 2（IDCANCEL）になる。
       # 番号 1 だけを探していたので押せず、インストールの途中のまま 900 秒待って落ちた（0.1.262 の fresh）。
@@ -61,7 +104,8 @@ while (-not $proc.HasExited) {
     if ($sig.Contains("AtelIer v$expectedVersion")) { $showedVersion = $true }
     # 押したばかりの窓は、次の窓が出るのを待つ。見出しとボタンが同じ別の窓（続けて出る 2 つの知らせの窓）を同じ窓と取り違えて
     # 押さずに待ち続けたので、窓の番号も合わせて見分ける。押した合図が届かなかったときに備えて、同じ窓が 30 秒残っていたら押し直す
-    $key = "$($w.Current.NativeWindowHandle) | $sig"
+    # 窓の文は進み具合で変わるので、見分けには使わない（同じ窓を別の窓と見て二度押し、ページを飛ばさないため）
+    $key = "$($w.Current.NativeWindowHandle) | $($w.Current.Name) | $($btn.Current.Name)"
     if ($key -eq $lastKey -and ((Get-Date) - $lastAt).TotalSeconds -lt 30) { continue }
     $step++
     "$step. $sig" | Tee-Object -Append -FilePath $log

@@ -28,6 +28,10 @@ os.environ.setdefault("ATELIER_NO_WEB", "1")
 
 
 
+# scipy を先に読み込んでおく。描く処理の裏の線と試験の線が同時に初めて読み込むと、scipy の中で読み込みが輪になって
+# ImportError（partially initialized module）で落ちた（Actions の regression）
+__import__("scipy.ndimage")
+
 # 始めた QThread を弱い参照で覚えておく。強く持つと、終わりの片付けの順が変わって Segmentation fault になった
 import weakref  # noqa: E402
 
