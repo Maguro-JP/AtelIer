@@ -38,9 +38,6 @@ FIT = 0.2                  # 大きく塗る段で、筆の丸の中の塗る所
 KEEP = 0.1                 # 大きく塗るストロークは、筆の丸の中の塗る所の割合がこれを下回るまで伸ばす（塗った所の上を少し越えてよい）
 MAX_STEPS = 40             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
 MEND = 0.3                 # 縁の筆の半径の上限（基の半径に掛ける）。大きく塗った残りを、その場の面の幅に合う同じ色の筆で拾う
-SPLIT_MIN = 6.0            # _mend: 残りへ近づく所がこれ（画素）より長ければ、塗る区切りと分ける。短い近づきまで分けると、画面のコマが
-                           # 塗った区切りのあとの何も置かない区切りの前で止まり（replay_job）、筆の 1 コマの道のりの中央が決めた速さの
-                           # 0.91 倍に落ちた（分けないと 0.98 だが、塗る秒が 13% 延びた。6 で 0.97 と 8%。私の推測）
 REACH = 3.0                # 直しのストロークは、次の残りが筆の半径のこの倍より近ければ筆を上げずにそこまで運ぶ
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
 FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
@@ -181,6 +178,9 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     tried = np.zeros(h * w, bool)   # 値ごとの色を fit から一度置いた画素（次は feat そのものを置く）
     exhausted = np.zeros(h * w, bool)   # feat そのものを置いた画素。これより手本に近い色は無いので、もう一度は塗らない
     miss = False   # 色を選ぶ回を終えたあとの、はっきり外れた画素だけを値ごとの色で塗る 1 回（仕上げ以外）
+    # 画素ごとに最後に置いた値（R, G, B, A。まだ置いていない画素は -1）。同じ値を置き直す筆は見え方を変えないので運ばない。
+    # 値ごとの回で fit を置いた画素が、隣の段で次の回に戻り、fit と feat が同じ値のまま同じ色を置き直した（160×200 の仕上げで 133 画素）
+    laid = np.full((h * w, 4), -1, np.int32)
     while len(pending) and (rnd < PASSES_MAX or exact or miss):
         if stuck:
             # 色を足しても残りが減らない: 残りの画素の値ごとに 1 色にする（1 本のストロークに 1 色のまま、手本に合わせ切る）。
@@ -227,8 +227,11 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         # 色を足す回（2 回目から）は、一番太い筆を使わない（残りは選んだ色と違う所の小さな集まり）。どの回も、筆はその場の面の幅に
         # 収まる太さの段からだけ塗る（_paint_face）。前は色を足す回をどれも縁の筆（基の半径の 0.3 倍）だけで塗った
         sizes = ladder if rnd == 0 else ladder[1:]
+        vals = np.array([[int(v) for v in ch] for ch in chosen], np.int32)[labels]
+        fresh = ~(laid[pending] == vals).all(axis=1)
+        laid[pending[fresh]] = vals[fresh]
         for c in order:
-            sel = pending[labels == c]
+            sel = pending[(labels == c) & fresh]
             if not len(sel):
                 continue
             mask = np.zeros(h * w, bool)
@@ -628,17 +631,16 @@ def _mend(left, ctuple, r, w, h, pos, at=None, size=None, reach=None):
             go = min(max(1.0, 0.9 * reach / REACH), max(1.0, dist - rr * 0.8))
             nx, ny = x + (tx - x) * go / dist, y + (ty - y) * go / dist
             rn = min(rr, size(nx, ny))   # 区切りの先が細い所なら、そこに収まる太さで運ぶ
-            pre = go - 2.0 * rr
-            if pre >= SPLIT_MIN:
-                # 近づく所（残りに届く手前まで）は別の区切りにする。1 つの区切りにすると、何も置かない所まで塗る速さ
-                # （replay_job は筆の半径の半分ずつ）で運び、832×1216 の塗りの工程が道具の秒で 2,761 から 3,181 に延びた
-                mx, my = x + (tx - x) * pre / dist, y + (ty - y) * pre / dist
-                idx = _seg(left, (x, y), (mx, my), rn, w, h)
-                yield ("move", (mx, my, float(rn)), idx, [((x, y), (mx, my), float(rn))] if len(idx) else [], ctuple)
-                x, y = mx, my
-            idx = _seg(left, (x, y), (nx, ny), rn, w, h)
-            yield ("move", (nx, ny, float(rn)), idx, [((x, y), (nx, ny), float(rn))] if len(idx) else [], ctuple)
-            x, y = nx, ny
+            # 紙に付けたまま進む 1 区切りは、筆の半径（rn）の 0.9 倍までに刻む。筆の半径より長い区切りは、筆を上げずに離れた所へ
+            # 跳ぶ運びになる（tests/test_pro_paint_lifts_between_strokes。細い筆で 1 区切りを縁の筆の太さまで延ばすと、塗りの直しで
+            # 69 区切りがそうなった）。何も置かない区切りは、replay_job が塗る速さではなく運ぶ速さ（TRAVEL_X）でたどるので、
+            # 刻んでも、近づく所を塗る速さで運んで塗りの秒が延びることはない
+            sx, sy, n = x, y, max(1, int(math.ceil(go / (0.9 * rn))))
+            for i in range(1, n + 1):
+                px, py = sx + (nx - sx) * i / n, sy + (ny - sy) * i / n
+                idx = _seg(left, (x, y), (px, py), rn, w, h)
+                yield ("move", (px, py, float(rn)), idx, [((x, y), (px, py), float(rn))] if len(idx) else [], ctuple)
+                x, y = px, py
             way -= go
         pos = (x, y)
 
