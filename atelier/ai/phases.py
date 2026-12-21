@@ -3915,8 +3915,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if prefer_quality and not only_draw and not line_art:
         # Pro の色の工程（下塗りから仕上げの前まで）でも手・足・顔を測り、崩れはその工程の中で囲みだけを描き直して直す
         # （工程の手本を裏で直し、直した手本を窓の筆に渡す。筆は変わった所だけを塗り直す）。前はパーツをアタリと仕上げでしか
-        # 直さず、仕上げの直しは囲みを土台へ戻すだけで、土台からある 6 本指の手が清書から仕上げまで通った（B-456）
-        def with_parts(m):
+        # 直さず、仕上げの直しは囲みを土台へ戻すだけで、土台からある 6 本指の手が清書から仕上げまで通った（B-456）。
+        # 線画・清書も同じにし、線の絵そのものの手の指を数える。線の検品（m_lines）の体の検品は、アタリを動かす前なら土台の
+        # 色の絵の手を測るので、線の絵の囲みを描き直しても確かめ直しが変わらず、直しが進まないまま残った崩れになる。そこで線の工程は
+        # 体の検品の手・足・顔の崩れと枠を、線の絵を測った物に置き換える（数えられない手は「手の形が読めない」の崩れのまま）
+        def with_parts(m, own=False):
             def run(img):
                 res = m(img)
                 if not _is_person() or img is None:
@@ -3924,16 +3927,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 from atelier.qc import hand_check as handcheck
                 hr = hands_of(img, st.get("base_tags"))
                 res = dict(res)
-                res["flaws"] = list(res.get("flaws") or []) + [f for f in hr.get("bad", []) if items.item_of(f) in PARTS]
-                res["regions"] = list(res.get("regions") or []) + list(handcheck.bad_regions(hr))
+                flaws = list(res.get("flaws") or [])
+                regions = list(res.get("regions") or [])
+                if own:
+                    flaws = [f for f in flaws if items.item_of(f) not in PARTS]
+                    regions = [r for r in regions if r[1] not in ("hand", "foot", "face")]
+                res["flaws"] = list(dict.fromkeys(flaws + [f for f in hr.get("bad", []) if items.item_of(f) in PARTS]))
+                res["regions"] = regions + list(handcheck.bad_regions(hr))
                 if not hr.get("readable"):
                     unread = dict(res.get("unread") or {})
                     unread.setdefault("手", hr.get("reason") or "手を読めませんでした")
                     res["unread"] = unread
                 return res
             return run
-        for j in range(names.index("下塗り"), n - 1):
-            measurer[j] = with_parts(measurer[j])
+        for j in range(LATE_FROM, n - 1):
+            measurer[j] = with_parts(measurer[j], own=j < names.index("下塗り"))
             covers[j] = list(dict.fromkeys([*covers[j], *PARTS]))
 
     def measure(i, fresh=False):
@@ -4656,7 +4664,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if why is None and item in REPORT_ONLY:
             why = REPORT_ONLY[item]
         part_box = (prefer_quality and item in items.REGION_ITEMS and item in covers[i] and names[i] != "仕上げ"
-                    and i >= names.index("下塗り")
+                    and i >= LATE_FROM
                     and any(t == {"手": "hand", "足": "foot", "顔": "face"}[item] for _b, t in (res.get("regions") or [])))
         own_parts = part_box and part_inherited(i, item)
         if i >= 3 and item in items.SHAPE_ITEMS and not only_draw and not own_parts \
@@ -6220,7 +6228,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             say("囲った中で道具による修正を確認できませんでした。元の絵を残します")
                     elif prefer_quality and op not in PURE_OPS and not (
                             item in items.REGION_ITEMS and how.get("mask") == "regions" and item in covers[i]
-                            and names.index("下塗り") <= i < n - 1):
+                            and LATE_FROM <= i < n - 1 and not line_art):
                         # Older saved plans can contain a pending model repair.
                         s["status"] = "skipped"
                         queue_fix(i, item, s.get("flaws", []), {}, k, why="この工程で使える道具ではこの崩れを直せません")

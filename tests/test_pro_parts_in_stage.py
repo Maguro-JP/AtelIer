@@ -50,6 +50,32 @@ class ProPartsInStageTest(unittest.TestCase):
                         [s for s in said if "下塗り" in s and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
+    def test_six_finger_hand_in_the_line_art_is_redrawn_in_the_line_stage(self):
+        """線画・清書の線の絵の手も数える（B-456 の残り）。前は線の工程の項目に手が無く、線の絵の 6 本指は確かめるだけで通った"""
+        state = {"fixed": False, "line_redraws": 0}
+
+        class Painter(Rec):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                box = mask.getbbox() if mask is not None else None
+                if box and box[0] <= 30 and box[2] >= 10 and box[1] <= 30 and box[3] >= 10 and pt.line_like(image):
+                    state["fixed"] = True   # 線の絵の手の囲み（HAND の box）を描き直した
+                    state["line_redraws"] += 1
+                return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                return dict(HAND) if pt.line_like(image) and not state["fixed"] else dict(CLEAN_HAND)
+
+        said = []
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+            got = pro_stop.draw(Painter(), "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
+                                prefer_quality=True, pause_key="parts-in-line", say=said.append)
+        self.assertTrue(state["fixed"], [s for s in said if "手" in s and not s.startswith("工程 ")])
+        self.assertTrue(any(s.startswith(("「線画／確かめ直す 手」", "「清書／確かめ直す 手」")) and "崩れは見つかりませんでした" in s
+                            for s in said), [s for s in said if ("線画" in s or "清書" in s) and "手" in s])
+        self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
+
 
 if __name__ == "__main__":
     unittest.main()
