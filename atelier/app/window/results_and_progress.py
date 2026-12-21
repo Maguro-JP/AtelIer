@@ -14,6 +14,33 @@ import sys
 import time
 
 
+def _stage_layer_content(kind, fitted, below, fill, exact):
+    """色の工程の絵から、その種類のレイヤーに置く中身を求める（重い。832×1216 で 3 秒ほど）。
+    画面のスレッドの外でも呼べるように、レイヤーや窓には触らない（PIL と numpy だけ）"""
+    from atelier.paint import pro_layers as pro
+    wanted = pro.layer_target(kind, fitted, below, fill)
+    # 影・明暗は明度の効果だけ（黒か白の膜）。工程の絵の色相の違いは仕上げの側が持つ（#449）
+    return (pro.light_layer(wanted, below) if kind in pro.LIGHT_KINDS
+            else pro.paint_layer(wanted, below, exact=exact))
+
+
+class _StageInputs(Exception):
+    """Plus の工程の下見で、置く中身の計算に渡す物（下の見え方など）を受け取ったら、置かずに戻る印"""
+
+    def __init__(self, args):
+        super().__init__("stage inputs")
+        self.args = args
+
+
+def _same_inputs(a, b) -> bool:
+    """置く中身の計算に渡す物（種類、工程の絵、下の見え方、塗りの絵、色を合わせるか）が画素まで同じか"""
+    def same(x, y):
+        if x is None or y is None:
+            return x is y
+        return x.mode == y.mode and x.size == y.size and x.tobytes() == y.tobytes()
+    return (a[0] == b[0] and a[4] == b[4] and same(a[1], b[1]) and same(a[2], b[2]) and same(a[3], b[3]))
+
+
 class ResultsAndProgressMixin(ProToolDrawMixin):
     """結果の置き方、止める処理、裏の処理の後片付け、進みの表示（Window が継承する）"""
 
@@ -600,12 +627,30 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             return
         # The target composite is a hypothetical stage, not an edit to
         # the live document. Restore membership and history, not just pixels.
-        rollback, _ = self._before_mandatory_pro_install(clear_overlay=False)
         tool = pro.tool_of(tag)
+        # 色の工程の中身（pro.layer_target と塗りの膜）は重く、832×1216 で 1 回 3〜3.5 秒、混んだ機械で 20 秒を超える。
+        # 前は筆を始める前と確定の 2 回、画面のスレッドで求め、窓が止まって Windows で「応答なし」になった（B-462。Pro は B-204）。
+        # 下見で計算に渡す物だけを受け取って戻し、裏の糸で 1 回だけ求める。待つ間も窓は動かす。
+        # 置くときは、渡す物が画素まで同じなら求めた物を使う（違えば今まで通りその場で求める。絵は変わらない）
+        computed = {}
+        if kind in pro.COLOR_KINDS:
+            computed = self._plus_stage_content(image, kind, tag, job, epoch, player)
+            if computed is None:
+                if not receipt.get("reason"):
+                    receipt["reason"] = "作品かレイヤーが変更されました"
+                return
+
+        def content_of(*args):
+            if computed and _same_inputs(args, computed["args"]):
+                return computed["content"]
+            return _stage_layer_content(*args)
+
+        rollback, _ = self._before_mandatory_pro_install(clear_overlay=False)
 
         def install():
             self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
-                          exact_color=kind in pro.COLOR_KINDS, line_overlay=False)   # Plus は線の重ねを置かない（B-211）
+                          exact_color=kind in pro.COLOR_KINDS, line_overlay=False,   # Plus は線の重ねを置かない（B-211）
+                          content_of=content_of)
 
         player.placing = True
         existing = list(canvas.layers)
@@ -829,6 +874,64 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if player.active() and self.activity.started is not None:
             self.progress_popup.keep_canvas_visible(str(tag.get("phase") or kind))
 
+    def _plus_stage_content(self, image, kind, tag, job, epoch, player):
+        """Plus の色の工程で、レイヤーに置く中身を裏の糸で求める。返りは {"args": 計算に渡した物, "content": 中身}。
+        待つ間に作品・レイヤー・描く仕事が変わったら None（置かない）。計算の失敗は、前と同じく呼び手へ投げる"""
+        import threading
+        from PySide6.QtCore import QEventLoop, QTimer
+        from atelier.paint import pro_layers as pro
+        canvas = self.canvas
+
+        def capture(*args):
+            raise _StageInputs(args)
+        rollback, signature = self._before_mandatory_pro_install(clear_overlay=False)
+        player.placing = True
+        try:
+            # 置くときと同じ手順（レイヤーを足す、下の工程を薄くする・隠す）で下の見え方を求め、計算の手前で戻る
+            self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
+                          exact_color=kind in pro.COLOR_KINDS, line_overlay=False, content_of=capture)
+        except _StageInputs as got:
+            args = got.args
+        else:
+            args = None
+        finally:
+            try:
+                rollback()
+            finally:
+                player.placing = False
+        if args is None:
+            return {}
+        state = signature(None)
+        done = threading.Event()
+        out = {}
+
+        def work():
+            try:
+                out["content"] = _stage_layer_content(*args)
+            except BaseException as error:  # noqa: BLE001  画面のスレッドで投げ直す
+                out["error"] = error
+            finally:
+                done.set()
+        threading.Thread(target=work, daemon=True, name="plus-stage-layer").start()
+        if not done.is_set():
+            # 計算の間も画面のスレッドは知らせを回す（止める・閉じるにも答える）。終わりは 10 ミリ秒ごとに見る
+            loop = QEventLoop()
+            beat = QTimer()
+            beat.setInterval(10)
+            beat.timeout.connect(lambda: done.is_set() and loop.quit())
+            beat.start()
+            try:
+                if not done.is_set():
+                    loop.exec()
+            finally:
+                beat.stop()
+        if "error" in out:
+            raise out["error"]
+        if (job is not self._worker or self.thread is None or canvas.document_epoch != epoch
+                or player.active() or signature(None) != state):
+            return None
+        return {"args": args, "content": out["content"]}
+
     def _stroke_layer_writer(self, layer):
         """筆の透明なインクを工程のレイヤーに重ねる。再生開始時の下地を一度だけ控える。"""
         from PySide6.QtGui import QPainter
@@ -909,8 +1012,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         return self._retire_sketches(phases.layer_of(name), self._pro_live(), line=True)
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
-                 exact_color: bool = False, line_overlay: bool | None = None):
-        """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
+                 exact_color: bool = False, line_overlay: bool | None = None, content_of=None):
+        """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ。
+        content_of は色の工程の中身の求め方（既定は _stage_layer_content）。Plus は裏の糸で先に求めた物を渡す"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
         from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
@@ -975,10 +1079,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             below = qimage_to_pil(canvas.flatten())
             layer.visible = was
             fill = pro.fit(src["塗り"], size) if src.get("塗り") is not None else None
-            wanted = pro.layer_target(kind, fitted, below, fill)
-            # 影・明暗は明度の効果だけ（黒か白の膜）。工程の絵の色相の違いは仕上げの側が持つ（#449）
-            content = (pro.light_layer(wanted, below) if kind in pro.LIGHT_KINDS
-                       else pro.paint_layer(wanted, below, exact=exact_color))
+            content = (content_of or _stage_layer_content)(kind, fitted, below, fill, exact_color)
         self._set_layer_image(layer, content)
         if kind == "塗り" and line_overlay is not None:
             # 線を強調する画風の回か（描く側が塗りの印に入れた keep_ink）。線の重ねのレイヤーを置くかを決める。
