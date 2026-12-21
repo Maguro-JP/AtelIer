@@ -38,6 +38,9 @@ FIT = 0.2                  # 大きく塗る段で、筆の丸の中の塗る所
 KEEP = 0.1                 # 大きく塗るストロークは、筆の丸の中の塗る所の割合がこれを下回るまで伸ばす（塗った所の上を少し越えてよい）
 MAX_STEPS = 40             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
 MEND = 0.3                 # 縁の筆の半径の上限（基の半径に掛ける）。大きく塗った残りを、その場の面の幅に合う同じ色の筆で拾う
+SPLIT_MIN = 6.0            # _mend: 残りへ近づく所がこれ（画素）より長ければ、塗る区切りと分ける。短い近づきまで分けると、画面のコマが
+                           # 塗った区切りのあとの何も置かない区切りの前で止まり（replay_job）、筆の 1 コマの道のりの中央が決めた速さの
+                           # 0.91 倍に落ちた（分けないと 0.98 だが、塗る秒が 13% 延びた。6 で 0.97 と 8%。私の推測）
 REACH = 3.0                # 直しのストロークは、次の残りが筆の半径のこの倍より近ければ筆を上げずにそこまで運ぶ
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
 FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
@@ -118,6 +121,9 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     goal = np.asarray(target, np.int16)
     h, w = goal.shape[:2]
     rng = np.random.default_rng(seed)
+    # 色を選ぶ乱数は、筆の運びの乱数と分ける。分けないと、筆の太さの選び方を変えただけで k 平均の初めの色が変わり、
+    # 選ぶ色と描き終わりの手本との差が筆と関係なく揺れた（1024×1536 の塗りで、手本と 16 より違う画素が 882 から 1,020）
+    pick = np.random.default_rng([seed, 1])
     # 筆の太さは塗る場所で選ぶ（人は広い面を太い筆で、狭い所・境目・細部を細い筆で塗る）。前は太い筆 2 段（基の半径の 1 倍と
     # 0.55 倍）と縁の筆（0.3 倍）の 3 つだけで、832×1216 の塗りの工程で一番細い筆が半径 16 画素だった（幅 8 画素未満の面の
     # 12.3 万画素を、どれも半径 8 画素より太い筆で塗った）
@@ -174,7 +180,8 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         glum = goal.reshape(-1, 3).astype(np.float32) @ lum8
     tried = np.zeros(h * w, bool)   # 値ごとの色を fit から一度置いた画素（次は feat そのものを置く）
     exhausted = np.zeros(h * w, bool)   # feat そのものを置いた画素。これより手本に近い色は無いので、もう一度は塗らない
-    while len(pending) and (rnd < PASSES_MAX or exact):
+    miss = False   # 色を選ぶ回を終えたあとの、はっきり外れた画素だけを値ごとの色で塗る 1 回（仕上げ以外）
+    while len(pending) and (rnd < PASSES_MAX or exact or miss):
         if stuck:
             # 色を足しても残りが減らない: 残りの画素の値ごとに 1 色にする（1 本のストロークに 1 色のまま、手本に合わせ切る）。
             # 値ごとの初めの回は、合ったかを見る値（fit。なめらかな所は粒をならした値）から取る。それでも残った画素は、
@@ -189,7 +196,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             centers, labels = uniq.astype(np.float32), inv.reshape(-1)
         else:
             basis = fit[pending]
-            centers, labels = _palette(basis, rng, fit_tol[pending])
+            centers, labels = _palette(basis, pick, fit_tol[pending])
         if rnd == 0:
             labels = _settle(labels, pending, fit, centers, h, w)
             # ならしたあとの面の色は、その面の画素の平均にする（ならしで移った画素の分だけ、面の色を選び直す）
@@ -250,6 +257,13 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         # 筆の運び 108 万で、描き終わりの手本との差の平均 3.66・段 606 画素。値ごとに合わせると 3 回・15 万・1.87・463 画素
         # （docs/knowledge/accuracy.md「仕上げの色を選ぶ回を、値ごとの色で終える」）。回数で切るのではなく、合わせ切る手に移る
         stuck = rnd + 1 >= PASSES_MAX
+        if not exact:
+            # 仕上げ以外の工程は、色を選ぶ回を終えたら、手本から MISS より外れた画素だけを値ごとの色で 1 回塗って終える。
+            # 前は選んだ色と外れたまま残し、残る数は色を選ぶ乱数で揺れた（416×608 の塗りで、手本と 16 より違う画素が
+            # 種ごとに 108〜207。1024×1536 で 882〜1,020）
+            miss = rnd + 1 == PASSES_MAX
+            if miss:
+                left = pending[err > MISS]
         pending = left
         rnd += 1
 
@@ -288,6 +302,7 @@ PALETTE_K = (6, 10, 16, 24, 32, 48, 64)   # 試す色の数（私の推測）
 PASSES_MAX = 3       # 色を選ぶ回の数（1 回目と、色を足す 2 回）。残りが無くなるまで回すと、仕上げで 1 画素ずつの点の
                      # ストロークが 3,979 → 10,224 本に増えた（剣士 877×620。細部の差は 4.47 → 4.21 だけ）
 VALUE_SLACK = 1      # 仕上げで、レイヤーに置く値の丸めが重ねた見え方に足す差の見込み（0〜255。私の推測）
+MISS = 2 * FINISH    # 仕上げ以外の工程で、色を選ぶ回のあとにも残さない手本との差（はっきり外れて見える）
 REDO = FINISH        # 選んだ色とこれより違う画素だけ、次の回で色を足す（細部の色を手本に近づける。剣士の塗りで細部の差 3.46 → 2.45）
 SETTLE = 2 * FINISH  # 面をならすとき、まわりの多い色に移してよい色の差（私の推測）
 
@@ -473,15 +488,12 @@ def _inside_dist(m: np.ndarray, cap: float) -> np.ndarray:
     配列の端は外とみない（絵の端まで続く面は、端の先にも続くとみる）。使うのは numpy だけ"""
     h, w = m.shape
     big = float(int(cap) + 2)
-    g = np.empty((h, w), np.float32)
-    run = np.full(w, big, np.float32)
-    for y in range(h):
-        run = np.where(m[y], np.minimum(run + 1, big), 0.0)
-        g[y] = run
-    run = np.full(w, big, np.float32)
-    for y in range(h - 1, -1, -1):
-        run = np.where(m[y], np.minimum(run + 1, big), 0.0)
-        g[y] = np.minimum(g[y], run)
+    # 縦の距離は、上と下の一番近い外の行までの数を、行の番号の累積の最大で一度に求める（行ごとに回すと面の数 × 行の数の手間）
+    rows = np.arange(h, dtype=np.int64)[:, None]
+    far = h + int(big) + 1
+    above = np.maximum.accumulate(np.where(m, -far, rows), axis=0)
+    below = np.minimum.accumulate(np.where(m, h - 1 + far, rows)[::-1], axis=0)[::-1]
+    g = np.minimum(np.minimum(rows - above, below - rows), big).astype(np.float32)
     g2 = g * g
     d2 = g2.copy()
     for dx in range(1, int(big) + 1):
@@ -603,26 +615,53 @@ def _mend(left, ctuple, r, w, h, pos, at=None, size=None, reach=None):
         way = MAX_STEPS * 4 * max(1.0, 0.9 * reach / REACH)
         while way > 0:
             rr = size(x, y)
-            x0, x1 = max(0, int(x - reach) - 1), min(w, int(x + reach) + 2)
-            y0, y1 = max(0, int(y - reach) - 1), min(h, int(y + reach) + 2)
-            sy, sx = np.nonzero(left[y0:y1, x0:x1])
-            if not len(sy):
+            found = _nearest(left, x, y, rr, reach, w, h)
+            if found is None:
                 break
-            d2 = (sx + x0 - x) ** 2 + (sy + y0 - y) ** 2
-            k = int(np.argmin(d2))
-            dist = math.sqrt(float(d2[k]))
+            tx, ty, dist = found
             if dist > reach:
                 break
-            tx, ty = float(sx[k] + x0), float(sy[k] + y0)
-            # 残りが筆の丸の縁に入るところまで進む（1 区切りは半径の 0.9 倍まで）
-            go = min(max(1.0, rr * 0.9), max(1.0, dist - rr * 0.8))
+            # 残りが筆の丸の縁に入るところまで進む。1 区切りは、縁の筆の一番太い半径（reach / REACH）の 0.9 倍まで。
+            # 一番近い残りまでの間には残りが無いので、細い筆でも 1 区切りで近づいてよい（見せる速さは replay_job が筆の太さで決める）。
+            # 細い筆の半径の 0.9 倍ずつ刻むと、塗る順の区切りの 3 分の 2 が何も置かない 1 画素の運びになり、塗る順を作る
+            # 手間の多くを占めた（416×608 の塗りで、区切り 16 万のうち 10.7 万）
+            go = min(max(1.0, 0.9 * reach / REACH), max(1.0, dist - rr * 0.8))
             nx, ny = x + (tx - x) * go / dist, y + (ty - y) * go / dist
             rn = min(rr, size(nx, ny))   # 区切りの先が細い所なら、そこに収まる太さで運ぶ
+            pre = go - 2.0 * rr
+            if pre >= SPLIT_MIN:
+                # 近づく所（残りに届く手前まで）は別の区切りにする。1 つの区切りにすると、何も置かない所まで塗る速さ
+                # （replay_job は筆の半径の半分ずつ）で運び、832×1216 の塗りの工程が道具の秒で 2,761 から 3,181 に延びた
+                mx, my = x + (tx - x) * pre / dist, y + (ty - y) * pre / dist
+                idx = _seg(left, (x, y), (mx, my), rn, w, h)
+                yield ("move", (mx, my, float(rn)), idx, [((x, y), (mx, my), float(rn))] if len(idx) else [], ctuple)
+                x, y = mx, my
             idx = _seg(left, (x, y), (nx, ny), rn, w, h)
             yield ("move", (nx, ny, float(rn)), idx, [((x, y), (nx, ny), float(rn))] if len(idx) else [], ctuple)
             x, y = nx, ny
             way -= go
         pos = (x, y)
+
+
+def _nearest(left, x, y, rr, reach, w, h):
+    """(x, y) から一番近い残り（left）の画素 (x, y, 距離)。reach より遠ければ None。
+    まず筆の太さほどの狭い四角を探し、そこで見つかった距離が四角の半幅以下なら、それが一番近い（四角の外はそれより遠い）。
+    細い筆は 1 画素ずつ進むので、毎回 reach の広い四角を数えると、塗る順を作る手間の多くを占めた"""
+    s = max(2.0, 2.0 * rr + 2.0)
+    while True:
+        s = min(s, reach)
+        x0, x1 = max(0, int(x - s) - 1), min(w, int(x + s) + 2)
+        y0, y1 = max(0, int(y - s) - 1), min(h, int(y + s) + 2)
+        sy, sx = np.nonzero(left[y0:y1, x0:x1])
+        if len(sy):
+            d2 = (sx + x0 - x) ** 2 + (sy + y0 - y) ** 2
+            k = int(np.argmin(d2))
+            dist = math.sqrt(float(d2[k]))
+            if dist <= s or s >= reach:
+                return (float(sx[k] + x0), float(sy[k] + y0), dist) if dist <= reach else None
+        elif s >= reach:
+            return None
+        s *= 3.0
 
 
 def _FILL_LOW():
@@ -638,7 +677,9 @@ def _seg(left, a, b, r, w, h, keep=None):
     y1 = min(h, int(math.ceil(max(a[1], b[1]) + r)) + 1)
     if x1 <= x0 or y1 <= y0:
         return np.zeros(0, np.int64)
-    yy, xx = np.mgrid[y0:y1, x0:x1]
+    # 升の行と列は、2 次元に広げずに足し合わせる（np.mgrid で毎回 2 枚の配列を作ると、細い筆の短い区切りで手間の多くを占めた）
+    yy = np.arange(y0, y1, dtype=np.float64)[:, None]
+    xx = np.arange(x0, x1, dtype=np.float64)[None, :]
     ddx, ddy = b[0] - a[0], b[1] - a[1]
     n = ddx * ddx + ddy * ddy
     t = np.clip(((xx - a[0]) * ddx + (yy - a[1]) * ddy) / n, 0.0, 1.0) if n else 0.0
