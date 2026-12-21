@@ -181,6 +181,11 @@ class ReplayJob:
         # 濃さは画素の明るさのまま合わせる（明るさをならして合わせると、細い影の縁で手本と明るさが 18 ほど違った）
         ls = _blur(lt, 1)
         dark = np.where(_smooth_area(t), ls < lb, _blur(lt - lb, 1) < 0)
+        # 1 画素で手本が下より SHADE_EDGE より違う所は、その画素の向きにする（粒の揺れはこれより小さい）。ならした向きだけで決めると、
+        # 下塗りの面の境の階段で暗い面へ 1 画素だけ出た白い面の画素（下 221、手本 151）が、周りの下の暗さで明るくする向きになって
+        # 膜を置けず、暗い面の中に白い点と筋が残った（832×1216 の灰色の紙の手本の明暗で。pro_layers.SHADE_EDGE と同じ物差し）
+        from atelier.paint.pro_layers import SHADE_EDGE
+        dark = (dark | (lt < lb - SHADE_EDGE)) & ~(lt > lb + SHADE_EDGE)
 
         def film(lum):
             a = np.where(dark, 1.0 - lum / np.maximum(lb, 1.0), (lum - lb) / np.maximum(255.0 - lb, 1.0))

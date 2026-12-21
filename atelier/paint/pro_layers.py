@@ -531,6 +531,10 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         # まだらに混ざり、影のレイヤーが水玉のような点の集まりになった
         from atelier.paint.human_paint import _blur
         darker = _blur(lp, 1) < _blur(lb, 1) - SHADE_MIN
+        # 1 画素で SHADE_EDGE より暗い所も影にする（粒の揺れはこれより小さい）。ならした明るさだけで見ると、下塗りの面の境が
+        # 手本の面の縁より 1〜2 画素外へ出た所（暗い面の脇の白い面の階段）では、周りの下の暗い画素で下のならした明るさが下がり、
+        # 手本が下より 60〜100 暗い画素を影にしなかった。白い面の色のまま残り、暗い面の縁に白い筋が出た（832×1216 の灰色の紙の手本で 17 画素）
+        darker |= lp < lb - SHADE_EDGE
         # 影の所でも、粒で下より明るい色は下の色のまま（影のレイヤーは暗くするだけ。乗算と同じ向き）。
         # 明るさで画素ごとに選び、色は手本の色をそのまま使う。前は RGB の成分ごとに小さい方を選び、橙の下地に青い影を
         # 置くと (60,110,40) のような手本にも下塗りにも無い色になった（#438）
@@ -552,6 +556,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
 
 GRAIN_MOST = 12   # layer_target の塗り: 模型の絵の粒とみる、3×3 の中央値との差の上限（0〜255。私の推測）
 SHADE_MIN = 3.0   # layer_target の影: ならした明るさがこれより暗い所を影とみる（0〜255。模型の絵の粒の揺れより少し大きく。私の推測）
+SHADE_EDGE = 32.0  # layer_target の影: 1 画素の明るさがこれより暗い所も影とみる（模型の絵の粒の揺れより十分大きく。私の推測）
 
 
 LINE_DEPTH = 40    # without_lines: 周りの面より暗さがこれを超える細い画素を線とみる（明るさ 0〜255。私の推測）
