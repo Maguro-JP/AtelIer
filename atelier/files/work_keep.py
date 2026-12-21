@@ -58,13 +58,17 @@ def capture(canvas) -> dict:
     sel = canvas.selection
     return {
         "layers": [Layer(l.name, l.image.copy(), l.visible, l.opacity, l.locked, getattr(l, "redpen", False),
-                         tone=getattr(l, "tone", None), group=l.group.copy() if getattr(l, "group", None) else None)
+                         tone=getattr(l, "tone", None), group=l.group.copy() if getattr(l, "group", None) else None,
+                         mask=l.mask.copy() if getattr(l, "mask", None) is not None else None,
+                         mask_on=bool(getattr(l, "mask_on", True)))
                    for l in canvas.layers],
         "info": {
             "version": VERSION, "app": "AtelIer", "size": list(canvas.size_px()), "current": canvas.current,
             "layers": [{"name": l.name, "locked": l.locked, "redpen": getattr(l, "redpen", False),
                         **({"tone": tone_layer.to_row(l.tone)} if getattr(l, "tone", None) else {}),
-                        **({"group": layer_groups.to_row(l.group)} if getattr(l, "group", None) else {})} for l in canvas.layers],
+                        **({"group": layer_groups.to_row(l.group)} if getattr(l, "group", None) else {}),
+                        **({"mask": _mask_src(i), "mask_on": bool(l.mask_on)} if getattr(l, "mask", None) is not None else {})}
+                       for i, l in enumerate(canvas.layers)],
             "marks": [[[p.x(), p.y()] for p in pts] for pts in pen.marks], "notes": list(pen.texts), "hidden": list(pen.hidden),
             "shapes": [_path_rows(pen.shape_of(n)) for n in range(1, len(pen.marks) + 1)],
             "selection": [sel.x(), sel.y(), sel.width(), sel.height()] if sel is not None else None,
@@ -79,7 +83,8 @@ def write(state: dict, key: str) -> Path:
     """capture の中身を書く（裏の糸で呼べる）。隣に書けなければ利用者のデータの置き場に書く。書いた ORA の場所を返す"""
     from types import SimpleNamespace
     snap = {"size": tuple(state["info"]["size"]), "merged": state["merged"],
-            "layers": [SimpleNamespace(name=l.name, visible=l.visible, opacity=l.opacity, image=l.image) for l in state["layers"]]}
+            "layers": [SimpleNamespace(name=l.name, visible=l.visible, opacity=l.opacity, image=l.image,
+                                       mask=getattr(l, "mask", None)) for l in state["layers"]]}
     last = None
     for ora, info in places(key):
         try:
@@ -112,16 +117,40 @@ def read(key: str) -> dict | None:
             # 次の置き場へ進むと、そこから戻した作業を保存するときに、読めなかったこの置き場（隣が先）へ上書きする
             raise _Unreadable("作業のファイルが壊れています") from e
         rows = data.get("layers", [])
+        try:
+            masks = _read_masks(ora, rows)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+            raise _Unreadable("作業のファイルのマスクが壊れています") from e
         layers = []
         for i, (name, img, visible, opacity) in enumerate(parts):
             row = rows[i] if i < len(rows) else {}
             layers.append(Layer(name, img.convertToFormat(QImage.Format_ARGB32_Premultiplied), visible, opacity,
                                 bool(row.get("locked", False)), bool(row.get("redpen", False)),
                                 tone=tone_layer.from_row(row.get("tone")) if isinstance(row, dict) else None,
-                                group=layer_groups.from_row(row.get("group")) if isinstance(row, dict) else None))
+                                group=layer_groups.from_row(row.get("group")) if isinstance(row, dict) else None,
+                                mask=masks.get(i),
+                                mask_on=bool(row.get("mask_on", True)) if isinstance(row, dict) else True))
         layer_groups.link(layers)
         return {"layers": layers, "info": data}
     return None
+
+
+def _mask_src(i: int) -> str:
+    """ORA の中のマスクの置き場（write_ora が書き、_read_masks が読む）。ORA を読むほかのソフトは知らないファイルとして読み飛ばす"""
+    return f"data/{i:03d}.mask.png"
+
+
+def _read_masks(ora, rows: list) -> dict:
+    """行に書いたマスクを読む（レイヤーの番号 → マスク）。前の版の作業はマスクの行が無いので空"""
+    from atelier.paint import layer_mask
+    want = {i: r["mask"] for i, r in enumerate(rows) if isinstance(r, dict) and r.get("mask")}
+    if not want:
+        return {}
+    out = {}
+    with zipfile.ZipFile(ora) as z:
+        for i, src in want.items():
+            out[i] = layer_mask.from_gray(QImage.fromData(z.read(src)))
+    return out
 
 
 def plain(state: dict, original) -> bool:
@@ -138,7 +167,8 @@ def plain(state: dict, original) -> bool:
     info = state["info"]
     if original is None or original.isNull():
         return False
-    if info.get("marks") or len(state["layers"]) > 2 or any(l.locked or l.opacity < 1 or not l.visible for l in state["layers"]):
+    if info.get("marks") or len(state["layers"]) > 2 or any(l.locked or l.opacity < 1 or not l.visible or getattr(l, "mask", None) is not None
+                                                            for l in state["layers"]):
         return False
     filled = [l.image for l in state["layers"] if _has_pixels(l.image)]
     names = [l.name for l in state["layers"]]
@@ -159,6 +189,9 @@ def same(a: dict, b: dict) -> bool:
     for x, y in zip(la, lb):
         if (x.name, x.visible, x.opacity, x.locked, getattr(x, "redpen", False)) != \
                 (y.name, y.visible, y.opacity, y.locked, getattr(y, "redpen", False)) or x.image != y.image:
+            return False
+        mx, my = getattr(x, "mask", None), getattr(y, "mask", None)
+        if (mx is None) != (my is None) or (mx is not None and (mx != my or x.mask_on != y.mask_on)):
             return False
     return all(a["info"].get(k) == b["info"].get(k) for k in ("marks", "notes", "hidden", "shapes"))
 
@@ -260,6 +293,9 @@ def write_ora(snap: dict, path: str | Path):
         for i, layer in enumerate(snap["layers"]):
             src = f"data/{i:03d}.png"
             z.writestr(src, _png_bytes(layer.image))
+            if getattr(layer, "mask", None) is not None:
+                from atelier.paint import layer_mask
+                z.writestr(_mask_src(i), _png_bytes(layer_mask.to_gray(layer.mask)))
             rows.append(f'  <layer name={quoteattr(layer.name)} src="{src}" x="0" y="0" '
                         f'opacity="{layer.opacity:.4f}" visibility="{"visible" if layer.visible else "hidden"}"/>')
         z.writestr("stack.xml", f'<?xml version="1.0" encoding="UTF-8"?>\n<image version="0.0.5" w="{w}" h="{h}">\n <stack>\n'
