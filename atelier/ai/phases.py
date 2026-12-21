@@ -3529,7 +3529,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return pt.color_count(img.convert("RGB"))
 
     def coat_blotches(img):
-        eyes = pt.eye_boxes_on(img, st.get("points") or {})
+        eyes = pt.eye_boxes_on(img, st.get("points") or {}, person=_is_person())
         return pt.blotch_mask(img, protect_boxes=eyes)
 
     def coat_new_blotches(img):
@@ -3537,7 +3537,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         検品でも崩れに数えない（coat_base の分は差し引く）ので、直しでも消さない。
         土台と重なる斑点を消すと、土台の質感まで消して絵を変える"""
         base_img = (st.get("base") or {}).get("image")
-        eyes = pt.eye_boxes_on(img, st.get("points") or {})
+        eyes = pt.eye_boxes_on(img, st.get("points") or {}, person=_is_person())
         return pt.new_blotch_mask(img, base_img, protect_boxes=eyes)
 
     def coat_base():
@@ -3643,7 +3643,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 顔・目・足の無い物・風景は目の光の確かめを飛ばす（目は無い）
             return {"flaws": flaws, "numbers": numbers, "readable": True, "unread": unread}
         pts = points(img)   # 目の光は今の絵から読んだ座標だけで確かめる（古い目の位置で通さない）
-        cl = pt.catchlights(img, pts)
+        cl = pt.catchlights(img, pts, person=_is_person())
         if cl.get("readable"):
             found = cl.get("found") or [False] * len(cl.get("boxes", []))
             flaws += [f"目の光が無い（{x}）" for x, f in zip(cl.get("eye_max", []), found) if f and x < pt.CATCHLIGHT]
@@ -3742,7 +3742,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         regions.append((se["box"], "see_through"))
             else:
                 (unmeasured if se.get("absent") or _parts_missing(se) else unread)["透け"] = se.get("reason", "透けを測れません")
-            ec = pf.eye_colors(img, pts or {})
+            ec = pf.eye_colors(img, pts or {}, person=_is_person())
             if ec.get("readable"):
                 numbers["eye_color_diff"] = ec["diff"]
                 # 左右で違う目の色（heterochromia）を頼んだ絵では、色の違いは頼んだ通り
@@ -5454,7 +5454,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 ec = {"readable": False, "reason": "測る台では最後の目の色を読みません"}
             else:
                 try:
-                    ec = pf.eye_colors(st["image"], points(st["image"]))
+                    ec = pf.eye_colors(st["image"], points(st["image"]), person=_is_person())
                 except Exception:   # noqa: BLE001
                     ec = {"readable": False}
             final_check["eye_colors"] = ec
@@ -6250,7 +6250,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         elif op == "catchlight":
                             say("瞳の上に小さな光の点を置いています: " + "、".join(s.get("flaws", [])[:3]))
                             regs = how.get("regions", [])
-                            tried, _hit = pt.add_catchlights(cur, [b for b, t in regs if t == "eye"], sure=True)
+                            tried, _hit = pt.add_catchlights(cur, [b for b, t in regs if t == "eye"], sure=True, person=_is_person())
                             tried, hit1 = pt.add_catchlights(tried, [b for b, t in regs if t not in ("eye", "face_top")])
                             tried, hit2 = pt.add_catchlights(tried, [b for b, t in regs if t == "face_top"], eye_sized=True)
                             _hit += hit1 + hit2

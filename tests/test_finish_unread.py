@@ -39,7 +39,7 @@ def run(eye, see, request=None, prompt="1girl, red scarf"):
         C.request = staticmethod(request)
     with mock.patch.object(phases, "THUMB_SHAPE", False), \
             mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-            mock.patch.object(pf, "eye_colors", lambda _im, _pts: dict(eye)), \
+            mock.patch.object(pf, "eye_colors", lambda _im, _pts, **_kw: dict(eye)), \
             mock.patch.object(pf, "see_through", lambda _im, _parts: dict(see)), \
             TemporaryDirectory() as d:
         got = phases.draw(tp.Painter(), prompt, 5, (64, 96), Path(d) / "k", checks=C, say=said.append)
