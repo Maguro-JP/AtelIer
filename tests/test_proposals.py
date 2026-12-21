@@ -250,7 +250,7 @@ class ProposalsTest(Flow):
         self.w.proposal_spin.setValue(3)
         self.painter.hold = {101, 102}
         self.start()
-        self.until(lambda: self.box() is not None and self.box().ready() == 1)
+        self.until(lambda: self.box() is not None and self.box().ready() == 1 and 101 in self.paints())   # 2 枚目を描き始めるまで待つ（遅い機械で [100] だけになった）
         b = self.box()
         self.assertTrue(b.isVisible())
         self.assertFalse(b.isModal())
