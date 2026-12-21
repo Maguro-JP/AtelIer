@@ -156,13 +156,24 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         comp = cur.reshape(-1, 3).astype(np.float32)
         lum8 = np.array([0.299, 0.587, 0.114], np.float32)
         glum = goal.reshape(-1, 3).astype(np.float32) @ lum8
+    tried = np.zeros(h * w, bool)   # 値ごとの色を fit から一度置いた画素（次は feat そのものを置く）
+    exhausted = np.zeros(h * w, bool)   # feat そのものを置いた画素。これより手本に近い色は無いので、もう一度は塗らない
     while len(pending) and (rnd < PASSES_MAX or exact):
         if stuck:
-            # 色を足しても残りが減らない: 残りの画素の値ごとに 1 色にする（1 本のストロークに 1 色のまま、手本に合わせ切る）
-            uniq, inv = np.unique(np.round(feat[pending]).astype(np.int32), axis=0, return_inverse=True)
+            # 色を足しても残りが減らない: 残りの画素の値ごとに 1 色にする（1 本のストロークに 1 色のまま、手本に合わせ切る）。
+            # 値ごとの初めの回は、合ったかを見る値（fit。なめらかな所は粒をならした値）から取る。それでも残った画素は、
+            # 1 画素の値（feat）そのものを置き、その値で合ったかを見る（重ねた見え方が手本の画素と同じになり、段も残らない）。
+            # 前は初めから feat を置いて fit で見たので、なめらかな所は粒の分だけ外れたまま毎回残り、同じ画素を同じ色で塗り直す回が
+            # 続いた（1200×1600 の粒のある手本の仕上げで、運びは 15 回目で 210 万、1,100 秒・99 回を回っても残り 1.7 万画素。
+            # 今は 24 回・運び 42 万で残り 0）
+            basis = np.where(tried[pending][:, None], feat[pending], fit[pending])
+            exhausted[pending[tried[pending]]] = True
+            tried[pending] = True
+            uniq, inv = np.unique(np.round(basis).astype(np.int32), axis=0, return_inverse=True)
             centers, labels = uniq.astype(np.float32), inv.reshape(-1)
         else:
-            centers, labels = _palette(fit[pending], rng, fit_tol[pending])
+            basis = fit[pending]
+            centers, labels = _palette(basis, rng, fit_tol[pending])
         if rnd == 0:
             labels = _settle(labels, pending, fit, centers, h, w)
             # ならしたあとの面の色は、その面の画素の平均にする（ならしで移った画素の分だけ、面の色を選び直す）
@@ -175,8 +186,8 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         # 重ねた結果の差と膜の値の差の大きい方を取る（膜の値の差で色を足していた所は、前と同じく足す）
         chosen = [_paint_value(c, allow_white) for c in centers]
         placed = _features(np.array(chosen, np.float32))
-        err = np.maximum(np.abs(fit[pending] - placed[labels]).max(axis=1),
-                         _composite_err(fit[pending], placed[labels], base[pending]))
+        err = np.maximum(np.abs(basis - placed[labels]).max(axis=1),
+                         _composite_err(basis, placed[labels], base[pending]))
         if smooth:
             # ならした値に SMOOTH_FIT の内でも、1 画素の値と REDO より違う画素は残す（描き終わりの 1 画素の差を FINISH の内に収める）
             raw = np.maximum(np.abs(feat[pending] - placed[labels]).max(axis=1),
@@ -210,8 +221,11 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             al = rgba[:, 3:4] / 255.0
             comp[pending] = base[pending] * (1 - al) + rgba[:, :3] * al
             left = np.union1d(left, _step_pixels(comp @ lum8, glum, h, w))
-        if stuck and len(left) >= len(pending):
-            break   # 値ごとの色でも減らない（丸めの外れ）。同じ運びを繰り返さない
+        if stuck:
+            # 手本の画素の値そのものを置いた画素は、塗り直しても見え方が変わらない（丸めの外れだけが残る）。同じ運びを繰り返さない。
+            # 前は残りの数が減らなくなったら回を終えたので、段を直しに隣へ広がる途中の 1 画素（まだ fit しか置いていない画素）が
+            # 段のまま残った。どの画素も値ごとの回は 2 回まで（fit と feat）なので、回は必ず終わる
+            left = left[~exhausted[left]]
         # 色を選ぶ回（PASSES_MAX）を終えた残りは、値ごとの色で合わせ切る（仕上げだけがここに来る）。前は残りが 1 画素でも
         # 減る間は色を選ぶ回を続け、残りの値がばらばらで選んだ色に近いのは 1〜3% だけのため、1 回に数画素しか減らなかった。
         # 768×512 の仕上げが 30 分を超えても終わらず（回は 20 秒に 1 回の速さで 26 回を超えた）、192×128 でも 343 回・

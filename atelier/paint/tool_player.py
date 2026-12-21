@@ -340,6 +340,9 @@ class ToolPlayer:
 
     def _finish(self):
         self.timer.stop()
+        close = getattr(self.job, "close", None)
+        if callable(close):
+            close()   # 止めた色の工程の裏の計算を終わらせる（運びの上限で待ったまま、絵と運びを持ち続けない）
         try:
             self.canvas.tool_stroke_end()
             self.canvas.tool_work_end()

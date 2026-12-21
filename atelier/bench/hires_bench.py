@@ -7,6 +7,7 @@
 時間の上限だけ）。
 
   QT_QPA_PLATFORM=offscreen python -m atelier.bench.hires_bench 出力の置き場
+  python -m atelier.bench.hires_bench --wait 出力の置き場 分   （裏で動かした台を、終わるか「分」が過ぎるまで待ち、記録を流す。Actions 用）
   環境変数: BENCH_MODEL（既定は目録のおすすめ。窓の初めの選びと同じ）、BENCH_PROMPT、BENCH_SEED、
             BENCH_FAKE=1（偽の模型と崩れを返さない偽の検品で流す。手元で経路と数え方を確かめるとき。数字は本物の絵の数字ではない）、
             BENCH_TOOL_RATE（Pro の道具の再生の速さの倍率。既定 1 は利用者と同じ速さ。絵は変わらず、待つ時間だけが変わる）
@@ -252,6 +253,58 @@ def on_paper(rgba):
     return paper
 
 
+def memory_note() -> str:
+    """進みの行に添えるメモリ（この処理の RSS と機械の空き）。Actions の機械はメモリを使い切ると、記録も絵も残さずに落ちる
+    （hires-bench の 165 分の落ち）。落ちる前の増え方を記録に残す"""
+    try:
+        import psutil
+        rss = psutil.Process().memory_info().rss / 2 ** 30
+        avail = psutil.virtual_memory().available / 2 ** 30
+        return f"メモリ {rss:.1f} GB（機械の空き {avail:.1f} GB）"
+    except Exception as e:   # noqa: BLE001  psutil が無い手元でも、台は止めない
+        return f"メモリを測れません（{type(e).__name__}）"
+
+
+def keep_stages(out: Path, seen: set) -> None:
+    """窓が工程ごとに残す絵（studio/.stages の下。点で始まる置き場は artifact に上がらない）を、出来た順に stages/ へ写す。
+    機械が途中で落ちても、それまでに出来た工程の絵が、途中で上げる artifact に入る"""
+    import shutil
+    dest = out / "stages"
+    for src in sorted((out / "studio" / ".stages").glob("*/*.png")):
+        if src in seen:
+            continue
+        dest.mkdir(exist_ok=True)
+        try:
+            shutil.copy2(src, dest / f"{src.parent.name[-14:]}-{src.name}")
+            seen.add(src)
+        except OSError:
+            pass   # 窓が書いている途中の絵は、次の見回りで写す
+
+
+def wait(out: Path, minutes: float) -> bool:
+    """裏で動かした台（Actions の hires-bench が出力の置き場の pid と exit を書く）を、終わるか minutes 分が過ぎるまで待つ。
+    待つ間は台の記録（run.log）の新しい行を流す。返すのは、まだ動いているか。台そのものは止めない（回数・秒で切らない）"""
+    log, offset_file, done = out / "run.log", out / ".log_offset", out / "exit"
+    end = time.time() + minutes * 60
+
+    def flush():
+        at = int(offset_file.read_text()) if offset_file.exists() else 0
+        if log.exists():
+            with log.open("rb") as f:
+                f.seek(at)
+                chunk = f.read()
+            if chunk:
+                sys.stdout.write(chunk.decode("utf-8", "replace"))
+                sys.stdout.flush()
+                offset_file.write_text(str(at + len(chunk)))
+
+    while not done.exists() and time.time() < end:
+        flush()
+        time.sleep(15)
+    flush()
+    return not done.exists()
+
+
 def default_model() -> str:
     """窓の初めの選びと同じ、目録のおすすめ（動作を確かめた模型のうち点の一番高い物。first_setup の best_repo）"""
     from atelier.models.catalog import verified_images
@@ -316,15 +369,20 @@ def run(out: Path) -> dict:
         if w.thread is None:
             raise RuntimeError("描くを押しても描き始めなかった: " + " / ".join(said[-3:]))
         last_note = t0
+        last_keep = t0
+        stage_seen: set = set()
         while True:   # 描き終わるまで待つ（回数・秒で切らない）
             qapp.processEvents()
             time.sleep(0.01)
             pp = getattr(w, "_phase_player", None)
             if w.thread is None and not (pp is not None and pp.active()) and not w._tool_drawing() and time.time() - t0 > 3:
                 break
+            if time.time() - last_keep > 30:
+                last_keep = time.time()
+                keep_stages(out, stage_seen)
             if time.time() - last_note > 300:
                 last_note = time.time()
-                print(f"描いています（{(last_note - t0) / 60:.0f} 分）: {said[-1] if said else ''}", flush=True)
+                print(f"描いています（{(last_note - t0) / 60:.0f} 分、{memory_note()}）: {said[-1] if said else ''}", flush=True)
                 # 時間の上限で切られても、途中の絵と、その時点の数字が残る
                 mid = qimage_to_pil(w.canvas.flatten()).convert("RGB")
                 mid.save(out / "midway.png")
@@ -335,6 +393,7 @@ def run(out: Path) -> dict:
                                                                 "defects": got}, ensure_ascii=False, indent=1), encoding="utf-8")
         for _ in range(50):
             qapp.processEvents()
+        keep_stages(out, stage_seen)
     finally:
         for p in patches:
             p.stop()
@@ -371,4 +430,10 @@ def run(out: Path) -> dict:
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1] if len(sys.argv) > 1 else "hires-out"))
+    if len(sys.argv) > 1 and sys.argv[1] == "--wait":
+        more = wait(Path(sys.argv[2]), float(sys.argv[3]))
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                f.write(f"more={'true' if more else 'false'}\n")
+    else:
+        run(Path(sys.argv[1] if len(sys.argv) > 1 else "hires-out"))
