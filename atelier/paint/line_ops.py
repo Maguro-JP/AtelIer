@@ -88,8 +88,9 @@ def big_then_near(found: list, start) -> list:
 
 
 def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: float | None = None,
-             only=None) -> list:
-    """sample（PIL の絵か RGB の配列）から、線の道具 tool の操作の列。only を渡すと、その画素（bool の配列）だけを描く"""
+             only=None, steady: bool = False) -> list:
+    """sample（PIL の絵か RGB の配列）から、線の道具 tool の操作の列。only を渡すと、その画素（bool の配列）だけを描く。
+    steady は入り抜きを付けずに引く（tool_ops.stroke_to_op）"""
     from atelier.paint.brush import PRESETS
     from atelier.paint.tool_ops import BRUSH_OF
     A = rgb_on_white(sample).copy()
@@ -145,7 +146,7 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
                     group = [x for x in seq if len(x.cells) > 1 and x.thickness_px() > max(BAND_FROM * hi, 2.0 * cell)]
                     banded.extend(group)
                     for st in bands(group, (h, w), lane, cur):
-                        op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
+                        op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm, steady=steady)
                         ops.append(op)
                         cur = op.points[-1]
                     continue
@@ -157,12 +158,12 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
             if size_cap is not None:
                 cap = size_cap if cap is None else min(cap, size_cap)
             for st in sts:
-                op = stroke_to_op(st, tool, c, "line", w, size_cap=cap, px_mm=px_mm)
+                op = stroke_to_op(st, tool, c, "line", w, size_cap=cap, px_mm=px_mm, steady=steady)
                 ops.append(op)
                 cur = op.points[-1]
         if thick:
             for st in bands(thick, (h, w), lane, cur):
-                op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
+                op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm, steady=steady)
                 ops.append(op)
                 cur = op.points[-1]
         if tool not in BIG_FIRST and len(ops) - first > 1:

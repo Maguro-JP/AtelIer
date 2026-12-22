@@ -30,6 +30,10 @@ ERASE_MARGIN = 2.0     # 消しゴムを消す線より広くする幅（直径�
 HOLE_MOST = 9          # 描いた線の中の抜けとみる塊の大きさの上限（画素。3 画素の線の 1 升ほど。私の推測）
 JOIN_PX = 1            # 線の途切れを描き足すとき、手本の線に沿って両側の描いた線へ重ねる長さ（画素。2 ではラフ画の描き足しが線を引く回の 3.1 倍のコマになった。私の推測）
 
+SOLID_PENS = ("gpen",)   # 線の中に紙の目を残さない道具（筆圧で太さだけが変わるインクのペン）。描き足しは入り抜きを付けずに引く
+SOLID_LEAST = 1 / 3      # SOLID_PENS の描き足しの太さの下限（道具の一番太い太さに対する割合）。回ごとに 1 画素まで細くすると、点の縁が
+                         # 薄くて線の中の紙を覆いきらず、同じ所を何十回もなぞって止まった（私の推測の値）
+
 
 def target_ink(sample) -> np.ndarray:
     return ink_mask(rgb_on_white(sample))
@@ -150,24 +154,30 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
         extra = _own(d & ~dilate(t, LINE_TOL), protect)
         keep = (layer_rgba[..., 3] > 0) & ~extra
         ops = _erase_ops(extra, w, max(2.0, cap * 2), start, keep)
+    solid = tool in SOLID_PENS
+    if solid:
+        from atelier.paint import tool_motion
+        cap = max(cap, tool_motion.size_range_px(tool, tool_motion.px_per_mm((w, h)))[1] * SOLID_LEAST)
     missing = t & ~covered(layer_rgba, sample)
     if only is not None:
         missing &= np.asarray(only, bool)
     if missing.sum() >= SPECK:
-        reach = _gaps(missing, t)
+        reach = _gaps(missing, t, solid)
         if only is not None:
             reach &= np.asarray(only, bool)
         if reach.sum() >= SPECK:
-            ops += line_ops(sample, tool, color=color, start=start, size_cap=cap, only=reach)
+            ops += line_ops(sample, tool, color=color, start=start, size_cap=cap, only=reach, steady=solid)
     return ops
 
 
-def _gaps(missing: np.ndarray, t: np.ndarray) -> np.ndarray:
+def _gaps(missing: np.ndarray, t: np.ndarray, solid: bool = False) -> np.ndarray:
     """線の描き足しで引く所（#420）。足りない画素だけを渡すと、線の途中の小さな抜けが 1 升の塊になり、離れた所へ点を続けて
     打った（3 画素の線に 2×2 の抜けを 25 か所空けた試しで、描き足し 24 手のうち 22 手が 3 画素より短い点）。
     - 描いた線の中の小さな抜け（手本の大きな線の中にある、HOLE_MOST 画素より小さい塊）は点で打たない（線の跡の中の紙の目）
     - 線の途切れは、手本の線に沿って両側の描いた線まで JOIN_PX 伸ばした所を引き、元の線とつながる 1 本で埋める
-    - 手本そのものが小さい印の所（模様の点）は、点のまま打つ"""
+    - 手本そのものが小さい印の所（模様の点）は、点のまま打つ
+    solid（インクのペン）では、線の縁（1 画素）でない内側の抜けは紙の目とみず、小さくても埋める。ペンの太さより太い線は何本か
+    並べて引くので、線と線の間の紙は 1 画素幅の切れ切れの塊になり、HOLE_MOST より小さい抜けとして白い筋のまま残った（B-463）"""
     lab, n = label(missing)
     if not n:
         return missing
@@ -181,6 +191,8 @@ def _gaps(missing: np.ndarray, t: np.ndarray) -> np.ndarray:
     hole = small & (host > HOLE_MOST * 4)
     hole[0] = True
     keep = ~hole[lab] & missing
+    if solid:
+        keep |= missing & ~dilate(~t, 1)
     if not keep.any():
         return keep
     return dilate(keep, JOIN_PX) & t
