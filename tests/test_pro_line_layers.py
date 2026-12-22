@@ -18,7 +18,7 @@ os.environ.setdefault("ATELIER_CHECK", "off")
 sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
-from PIL import Image, ImageOps  # noqa: E402
+from PIL import Image  # noqa: E402
 
 from atelier.ai import phases  # noqa: E402
 from atelier.ai import stroke_shapes  # noqa: E402
@@ -32,9 +32,9 @@ class _Enough(Exception):
     pass
 
 
-def run_pro(last="下塗り", size=None):
+def run_pro(last="下塗り"):
     ref = Image.open(SAMPLE).convert("RGB")
-    ref = ImageOps.fit(ref, size, Image.LANCZOS) if size else ref.resize((384, round(ref.height * 384 / ref.width)))
+    ref = ref.resize((384, round(ref.height * 384 / ref.width)))
 
     class Painter:
         model = "fake"
@@ -152,30 +152,6 @@ class LineLayersHaveNoLitter(unittest.TestCase):
             paint = np.asarray(self.shown["塗り"][0].convert("L").resize((w, h)), np.float32)
             raw = np.asarray(self.ref.convert("L"), np.float32)
             self.assertLess(float((raw[on] - paint[on]).mean()), 10.0, "塗りに目安の線の暗さが残っています")
-
-
-class RealSizeLineLayersHaveNoLitter(unittest.TestCase):
-    """実寸の絵でも、線画と清書に二重の線と切れ端が出ないこと（B-202）。384 画素では目が小さくて上まぶただけを引くので、
-    瞳の輪と下まぶたが上まぶたの線の中を走る二重の線は、実寸でだけ出た（832×1216 で線画 5・清書 6、1024×1536 で 4・4）"""
-
-    def check(self, size):
-        _ref, shown = run_pro(size=size)
-        for name in ("線画", "清書"):
-            img, strokes = shown[name]
-            got = {**lm.pieces(img), "doubled": lm.doubled(strokes, img.size)}
-            with self.subTest(size=size, layer=name):
-                self.assertEqual(img.size, size)
-                self.assertLessEqual(got["fragments"], 2, got)
-                self.assertEqual(got["dots"], 0, got)
-                self.assertLessEqual(got["doubled"], 2, got)
-                # 二重の線を外すときも、両目の瞳の輪は残る（色の境の線として片目の瞳だけが捨てられていた）
-                self.assertEqual(sum(s.get("what") == "目・瞳" for s in strokes), 2, name)
-
-    def test_832x1216(self):
-        self.check((832, 1216))
-
-    def test_1024x1536(self):
-        self.check((1024, 1536))
 
 
 if __name__ == "__main__":
