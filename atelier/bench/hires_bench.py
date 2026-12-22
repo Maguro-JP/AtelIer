@@ -398,6 +398,10 @@ def run(out: Path) -> dict:
             if time.time() - last_keep > 30:
                 last_keep = time.time()
                 keep_stages(out, stage_seen)
+                # 線がなぞる元の絵を、描けたらすぐ残す。前は描き終わりにだけ残したので、時間の上限で止まった回では、
+                # 線の崩れが元の絵にあるのか、なぞりで出たのかを分けられなかった
+                if painter.first is not None and not (out / "base.png").exists():
+                    painter.first.save(out / "base.png")
             if time.time() - last_note > 300:
                 last_note = time.time()
                 print(f"描いています（{(last_note - t0) / 60:.0f} 分、{memory_note()}）: {said[-1] if said else ''}", flush=True)
