@@ -132,10 +132,13 @@ class ProFillLooksPaintedTest(unittest.TestCase):
         prev, prev_up = None, None
         fast = far = gap = frames = 0
         while not job.done:
-            at = job._at
+            at, cut = job._at, job.trimmed
             job.advance(1)
             # このコマに通った区切りに、置く画素の無い区切り（塗り終えた所を通ってつなぐ所）があったか
-            passed = job._events[at:job._at + 1]
+            # 先に作った運びは TRIM_AT ごとに前を捨てて番号を詰める（replay_job._release）。詰めたコマは、詰めた数だけ戻して読む。
+            # 戻せない（このコマに通った運びを捨てた）コマは、通った区切りが読めないので、置く画素の無い区切りを通ったとみなす
+            at -= job.trimmed - cut
+            passed = job._events[max(at, 0):job._at + 1] + ([("move", (0, 0, 0), [], [], None)] if at < 0 else [])
             glided = any(e[0] == "move" and not len(e[2]) for e in passed)
             frames += 1
             tip = job.tip
@@ -149,13 +152,16 @@ class ProFillLooksPaintedTest(unittest.TestCase):
                 step = math.dist(prev[:2], tip[:2])
                 # 筆を上げて運ぶ所と、置く画素の無い区切りは、画面が変わらないので、筆の太さで刻まず塗る速さの TRAVEL_X 倍で運ぶ
                 # （B-374。半径で刻むと、細い筆の運びの間ずっと画面が止まって見えた）。画素を置く所は今までどおり半径の STEP_R 倍まで
+                # 細い筆は人の筆の FINE_FLOOR 倍までは進む（細い所を人の 10 分の 1 の速さでなぞらない）
                 limit = (job.speed * ReplayJob.TRAVEL_X if (prev_up or not job.touching or glided)
-                         else ReplayJob.STEP_R * max([r, prev[2]] + [e[1][2] for e in passed if e[0] == "move"]))
+                         else max(ReplayJob.STEP_R * max([r, prev[2]] + [e[1][2] for e in passed if e[0] == "move"]),
+                                  ReplayJob.FINE_FLOOR * job.speed))
                 # 筆圧で区切りごとに半径が変わる（0.1.466）ので、そのコマで通った区切りのいちばん太い筆の半径で見る
                 fast += step > limit + 1e-6
             if new.any():
                 ys, xs = np.nonzero(new)
-                far += float(np.sqrt((xs - tip[0]) ** 2 + (ys - tip[1]) ** 2).max()) > 2.3 * r
+                # 色が現れてよいのは、このコマに筆先が通った所の丸の中（細い筆は人の筆の FINE_FLOOR 倍まで進むので、その道のりの分も）
+                far += float(np.sqrt((xs - tip[0]) ** 2 + (ys - tip[1]) ** 2).max()) > max(2.3 * r, ReplayJob.FINE_FLOOR * job.speed + 1.3 * r)
             part = job._part
             if job.touching and part is not None and part[0] == job._at:
                 sidx = part[1]

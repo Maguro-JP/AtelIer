@@ -411,7 +411,9 @@ class ProposalsTest(Flow):
         self.w.proposal_spin.setValue(3)
         self.painter.hold = {101}
         self.start()
-        self.until(lambda: self.box() is not None and self.box().ready() == 1)
+        # 2 枚目を描き始めてから押す。1 枚目が窓に出た直後は 2 枚目の paint がまだ呼ばれていないことがあり、
+        # そこで押すと窓は正しく残りを描かずに止めるので、並びが [100, 100, 101, 102] になって落ちた（B-465）
+        self.until(lambda: self.box() is not None and self.box().ready() == 1 and 101 in self.paints())
         first = self.box()
         self.asked.append((first.ready(), first.fix))
         QTest.mouseClick(first.redo, Qt.LeftButton)
