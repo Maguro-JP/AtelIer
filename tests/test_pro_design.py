@@ -122,11 +122,11 @@ def _draw_once(phases_seq, extra_need=0):
     begin, to = c.tool_stroke_begin, c.tool_stroke_to
     pts = []
 
-    def spy_begin(x, y, brush, color, size, pressure=1.0):
+    def spy_begin(x, y, brush, color, size, pressure=1.0, **more):
         queue = w._pro_tool_queue
         pts[:] = [[(x, y)]]
         run.strokes.append([queue.current, _brush(brush), pts[0], None])
-        begin(x, y, brush, color, size, pressure)
+        begin(x, y, brush, color, size, pressure, **more)
 
     def spy_to(x, y, pressure=1.0):
         pts[0].append((x, y))

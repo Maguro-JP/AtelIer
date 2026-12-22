@@ -50,11 +50,13 @@ class PlusReplayFailure(Flow):
         self.w.show_phase_work = keep_unfaded
         ended = []
         # 窓は 1 コマに筆の道のりの分だけ区切り（step）を進め、絵（picture）は 1 コマに 1 回作る（brush_reveal.Player._paced_step）。
-        # 落とすのは見せたコマの数が delay になったあとの区切り、見せた絵を控えるのは絵を作る所
+        # 落とすのは見せたコマの数が delay に届いたあとの初めの区切り、見せた絵を控えるのは絵を作る所。
+        # 「ちょうど delay 枚」で待つと、delay 枚目が筆を上げる所で終わった回は、次のコマが区切りを進めずに絵だけを作り
+        # （Player._pace_lifted）、枚数が delay を跳び越えて、仕込んだ失敗が一度も起きずに最後まで描いた（遅い機械でだけ落ちた）
         original_step, original_picture = InkTraceReplay.step, InkTraceReplay.picture
         def step(replay):
             if stages and stages[-1] == "線画":
-                if len(frames) == delay or ended:
+                if len(frames) >= delay or ended:
                     if not frames:
                         # 筆が 1 コマも出ないうちに落ちた回は、下のレイヤーを仮に薄くする前の見え方に戻る（#463）
                         frames.append(unfaded[-1])
@@ -103,7 +105,8 @@ class PlusReplayFailure(Flow):
         visible=[]
         original_step,original_picture=ColorReplay.step,ColorReplay.picture
         def step(replay):
-            if stages and stages[-1]=="塗り" and len(visible)==2:
+            # 2 枚見せたあとの初めの区切りで落とす（「ちょうど 2 枚」で待たない。理由は check_error の注釈）
+            if stages and stages[-1]=="塗り" and len(visible)>=2:
                 raise OSError("fixture color frame failed")
             return original_step(replay)
         def picture(replay):

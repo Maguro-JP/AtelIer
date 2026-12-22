@@ -767,7 +767,8 @@ class ToolPlayer:
                     # 筆は 1 本で、画面の 1 コマには 1 か所しか描かない。このコマで引き終えた線から離れた所の線は、次のコマから引く
                     # （運びはこのコマで終えてある。前は速めた回で、同じコマに離れた 2 か所の線が出た）
                     break
-                self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p)
+                self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p,
+                                              lead=self.op.lead)
                 self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._paper_seconds(self.op), 0.0
                 self.pos = (x, y)
                 continue

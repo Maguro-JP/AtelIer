@@ -58,11 +58,11 @@ class EraserKeepsWorkTest(unittest.TestCase):
             work = self_.canvas.layers[self_.canvas.tool_work_layer()]
             state["job"] = (work, alpha(work))
 
-        def begin(self_, x, y, brush, color, size, pressure=1.0):
+        def begin(self_, x, y, brush, color, size, pressure=1.0, **more):
             if brush == "消しゴム":
                 got["strokes"] += 1
                 state["snap"] = [(L, alpha(L)) for L in self_.layers]
-            return begin0(self_, x, y, brush, color, size, pressure)
+            return begin0(self_, x, y, brush, color, size, pressure, **more)
 
         def end(self_):
             out = end0(self_)

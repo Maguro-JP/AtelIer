@@ -334,17 +334,29 @@ class ProToolDrawMixin:
             changed = self._line_mend_area(kind, previous, sample, existing) if not fresh else None
             gone = None
             if changed is not None:
-                from atelier.paint.line_mend_job import to_cover
+                from atelier.paint.line_mend_job import COVER_DONE, to_cover
                 from atelier.paint.refine_ops import target_ink
                 from atelier.paint.stroke_marks import dilate
                 # 覆うのは、直した所の中で今のレイヤーに描いてある線（前の直しのレイヤーの線も）のうち、今の手本の線でない所。
                 # 手本の線の差（target_ink）だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた
                 drawn = existing[..., 3] > 0
+                under = existing[..., 3].copy()   # 直しのレイヤーの下に見えている線の濃さ（工程のレイヤーと前の直しのレイヤー）
                 for name in [k for k in live if k.startswith(f"{kind}（直し")]:
                     px = np.asarray(qimage_to_pil_rgba(live[name].image))
                     ink, white = px[..., 3] > 0, px[..., :3].min(axis=2) >= 250
                     drawn = (drawn | (ink & ~white)) & ~(ink & white)
-                gone = to_cover(drawn & changed & ~dilate(target_ink(sample), 1))
+                    under = np.where(ink & white, np.where(px[..., 3] >= COVER_DONE, 0, under),
+                                     np.maximum(under, px[..., 3])).astype(np.uint8)
+                # 今の手本の線の隣 1 画素は、今の線の縁のにじみと見分けられないので、消えた線とみない（直しのレイヤーを立てるかは
+                # これで決める。線が 1 画素揺れただけの描き直しでレイヤーを増やさない）
+                now = target_ink(sample)
+                far = drawn & changed & ~dilate(now, 1)
+                gone = to_cover(far)
+                if gone.any():
+                    # 直しのレイヤーを立てる回は、前の手本にだけ線があった画素を、今の線の隣でも覆う。消えた線そのものなので、
+                    # 覆わないと、消えた線・動いた線の縁が今の線の脇に残った（832×1216 の清書で、手本に無い暗い画素が 300。B-475）
+                    was = target_ink(pro.fit(previous, sample.size))
+                    gone = to_cover(far | (drawn & changed & was & ~now))
             if gone is not None and gone.any():
                 # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの画素には
                 # 触らない（消しゴムが消してよいのは同じ工程がいま置いた誤りだけ。前の回の線を消すと出来ていた絵を壊した）。
@@ -360,7 +372,10 @@ class ProToolDrawMixin:
                 canvas.rebuild()
                 if hasattr(self, "_refresh_layers"):
                     self._refresh_layers()
-                job = LineMendJob(sample, tool, changed, gone, color=color, pace_x=pace_x)
+                # 線は描く側のストローク（plan）で引き、清書の直しは見えている線が手本に足りない所を描き足す。あとに清書が来る
+                # 線画の直しは描き足さない（線画で清書しない。draft_line_job と同じ決まり）
+                job = LineMendJob(sample, tool, changed, gone, color=color, pace_x=pace_x, plan=plan, parts=parts, under=under,
+                                  topup=not (parts_tag or {}).get("draft_line"))
             else:
                 make = ToolJob
                 if (parts_tag or {}).get("draft_line"):

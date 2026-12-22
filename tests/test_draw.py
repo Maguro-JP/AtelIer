@@ -1730,26 +1730,31 @@ class UsableTest(unittest.TestCase):
         while time.time() < end:
             self.app.processEvents()
 
+    def until_on_screen(self, area, widget, s=5.0):
+        """窓を画面に収める処理（window_fit）は、表示のあとや、動かした 0.3 秒あとの事象で動く。機械が重いと、決めた 0.6 秒の
+        待ちでは間に合わずに落ちた（B-482）。収まるまで、長くても s 秒待つ"""
+        import time
+        end = time.time() + s
+        while not area.contains(widget.frameGeometry()) and time.time() < end:
+            self.spin(0.1)
+
     def test_window_and_dialogs_stay_on_screen(self):
         from PySide6.QtWidgets import QDialog
         area = self.w.screen().availableGeometry()
         self.w.resize(area.width() * 3, area.height() * 3)
         self.w.move(area.right() - 10, area.bottom() - 10)
-        self.spin()
+        self.until_on_screen(area, self.w)
         self.assertTrue(area.contains(self.w.frameGeometry()), (area, self.w.frameGeometry()))
         d = QDialog(self.w)
         d.resize(400, area.height() * 4)   # 縦に長い窓
         d.show()
-        import time
-        end = time.time() + 5   # 窓を画面に収める処理は表示のあとの事象で動く。機械が重いと 0.6 秒では間に合わなかった
-        while not area.contains(d.frameGeometry()) and time.time() < end:
-            self.spin(0.1)
+        self.until_on_screen(area, d)
         self.assertTrue(area.contains(d.frameGeometry()), (area, d.frameGeometry()))
         d.close()
         dock = self.w.panels["layers"][0]
         dock.setFloating(True)
         dock.resize(300, area.height() * 3)
-        self.spin()
+        self.until_on_screen(area, dock)
         self.assertTrue(area.contains(dock.frameGeometry()), (area, dock.frameGeometry()))
 
     def test_every_panel_scrolls(self):

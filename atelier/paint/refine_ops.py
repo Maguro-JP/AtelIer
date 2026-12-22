@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from atelier.paint import tool_motion
 from atelier.paint.fill_ops import fill_ops
 from atelier.paint.line_ops import line_ops
 from atelier.paint.stroke_marks import channel_max, dilate, label
@@ -29,6 +30,10 @@ PROGRESS_MIN = 0.002   # 誤りがこれだけ減らない回は「進まなか�
 ERASE_MARGIN = 2.0     # 消しゴムを消す線より広くする幅（直径。左右 1 画素ずつ）
 HOLE_MOST = 9          # 描いた線の中の抜けとみる塊の大きさの上限（画素。3 画素の線の 1 升ほど。私の推測）
 JOIN_PX = 1            # 線の途切れを描き足すとき、手本の線に沿って両側の描いた線へ重ねる長さ（画素。2 ではラフ画の描き足しが線を引く回の 3.1 倍のコマになった。私の推測）
+
+# 線の内側を押して埋める道具（硬い穂先のペン）。穂先が硬いので、線の内側に残った紙は薄まらずに白い筋として見える。
+# 内側の塗り残しは、回ごとに細くなる描き足しの線ではなく、押して運ぶ線（line_ops の press）で埋める（B-463）
+SOLID_PENS = ("gpen",)
 
 
 def target_ink(sample) -> np.ndarray:
@@ -72,12 +77,17 @@ def composite(below_rgb: np.ndarray, layer_rgba: np.ndarray, opacity: float = 1.
     return np.rint(below_rgb.astype(np.float32) * (1 - a) + layer_rgba[..., :3].astype(np.float32) * a).astype(np.uint8)
 
 
-def score_lines(layer_rgba: np.ndarray, sample) -> dict:
+def score_lines(layer_rgba: np.ndarray, sample, only=None) -> dict:
+    """線の工程の近さ。only（bool の配列）を渡すと、その画素の中の手本の線と描いた線だけで測る（線の直しの回が直した所の中だけを描くとき）"""
     t = target_ink(sample)
-    d = drawn_ink(layer_rgba)
+    done = covered(layer_rgba, sample)
+    far = drawn_ink(layer_rgba) & ~dilate(t, LINE_TOL)
+    if only is not None:
+        m = np.asarray(only, bool)
+        t, done, far = t & m, done & m, far & m
     n = max(1, int(t.sum()))
-    cover = float(covered(layer_rgba, sample).sum()) / n
-    extra = float((d & ~dilate(t, LINE_TOL)).sum()) / n
+    cover = float(done.sum()) / n
+    extra = float(far.sum()) / n
     return {"cover": round(cover, 4), "extra": round(extra, 4), "error": round((1 - cover) + extra, 4)}
 
 
@@ -150,16 +160,57 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
         extra = _own(d & ~dilate(t, LINE_TOL), protect)
         keep = (layer_rgba[..., 3] > 0) & ~extra
         ops = _erase_ops(extra, w, max(2.0, cap * 2), start, keep)
-    missing = t & ~covered(layer_rgba, sample)
-    if only is not None:
-        missing &= np.asarray(only, bool)
+    lacking = t & ~covered(layer_rgba, sample)
+    missing = lacking if only is None else lacking & np.asarray(only, bool)
     if missing.sum() >= SPECK:
         reach = _gaps(missing, t)
+        inner = _inner_gaps(missing, t, t & ~lacking) if tool in SOLID_PENS else None
         if only is not None:
             reach &= np.asarray(only, bool)
+            if inner is not None:
+                inner &= np.asarray(only, bool)
+        if inner is not None and inner.sum() >= SPECK:
+            # 内側の塗り残しと、その隣の縁の画素は、細い描き足しの線では描かない。縁の画素は隣に墨があれば描けたとみる
+            # （covered）ので、内側を埋めれば足りる。縁だけのかけらを細い線で拾うと、升の隣どうしのかけらが 1 本につながり、
+            # 離れた線の間の紙を細い線が渡った
+            reach &= ~dilate(inner, 1)
+        else:
+            inner = None
         if reach.sum() >= SPECK:
             ops += line_ops(sample, tool, color=color, start=start, size_cap=cap, only=reach)
+        if inner is not None:
+            # 太さの上限は回が進んでも下げない（道具の一番太い太さまで）。回ごとに細くすると、太い線の内側の帯を細い線が
+            # 1 回に 1 画素ほどしか埋められず、進みが止まったとみて白い筋を残したまま終えた
+            wide = tool_motion.size_range_px(tool, tool_motion.px_per_mm((w, h)))[1]
+            at = tuple(float(v) for v in ops[-1].points[-1][:2]) if ops else start
+            ops += line_ops(sample, tool, color=color, start=at, size_cap=wide, only=inner, press=True)
     return ops
+
+
+INNER_BESIDE = 0.25   # 内側の足りない塊の画素のうち、描いた線の脇（INNER_NEAR 画素まで）にある割合が、これより小さい塊は
+INNER_NEAR = 2        # まだ引いていない線とみる（描いた線の内側に残った紙ではない。どちらも私の推測）
+
+
+def _inner_gaps(missing: np.ndarray, t: np.ndarray, done=None) -> np.ndarray:
+    """足りない画素のうち、手本の線の内側（縁の 1 画素を除いた所）にある所（B-463）。押して運ぶ線で埋める所。
+    描いた線との継ぎ目に紙を残さないよう、手本の線の中で JOIN_PX 画素だけ広げる（手本の線の外へは広げない）。
+    done（手本の線のうち描けている画素）を渡すと、まだ引いていない線（描いた線が脇に無い塊）は入れない。押して運ぶ線は
+    描いた線の内側に残った紙を埋める線で、筆圧をほとんど抜かない。描いてあるレイヤーへ足した線を丸ごとこの線で引くと、
+    入りと抜きが無くなり（端の筆圧 0.05 → 0.85）、縁を引く線も省くので線が細った。丸ごと足りない線は、
+    入りと抜きのある線で先に引き（_gaps → line_ops）、その内側に残った紙を次の回にここで埋める"""
+    keep = missing & ~dilate(~t, 1)
+    if not keep.any():
+        return keep
+    if done is not None:
+        lab, n = label(keep)
+        size = np.bincount(lab.ravel(), minlength=n + 1)
+        beside = np.bincount(lab[keep & dilate(done, INNER_NEAR)], minlength=n + 1)
+        mine = beside >= INNER_BESIDE * size
+        mine[0] = False
+        keep = mine[lab]
+        if not keep.any():
+            return keep
+    return dilate(keep, JOIN_PX) & t
 
 
 def _gaps(missing: np.ndarray, t: np.ndarray) -> np.ndarray:
