@@ -34,6 +34,7 @@ JOIN_PX = 1            # 線の途切れを描き足すとき、手本の線に�
 # 線の内側を押して埋める道具（硬い穂先のペン）。穂先が硬いので、線の内側に残った紙は薄まらずに白い筋として見える。
 # 内側の塗り残しは、回ごとに細くなる描き足しの線ではなく、押して運ぶ線（line_ops の press）で埋める（B-463）
 SOLID_PENS = ("gpen",)
+TRACED_PENS = ("gpen", "pen")   # まだ引いていない線を、手本の線の太さのまま芯をなぞって引く道具（線画と清書のペン。B-479）
 
 
 def target_ink(sample) -> np.ndarray:
@@ -176,6 +177,17 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
             reach &= ~dilate(inner, 1)
         else:
             inner = None
+        if tool in TRACED_PENS:
+            # まだ引いていない線は、手本の線の太さのまま線の芯をなぞる。細い描き足しの線で引くと、手本より細く引いてから
+            # 残りを埋めることになり、継ぎ足した縁の分だけ手本より太くなった（B-479）
+            fresh = _undrawn(missing, t & ~lacking) & reach
+            if fresh.sum() >= SPECK:
+                from atelier.paint.pro_layers import PLAN_WIDE
+                got = line_ops(sample, tool, color=color, start=start, only=fresh, wide=PLAN_WIDE)
+                if got:
+                    ops += got
+                    start = tuple(float(v) for v in got[-1].points[-1][:2])
+                    reach &= ~fresh
         if reach.sum() >= SPECK:
             ops += line_ops(sample, tool, color=color, start=start, size_cap=cap, only=reach)
         if inner is not None:
@@ -189,6 +201,17 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
 
 INNER_BESIDE = 0.25   # 内側の足りない塊の画素のうち、描いた線の脇（INNER_NEAR 画素まで）にある割合が、これより小さい塊は
 INNER_NEAR = 2        # まだ引いていない線とみる（描いた線の内側に残った紙ではない。どちらも私の推測）
+
+
+def _undrawn(missing: np.ndarray, done: np.ndarray) -> np.ndarray:
+    """足りない画素のうち、まだ引いていない線の画素。描いた線が脇にほとんど無い塊（_inner_gaps と同じ物差し）を、
+    塊のまわり JOIN_PX 画素（描いた線との継ぎ目）まで広げて返す"""
+    lab, n = label(missing)
+    size = np.bincount(lab.ravel(), minlength=n + 1)
+    beside = np.bincount(lab[missing & dilate(done, INNER_NEAR)], minlength=n + 1)
+    mine = (beside < INNER_BESIDE * size) & (size >= HOLE_MOST)
+    mine[0] = False
+    return dilate(mine[lab], JOIN_PX)
 
 
 def _inner_gaps(missing: np.ndarray, t: np.ndarray, done=None) -> np.ndarray:

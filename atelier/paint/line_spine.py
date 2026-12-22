@@ -402,6 +402,8 @@ def spine_ops(pc, shape, core, shade, off, mine_edge, ink, tool: str, color, px_
     kept, ops = [], []
 
     def draw(pts, half, spot):
+        if len(pts) > 1 and not np.any(pts != pts[0]):
+            pts, half = pts[:1], half[:1]   # 動かない道は点。線として引くと、筆圧の強弱の無い線になる
         kept.append((pts, half))
         covered[spot] = True
         # 点 1 つの跡は、丸 1 つをそのままの大きさで置く（点は重ならないので、線のようには太らない）
