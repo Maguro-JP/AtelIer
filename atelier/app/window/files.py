@@ -14,6 +14,34 @@ import os
 import time
 
 
+
+# 処理を終えるとき、窓ごとの書き物の裏の糸（io）が並べた書き物を書き終えるまで待ってから終える。閉じずに捨てた窓
+# （hide と deleteLater だけ）の糸が、処理の終わりにまだ QImage.save で絵を書いていると、PySide の後始末と重なって
+# Segmentation fault で落ちた（tests/test_reveal_human が全部通ったあと。core の落ちた糸は QImageWriter::write）
+_IO_LIVE = []   # (糸, 並び) の弱い参照の組
+_IO_HOOKED = []  # 終わりの処理に入れたか（1 回だけ入れる）
+
+
+def _drain_io_threads():
+    for tref, qref in list(_IO_LIVE):
+        thread, q = tref(), qref()
+        if thread is None or q is None or not thread.is_alive():
+            continue
+        q.put(None)          # 並んだ書き物のあとに終わりの印を入れ、そこまで書かせる
+        thread.join(30.0)    # 窓を閉じる前の待ち（wait_io）と同じ上限
+
+
+def _drain_at_exit(thread, q):
+    """io の糸を、処理の終わりに書き終えるまで待つ物に入れる。終わりの処理（atexit）は後に入れた物から先に動くので、
+    PySide の後始末（PySide を読み込んだときに入る）より先に動く"""
+    import atexit
+    import weakref
+    if not _IO_HOOKED:
+        atexit.register(_drain_io_threads)
+        _IO_HOOKED.append(True)
+    _IO_LIVE[:] = [(t, r) for t, r in _IO_LIVE if t() is not None]
+    _IO_LIVE.append((weakref.ref(thread), weakref.ref(q)))
+
 class FilesMixin:
     """作業ファイルの開閉と保存、書き出し、自動保存、更新、続きからの再開（Window が継承する）"""
 
@@ -314,7 +342,9 @@ class FilesMixin:
                             pass
                     w = None
                     q.task_done()
-            threading.Thread(target=loop, args=(self._io_queue,), name="io", daemon=True).start()
+            thread = threading.Thread(target=loop, args=(self._io_queue,), name="io", daemon=True)
+            _drain_at_exit(thread, self._io_queue)
+            thread.start()
         self._io_queue.put((work, self._bg_register(done, name)))
 
     def _bg_done(self, got):

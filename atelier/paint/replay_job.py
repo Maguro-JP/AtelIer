@@ -287,8 +287,10 @@ class ReplayJob:
                     if planned:
                         self._finish()
                         return None
-                    if not moved:
-                        self.wait_frames += 1   # 裏の計算に追いついた（めったに無い。数えて試験で見る）
+                    # 裏の計算に追いついた（めったに無い。数えて試験で見る）。途中まで進んでから追いついたコマも数える
+                    # （そのコマは出来ている運びを使い切って、決めた道のりより手前で止まる。数えないと、混んだ機械で計算が遅れたコマを
+                    # 筆が遅いコマと読み違えた。tests/test_pro_brush_human_speed が CI で中央値 0.07 になった）
+                    self.wait_frames += 1
                     break
                 if self._budget <= 0.0:
                     break
