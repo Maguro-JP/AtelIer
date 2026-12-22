@@ -26,6 +26,8 @@ LINE_GAP_SPAN = 0.9          # つなぐ端点どうしの距離は、形の枠�
 LINE_GAP_BRIDGES = 4         # 輪郭の欠けとしてつなぐ本数の上限（私の推測）
 OUTLINE_GROW = 0.0015      # 外の輪郭を太らせる幅（短い辺の割合。64 画素なら 1 画素、768 画素なら 1 画素、1216 画素なら 2 画素。私の推測）。0.004（768 画素で 3 画素）では線が 8 画素になり、顔の幅 130 画素の全身の絵で輪郭が潰れて見えた（検証 46127844791）
 DUST_MAX_PIXELS = 64       # ゴミ: 塊の画素数がこれ以下ならゴミ（私の推測）
+DUST_DOT_SIDE = 256        # ゴミ: 上の 64 画素を決めた絵の短い辺。これより大きい絵では、丸い点の面積の上限だけを短い辺の 2 乗に比例させる
+DUST_DOT_ROUND = 1.6       # ゴミ: 塊の面積が、中に入る一番大きい円の面積のこの倍までなら丸い点とみる（円は 1.0〜1.2、正方形は 1.3、長さが太さの 2 倍の線は 2.3 以上。私の推測）
 DUST_SIZE_MOST = 0.05      # ゴミ: 塊の長い辺が短い辺のこの割合以下（ただし 3 画素以上）ならゴミ（私の推測）
 DUST_PATTERN_MIN = 8       # ゴミ: 同じくらいの大きさの小さい塊がこれ以上あれば、ゴミではなく模様（星・雪・質感）（私の推測）
 DUST_PATTERN_SPAN = 0.25   # ゴミ: 模様とみなすには、塊の集まりが絵の幅・高さのこの割合以上に広がっていること（私の推測）。一か所に固まった欠片は模様ではない
@@ -950,6 +952,49 @@ def _components(image):
     return lab, sizes, int(np.argmax(sizes)) + 1
 
 
+def _dust_dots(lab, sizes, big, isolated=True):
+    """DUST_MAX_PIXELS より大きいが、絵の大きさに比例させた上限までの、丸い点の番号の集まり。
+
+    模型の描いた点は絵の大きさに比例して大きくなるので、64 画素のままでは 832×1216 の直径 10 画素の点を見落とす。
+    一方、道具で引いた線は太さが mm と画素の下限で決まり、絵の大きさに比例しない。上限を全部の塊で広げると、
+    眉やマフラーの短い線までゴミとして消えた。そこで、太さと長さの違う塊（線）は前の上限のままにし、丸い点だけを足す。
+    isolated なら、線の近くの点と、上下左右のどちらへ伸ばしても線に当たる点（輪郭の途切れた頭の中の瞳など）を外す"""
+    import numpy as np
+    from scipy import ndimage
+    h, w = lab.shape
+    most = DUST_MAX_PIXELS * (min(h, w) / DUST_DOT_SIDE) ** 2
+    limit = max(3, min(h, w) * DUST_SIZE_MOST)
+    if most <= DUST_MAX_PIXELS:
+        return set()
+    dots = set()
+    objs = ndimage.find_objects(lab)
+    for k, sl in enumerate(objs, 1):
+        if k == big or sl is None or not DUST_MAX_PIXELS < sizes[k - 1] <= most:
+            continue
+        if max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) > limit:
+            continue
+        r = float(ndimage.distance_transform_edt(np.pad(lab[sl] == k, 1)).max())
+        if sizes[k - 1] <= DUST_DOT_ROUND * np.pi * r * r:
+            dots.add(k)
+    if not dots or not isolated:
+        return dots
+    solid = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS and k not in dots])
+    inside = ndimage.binary_fill_holes(solid)
+    dist = ndimage.distance_transform_edt(~solid)
+    margin = max(3, min(h, w) // 50)
+    keep = set()
+    for k in dots:
+        sl = objs[k - 1]
+        comp = lab[sl] == k
+        if inside[sl][comp].any() or float(dist[sl][comp].min()) <= margin:
+            continue
+        cy, cx = (sl[0].start + sl[0].stop) // 2, (sl[1].start + sl[1].stop) // 2
+        if solid[cy, :cx].any() and solid[cy, cx:].any() and solid[:cy, cx].any() and solid[cy:, cx].any():
+            continue
+        keep.add(k)
+    return keep
+
+
 def _dust_labels(image, base=None):
     """ゴミとみなす成分の番号の一覧と、成分の表を返す。主役・実の線から離れた所に孤立した
     小さな塊だけをゴミとする。主役の中にある小さな塊（目・ボタン・模様）や、線の近くの欠片は
@@ -970,7 +1015,8 @@ def _dust_labels(image, base=None):
     limit = max(3, min(h, w) * DUST_SIZE_MOST)
     margin = max(3, min(h, w) // 50)
     from scipy import ndimage
-    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
+    dots = _dust_dots(lab, sizes, big)
+    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS and k not in dots])
     inside = ndimage.binary_fill_holes(anchor) if anchor.any() else np.zeros(lab.shape, bool)
     dist = ndimage.distance_transform_edt(~anchor) if anchor.any() else None
     bmask = None
@@ -980,7 +1026,7 @@ def _dust_labels(image, base=None):
         bmask = _base_scene_mask(base)
     cand = []
     for k, sl in enumerate(ndimage.find_objects(lab), 1):
-        if k == big or sl is None or sizes[k - 1] > DUST_MAX_PIXELS:
+        if k == big or sl is None or (sizes[k - 1] > DUST_MAX_PIXELS and k not in dots):
             continue
         box = (sl[1].start, sl[0].start, sl[1].stop, sl[0].stop)
         if max(box[3] - box[1], box[2] - box[0]) > limit:
@@ -1031,15 +1077,16 @@ def _base_scene_mask(base):
     if big == 0 or len(sizes) == 0:
         return None
     cand = set(cand)
-    keep = {k for k in range(1, len(sizes) + 1)
-            if k != big and sizes[k - 1] <= DUST_MAX_PIXELS and k not in cand}
-    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
+    dots = _dust_dots(lab, sizes, big, isolated=False)   # 大きな絵の丸い印（汗など）も、小さい絵の小さな印と同じに守る
+    small = {k for k in range(1, len(sizes) + 1) if k != big and (sizes[k - 1] <= DUST_MAX_PIXELS or k in dots)}
+    keep = small - cand
+    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if k not in small])
     if anchor.any():
         filled = ndimage.binary_fill_holes(anchor)
         dist = ndimage.distance_transform_edt(~filled)
         halo = max(4, int(min(lab.shape) * 0.08))
         for k, sl in enumerate(ndimage.find_objects(lab), 1):
-            if k == big or sl is None or sizes[k - 1] > DUST_MAX_PIXELS:
+            if sl is None or k not in small:
                 continue
             if float(dist[sl][lab[sl] == k].min()) <= halo:
                 keep.add(k)   # 主役の近くの小さい塊は、効果の印として守る
@@ -1552,8 +1599,9 @@ def edge_leftovers(before, after, mask):
     n = 0
     # 囲みに掛かっていた直す前の塊の番号を先に 1 回だけ集める。塊ごとに絵全体の配列を作ると、粒の多い絵で塊の数 x 画素の数になる
     in_mask_b = set(np.unique(lab_b[m]).tolist())
+    dots = _dust_dots(lab_a, sizes_a, big_a, isolated=False)
     for k, sl in enumerate(ndimage.find_objects(lab_a), 1):
-        if sl is None or sizes_a[k - 1] > DUST_MAX_PIXELS:
+        if sl is None or (sizes_a[k - 1] > DUST_MAX_PIXELS and k not in dots):
             continue
         comp = lab_a[sl] == k
         if comp[m[sl]].any():
