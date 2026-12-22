@@ -359,6 +359,9 @@ def run(out: Path) -> dict:
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)   # 見る人のいない機械で、聞く窓のまま止まらない
     w.choose_way(PRECISE)
     w.mode.setCurrentIndex(0)
+    # 種を固定する。前は受け取った種を窓に渡さず、回ごとに違う絵を描いて、版どうしの崩れを比べられなかった
+    w.ai_panel.seed.setValue(seed)
+    w.ai_panel.seed_lock.setChecked(True)
     w.show()
     qapp.processEvents()
     draw_size = tuple(w.size_pick.currentData())   # AI の欄の既定の大きさ（利用者が初めに描く大きさ）
@@ -395,6 +398,10 @@ def run(out: Path) -> dict:
             if time.time() - last_keep > 30:
                 last_keep = time.time()
                 keep_stages(out, stage_seen)
+                # 線がなぞる元の絵を、描けたらすぐ残す。前は描き終わりにだけ残したので、時間の上限で止まった回では、
+                # 線の崩れが元の絵にあるのか、なぞりで出たのかを分けられなかった
+                if painter.first is not None and not (out / "base.png").exists():
+                    painter.first.save(out / "base.png")
             if time.time() - last_note > 300:
                 last_note = time.time()
                 print(f"描いています（{(last_note - t0) / 60:.0f} 分、{memory_note()}）: {said[-1] if said else ''}", flush=True)
