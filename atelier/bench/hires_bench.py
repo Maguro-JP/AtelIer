@@ -359,6 +359,9 @@ def run(out: Path) -> dict:
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)   # 見る人のいない機械で、聞く窓のまま止まらない
     w.choose_way(PRECISE)
     w.mode.setCurrentIndex(0)
+    # 種を固定する。前は受け取った種を窓に渡さず、回ごとに違う絵を描いて、版どうしの崩れを比べられなかった
+    w.ai_panel.seed.setValue(seed)
+    w.ai_panel.seed_lock.setChecked(True)
     w.show()
     qapp.processEvents()
     draw_size = tuple(w.size_pick.currentData())   # AI の欄の既定の大きさ（利用者が初めに描く大きさ）
