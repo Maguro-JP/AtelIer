@@ -96,11 +96,14 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     """sample（PIL の絵か RGB の配列）から、線の道具 tool の操作の列。only を渡すと、その画素（bool の配列）だけを描く。
     press を渡すと、線の内側を押して埋める線にする（硬いペンの描き足しで、線の内側に残った紙を埋める。B-463）。
     道は画素ごとに取って受け持つ画素の真ん中へ寄せ、太さは size_cap まで使い、筆圧は塗りと同じ形にし、手本の線の外へは穂先を出さない。
-    wide（1 より大きい数）を渡すと、手本の線の太さのまま引く（太さを道具の実物の幅の wide 倍まで受け、道を線の真ん中へ寄せる）。
+    wide（1 より大きい数）を渡すと、手本の線の太さのまま引く（line_spine.traced_ops。太さを道具の実物の幅の wide 倍まで受け、線の真ん中を通す）。
     描く側のストロークで描いた工程の線（pro_layers.stroke_ops。実物の幅の PLAN_WIDE 倍まで受ける）と同じ太さの線を、
-    ストロークの無い直しの絵からなぞるときに使う（line_mend_job。B-474）"""
+    ストロークの無い直しの絵からなぞるときに使う（line_mend_job。B-474、B-483）"""
     from atelier.paint.brush import PRESETS
     from atelier.paint.tool_ops import BRUSH_OF
+    if wide > 1.0 and not press:
+        from atelier.paint.line_spine import traced_ops
+        return traced_ops(sample, tool, color=color, start=start, only=only, wide=wide, size_cap=size_cap)
     A = rgb_on_white(sample).copy()
     h, w = A.shape[:2]
     allowed = dilate(ink_mask(A), 1)   # 穂先を掛けてよい所（手本の線と、その 1 画素のまわり。描き足しの回でも手本の線全部）
@@ -124,9 +127,7 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     half = float(line_half(ink)) if ink.any() else 1.0
     # 線の内側を埋める線は画素ごとに道を取る。升（実寸で 4 画素）ごとでは、升より小さい塗り残しの道が升の重心を結ぶ折れ線になり、
     # 塗り残しの帯に沿わずに手本の線の外を通った（外を通る所は穂先を上げるので、帯は白いまま残った）
-    # 手本の線の太さのまま引くときも画素ごとに道を取る。升の重心を結ぶ折れ線は線の真ん中から 1 画素ほど外れ、太い穂先の線が
-    # 手本の線の片側にはみ出して反対側が欠けた（実寸 832×1216 の線画の直しで、見えない暗い画素が 1,083、画素ごとの道では 249）
-    cell = 1 if press or wide > 1.0 else cell_size((w, h))
+    cell = 1 if press else cell_size((w, h))
     groups: dict = {}
     for pc in pieces(marks.key, marks.kinds, cell):
         groups.setdefault(pc.key, []).append(pc)
@@ -139,7 +140,6 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     ops = []
     cur = np.asarray(start, np.float64)
     _lo, hi = tool_motion.size_range_px(tool, px_mm)
-    hi *= max(1.0, float(wide))
     brush = next((b for b in PRESETS if b.name == BRUSH_OF.get(tool, "")), None)
     lane = hi * (solid_share(brush) if brush is not None else 1.0)
     for c in order:
@@ -161,7 +161,7 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
                     group = [x for x in seq if len(x.cells) > 1 and x.thickness_px() > max(BAND_FROM * hi, 2.0 * cell)]
                     banded.extend(group)
                     for st in bands(group, (h, w), lane, cur):
-                        op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm, press=press, wide=wide)
+                        op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm, press=press)
                         ops.append(op)
                         cur = op.points[-1]
                     continue
@@ -169,24 +169,21 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
                 continue
             else:
                 sts = trace(pc, w, half)
-                if press or wide > 1.0:
+                if press:
                     # 道を、受け持つ塗り残しの真ん中へ寄せる。寄せないと道が帯の縁（描いてある線の上）を通り、同じ所をなぞった。
-                    # 手本の線の太さのまま引くときも寄せる（升より太い線の道は片側の升の並びを通り、太い穂先が線の片側へはみ出す）
                     sts = [centered(st, w) for st in sts]
             cap = max(1.0, 2.0 * half) if pc.kind != "fill" else None   # 線の太さを、この絵の線の太さより太くしない
-            if wide > 1.0:
-                cap = None   # 線ごとの太さ（道が受け持つ画素までの距離）のまま引く。絵の中の太い線を、ほかの線の太さで細らせない
             if size_cap is not None:
                 # 線の内側を埋める線は、塗り残しの帯の太さ（half）で細くしない。帯より太い穂先は、手本の線の外に出ない太さへ
                 # fit_ops が合わせる
                 cap = size_cap if cap is None or press else min(cap, size_cap)
             for st in sts:
-                op = stroke_to_op(st, tool, c, "line", w, size_cap=cap, px_mm=px_mm, press=press, wide=wide)
+                op = stroke_to_op(st, tool, c, "line", w, size_cap=cap, px_mm=px_mm, press=press)
                 ops.append(op)
                 cur = op.points[-1]
         if thick:
             for st in bands(thick, (h, w), lane, cur):
-                op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm, press=press, wide=wide)
+                op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm, press=press)
                 ops.append(op)
                 cur = op.points[-1]
         if tool not in BIG_FIRST and len(ops) - first > 1:

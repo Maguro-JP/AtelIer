@@ -29,7 +29,7 @@ from tests import fast_mode  # noqa: E402
 fast_mode.use()   # 見るのは描き終わりの線で、速さではない
 
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageFilter  # noqa: E402
 from scipy import ndimage  # noqa: E402
 
 from atelier.bench.hires_bench import FakePainter, lum_of  # noqa: E402
@@ -52,12 +52,14 @@ EXTRA_MOST = 0.03
 # ストロークの無い直しの絵（手本の絵からなぞる）の物差し。なぞった線は描く側のストロークほど手本に重ならない。
 # 見えない画素は、直す前が 34.8%（線画）、直したあとは線画が 4.7%、清書が 4.5%。太りは、直す前が 28.4%（線画）、なぞり直す線を
 # 手本の太さにして 23.8%、変わっていない線をなぞり直さず、消えた線を今の線の隣まで覆って 18.4%（清書は 12.5% から 9.5%。
-# 私の推測の値）
-TRACED_MISSING_MOST = 0.10
-TRACED_EXTRA_MOST = 0.21
+# 私の推測の値）。線の真ん中の道と筆の太さの表でなぞってからは（B-483）、見えない画素が 0.5〜0.8%、太りが 2.2〜3.4%
+# （縁のぼけた手本では 7.0%）
+TRACED_MISSING_MOST = 0.03
+TRACED_EXTRA_MOST = 0.10
 # ストロークの無い直しの絵で、直しの回が見えなくしてよい、1 回目に見えていた手本の暗い画素。なぞり直す線は縁が手本より薄いので、
 # 覆う線が下に描けている今の手本の線（動いた線が前の位置と重なる所など）を削ると、なぞり直しても白いまま残った。削っていた間は
 # 清書が 69 画素、線画が 20 画素。覆う線の穂先を下に描けている線に掛けなくしてからは 5 画素と 4 画素（私の推測の値）
+TRACED_GRAY_MOST = 0.02   # ストロークの無い直しの絵の、濃い線（明るさ 60 未満）のうち灰色か白に見える割合の上限（前の描き方は 13%、今は 1% 前後）
 TRACED_NICK_MOST = 12
 # 覆い直す線が横切った今の手本の線で、見えなくてよい暗い画素。引き直す前は 320×240 の見本で 105 画素のうち 15 画素、引き直したあとは 0 画素
 CUT_MOST = 4
@@ -143,7 +145,7 @@ def play(case, win, canvas, img, stage, tool, tag, previous, rounds):
 
 
 class ProLineMendRealSizeTest(unittest.TestCase):
-    def check(self, size, stage, tool, strokes=True):
+    def check(self, size, stage, tool, strokes=True, soft=False):
         """strokes を外すと、直しの絵の印にストロークを付けない（裏が模型で直した線の絵が届く形）"""
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint import stroke_render
@@ -157,6 +159,10 @@ class ProLineMendRealSizeTest(unittest.TestCase):
         self.assertLess(len(second), len(first), "直しの絵から除いた線が無い")
         a = stroke_render.render(first, size).convert("RGB")
         b = stroke_render.render(second, size).convert("RGB")
+        if soft:   # 模型が直した線の絵に似せる（線の縁がぼけ、明るさが少し揺れる）
+            blurred = np.asarray(b.filter(ImageFilter.GaussianBlur(0.7))).astype(np.float64)
+            shake = np.random.default_rng(3).normal(0.0, 4.0, (size[1], size[0], 1))
+            b = Image.fromarray(np.clip(blurred + shake, 0, 255).astype(np.uint8))
         canvas = make_canvas(*size)
         win = window(canvas)
         tag = {"phase": stage, "no": 1, "need": 5, "total": 1, "layer": stage, "tool": tool}
@@ -189,17 +195,20 @@ class ProLineMendRealSizeTest(unittest.TestCase):
         far = ~ndimage.binary_dilation(changed, three, iterations=FAR)
         moved = int((seen2 != seen1).any(axis=2)[far].sum())
         nick = int((want & (lum_of(seen1.astype(np.float32)) < 128) & ~got & changed).sum())
+        solid = (lum_of(np.asarray(b).astype(np.float32)) < 60) & changed
+        gray = int((solid & (got_lum >= 60)).sum()) / max(1, int(solid.sum()))
         n_inner, n_want = max(1, int(inner.sum())), max(1, int((want & changed).sum()))
         print(f"\n{stage} {size[0]}×{size[1]} の直し（ストローク{'あり' if strokes else '無し'}）: 直した所 {int(changed.sum())} 画素、"
               f"線の内側 {n_inner} 画素のうち紙 {paper}（{100.0 * paper / n_inner:.1f}%）、手本の暗い画素 {n_want} のうち見えない {missing}"
               f"（{100.0 * missing / n_want:.1f}%）、手本が暗くない所の暗い画素 {extra}（{100.0 * extra / n_want:.1f}%）、"
-              f"覆い残した消えた線 {left} 画素、1 回目に見えていて直しの回が見えなくした画素 {nick}、離れた所で変わった画素 {moved}", file=sys.stderr)
+              f"覆い残した消えた線 {left} 画素、1 回目に見えていて直しの回が見えなくした画素 {nick}、離れた所で変わった画素 {moved}、濃い線のうち灰色か白 {100.0 * gray:.1f}%", file=sys.stderr)
         self.assertGreater(n_inner, 300, "直した所に、内側のある太い線が無い（見本が直しを試していない）")
         self.assertLessEqual(paper / n_inner, INNER_MOST, "直した所の線の内側に紙が残った（線が細く切れ切れ）")
         self.assertLessEqual(missing / n_want, MISSING_MOST if strokes else TRACED_MISSING_MOST, "直した所で、手本の線が見えていない")
         self.assertLessEqual(extra / n_want, EXTRA_MOST if strokes else TRACED_EXTRA_MOST, "直した所の線が、手本より太った")
         self.assertLessEqual(left, LEFT_MOST, "手本から消えた線が、覆われずに見えている")
         if not strokes:
+            self.assertLessEqual(gray, TRACED_GRAY_MOST, "なぞり直した濃い線に、灰色や白の画素が混じってざらつく")
             self.assertLessEqual(nick, TRACED_NICK_MOST, "覆う線が、下に描けている今の手本の線を削った（なぞり直しても白いまま残る）")
         self.assertEqual(moved, 0, "直した所から離れた所の見え方を変えた")
 
@@ -214,6 +223,10 @@ class ProLineMendRealSizeTest(unittest.TestCase):
 
     def test_line_art_without_strokes_832x1216(self):
         self.check((832, 1216), "線画", "pen", strokes=False)
+
+    def test_soft_line_art_without_strokes_1024x1536(self):
+        """線の縁がぼけた手本。道具の太さの上限をわずかに超える太い線を、中の抜けた 2 本の帯にしない"""
+        self.check((1024, 1536), "線画", "pen", strokes=False, soft=True)
 
     def test_cleanup_without_strokes_832x1216(self):
         self.check((832, 1216), "清書", "gpen", strokes=False)

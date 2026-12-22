@@ -113,13 +113,17 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
         band = np.where(size_i >= op.size - 1e-9, 99, np.floor(np.log2(np.maximum(size_i, 0.25))))
         band[~ok] = -99
         band = merge_short_runs(band, pts, max(SHORT_RUN_PX, op.size))
+        # 穂先の入りを付け直さない線（op.lead。線の途中から切り出した操作と、手本の線の形のまま引く線）は、切り分けた先でも
+        # 付け直さない。付け直すと、太さを替えた所ごとに線が細い先から始まり、1 本の線がくびれた
+        arc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))]) if op.lead > 0 else None
         start = 0
         for i in range(1, len(pts) + 1):
             if i < len(pts) and band[i] == band[start]:
                 continue
             if band[start] != -99:
                 s = float(op.size if band[start] == 99 else max(0.5, size_i[start:i].min()))
-                out.append(Op(op.tool, op.color, s, pts[start:i], prs[start:i], op.kind))
+                lead = float(op.lead + arc[start]) if arc is not None else 0.0
+                out.append(Op(op.tool, op.color, s, pts[start:i], prs[start:i], op.kind, lead=lead))
             start = i
     return out
 
