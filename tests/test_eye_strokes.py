@@ -208,6 +208,44 @@ class SmallEyeTest(unittest.TestCase):
         self.assertTrue({"目・上まぶた", "目・まつ毛", "目・下まぶた", "目・瞳"} <= {st["what"] for st in ops})
 
 
+class EyeLinesClearOfTheLidTest(unittest.TestCase):
+    """上まぶたの墨に重なる所を外しても、墨の外に見える線は消えないこと（B-202）。模型が描いた実寸の絵の目を、清書の太さで引く。
+    前は、間を名目の太さで測ってまつ毛を丸ごと捨て、上まぶたと 2 か所で重なる瞳の輪は長い方の半分だけを残した
+    （r70 の片目と x08 の両目で、瞳が C の字になった）。切った端は、上まぶたとの間に白い隙間を残した"""
+
+    PICTURES = ("library/feedback/body/2026-10-26/r70/r70-front-s70000.jpg", "library/handqc/x08.jpg",
+                "library/feedback/check/2026-10-18/r7-festival/r7-festival-s1207.jpg", "library/samples/people/anime-ideal-female.png")
+    WIDTHS = {"lid": 4.73, "lash": 2.6, "lower": 1.4, "iris": 2.37}   # 832×1216 の清書の太さ
+
+    def test_what_shows_outside_the_lid_stays(self):
+        for name in self.PICTURES:
+            image = Image.open(ROOT / name).convert("RGB")
+            if min(image.size) < 512:
+                image = image.resize((832, 1216), Image.LANCZOS)
+            for e in eye_strokes.find(image):
+                with self.subTest(name=name, x=round(e["iris"][0])):
+                    ops = eye_strokes.strokes([e], image.size, "pen", width_of=self.WIDTHS.get)
+                    of = {w: [st for st in ops if st["what"] == "目・" + w] for w in ("上まぶた", "まつ毛", "瞳")}
+                    # 上まぶたの墨の縁（点と、筆圧で細くなった半分の太さ。細いペンの太さは筆圧の 1.6 乗、下限 0.2）
+                    lid = [(x, y, self.WIDTHS["lid"] * max(0.2, p ** 1.6) / 2) for x, y, p in of["上まぶた"][0]["points"]]
+
+                    def beyond(pt):
+                        return min(math.dist(pt[:2], q[:2]) - q[2] for q in lid)
+
+                    out = [path for path in eye_strokes.lash_paths(e) if beyond(path[-1]) >= 1.0]
+                    self.assertTrue(out)
+                    self.assertGreaterEqual(len(of["まつ毛"]), len(out))
+                    # 瞳の輪のうち、上まぶたの墨から線の太さより離れた所は、どこも引かれている
+                    drawn = [pt for st in of["瞳"] for pt in st["points"]]
+                    far = [pt for pt in eye_strokes.iris_path(e) if beyond(pt) > self.WIDTHS["iris"]]
+                    self.assertTrue(far)
+                    self.assertLess(max(min(math.dist(pt, d[:2]) for d in drawn) for pt in far), 1.5)
+                    # 切った端は、上まぶたの墨に届く（輪の全部が墨の外に見えるときは、切らないので端が無い）
+                    if len(far) < len(eye_strokes.iris_path(e)):
+                        ends = [max(0.0, beyond(st["points"][k]) - self.WIDTHS["iris"] * st["points"][k][2] ** 1.6 / 2) for st in of["瞳"] for k in (0, -1)]
+                        self.assertLess(max(ends), 0.6)
+
+
 def role_spans(order, key, roles):
     """役目ごとの塗る順（塗る順の何番目か）の最初と最後"""
     rank = np.full(int(key.max()) + 1, -1)

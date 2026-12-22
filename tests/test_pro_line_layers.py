@@ -156,9 +156,10 @@ class LineLayersHaveNoLitter(unittest.TestCase):
 
 class RealSizeLineLayersHaveNoLitter(unittest.TestCase):
     """実寸の絵でも、線画と清書に二重の線と切れ端が出ないこと（B-202）。384 画素では目が小さくて上まぶただけを引くので、
-    瞳の輪と下まぶたが上まぶたの線の中を走る二重の線は、実寸でだけ出た（832×1216 で線画 5・清書 6、1024×1536 で 4・4）"""
+    瞳の輪と下まぶたが上まぶたの線の中を走る二重の線は、実寸でだけ出た（832×1216 で線画 5・清書 6、1024×1536 で 4・4）。
+    二重の線を外すときに、墨の外に見えるまつ毛まで消さないことも見る（清書のまつ毛が 4 → 0 本、6 → 1 本になった）"""
 
-    def check(self, size):
+    def check(self, size, lashes):
         _ref, shown = run_pro(size=size)
         for name in ("線画", "清書"):
             img, strokes = shown[name]
@@ -170,12 +171,21 @@ class RealSizeLineLayersHaveNoLitter(unittest.TestCase):
                 self.assertLessEqual(got["doubled"], 2, got)
                 # 二重の線を外すときも、両目の瞳の輪は残る（色の境の線として片目の瞳だけが捨てられていた）
                 self.assertEqual(sum(s.get("what") == "目・瞳" for s in strokes), 2, name)
+                # まつ毛は両目に同じ本数だけ残り、根元から先へ筆圧が抜ける（まぶたの墨の中の根元は引かないので、墨から出た所の値から始まる）。
+                # 目の間は、2 本の上まぶたの真ん中
+                lids = [np.mean([p[0] for p in s["points"]]) for s in strokes if s.get("what") == "目・上まぶた"]
+                mine = [s["points"] for s in strokes if s.get("what") == "目・まつ毛"]
+                left = sum(p[0][0] < np.mean(lids) for p in mine)
+                self.assertEqual((left, len(mine) - left), (lashes, lashes), name)
+                for p in mine:
+                    self.assertGreater(abs(p[0][2] - p[-1][2]), 0.1, name)
+                    self.assertAlmostEqual(min(p[0][2], p[-1][2]), 0.2, delta=0.05, msg=name)
 
     def test_832x1216(self):
-        self.check((832, 1216))
+        self.check((832, 1216), 2)
 
     def test_1024x1536(self):
-        self.check((1024, 1536))
+        self.check((1024, 1536), 3)
 
 
 if __name__ == "__main__":

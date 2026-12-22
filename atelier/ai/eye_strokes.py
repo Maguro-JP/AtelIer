@@ -64,7 +64,9 @@ RIM = 0.12             # 瞳を探すとき、目の穴の縁から内へ離す�
 LASH_LEAST = 4.0       # これより短く（画素）なるまつ毛は引かない。小さな目で 2 画素のまつ毛を引くと、線画に点が残った
                        # （Plus の anime-ideal-female の 512 画素で 2 つ。私の推測）
 LID_DIP = 1.5         # 上まぶたの点のうち、窓の中央値より下へこれ（画素）より外れた点は隙間の谷とみて中央値へ戻す（私の推測）
-LOWER_LEAST = 0.25     # 上まぶたと瞳の線の墨から出る下まぶたが、これ（目の幅の倍）より短ければ引かない（目尻に毛羽の点が残る。私の推測）
+SLIT = 1.0             # 置いた線の墨との間の白い所がこれ（画素）より狭い所は、重なりと同じに扱う（2 本の線の間に髪の毛ほどの白い筋が残り、
+                       # 二重の線に見えた。1024×1536 の線画の上まぶたの下。私の推測）
+LASH_OUT = 1.0         # 先が上まぶたの線の墨からこれ（画素）も出ないまつ毛は引かない（見えず、まぶたの線の 2 本目になる。私の推測）
 EYE_DETAIL = 10.0      # 目の高さがこれより低い（画素）小さな目は、上まぶたとまつ毛だけを引く。下まぶたと瞳の線は上まぶたから
                        # 2〜4 画素の内を並び、同じ所を 2 本で引いた線になった（384 画素の全身の絵で 6 本。私の推測）
 CUT_LEAST = 0.02       # 目の囲みで切った道の残りが、この割合（短い辺）より短ければ捨てる（目尻に浮く切れ端になる。私の推測）
@@ -650,40 +652,89 @@ def iris_path(eye):
     return [(x, y) for x, y, _ in seq] if len(seq) >= 3 else []
 
 
-def _clear_of(points, placed, meet=0.0, least=None):
-    """道のうち、置いた線（placed: (道, 間) の並び）の墨の中を並んで走る所を外した、一番長い続き。何も掛からなければ元のまま、
-    離れた所が least（画素。既定は LASH_LEAST）より短ければ空。間は 2 本の線の太さの半分ずつの和で、これより近い 2 本は墨が重なって 1 本の太った線か、
-    二重の線に見える。大きい絵ほど目の点が細かく並び、瞳の輪の上と下まぶたの目尻が上まぶたの線の中を長く走っていた（B-202）。
-    切った端は、置いた線の墨に meet（画素）だけ入れて、線がつながったまま残す"""
+def _ink_of(st, brush):
+    """引いた線（ストローク）の墨。[(x, y, 半分の太さ)] を 0.5 画素ごとに返す。太さは名目の太さではなく、その場の筆圧で細くなった太さ
+    （名目の太さで測ると、筆圧の抜ける目尻で、墨の外に見えるまつ毛まで墨の中とみて消した。B-202）"""
     import numpy as np
-    from atelier.ai import stroke_shapes as sh
-    placed = [(line, gap) for line, gap in placed if len(line) >= 2]
-    if not placed or len(points) < 2:
-        return points
-    dense = sh.densify([tuple(p[:2]) for p in points], 0.5)
-    at = np.asarray(dense, np.float64)
-    near = np.zeros(len(at), bool)
-    for line, gap in placed:
-        other = np.asarray(sh.densify([tuple(p[:2]) for p in line], 0.5), np.float64)
-        near |= np.hypot(at[:, None, 0] - other[None, :, 0], at[:, None, 1] - other[None, :, 1]).min(axis=1) < gap
-    if not near.any():
-        return points
-    edges = np.flatnonzero(np.diff(np.concatenate(([0], (~near).astype(int), [0]))))
-    if not len(edges):
+    from atelier.paint.brush import pressure_width
+    pts = np.asarray([tuple(p) for p in st["points"]], np.float64)
+    at = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(pts[:, :2], axis=0).T))))
+    half = [st["width"] * pressure_width(brush, p) / 2 for p in pts[:, 2]]
+    dense = np.linspace(0.0, at[-1], max(2, int(math.ceil(at[-1] / 0.5)) + 1))
+    return np.stack([np.interp(dense, at, v) for v in (pts[:, 0], pts[:, 1], half)], axis=1)
+
+
+def _beyond(points, ink):
+    """点ごとの、置いた線の墨（_ink_of）の縁から外への距離（画素）。墨の中は負"""
+    import numpy as np
+    at = np.asarray([p[:2] for p in points], np.float64)
+    return (np.hypot(at[:, None, 0] - ink[None, :, 0], at[:, None, 1] - ink[None, :, 1]) - ink[None, :, 2]).min(axis=1)
+
+
+def _lash_out_of(points, lid_ink, brush, width):
+    """まつ毛の点の列のうち、上まぶたの線の墨から出た先の側。墨の中の根元は、まぶたの線と同じ所を 2 度引く線になるので引かず、
+    墨の中の 1 点から始めて線をつなげる。筆圧は元の点のまま（見える所の太さは変わらない）。先の墨がまぶたの墨から
+    LASH_OUT（画素）も出ないまつ毛（小さな目の寝たまつ毛）は、まぶたの線の 2 本目にしかならないので空"""
+    from atelier.paint.brush import pressure_width
+    out = _beyond(points, lid_ink)
+    if max(d + width * pressure_width(brush, p[2]) / 2 for d, p in zip(out, points)) < LASH_OUT:
         return []
-    i0, i1 = max(zip(edges[::2], edges[1::2]), key=lambda run: run[1] - run[0])
-    if (i1 - i0) * 0.5 < (LASH_LEAST if least is None else least):
-        return []   # 置いた線の墨から少しだけ出る粒
-    more = int(round(meet / 0.5))
-    return dense[max(0, i0 - more):i1 + more]
+    first = next((k for k, d in enumerate(out) if d > 0), len(points) - 1)
+    return points[max(0, first - 1):]
+
+
+def _clear_of(points, inks, width):
+    """線の点の列（x, y, 筆圧）のうち、置いた線の墨（inks）の中を並んで走る所を外した残り（続きごとの点の列の並び）。
+    墨と墨の間が SLIT より狭い 2 本は、1 本の太った線か、二重の線に見える。大きい絵ほど目の点が細かく並び、瞳の輪の上と
+    下まぶたの目尻が上まぶたの線の中を長く走っていた（B-202）。墨の縁からの長さが LASH_LEAST より短い続きと、離れた所が線の太さより
+    短い続きは、墨に付いた粒にしかならないので引かない。
+    切った端は、置いた線の墨の縁へつなぐ。筆圧は切る前の点のまま（続きごとに入り抜きを付け直すと、短い続きが両端の細い粒になった）"""
+    import numpy as np
+    if len(points) < 2:
+        return []
+    ink = np.concatenate(inks)
+    out = _beyond(points, ink)
+    near = out < width / 2 + SLIT
+    if not near.any():
+        return [points]
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], (~near).astype(int), [0]))))
+
+    def long(run):
+        return sum(math.dist(a[:2], b[:2]) for a, b in zip(run, run[1:]))
+
+    def joined(k, step):
+        """切った端（k 番目の点）から、置いた線の墨の縁までの点。墨を横切る線は元の道のまま届かせ、墨に沿って走る線（道のままでは縁までの
+        2 倍より長く走る）は、並んで走る所がまた残らないように、一番近い縁へまっすぐつなぐ"""
+        path, j = [], k + step
+        while 0 <= j < len(points) and long([points[k]] + path) <= 2 * out[k]:
+            path.append(points[j])
+            if out[j] <= 0:
+                return path
+            j += step
+        x, y, p = points[k]
+        gap = np.hypot(ink[:, 0] - x, ink[:, 1] - y)
+        n = int(np.argmin(gap - ink[:, 2]))
+        t = min(1.0, max(0.0, 1.0 - ink[n, 2] / max(gap[n], 1e-6)))
+        return [(round(float(x + t * (ink[n, 0] - x)), 2), round(float(y + t * (ink[n, 1] - y)), 2), p)]
+
+    runs = []
+    for i0, i1 in zip(edges[::2], edges[1::2]):
+        run = (joined(i0, -1)[::-1] if i0 > 0 else []) + points[i0:i1] + (joined(i1 - 1, 1) if i1 < len(points) else [])
+        if long(run) >= LASH_LEAST and long(points[i0:i1]) >= width:
+            runs.append(run)
+    if len(runs) > 1 and not near[0] and not near[-1] and math.dist(points[0][:2], points[-1][:2]) < long(points) / 24:
+        runs = [runs[-1] + runs[0]] + runs[1:-1]   # 閉じた瞳の輪は下から回るので、まぶたで切ると下で 2 本に割れる。1 本に戻す
+    return runs
 
 
 def strokes(eyes, size, tool, *, width_of):
     """目の線のストローク。順は目ごとに 上まぶた（目頭から目尻へ）→ まつ毛の束（根元から払う）→ 下まぶた（目尻から目頭へ）→ 瞳。
     width_of(tier) は線の太さの段（"lid", "lash", "lower", "iris"）の太さ（画素）を返す"""
     from atelier.ai import stroke_shapes as sh
+    from atelier.paint.stroke_render import brush_for
     w, h = size
     ink = (22, 22, 25)
+    brush = brush_for(tool)
     out = []
     for e in eyes:
         upper = _smooth_pts(e["upper"])
@@ -692,36 +743,34 @@ def strokes(eyes, size, tool, *, width_of):
         pr = _taper(len(st["points"]), rise=0.3, fall=0.12, low=0.35, peak_at=0.75)
         st["points"] = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
         out.append(st)
+        lid_ink = _ink_of(st, brush)
         for lash in lash_paths(e):
             sw = width_of("lash")
-            if not _clear_of(lash, [(upper, (lw + sw) / 2)]):
-                continue   # 上まぶたの線の墨から出ないまつ毛（小さな目の寝たまつ毛）は、まぶたの線の 2 本目になる
             st = sh.stroke(tool, ink, sw, _smooth_pts(lash, 2), "目・まつ毛", w, h, step=max(0.5, sw * 0.3))
             n = len(st["points"])
             pr = [round(0.2 + 0.8 * (1 - k / max(1, n - 1)) ** 1.5, 3) for k in range(n)]   # 根元で太く、先へ払って細く
-            st["points"] = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
-            out.append(st)
+            st["points"] = _lash_out_of([(x, y, p) for (x, y, _), p in zip(st["points"], pr)], lid_ink, brush, sw)
+            if len(st["points"]) >= 2:
+                out.append(st)
         if e.get("height", EYE_DETAIL) < EYE_DETAIL:
             continue
         ring_w, lower_w = width_of("iris"), width_of("lower")
-        ring = _clear_of(iris_path(e), [(upper, (lw + ring_w) / 2)], ring_w)
+        ring, rings = iris_path(e), []
+        if ring:
+            st = sh.stroke(tool, ink, ring_w, ring, "目・瞳", w, h, step=max(0.5, ring_w * 0.3))
+            pr = _taper(len(st["points"]), rise=0.15, fall=0.15, low=0.45, peak_at=0.5)
+            points = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
+            # 上まぶたの墨にほとんど隠れる瞳（細く開いた目）は、切ると瞳の無い目になるので、切らずに引く
+            rings = [{**st, "points": part} for part in _clear_of(points, [lid_ink], ring_w) or [points]]
         lower = e["lower"]
         # 下まぶたは目尻の側の 6 割だけを細く引く（全部を引くと目が線で囲まれて見えた。私の推測）
         lower = lower[:max(2, int(round(0.6 * len(lower))))]
-        lower = _clear_of(_smooth_pts(lower), [(upper, (lw + lower_w) / 2), (ring, (ring_w + lower_w) / 2)], lower_w,
-                          max(LASH_LEAST, LOWER_LEAST * e["width"])) if len(lower) >= 2 else []
         if len(lower) >= 2:
-            sw = lower_w
-            st = sh.stroke(tool, ink, sw, lower, "目・下まぶた", w, h, step=max(0.5, sw * 0.3))
+            st = sh.stroke(tool, ink, lower_w, _smooth_pts(lower), "目・下まぶた", w, h, step=max(0.5, lower_w * 0.3))
             pr = _taper(len(st["points"]), rise=0.3, fall=0.4, low=0.35, peak_at=0.4)
-            st["points"] = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
-            out.append(st)
-        if ring:
-            sw = ring_w
-            st = sh.stroke(tool, ink, sw, ring, "目・瞳", w, h, step=max(0.5, sw * 0.3))
-            pr = _taper(len(st["points"]), rise=0.15, fall=0.15, low=0.45, peak_at=0.5)
-            st["points"] = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
-            out.append(st)
+            points = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
+            out += [{**st, "points": part} for part in _clear_of(points, [lid_ink] + [_ink_of(r, brush) for r in rings], lower_w)]
+        out += rings
         for shine in e.get("shines") or []:
             # ハイライトは瞳の線のあとに、細い線で輪にして囲む（塗りで白く残す所）。太さは瞳の線より細く、筆圧は一定
             sw = width_of("iris") * SHINE_WIDTH
