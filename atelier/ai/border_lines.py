@@ -93,9 +93,10 @@ def _context(reference):
     return lab, body, labels
 
 
-def _flags(st, ctx, scale, *, split=True, keep=None):
+def _flags(st, ctx, scale, *, split=True, keep=None, keep_from=0.0):
     """ストロークの点ごとに、色の境の点か（短い続きをならした物）。顔の線（目・眉）と点の少ない線は全部 False。
-    split が偽なら、線を切り分けず 1 本ごとに決める（全部 True か全部 False）。keep（描く絵の大きさの真偽の配列）の上の点は輪郭のまま"""
+    split が偽なら、線を切り分けず 1 本ごとに決める（全部 True か全部 False）。keep（描く絵の大きさの真偽の配列）の上の点は輪郭のまま。
+    keep_from（画素）より短い線は、keep の上でも色の境の線のまま（soften が除く）"""
     import numpy as np
     from scipy.ndimage import median_filter
 
@@ -105,7 +106,7 @@ def _flags(st, ctx, scale, *, split=True, keep=None):
     sx, sy = scale
     xy = [(p[0] * sx, p[1] * sy) for p in pts]
     flag = _border_points(xy, *ctx)
-    if keep is not None:
+    if keep is not None and _length(pts) >= keep_from:
         h, w = keep.shape
         flag &= ~keep[np.clip(np.rint([p[1] for p in pts]).astype(int), 0, h - 1),
                       np.clip(np.rint([p[0] for p in pts]).astype(int), 0, w - 1)]
@@ -147,19 +148,20 @@ def _absorb_scraps(flag, pts, least):
     return flag
 
 
-def soften(reference, strokes, size, numbers=None, parts=None, *, split=True, keep=None):
+def soften(reference, strokes, size, numbers=None, parts=None, *, split=True, keep=None, keep_from=0.0):
     """色の境の線の所を切り分け、短い物は除き、長い物は輪郭の線の BORDER_WIDTH 倍以下の太さと薄い墨にしたストロークの list。
     色の境を走らない線はそのまま（同じ物）返す。numbers（dict）を渡すと、細く薄くした線の数と除いた数を書く。
     parts（dict）を渡すと、"border"（切り分けた色の境の所。元の太さ）・"outline"（輪郭の線と、切った残り）・"thin"（細く薄くした線）を書く。
     split が偽なら線を切り分けない（色の境の点が BORDER_SHARE より多い線だけを 1 本ごと細く薄くする）。
-    keep（size の大きさの真偽の配列）の上は輪郭のまま残す（Pro の清書は、線画で濃く引いた所を薄くしない）"""
+    keep（size の大きさの真偽の配列）の上は輪郭のまま残す（Pro の清書は、線画で濃く引いた所を薄くしない）。
+    keep_from（画素）より短い線には keep を使わない（Plus の線画は、色の境に掛かる短い切れ端を足さない）"""
     if not strokes or reference is None:
         return strokes
     import numpy as np
 
     ctx = _context(reference)
     scale = (reference.width / max(1, size[0]), reference.height / max(1, size[1]))
-    flags = [_flags(st, ctx, scale, split=split, keep=keep) for st in strokes]
+    flags = [_flags(st, ctx, scale, split=split, keep=keep, keep_from=keep_from) for st in strokes]
     widths = [float(st.get("width", 0.0)) for st, f in zip(strokes, flags) if not f.all()]
     outline = max(widths or [float(st.get("width", 0.0)) for st in strokes])
     least = BORDER_DROP * min(size)

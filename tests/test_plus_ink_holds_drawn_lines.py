@@ -3,9 +3,13 @@
 前は、描かれた線が 5 本より少ない絵（四角と丸の輪郭だけの絵など）で、線をなぞらずに面の境の粗い線だけをなぞった。
 枠の線は清書に入らず、その外と内に別の線が 1 本ずつ出て、塗りで枠の線が初めから無かったように見えた。
 
-確かめること（手本は、幅 4 画素の枠の線で囲んだ四角と丸。小さな絵と実寸の両方）:
+確かめること（手本は、枠の線で囲んだ四角と丸。幅 4 画素は小さな絵と実寸の両方、細い幅 2・3 画素は実寸の両方）:
 - 枠の線の暗い画素のうち、清書の線が無い所が 5% 以下（直す前は 240×320 で 79%、832×1216 で 93%、1024×1536 で 99%）
 - 清書の線の画素が、枠の線から 3 画素より離れた所に無い（直す前は 832×1216 で 19,977 画素。5% と 3 画素は私の推測の線）
+  細い枠の線は、なぞる線が線の真ん中からずれた所と、隣の面との明るさの差が小さい所（丸の枠）で色の境の線とみなされ、1024×1536 の
+  幅 2 画素では右と下の辺が薄い 1 画素の線になった（清書に無い画素 42%、離れた墨 1,076 画素）
+  抜いた線の縁のにじみは絵の短い辺に合わせて広がるので、1024×1536 の幅 2 画素だけは 3 画素ではなく 3 × 1024/832 画素で測る
+- 枠の線が 5 本以上ある絵（線の絵をそのまま清書にする経路）でも、細い枠の線が清書に残る（直す前は 832×1216 の幅 2 画素で 23% が無い）
 - 線の無い面の境（人物の絵の、線無しで隣り合う服とスカートの境）は、描かれた線をなぞるようにしても清書に残る
 """
 import sys
@@ -51,6 +55,31 @@ class PlusInkHoldsDrawnLinesTest(unittest.TestCase):
                 self.assertLessEqual(int((line & ~ink).sum()) / int(line.sum()), .05)
                 away = ink & (ndimage.distance_transform_edt(~line) > 3)
                 self.assertEqual(int(away.sum()), 0)
+
+    def test_thin_frame_lines_at_full_size(self):
+        for size in ((832, 1216), (1024, 1536)):
+            for width in (2, 3):
+                with self.subTest(size=size, width=width):
+                    guide = framed(size, width)
+                    line = luma(guide) < 70
+                    ink = luma(clean_ink(guide)) < 200
+                    self.assertLessEqual(int((line & ~ink).sum()) / int(line.sum()), .05)
+                    reach = 3 * size[0] / 832 if width == 2 else 3
+                    away = ink & (ndimage.distance_transform_edt(~line) > reach)
+                    self.assertEqual(int(away.sum()), 0)
+
+    def test_many_thin_frame_lines(self):
+        w, h = size = (832, 1216)
+        guide = Image.new("RGB", size, "ivory")
+        d = ImageDraw.Draw(guide)
+        fills = ((38, 125, 127), (181, 63, 45), (230, 190, 60), (90, 90, 160))
+        for i in range(3):
+            for j in range(4):
+                d.rectangle([w * (.05 + .32 * i), h * (.05 + .24 * j), w * (.3 + .32 * i), h * (.22 + .24 * j)],
+                            fill=fills[(i + j) % 4], outline=(30, 30, 40), width=2)
+        line = luma(guide) < 40
+        ink = luma(clean_ink(guide)) < 200
+        self.assertLessEqual(int((line & ~ink).sum()) / int(line.sum()), .05)
 
     def test_border_without_a_drawn_line_is_still_traced(self):
         ink = luma(clean_ink(figure())) < 230
