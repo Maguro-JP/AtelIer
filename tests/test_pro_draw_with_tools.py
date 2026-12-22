@@ -210,8 +210,8 @@ class ToolDriver:
         # 覗く窓（Canvas.show_overlay）は外した。前の作りを測るときだけ、重ね絵を出した回数を数える
         orig_overlay = getattr(canvas, "show_overlay", None)
 
-        def begin(x, y, brush, color, size, pressure=1.0):
-            orig_begin(x, y, brush, color, size, pressure)
+        def begin(x, y, brush, color, size, pressure=1.0, **more):
+            orig_begin(x, y, brush, color, size, pressure, **more)
             self.stroke_id += 1
             b = canvas.brushes[brush]
             self.cur = (b, float(size), None if brush == "消しゴム" else tuple(color))
@@ -678,8 +678,8 @@ class WindowDriver:
         orig_begin, orig_to, orig_end = (getattr(c, k, None) for k in ("tool_stroke_begin", "tool_stroke_to", "tool_stroke_end"))
         orig_overlay, orig_rebuild = getattr(c, "show_overlay", None), c.rebuild   # 覗く窓は外した（前の作りを測るときだけある）
 
-        def begin(x, y, brush, color, size, pressure=1.0):
-            orig_begin(x, y, brush, color, size, pressure)
+        def begin(x, y, brush, color, size, pressure=1.0, **more):
+            orig_begin(x, y, brush, color, size, pressure, **more)
             self.stroke_id += 1
             self.cur = (c.brushes[brush], float(size), None if brush == "消しゴム" else tuple(color))
             self.live = True
@@ -1056,9 +1056,9 @@ class ReportedFailuresTest(unittest.TestCase):
         orig = Canvas.tool_stroke_begin
         brushes = []
 
-        def begin(self_, x, y, brush, color, size, pressure=1.0):
+        def begin(self_, x, y, brush, color, size, pressure=1.0, **more):
             brushes.append(brush)
-            return orig(self_, x, y, brush, color, size, pressure)
+            return orig(self_, x, y, brush, color, size, pressure, **more)
         with mock.patch.object(Canvas, "tool_stroke_begin", begin):
             sample = sample_line_next_to_red()
             n, c, pl = run_tools(sample, "fill", "brush")
