@@ -6,6 +6,8 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -15,6 +17,7 @@ import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
 from atelier.ai import phase_tools as pt  # noqa: E402
+from atelier.ai import phases  # noqa: E402
 
 SIZES = ((832, 1216), (1024, 1536))
 
@@ -78,6 +81,15 @@ def mark(im, at, shape):
     return cx, cy
 
 
+def hills(size):
+    """紙の上に山の線を 1 本引いた風景"""
+    im = Image.new("RGB", size, "white")
+    w, h = size
+    ImageDraw.Draw(im).line([(0, h * 0.8), (w * 0.3, h * 0.6), (w * 0.5, h * 0.75), (w * 0.8, h * 0.55), (w, h * 0.8)],
+                            fill=(0, 0, 0), width=6)
+    return im
+
+
 class BigDotTest(unittest.TestCase):
     def test_big_round_dots_are_dust(self):
         for size in SIZES:
@@ -115,14 +127,15 @@ class BigDotTest(unittest.TestCase):
                 self.assertEqual(pt.dust(im)["count"], 0, pt.dust(im))
 
     def test_mark_near_the_subject_in_base_is_kept(self):
-        """ラフにあった主役の近くの丸い印（汗など）は、大きな絵でも清書で消さない。隅の点は消す"""
+        """ラフにあった主役の近くの丸い印（汗など）は、大きな絵でも清書で消さない。ラフに無かった隅の点は消す"""
         for size in SIZES:
             with self.subTest(size=size):
                 im, d = open_head(size)
                 dot(d, size, (0.8, 0.375), share=4 / 256)    # 頭の右のすぐ外
+                rough = im.copy()
                 corner = dot(d, size, (0.06, 0.05))
                 self.assertEqual(pt.dust(im)["count"], 1, pt.dust(im))   # 主役の近くの大きい印は、土台を渡さなくても数えない
-                m = np.asarray(pt.dust_mask(im, base=im)) > 0
+                m = np.asarray(pt.dust_mask(im, base=rough)) > 0
                 self.assertTrue(m[int(corner[1]), int(corner[0])])
                 self.assertFalse(m[int(size[1] * 0.375), int(size[0] * 0.8)])
 
@@ -167,16 +180,41 @@ class BigDotTest(unittest.TestCase):
                         mark(rough, at, shape)
                         self.assertEqual(pt.dust(clean, base=rough)["count"], 0)
 
-    def test_line_layer_mark_away_from_the_corner_is_shown(self):
-        """清書が残した離れた印は、線を重ねる見え方と線の戻しでも残す。隅の点は重ねない"""
+    def test_line_layer_marks_are_shown(self):
+        """清書が残した離れた印は、隅の物も、線を重ねる見え方と線の戻しで残す"""
         for size in SIZES:
             with self.subTest(size=size):
                 line, d = open_head(size)
-                x, y = mark(line, (0.93, 0.5), "dot")
-                cx, cy = dot(d, size, (0.06, 0.05))
-                seen = pt.over_lines(Image.new("RGB", size, "white"), line)
-                self.assertEqual(seen.getpixel((int(x), int(y))), (0, 0, 0))
-                self.assertEqual(seen.getpixel((int(cx), int(cy))), (255, 255, 255))
+                for x, y in (mark(line, (0.93, 0.5), "dot"), dot(d, size, (0.06, 0.05))):
+                    seen = pt.over_lines(Image.new("RGB", size, "white"), line)
+                    self.assertEqual(seen.getpixel((int(x), int(y))), (0, 0, 0))
+
+    def test_sun_in_the_corner_of_the_base_is_kept(self):
+        """土台にある隅の丸い物（太陽・月・風船）は、ゴミと見分けられないので消さない。土台に無かった同じ点はゴミに数える"""
+        for size in SIZES + ((1216, 832),):
+            with self.subTest(size=size):
+                im = hills(size)
+                x, y = dot(ImageDraw.Draw(im), size, (0.9, 0.08), share=8 / 256)
+                self.assertEqual(pt.dust(im, base=im)["count"], 0)
+                out = pt.erase_fill(im, pt.dust_mask(im, base=im))
+                self.assertEqual(out.getpixel((int(x), int(y))), (0, 0, 0))
+                self.assertEqual(pt.dust(im, base=hills(size))["count"], 1)
+
+    def test_thing_of_the_base_redrawn_paler_or_moved_is_kept(self):
+        """土台では紙との差がわずかな薄い月と、描き直しで 40/832 ずれた球は、初めからあった物とみて数えない。
+        土台の球がそのまま残っているときの、近くの別の点はゴミに数える（1 つの印で 2 つを守らない）"""
+        for size in SIZES:
+            with self.subTest(size=size):
+                now, pale, moved, both = (hills(size) for _ in range(4))
+                shift = 40 / 832
+                dot(ImageDraw.Draw(now), size, (0.5, 0.15), share=6 / 256)
+                dot(ImageDraw.Draw(pale), size, (0.5, 0.15), share=6 / 256, fill=(243, 243, 243))   # 紙との差 21（BG_DIFF は 30）
+                dot(ImageDraw.Draw(moved), size, (0.5 + shift, 0.15), share=6 / 256)
+                self.assertEqual(pt.dust(now, origin=pale)["count"], 0)
+                self.assertEqual(pt.dust(now, origin=moved)["count"], 0)
+                for x in (0.5, 0.5 + shift):
+                    dot(ImageDraw.Draw(both), size, (x, 0.15), share=6 / 256)
+                self.assertEqual(pt.dust(both, origin=now)["count"], 1)
 
     def test_snow_of_mixed_sizes_is_a_pattern(self):
         """大きさの混ざった粒が散らばる絵（雪・星）は、大きい粒も小さい粒もゴミにしない"""
@@ -226,6 +264,64 @@ class BigDotTest(unittest.TestCase):
                 left = pt.edge_leftovers(before, after, mask)
                 self.assertIsNotNone(left)
                 self.assertEqual(left.getpixel((x, y)), 255)
+
+
+class FinishedPictureTest(unittest.TestCase):
+    """最初の絵と最後の絵の比べ（phases.measure_base と judge）が、大きい点を出どころで見分けるか。偽の模型で最後まで描く"""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests import test_phases
+        cls.t = test_phases
+        test_phases.setUpModule()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.t.tearDownModule()
+
+    def finish(self, size, first, spoil=None):
+        """first の絵を描く偽の模型で最後まで描く。spoil は、下塗りより後の絵に手を加える関数（色の工程で点が増えた絵の代わり）"""
+        t = self.t
+
+        class P(t.ScenePainter):
+            scene = staticmethod(first)
+
+        real = pt.dust
+        said = []
+
+        def dust(image, *a, **kw):
+            if spoil is not None and any("「下塗り」" in m for m in said):
+                image = spoil(image.copy())
+            return real(image, *a, **kw)
+
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _i: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "dust", dust):
+            return phases.draw(P(), "mountain, field", 5, size, Path(d) / "k", checks=t._scene_checks(), say=said.append)
+
+    def ball(self, size):
+        im = self.t.figure(size)
+        dot(ImageDraw.Draw(im), size, (0.88, 0.3), share=6 / 256, fill=(60, 60, 80))
+        return im
+
+    def test_picture_with_a_far_ball_is_complete(self):
+        """最初の絵からある離れた丸い物は、最後の絵で崩れに数えない。数えると、正しく描き切った絵が
+        「最初の絵より良くなっていない」になり、完成しなくなった"""
+        for size in ((384, 512), (832, 1216)):
+            with self.subTest(size=size):
+                got = self.finish(size, self.ball)
+                self.assertTrue(got["complete"], got.get("left"))
+
+    def test_dot_added_while_drawing_is_reported(self):
+        """最初の絵に無く、途中で増えた離れた点は、最後の判定で崩れとして残す"""
+        size = (384, 512)
+
+        def spoil(im):
+            dot(ImageDraw.Draw(im), size, (0.1, 0.1), share=6 / 256)
+            return im
+
+        got = self.finish(size, self.ball, spoil)
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("最初の絵より良くなっていない" in f for f in got["left"]), got["left"])
 
 
 if __name__ == "__main__":

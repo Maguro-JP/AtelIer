@@ -1303,13 +1303,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"{where}: 前の絵より汚れが増えるので（{'、'.join(why[:3])}）、前の絵のまま進みます")
         return out
 
-    def measure_base(img, full=True):
+    def measure_base(img, full=True, first=None):
         """1 枚の絵を、土台と比べるための検品一式で測る。bench の final_check と同じ組（頼んだ物・手足顔・体）に、
         画素の物差し（ゴミ）を足す。返すのは {"flaws", "severity", "kind"}。頼んだ物の検品が読めなければ None
         （比べられない物を比べたことにしない）。物・風景では手足顔・体を見る模型は使わない（工程の検品と同じ分け方）。
         full=False は候補のふるい用: 一番重い体の検品（部位分け・人数の模型）だけを省き、アタリの物差し
         （頼んだ物・手足顔・ゴミ）で測る。体の検品には、頼んだ物の検品が読んだタグを使い回す
-        （同じ絵のタグを 2 度読まない）"""
+        （同じ絵のタグを 2 度読まない）。
+        first は、初めからあった大きい点（遠くの球・風船・太陽）を見分ける絵の一覧（省けば dust_origins）。土台を測るときは土台自身を渡す。
+        土台を渡さずに数えると、初めからある物が最初の絵と最後の絵の両方で崩れになり、描き切った絵が「良くなっていない」で未完成になった"""
         seen = memo.get("base_parts")   # 土台を描いたときの確かめ（base_parts）が同じ絵で読んだ結果。同じ絵を 2 度読まない
         seen = seen if seen is not None and seen[0] is img and seen[1] == st["prompt"] else None
         req = seen[2] if seen is not None else checks.request(img, st["prompt"])
@@ -1331,7 +1333,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             res = seen[3] if seen is not None and seen[3] is not None else hands_of(img, req.get("read"))
             if res.get("readable"):
                 flaws += _face_bad(res)
-        d = pt.dust(img)
+        d = pt.dust(img, origin=dust_origins(n - 1) if first is None else first)
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
         return {"flaws": flaws, "severity": _compare_severity(flaws), "kind": kind}
@@ -1400,7 +1402,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if not (prefer_quality and st.get("pro_foundation")):
                 words.append(st["prompt"])
             img = draw_foundation(st.get("seed_pick", st["seed"]))
-        got = measure_base(img)
+        got = measure_base(img, first=[img])
         if hasattr(checks, "keep_image"):
             # 下塗りの出口の形の見張りが、この土台をもう一度測る（同じ絵を 2 度読まない）。持つのは崩れの無かった土台だけ。
             # 崩れのある土台の計測は直しの起点なので、使い回さずに測り直す（アタリの確かめの base_parts の使い回しと同じ絞り）
@@ -2099,10 +2101,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 線の強弱で汚れが増える絵（線が太って潰れる、縁が荒れる）には掛けない
             out = admit(img, out, "清書（線の強弱）")
             hit = hit if out is not img else 0
-        d = pt.dust(out, base=base)
+        origins = [p for p in [base] + dust_origins(LATE_FROM) if p is not None]   # 工程の出口の数え方（m_lines）と物差しをそろえる
+        d = pt.dust(out, base=base, origin=origins)
         cleaned = out
         if d.get("readable") and d["count"]:
-            mask = pt.dust_mask(out, base=base)
+            mask = pt.dust_mask(out, base=base, origin=origins)
             if mask is not None and mask.getextrema()[1] != 0:
                 cleaned = admit(out, pt.erase_fill(out, mask), "清書（ゴミ消し）")
         return cleaned, hit, (d.get("count") if d.get("readable") else None)
@@ -3498,6 +3501,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return layers["線画"]
         return None if i > LATE_FROM else layers.get("ラフ")
 
+    def dust_origins(i):
+        """大きい丸い点を「初めからあった物」とみなす絵の一覧（pt.dust の origin）。dust_origin の絵のほかに、最初の絵（土台）と、
+        線画の工程に入ったときの絵（アタリまでに描いた物）を見る。離れた大きい点は、ゴミか、遠くの球・鳥・太陽かを 1 枚では
+        見分けられないので、線に写らずに色で出た物や、線画から描き始めてラフの無い回の物を、ゴミとして数えたり消したりしない"""
+        pics = [dust_origin(i), (st.get("base") or {}).get("image"), (entry.get(LATE_FROM) or {}).get("image")]
+        return [p for p in pics if p is not None]
+
     def m_lines(img, i=LATE_FROM):
         m = pt.lines(img)
         flaws = []
@@ -3509,7 +3519,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"線が途中でずれている（途切れが {m['max_gap']}）")
             if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST:
                 flaws.append("線の強弱が無い（外の輪郭が細く薄い）")
-        d = pt.dust(img, base=dust_origin(i))   # 出どころの規則: ラフ（清書から後は線画）にあった印はゴミに数えない（清書の消し方と物差しをそろえる）
+        d = pt.dust(img, base=dust_origin(i), origin=dust_origins(i))   # 出どころの規則: ラフ（清書から後は線画）にあった印はゴミに数えない（清書の消し方と物差しをそろえる）
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
             regions += [(b, "dust") for b in d["boxes"]]
@@ -3711,7 +3721,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         sh = pt.shadows(img, st.get("light") or {})
         if sh.get("readable"):
             numbers["shade_minus_lit"] = sh["shade_minus_lit"]   # 影の向きと締まりは影の工程で直す。ここで描き直すと絵を汚した
-        d = pt.dust(img)
+        d = pt.dust(img, origin=dust_origins(n - 1))
         if d.get("readable"):
             numbers["dust"] = d["count"]
         # 読めたかは、この工程の項目（増えた汚れ）を測れたかで決める。質感の量・影・ゴミは記録だけの数字
@@ -3783,7 +3793,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         sv = pt.shrink_view(img)
         flaws = []
         numbers = {"shrink": sv.get("contrast"), "asym": None}
-        d = pt.dust(img)   # 仕上げではゴミを数えるだけ（消すのは清書だけ。都度のゴミ消しが線やディテールを壊す）
+        d = pt.dust(img, origin=dust_origins(n - 1))   # 仕上げではゴミを数えるだけ（消すのは清書だけ。都度のゴミ消しが線やディテールを壊す）
         numbers["dust"] = d["count"] if d.get("readable") else None
         regions = []
         if not _has_face():
@@ -5682,7 +5692,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if lm.get("max_gap", 0) > pt.LINE_MAX_GAP_MOST:
                     final_check["flaws"].append(f"線が途中でずれている（途切れが {lm['max_gap']}）")
         if st.get("image") is not None:
-            dd = pt.dust(st["image"])
+            dd = pt.dust(st["image"], origin=dust_origins(n - 1))
             if dd.get("readable"):
                 final_check["dust"] = dd["count"]
         # 磨き上げの最低条件: 最後の絵の崩れの重さが、土台（80 点の一発の絵）より小さくなければ完成にしない。
@@ -6564,7 +6574,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # ゴミは塊そのものだけを消す。枠の円で広げると、線の欠片が集まった所（顔など）が
                                 # 紙の色の塊で覆われる（検証 45696035067 の仕上げ: 円の囲みが頭の 19% を覆った）
                                 # 出どころの規則: ラフ（清書から後は線画）に最初からあった印は消さない
-                                mask = pt.dust_mask(cur, base=dust_origin(i))
+                                mask = pt.dust_mask(cur, base=dust_origin(i), origin=dust_origins(i))
                                 if mask is not None and (mask.getextrema()[1] == 0 or _share(mask) > GROW_MOST):
                                     mask = None
                             else:
