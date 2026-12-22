@@ -23,6 +23,7 @@ COVER_TOOL = "pen"   # 覆う線は修正ペンのように不透明な細いペ
 COVER_MARGIN = 2.0   # 覆う線を消える線より太くする幅（直径。線の縁のにじみまで覆う。私の推測）
 COVER_DONE = 235     # 直しのレイヤーの不透明さがこれ以上の画素は、下の線が見えない（覆えた）とみる（下の線が 1 割も透けない。私の推測）
 PAPER_MIN = 250      # 直しのレイヤーで、3 つの色がどれもこれ以上の画素は紙の色の覆い（線ではない。窓の pro_tool_draw と同じ物差し）
+COVER_BLEED = 1.0    # 覆う線の縁のにじみが、線の太さの外へ届く幅（画素。私の推測）
 
 
 def to_cover(gone) -> np.ndarray:
@@ -101,15 +102,59 @@ class LineMendJob(ToolJob):
                 ops.append(op)
         return ops
 
-    def first_ops(self, start=(0.0, 0.0)) -> list:
+    def _traced_ops(self, start, only) -> list:
+        """ストロークの無い直しの絵（裏が模型や消しゴムで直した線の絵）の線を、手本の絵からなぞった線。太さは手本の線の太さのまま
+        （描く側のストロークで描いた同じ工程の線と同じく、道具の実物の幅の PLAN_WIDE 倍まで）、道は線の真ん中を通す。
+        前は道具の実物の幅（細いペンは 832×1216 で 1.4 画素）で升の重心をなぞり、3 画素の線画の線が細く片側に寄った（B-474）"""
         from atelier.paint.line_ops import line_ops
+        from atelier.paint.pro_layers import PLAN_WIDE
+        return line_ops(self.sample, self.tool, color=self.color, start=start, only=only, wide=PLAN_WIDE)
+
+    def first_ops(self, start=(0.0, 0.0)) -> list:
         self._prepare()
         ops = self._cover_ops(start)
         if self.plan:
             return ops + within(self.plan, self.changed)
         if ops:
             start = tuple(ops[-1].points[-1][:2])
-        return ops + line_ops(self.sample, self.tool, color=self.color, start=start, only=self.changed)
+        return ops + self._traced_ops(start, self.changed)
+
+    def _cut_by(self, covers: list) -> np.ndarray:
+        """覆う線 covers が通って削る、今の手本の線の画素（bool。直した所の中）"""
+        from PIL import Image, ImageDraw
+        from atelier.paint.refine_ops import target_ink
+        h, w = self.changed.shape
+        swept = Image.new("L", (w, h), 0)
+        draw = ImageDraw.Draw(swept)
+        for op in covers:
+            pts = [(float(x), float(y)) for x, y in np.asarray(op.points)[:, :2]]
+            r = op.size / 2.0 + COVER_BLEED
+            if len(pts) > 1:
+                draw.line(pts, fill=255, width=int(np.ceil(2 * r)), joint="curve")
+            for x, y in (pts[0], pts[-1]):   # 線の端の丸み
+                draw.ellipse((x - r, y - r, x + r, y + r), fill=255)
+        return (np.asarray(swept) > 0) & target_ink(self.sample) & self.changed
+
+    def _redraw_ops(self, covers: list, start) -> list:
+        """覆い直す線 covers が削った今の手本の線を、覆い直したあとに引き直す線（消してから描く）。覆い直す線は、隣に引いた
+        今の手本の線の縁や角を通ることがあり、引いたあとに削ったままにすると、線の中に白い筋が残った（清書の角で 13 画素。
+        線画の直しは描き足さないので、削った所がそのまま残る）。描く側のストロークがあれば、削られる所を通る所だけを同じ線で引く"""
+        from atelier.paint.stroke_marks import dilate
+        if not covers:
+            return []
+        cut = self._cut_by(covers)
+        if not cut.any():
+            return []
+        if not self.plan:
+            start = tuple(float(v) for v in covers[-1].points[-1][:2])
+            return self._traced_ops(start, self.changed & dilate(cut, 2))
+        out, near = [], {}
+        for op in self.plan:
+            r = int(np.ceil(op.size / 2.0))   # ストロークの穂先が届く幅
+            if r not in near:
+                near[r] = self.changed & dilate(cut, r)
+            out += within([op], near[r])
+        return out
 
     def _uncovered(self, layer_rgba) -> np.ndarray:
         """消えた線のうち、直しのレイヤーがまだ隠していない画素（紙の色でも今の手本の線でも、不透明なら下の線は見えない）"""
@@ -144,6 +189,7 @@ class LineMendJob(ToolJob):
         from atelier.paint.refine_ops import refine_lines
         self._prepare()
         ops = self._cover_ops(start, self._uncovered(layer_rgba))
+        ops += self._redraw_ops(ops, start)
         if not self.topup:
             return ops
         seen = self._seen(layer_rgba)

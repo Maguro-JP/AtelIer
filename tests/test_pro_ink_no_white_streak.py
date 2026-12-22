@@ -30,7 +30,12 @@ from atelier.bench.hires_bench import FakePainter, defects, lum_of  # noqa: E402
 PAPER = 190          # 灰色の紙
 INNER_MOST = 0.02    # 線の内側（縁の 1 画素を除いた所）に紙が残ってよい割合。直す前は 832 で 22.1%、1024 で 8.5%、直したあとはどちらも 0%
 BRIGHT = 12          # 手本の線のまわりのどの画素よりこれだけ明るい所を、手本では説明できない白い筋とみる
-JOINED_MOST = 30     # 手本では離れている線の塊が、描いた絵でつながってよい数。直す前はどちらの大きさも 30、直したあとは 23 と 22
+# 手本では離れている線の塊が、描いた絵でつながってよい数。直す前はどちらの大きさも 30、直したあとは 23（832×1216）と 22。
+# 内側を埋める線の道を帯の真ん中へ寄せないと、832×1216 で 27 になる
+JOINED_MOST = 26
+# 手本の暗い画素の外に置いてよい暗い画素（線の太り）。直す前の数を超えない。直す前は 2,412（832×1216）と 5,430（1024×1536）、
+# 直したあとは 2,200 と 4,970。内側を埋める線の穂先を線の縁の手前で控えないと（line_ops の RIM_KEEP を 0）、2,846 と 5,611
+OUTSIDE_MOST = {(832, 1216): 2412, (1024, 1536): 5430}
 
 
 def clean_lines(size) -> Image.Image:
@@ -90,16 +95,19 @@ class InkNoWhiteStreakTest(unittest.TestCase):
         inner = ndimage.binary_erosion(lw < 128, np.ones((3, 3), bool))
         paper = int((inner & (lg > 200)).sum())
         bridges = joined(lw < 128, lg < 128)
+        outside = int(((lg < 128) & (lw >= 128)).sum())
         # 押し切った一定の筆圧（1.0）で引いた描き足しの線。線の内側を埋める線も、入りと抜きと途中の強弱を持つ
         steady = sum(1 for o in topups if len(o.points) > 1 and float(np.ptp(o.pressures)) == 0.0 and float(np.max(o.pressures)) >= 0.999)
         print(f"\n{size[0]}×{size[1]}: 白い筋 {streak} 画素、線の内側 {int(inner.sum())} 画素のうち紙 {paper} 画素、"
-              f"white_line_px {int(white.sum())}、つながった線の塊 {bridges}、描き足し {len(topups)} 本のうち一定の筆圧 {steady} 本",
+              f"white_line_px {int(white.sum())}、つながった線の塊 {bridges}、手本の暗い画素の外の暗い画素 {outside}、"
+              f"描き足し {len(topups)} 本のうち一定の筆圧 {steady} 本",
               file=sys.stderr)
         self.assertGreater(int(inner.sum()), 1000)
         self.assertEqual(0, streak)
         self.assertLessEqual(paper / int(inner.sum()), INNER_MOST)
         self.assertEqual(0, steady, "描き足しの線を一定の筆圧で引いた（筆圧を切らない）")
         self.assertLessEqual(bridges, JOINED_MOST, "描き足しの線が、手本では離れている線の間の紙を渡った")
+        self.assertLessEqual(outside, OUTSIDE_MOST[size], "線の内側を埋める直しで、線が手本より太った")
 
     def test_1024x1536(self):
         self.check((1024, 1536))
@@ -111,7 +119,7 @@ class InkNoWhiteStreakTest(unittest.TestCase):
 class InnerStrokePathTest(unittest.TestCase):
     """線の内側を埋める線は、塗り残しの帯の真ん中を通り、筆圧を切らない（B-463 の原因と、直しの条件）。
     道が帯の縁へ寄ると、描いてある線の上をなぞるだけで帯が埋まらない。寄せる前の道は、幅 5 画素の帯の真ん中から
-    水平の帯で 2.0 画素、斜めの帯で平均 1.6 画素ずれていた"""
+    水平の帯で 2.0 画素、斜めの帯で平均 1.5 画素ずれていた"""
 
     def strokes(self, slope: float):
         from atelier.paint import tool_motion

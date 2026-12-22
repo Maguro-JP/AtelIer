@@ -160,12 +160,11 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
         extra = _own(d & ~dilate(t, LINE_TOL), protect)
         keep = (layer_rgba[..., 3] > 0) & ~extra
         ops = _erase_ops(extra, w, max(2.0, cap * 2), start, keep)
-    missing = t & ~covered(layer_rgba, sample)
-    if only is not None:
-        missing &= np.asarray(only, bool)
+    lacking = t & ~covered(layer_rgba, sample)
+    missing = lacking if only is None else lacking & np.asarray(only, bool)
     if missing.sum() >= SPECK:
         reach = _gaps(missing, t)
-        inner = _inner_gaps(missing, t) if tool in SOLID_PENS else None
+        inner = _inner_gaps(missing, t, t & ~lacking) if tool in SOLID_PENS else None
         if only is not None:
             reach &= np.asarray(only, bool)
             if inner is not None:
@@ -188,12 +187,29 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
     return ops
 
 
-def _inner_gaps(missing: np.ndarray, t: np.ndarray) -> np.ndarray:
+INNER_BESIDE = 0.25   # 内側の足りない塊の画素のうち、描いた線の脇（INNER_NEAR 画素まで）にある割合が、これより小さい塊は
+INNER_NEAR = 2        # まだ引いていない線とみる（描いた線の内側に残った紙ではない。どちらも私の推測）
+
+
+def _inner_gaps(missing: np.ndarray, t: np.ndarray, done=None) -> np.ndarray:
     """足りない画素のうち、手本の線の内側（縁の 1 画素を除いた所）にある所（B-463）。押して運ぶ線で埋める所。
-    描いた線との継ぎ目に紙を残さないよう、手本の線の中で JOIN_PX 画素だけ広げる（手本の線の外へは広げない）"""
+    描いた線との継ぎ目に紙を残さないよう、手本の線の中で JOIN_PX 画素だけ広げる（手本の線の外へは広げない）。
+    done（手本の線のうち描けている画素）を渡すと、まだ引いていない線（描いた線が脇に無い塊）は入れない。押して運ぶ線は
+    描いた線の内側に残った紙を埋める線で、筆圧をほとんど抜かない。描いてあるレイヤーへ足した線を丸ごとこの線で引くと、
+    入りと抜きが無くなり（端の筆圧 0.05 → 0.85）、縁を引く線も省くので線が細った。丸ごと足りない線は、
+    入りと抜きのある線で先に引き（_gaps → line_ops）、その内側に残った紙を次の回にここで埋める"""
     keep = missing & ~dilate(~t, 1)
     if not keep.any():
         return keep
+    if done is not None:
+        lab, n = label(keep)
+        size = np.bincount(lab.ravel(), minlength=n + 1)
+        beside = np.bincount(lab[keep & dilate(done, INNER_NEAR)], minlength=n + 1)
+        mine = beside >= INNER_BESIDE * size
+        mine[0] = False
+        keep = mine[lab]
+        if not keep.any():
+            return keep
     return dilate(keep, JOIN_PX) & t
 
 
