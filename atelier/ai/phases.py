@@ -3548,7 +3548,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         埋める色は土台の同じ所に近い色を選ぶ（暗い面の斑点を明るい面の色で埋めない。B-424）"""
         base_img = (st.get("base") or {}).get("image")
         eyes = pt.eye_boxes_on(img, st.get("points") or {}, person=_is_person())
-        return pt.mend_blotches(img, base_img, protect_boxes=eyes)
+        return pt.mend_blotches(img, base_img, protect_boxes=eyes, stop=stop)
 
     def coat_base():
         """土台の絵の、色の数・斑点の数・紙の色のままの割合。下塗りは土台の色から描き重ねた絵なので、

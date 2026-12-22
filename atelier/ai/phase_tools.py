@@ -1206,16 +1206,44 @@ def flatten_base(image):
     return image.convert("RGB").filter(ImageFilter.ModeFilter(5))
 
 
-def blotch_mask(image, protect_boxes=()):
+def _mode_flat(image, stop=None, before=None):
+    """ModeFilter(9) を掛けた絵を、横の帯に分けて作る（結果は絵全体に 1 回掛けるのと同じ）。
+
+    1024x1536 で 1 回 2 秒ほどかかり、その間は止める合図を見られないので、帯ごとに stop を呼ぶ。
+    before（前の絵, その平らにした絵）を渡すと、変わった画素の近くの升だけを作り直す"""
+    import numpy as np
+    from PIL import ImageFilter
+    im = image.convert("RGB")
+    w, h = im.size
+    reach, side = 4, 64
+    out, changed = im.copy(), None
+    if before is not None:
+        out = before[1].copy()
+        changed = (np.asarray(im) != np.asarray(before[0].convert("RGB"))).any(axis=2)
+    for y in range(0, h, side):
+        if stop is not None:
+            stop()
+        for x in range(0, w, w if changed is None else side):
+            box = (x, y, w if changed is None else min(w, x + side), min(h, y + side))
+            wide = (max(0, box[0] - reach), max(0, box[1] - reach), min(w, box[2] + reach), min(h, box[3] + reach))
+            if changed is not None and not changed[wide[1]:wide[3], wide[0]:wide[2]].any():
+                continue
+            part = im.crop(wide).filter(ImageFilter.ModeFilter(9))
+            out.paste(part.crop((box[0] - wide[0], box[1] - wide[1], box[2] - wide[0], box[3] - wide[1])), box[:2])
+    return out
+
+
+def blotch_mask(image, protect_boxes=(), stop=None, flat=None):
     """下塗りの面にできた斑点（でき物のような塊）の囲み（L の絵）と数を返す。無ければ (None, 0)。
 
     粒の物差し（grain）は 3x3 の中央値との差なので、縁のくっきりした塊は中の画素の
     中央値が塊自身の色になって測れない。ここでは平らにした絵と比べて、滑らかだった
     所にできた強い変化の塊を、その塊の形（穴を埋めた形）で見る。
     目の光のような紙に近い白と、線のインクのような暗い塊は、斑点ではなく絵の一部
-    として数えない。細い線（口など中身の無い形）と、目の囲みに触れる塊も数えない"""
+    として数えない。細い線（口など中身の無い形）と、目の囲みに触れる塊も数えない。
+    flat に平らにした絵（_mode_flat）を渡すと作り直さない。stop は止める合図を見る関数"""
     import numpy as np
-    from PIL import Image, ImageFilter
+    from PIL import Image
     try:
         from scipy import ndimage
     except Exception:   # noqa: BLE001  scipy が無ければ測れない（斑点は無いことにする）
@@ -1223,7 +1251,8 @@ def blotch_mask(image, protect_boxes=()):
     # 参照は、面の色だけを残した絵（ModeFilter(9)）。斑点より小さい窓で平らにすると
     # 斑点の芯が残って差が出ず、滑らかさで絞ると斑点の縁そのものが「滑らかでない」に
     # なるので、切り分けは形（面積・中身・色）だけで行う
-    flat = image.convert("RGB").filter(ImageFilter.ModeFilter(9))
+    if flat is None:
+        flat = _mode_flat(image, stop)
     a = np.asarray(flat, np.int16)
     b = np.asarray(image.convert("RGB"), np.int16)
     cand = np.abs(a - b).max(axis=2) > 36
@@ -1241,6 +1270,8 @@ def blotch_mask(image, protect_boxes=()):
     # 塊の枠を 1 画素広げた所だけで測る。広げた縁は塊の外（0）なので、穴埋めと距離は絵全体で測るのと同じになる
     # （絵の端に触れる側は広げない。絵の外を 0 とみなすと距離が変わるため）
     for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if stop is not None and k % 256 == 0:
+            stop()
         if sl is None:
             continue
         ys, xs = sl
@@ -1279,8 +1310,12 @@ def new_blotch_mask(image, ref, protect_boxes=()):
     mask, n = blotch_mask(image, protect_boxes)
     if mask is None or ref is None or ref.size != image.size:
         return mask, n
-    rmask, _rn = blotch_mask(ref, protect_boxes)
-    if rmask is None:
+    return _without_known(mask, n, blotch_mask(ref, protect_boxes)[0])
+
+
+def _without_known(mask, n, rmask):
+    """斑点の囲み（mask、n 個）から、土台の斑点の囲み（rmask）と半分以上重なる物を外す（new_blotch_mask の後半）"""
+    if mask is None or rmask is None:
         return mask, n
     import numpy as np
     from PIL import Image
@@ -1337,68 +1372,108 @@ def area_fill(image, mask):
     return Image.fromarray(arr)
 
 
-def blotch_fill(image, mask, ref=None, single=False):
+BLOTCH_FAR = 60           # 斑点を埋める色は、土台の同じ画素よりこれを超えて暗い色にせず、超えて明るい色はほかに無いときだけにする（明るさ。私の推測）
+
+
+def _colorless_base(image, ref) -> bool:
+    """土台（ref）が線の絵で、絵（image）の色の手本にならないか。絵の色の付いた所の半分以上が、土台では紙の白のとき。
+
+    線の絵らしいか（line_like）だけでは決めない。白い鎧と薄い背景の色の絵も、中間の明るさが少なく色が薄いので
+    line_like が True になり、暗い鎧の斑点が明るい色で埋まった（B-424 の騎士）"""
+    import numpy as np
+    if not line_like(ref) or line_like(image):
+        return False
+    painted = np.asarray(image.convert("RGB")).min(axis=2) <= 240
+    paper = np.asarray(ref.convert("RGB")).min(axis=2) > 240
+    return bool(painted.any()) and float(paper[painted].mean()) >= 0.5
+
+
+def blotch_fill(image, mask, ref=None, single=False, area=None, stop=None):
     """斑点の囲みの中を、斑点のすぐ外にある色のうち、土台（ref）の同じ所に一番近い色で埋める。
 
     area_fill は明るさ 80 以上の面だけを種にするので、暗い毛・鎧・肌の中の斑点を離れた明るい面の色で埋め、
     前には無かった明るい塊を置いた。暗い面も種にし、線の黒を広げないための選び方は明るさではなく土台の色に任せる。
     土台の色そのものを写さないのは、平らな塗りの中に土台の細かい塊がそのまま斑点として残るため。
+    土台より BLOTCH_FAR を超えて暗い色は選ばず（すぐ外が墨のように暗いと、明るい所に黒い斑点を置いた）、
+    超えて明るい色は、ほかに無いときだけ選ぶ。選べる色が無い画素は、area_fill の色（area。省けばここで求める）にする。
     single は、画素ごとではなく斑点ごとに 1 色を選ぶ（画素ごとでは斑点の形が残るとき）。
-    土台が無い・大きさが違う・土台が線の絵で色を持たないときは area_fill と同じ"""
+    土台が無い・大きさが違う・土台が線の絵で色を持たない（_colorless_base）ときは area_fill と同じ"""
     import numpy as np
     from PIL import Image, ImageFilter
-    if ref is None or ref.size != image.size or (line_like(ref) and not line_like(image)):
-        return area_fill(image, mask)
+    if area is None:
+        area = area_fill(image, mask)
+    if ref is None or ref.size != image.size or _colorless_base(image, ref):
+        return area
     try:
         from scipy import ndimage
     except Exception:   # noqa: BLE001  scipy が無ければ塊に分けられない
-        return area_fill(image, mask)
+        return area
     im = image.convert("RGB")
     m = np.asarray(mask.convert("L").resize(im.size)) > 0
     # 土台の細い線と粒は選ぶ色を乱すので、絵の大きさに合わせた窓の中央値で見る（256 で 3、832 で 7、1024 で 7）
     half = max(1, round(min(im.size) / 300))
-    want = np.asarray(ref.convert("RGB").filter(ImageFilter.MedianFilter(2 * half + 1)), np.int32)
-    src = np.asarray(im, np.int32)
+    base = ref.convert("RGB")
+    weigh = np.array([0.299, 0.587, 0.114])
+    lum = np.asarray(base, np.float64) @ weigh   # luminance() は整数に丸めるので、境で 1 段ずれる
+    src, fill = np.asarray(im, np.int32), np.asarray(area.convert("RGB"))
     out = np.asarray(im).copy()
     lab, _n = ndimage.label(m)
-    left = np.zeros(m.shape, bool)
     for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if stop is not None and k % 16 == 0:
+            stop()
         near = tuple(slice(max(0, s.start - half - 1), s.stop + half + 1) for s in sl)
         comp = lab[near] == k
         ring = ndimage.binary_dilation(comp, iterations=half + 1) & ~m[near]
         if not ring.any():
-            left[near] |= comp
+            out[near][comp] = fill[near][comp]
             continue
+        # 中央値は斑点の周りだけで取る（絵全体で取ると 1024x1536 で 1 回 0.7〜2 秒かかる）
+        y0, x0 = max(0, near[0].start - half), max(0, near[1].start - half)
+        part = base.crop((x0, y0, min(im.width, near[1].stop + half), min(im.height, near[0].stop + half)))
+        want = np.asarray(part.filter(ImageFilter.MedianFilter(2 * half + 1)), np.int32)
+        want = want[near[0].start - y0:, near[1].start - x0:][:comp.shape[0], :comp.shape[1]]
         colors = np.unique(src[near][ring], axis=0)
-        aim = want[near][comp]
+        aim = want[comp]
         if single:
             aim = np.median(aim, axis=0, keepdims=True).astype(np.int32)
         gap = ((aim[:, None] - colors[None]) ** 2).sum(axis=2)
-        out[near][comp] = colors[gap.argmin(axis=1)]
-    done = Image.fromarray(out)
-    return area_fill(done, Image.fromarray(np.uint8(left) * 255)) if left.any() else done
+        off = (colors @ weigh)[None] - lum[near][comp][:, None]
+        dark = off < -BLOTCH_FAR
+        gap = np.where(dark, 1 << 30, np.where(off > BLOTCH_FAR, gap + (1 << 20), gap))
+        out[near][comp] = np.where(dark.all(axis=1)[:, None], fill[near][comp], colors[gap.argmin(axis=1)])
+    return Image.fromarray(out)
 
 
-def mend_blotches(image, ref=None, protect_boxes=()):
+def mend_blotches(image, ref=None, protect_boxes=(), stop=None):
     """土台には無かった斑点を埋めた絵と、埋めた囲みを返す。新しい斑点が無ければ (image, None)。
 
     本物の絵の下塗りは、1 回埋めても隣の色との組で小さい斑点が残り、次の直しは変わり方が小さくて効かなかった扱いになる。
-    検品と同じ数え方で土台の数以下になるまで、減る間は埋め直す。画素ごとの色で減らなくなったら、斑点ごとの 1 色で埋める"""
+    検品と同じ数え方で土台の数以下になるまで、減る間は埋め直す。画素ごとの色で減らなくなったら、斑点ごとの 1 色で埋める。
+    stop は止める合図を見る関数（実寸では数秒かかるので、数える間も埋める間も見る）"""
     from PIL import ImageChops
-    mask, _n = new_blotch_mask(image, ref, protect_boxes)
+    flat = _mode_flat(image, stop)
+    mask, n = blotch_mask(image, protect_boxes, stop, flat)
     if mask is None:
         return image, None
-    allowed = blotch_mask(ref, protect_boxes)[1] if ref is not None else 0
-    out, done, single = blotch_fill(image, mask, ref), mask, False
-    have = blotch_mask(out, protect_boxes)[1]
+    known, allowed = blotch_mask(ref, protect_boxes, stop) if ref is not None else (None, 0)
+    if ref is not None and ref.size != image.size:
+        known = None
+    mask, _n = _without_known(mask, n, known)
+    if mask is None:
+        return image, None
+    area = area_fill(image, mask)   # 埋め直しの回でも、前の埋め方（元の下塗りから取った面の色）より暗い画素を増やさない
+    out, done, single = blotch_fill(image, mask, ref, area=area, stop=stop), mask, False
+    flat = _mode_flat(out, stop, (image, flat))
+    found, have = blotch_mask(out, protect_boxes, stop, flat)
     while have > allowed:
-        mask, _n = new_blotch_mask(out, ref, protect_boxes)
+        mask, _n = _without_known(found, have, known)
         if mask is None:
             break
-        tried = blotch_fill(out, mask, ref, single=single)
-        now = blotch_mask(tried, protect_boxes)[1]
+        tried = blotch_fill(out, mask, ref, single=single, area=area, stop=stop)
+        tried_flat = _mode_flat(tried, stop, (out, flat))
+        tried_found, now = blotch_mask(tried, protect_boxes, stop, tried_flat)
         if now < have:
-            out, have, done = tried, now, ImageChops.lighter(done, mask)
+            out, flat, found, have, done = tried, tried_flat, tried_found, now, ImageChops.lighter(done, mask)
         elif single:
             break
         else:
