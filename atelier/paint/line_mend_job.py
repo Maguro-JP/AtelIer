@@ -24,7 +24,7 @@ COVER_MARGIN = 2.0   # 覆う線を消える線より太くする幅（直径。
 COVER_DONE = 235     # 直しのレイヤーの不透明さがこれ以上の画素は、下の線が見えない（覆えた）とみる（下の線が 1 割も透けない。私の推測）
 PAPER_MIN = 250      # 直しのレイヤーで、3 つの色がどれもこれ以上の画素は紙の色の覆い（線ではない。窓の pro_tool_draw と同じ物差し）
 COVER_BLEED = 1.0    # 覆う線の縁のにじみが、線の太さの外へ届く幅（画素。私の推測）
-KEEP_NEAR = 1        # 下に描いてある線からこの画素までの今の手本の線は、描いてある線の縁の揺れとみる（これから引く線ではない。私の推測）
+KEEP_NEAR = 0        # 下に描いてある線からこの画素までの今の手本の線は、描いてある線の縁の揺れとみる（これから引く線ではない。私の推測）
 KEEP_REACH = 16      # これから引く線のまわりで、一緒になぞり直す幅（直した所の線のいちばん太い幅）の上限（画素。私の推測）
 
 
@@ -168,16 +168,16 @@ class LineMendJob(ToolJob):
             stay = self._swept(within(self.plan, ~self.changed), COVER_BLEED)
             self._keep = self._shield = done & stay & ~self._swept(within(self.plan, self.changed), 0.0)
             return self._keep
-        # 手本の絵からなぞり直す線は、描く側のストロークほど手本に重ならない（縁が 1 画素ほど薄い）。覆う線が、下に描けている
-        # 今の手本の線（動いた線が前の位置と重なる所など）を削ると、なぞり直しても縁が白いまま残った（832×1216 の清書で、
-        # 直す前に見えていた線の 162 画素が見えなくなった）。なぞり直す線でも、下に描けている所には覆う線を掛けない
-        self._shield = done
+        # なぞり直す線の下には、覆う線を先に掛ける。前は下に描けている線の全部を守ったので、なぞり直した線の縁（半分だけ濃い画素）に
+        # 前の線が透けて、線が太り、縁がざらついた（832×1216 の清書で、手本に無い暗い画素 251。守る線だけにして 109）
         new = to_cover(ink & self.changed & ~dilate(done, KEEP_NEAR))
+        # 消えた線が、描けている線に触れている所も同じ。覆う線は守る線の隣の画素に届かず、前の線の縁が残る
+        new = new | (self.gone & dilate(done, 1))
         if new.any():
             deep = distance_to(~ink, KEEP_REACH)   # 線の縁の画素が 1
             width = int(min(KEEP_REACH, 2 * np.ceil(float(deep[ink & self.changed].max()))))
             done = done & ~dilate(new, width)
-        self._keep = done
+        self._keep = self._shield = done
         return self._keep
 
     def _traced_ops(self, start, only) -> list:
