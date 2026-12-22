@@ -15,9 +15,12 @@ import math
 
 EDGE_NEAR = 4         # 描かれた線の芯からこの画素の内の色の境は、同じ線の縁なので引かない
 EDGE_LEAST = 0.03     # 芯の無い所の色の境は、この割合（短い辺）より長い物だけを引く（私の推測）
-CORE_GAP = 0.008      # 描かれた線の切れをつなぐ距離の上限（割合、短い辺。832 画素の絵で 6.7 画素。隣の指や房へつながない）
-CORE_TURN = 0.85      # つなぐ所の向きの揃い（cos）の下限（私の推測）
+CORE_GAP = 0.008      # 描かれた線の切れをつなぐ距離の上限（割合、短い辺。832 画素の絵で 6.7 画素。0.014 では隣の別の線へつながり、鎧の角と足の指が崩れた）
+CORE_TURN = 0.9      # つなぐ所の向きの揃い（cos）の下限（私の推測）
 CORE_LEAST = 5        # 描かれた線の、これより短い物（画素）は引かない（全身の絵の鼻と口は 6〜12 画素）
+CORE_DOUBLE = 2       # 描かれた線のこの画素の内を並んで走る所だけを 2 本目として切る（指の間や格子の隣の線は切らない）
+REACH_TURN = 0.8      # 端を延ばす向きと、端の向きの揃い（cos）の下限（私の推測）
+CORE_SCRAP = 2        # ほかの長い線からこの画素の内にある、STUB より短い線は、線の脇の切れ端なので引かない（離れた鼻と口は残る）
 EDGE_SIGMA = 1.4      # 色の境目を測るぼかしの幅（画素）。jpg のむらを境目にしない（私の推測）
 EDGE_LOW, EDGE_HIGH = 0.07, 0.16   # 色の境目の強さ（0〜1 の色の差）。背景のなだらかな色の移りを境目にしない（私の推測）
 DARK = 100            # 暗い線: lines_from の絵でこれより暗い画素を線とみる（私の推測）
@@ -140,7 +143,7 @@ def source(reference):
 
 def _source(reference):
     """描かれた線の芯（valley_lines）と、芯の無い所の色の境を合わせた線"""
-    core, edges = drawn_and_edges(reference)
+    core, edges, _ = drawn_and_edges(reference)
     return core | edges
 
 
@@ -160,7 +163,8 @@ def drawn_and_edges(reference):
     got = _PARTS.get(key)
     if got is None:
         rgb, _ = _work(reference)
-        core = valley_lines.skeleton(rgb)
+        strokes = valley_lines.strokes(rgb)
+        core = valley_lines.skeleton(rgb, strokes)
         edges = _color_edges(reference)
         if core.any():
             edges = edges & (ndimage.distance_transform_edt(~core) > EDGE_NEAR)
@@ -169,10 +173,10 @@ def drawn_and_edges(reference):
             size = np.bincount(label.ravel())
             size[0] = 0
             edges = np.isin(label, np.flatnonzero(size >= EDGE_LEAST * min(edges.shape)))
-        got = (core, edges)
+        got = (core, edges, strokes)
         _PARTS.clear()
         _PARTS[key] = got
-    return got[0].copy(), got[1].copy()
+    return got[0].copy(), got[1].copy(), [list(p) for p in got[2]]
 
 
 def _color_edges(reference):
@@ -224,23 +228,84 @@ def paths(reference, figure=True, *, bridge=True):
             if len(pixels) >= 2:
                 yield [(float(x), float(y)) for y, x in figure_ink._smooth(pixels, SMOOTH)]
 
-    core, edges = drawn_and_edges(reference)
+    _, edges, strokes = drawn_and_edges(reference)
     # 描かれた線は、画素の段を消すだけでそのまま引く。前は、長さで捨てる・影の境として切る・揺れをならすの 3 つを描かれた線にも掛け、
     # 鼻と口を捨て、髪の線を切り、指先を角の間の直線にして尖らせていた
-    lines = _link(list(pieces(core)), CORE_GAP * unit, CORE_TURN)
+    lines = _link(strokes, CORE_GAP * unit, CORE_TURN)
+    lines = _link(_trim_doubles(lines, (w, h), near=CORE_DOUBLE, shortest=CORE_LEAST), CORE_GAP * unit, CORE_TURN)   # 1 本の線の脇を並んで走る 2 本目を切る
     if bridge:
         lines = _bridge(reference, lines)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
-    drawn = [fit(p) for p in lines]
+    drawn = [fit(p) for p in _reach(lines, CORE_GAP * unit)]
     # 色の境は、描かれた線の無い所の補い。影と光の境は塗りの工程が描くので引かない
     rest = _cut_light(reference, _link(list(pieces(edges)), LINK_GAP * unit))
     rest = [fit(p) for p in _link(rest, min(LINK_GAP * unit, LIGHT_RUN - 1))]
     found = []
     for points, least in [(p, CORE_LEAST) for p in drawn] + [(p, EDGE_LEAST * unit) for p in rest]:
         length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
-        if len(set(points)) >= 2 and length >= least:
-            found.append((length >= MAJOR * unit, length, points))
+        if len(set(points)) < 2 or length < least:
+            continue
+        if _loop(points, length, unit) and _color_step(reference, points):
+            continue   # 照り・色の段の縁から生まれた小さな輪
+        found.append((length >= MAJOR * unit, length, points))
+    found = _without_scraps(found, (w, h), STUB * unit)
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     return [p for _, _, p in found], sum(major for major, _, _ in found)
+
+
+def _reach(lines, gap):
+    """線の端を、端の向きの先 gap 画素の内にあるほかの線まで延ばす。描かれた線の芯は分かれ目の手前で抜けやすく、
+    そのままでは、触れているはずの髪の束・服の縁・指の付け根に隙間が空く"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    from atelier.ai import stroke_shapes as sh
+
+    dense = [np.asarray(sh.densify(p, 1.0) + [tuple(p[-1])], np.float64) for p in lines]
+    if len(dense) < 2:
+        return lines
+    spots = np.concatenate(dense)
+    owner = np.repeat(np.arange(len(dense)), [len(d) for d in dense])
+    tree = cKDTree(spots)
+    out = []
+    for i, line in enumerate(lines):
+        line = [tuple(p[:2]) for p in line]
+        if math.dist(line[0], line[-1]) >= 1.0:
+            for at_end in (False, True):
+                end, toward = np.asarray(line[-1 if at_end else 0]), _tangent(line, at_end)
+                near = np.asarray(tree.query_ball_point(end, gap), int)
+                near = near[owner[near] != i]
+                if not len(near):
+                    continue
+                step = spots[near] - end
+                far = np.hypot(*step.T)
+                if far.min() < 1.0:
+                    continue   # もう触れている
+                ahead = (step @ np.asarray(toward)) / far
+                good = ahead >= REACH_TURN
+                if good.any():
+                    k = near[good][np.argmin(far[good] * (2.0 - ahead[good]))]
+                    line.insert(len(line) if at_end else 0, tuple(map(float, spots[k])))
+        out.append(line)
+    return out
+
+
+def _without_scraps(found, size, short):
+    """(主か, 長さ, 道) の並びから、長い線のすぐ脇の短い切れ端を除いた物。どの長い線からも離れた短い線（鼻・口・へそ）は残す"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy.ndimage import distance_transform_edt
+
+    sheet = Image.new("L", size, 0)
+    pen = ImageDraw.Draw(sheet)
+    for _, length, points in found:
+        if length >= short:
+            pen.line(points, fill=255, width=1)
+    gap = distance_transform_edt(np.asarray(sheet) == 0)
+
+    def beside(points):
+        x, y = np.rint(np.asarray(points)).astype(int).T
+        return gap[y.clip(0, size[1] - 1), x.clip(0, size[0] - 1)].min() <= CORE_SCRAP
+    return [item for item in found if item[1] >= short or not beside(item[2])]
 
 
 def _mark_zone(rgb):
@@ -609,16 +674,16 @@ def _bridge(reference, lines):
     return _link(lines, BRIDGE_GAP * min(w, h), turn=BRIDGE_TURN, accept=accept)
 
 
-def _trim_doubles(lines, size):
+def _trim_doubles(lines, size, near=DOUBLE, shortest=None):
     """長い線から順に置き、置いた線の DOUBLE 画素の内を並んで走る所だけを切る（並んだ 2 本目の所を消し、残りの線は残す）"""
     import numpy as np
 
     from atelier.ai import stroke_shapes as sh
 
     w, h = size
-    near = np.zeros((h, w), bool)
-    disk = [(dy, dx) for dy in range(-DOUBLE, DOUBLE + 1) for dx in range(-DOUBLE, DOUBLE + 1) if dy * dy + dx * dx <= DOUBLE * DOUBLE]
-    shortest = TRIM_MIN * min(w, h)
+    reach, near = near, np.zeros((h, w), bool)
+    disk = [(dy, dx) for dy in range(-reach, reach + 1) for dx in range(-reach, reach + 1) if dy * dy + dx * dx <= reach * reach]
+    shortest = TRIM_MIN * min(w, h) if shortest is None else shortest
 
     def length(p):
         return sum(math.dist(a, b) for a, b in zip(p, p[1:]))
@@ -629,8 +694,8 @@ def _trim_doubles(lines, size):
         xs, ys = q[:, 0].clip(0, w - 1), q[:, 1].clip(0, h - 1)
         on = near[ys, xs]
         # 端の数画素は分かれ目でほかの線に触れるのが当たり前なので、2 本目と数えない
-        on[:DOUBLE + 2] = False
-        on[-(DOUBLE + 2):] = False
+        on[:reach + 2] = False
+        on[-(reach + 2):] = False
         if on.any():
             runs = np.split(np.arange(len(dense)), np.flatnonzero(np.diff(on.astype(int)) != 0) + 1)
             pieces = [[dense[k] for k in r] for r in runs if not on[r[0]]]
