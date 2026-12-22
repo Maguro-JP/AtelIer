@@ -1486,18 +1486,21 @@
 - 止める試験: tests/test_pro_tool_layers.py の test_final_after_shades_goes_to_its_own_finish_layer、tests/test_pro_paint_keeps_lines.py の test_second_underpaint_after_check_keeps_the_paint
 ## B-202 Pro の線画と清書に、目と細いペンの足しの線で二重の線と切れ端が出る
 - 重さ: 軽い
-- 状態: 未修正
+- 状態: 修正済み
 - 見つけた日: 2026-12-13
 - 知った所: 落ちた試験（tests/test_pro_line_layers.py の 2 件）
 - 症状: library/samples の人物を 384 画素で流すと、線画は切れ端 3・点 1・二重線 4（上限 2・0・2）、清書は二重線 8（上限 2）になる。二重の線は、線画は目の上まぶた 2 本と、それに沿う「顔」の線 2 本、清書は上まぶた 2 本と、G ペンの線に沿う細いペンの「形の補足」6 本
 - 原因: git bisect で最初に落ちたのは 0.1.265（目の線 eye_strokes を足した）。eye_strokes.replace は目の囲みに入る道だけを外すので、目に沿う「顔」の線が残る。0.1.302 から清書が足す細いペンの線（missed_lines）は、G ペンの線から 2 画素の内に並ぶ物も足す。試験の上限（利用者の指摘「線画はゴミを描く工程ではない」）は今の設計とも合っているので、直すのはコードの側
 - 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_line_layers
-- 直したコミット:
+- 直し方: 384 画素の二重線は B-207 の直しで線画 0・清書 1 に収まっていた。実寸では目の線の中に残っていた。瞳の輪の上の側と下まぶたの目尻の側が、上まぶたの線の墨の中を長く並んで走っていたので、eye_strokes.strokes が、置いた線の墨に重なる所（間は 2 本の太さの半分ずつの和で、絵の大きさに合わせて決まる）を瞳の輪と下まぶたから外し、墨から出ない短いまつ毛を引かない（_clear_of）。瞳の輪が消える件は、border_lines が「目・」の線を顔の線とみず、色の境の線として捨てていたので、輪郭のまま残す
+- 数字（library/samples/people/anime-ideal-female.png）: 二重線は 832×1216 で線画 5 → 0・清書 6 → 0、1024×1536 で線画 4 → 0・清書 4 → 0、384 画素で線画 0・清書 1 のまま。切れ端は実寸で線画 1・清書 0、点は 0（前と同じ）。1024×1536 の線画の瞳の輪は 1 → 2 本
+- 残り: 2 画素より離れて並ぶ顔の外の「形の補足」の線は、元絵に別の線がある所もあるので触っていない（832 画素で 4 画素の間まで数えると清書 14 → 7 本）
+- 直したコミット: claude/FIX-b202-double-line
 - 修正版:
-- 直した日:
-- 担当:
+- 直した日: 2026-12-22
+- 担当: 線画・清書の二重線の担当（claude/FIX-b202-double-line）
 - 止める試験: tests/test_trace_lines.py の上の 2 本
-- 止める試験: tests/test_pro_line_layers.py の test_line_art_has_only_shape_lines、test_clean_lines_trace_the_whole_line_art
+- 止める試験: tests/test_pro_line_layers.py の test_line_art_has_only_shape_lines、test_clean_lines_trace_the_whole_line_art、RealSizeLineLayersHaveNoLitter（832×1216 と 1024×1536）
 
 ## B-203 Pro のアタリが絵に合わず、絵に無い物にアタリを引く
 - 重さ: 重い
