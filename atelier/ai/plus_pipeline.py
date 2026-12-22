@@ -437,6 +437,9 @@ def legacy_trace(reference, tool="pen", *, scene=None):
     return ink,ops
 
 
+TRACE_SIDE=520   # _legacy_trace_ops: 線をなぞる道を測る絵の長い辺（画素）
+
+
 def _legacy_trace_ops(ink,tool):
     import math
     import numpy as np
@@ -445,7 +448,7 @@ def _legacy_trace_ops(ink,tool):
     from atelier.ai.figure_ink import _chains
 
     w,h=ink.size
-    sc=min(1,520/max(w,h))
+    sc=min(1,TRACE_SIDE/max(w,h))
     w1,h1=max(2,round(w*sc)),max(2,round(h*sc))
     pixels=np.asarray(ink.convert("L").resize((w1,h1),Image.Resampling.BOX))
     skeleton=skeletonize(pixels<217)
@@ -454,6 +457,8 @@ def _legacy_trace_ops(ink,tool):
         span=sum(math.dist(a,b) for a,b in zip(chain,chain[1:]))
         if span<max(2.5,.008*min(w1,h1)):
             continue
+        # 縮めた絵の升は左上の角で元の座標に写す。升の真ん中に写すと、border_lines が色の境とみなす線の組が変わり、
+        # 濃く残っていたボタン・瞳・手の輪郭の墨が薄い線に置き換わった（B-275 の 2 回目の直し）
         pts=stroke_shapes.rdp([(float(x)/sc,float(y)/sc) for y,x in chain],max(.65,.55/sc))
         if len(set(pts))<2:
             continue
@@ -464,6 +469,97 @@ def _legacy_trace_ops(ink,tool):
         ops.append(stroke_shapes.stroke(tool,(46,40,41),max(1.0,min(w,h)*.0027),
                           pts,"既存の線画をなぞる",w,h,low=.36,high=.84))
     return ops
+
+
+INK_REACH=6/256   # _beyond_ink: 描かれた線からこの距離（長い辺に対する割合）の内を通る面の境は、同じ線とみる。composition は長い辺
+# 256 画素の絵で面を分け、境が線から 5 画素ほどまで離れるため（幅 4 画素の枠で測って、短い辺の 0.024 倍まで。私の推測）
+REST_LEAST=.075   # _beyond_ink: 残す面の境の長さの下限（短い辺に対する割合。composition が線を選ぶ下限と同じ）
+
+
+def _beyond_ink(paths,ink,stop=lambda:None):
+    """面の境の線（paths）のうち、描かれた線（ink の暗い画素）から離れた所だけを残す。
+    隣り合う 2 つの面の境は、composition が両側へ離れた 2 本で返すので、先に残した線の近く（両側の分で距離の 2 倍）の線も捨てる"""
+    import math
+    import numpy as np
+    from scipy import ndimage
+
+    w,h=ink.size
+    reach=INK_REACH*max(w,h)
+    far=ndimage.distance_transform_edt(np.asarray(ink.convert("L"))>=217)>reach
+    out=[]
+    for path in paths:
+        stop()
+        runs,run=[],[]
+        for (x0,y0),(x1,y1) in zip(path,path[1:]):
+            n=max(1,math.ceil(math.hypot(x1-x0,y1-y0)))
+            for i in range(n+1):
+                x,y=x0+(x1-x0)*i/n,y0+(y1-y0)*i/n
+                if far[min(h-1,max(0,round(y))),min(w-1,max(0,round(x)))]:
+                    # 残す線は元の折れ点と、切れた端だけで持つ（刻みの点は端の 1 点だけを動かす）
+                    if len(run)>1 and i not in (0,1):
+                        run[-1]=(x,y)
+                    elif not run or run[-1]!=(x,y):
+                        run.append((x,y))
+                elif run:
+                    runs.append(run)
+                    run=[]
+        runs.append(run)
+        runs=[r for r in runs if sum(math.dist(a,b) for a,b in zip(r,r[1:]))>=REST_LEAST*min(w,h)]
+        out+=runs
+        if runs:
+            # 距離は、残した線の囲みを 2*reach だけ広げた所の中だけで測る（外は必ず 2*reach より遠い。絵全体で測ると線の数だけ遅くなった）
+            xs,ys=zip(*(p for r in runs for p in r))
+            pad=math.ceil(2*reach)+1
+            x0,y0=max(0,math.floor(min(xs))-pad),max(0,math.floor(min(ys))-pad)
+            x1,y1=min(w,math.ceil(max(xs))+pad+1),min(h,math.ceil(max(ys))+pad+1)
+            sheet=Image.new("L",(x1-x0,y1-y0),255)
+            for r in runs:
+                ImageDraw.Draw(sheet).line([(x-x0,y-y0) for x,y in r],fill=0)
+            far[y0:y1,x0:x1]&=ndimage.distance_transform_edt(np.asarray(sheet))>2*reach
+    return out
+
+
+DRAWN_VALLEY=10   # _drawn_lines: 両脇よりこれ（Lab の L）以上暗い細い所を、描かれた線とみる（色のむらを拾わないよう BORDER_VALLEY の 6 より深くする。私の推測）
+DRAWN_HUE=12      # _drawn_lines: 色が両脇の色の間からこれ（Lab の距離）以上外れた細い所も、描かれた線とみる（DRAWN_VALLEY より少し大きくする。私の推測）
+DRAWN_DARK=54     # _drawn_lines: これ（Lab の L）より明るい細い所は線とみない。淡い影の筋や服のしわの影は、色の境のまま細く薄く引く
+# （塗りの手本が線とみる明るさの上限 pro_layers.LINE_DARK の 128 と同じ明るさ）
+DRAWN_LEAST=.02   # _drawn_lines: これより小さい塊（囲みの長い辺の、短い辺に対する割合）は線とみない（塗りのむらと点。私の推測）
+
+
+def _drawn_lines(reference):
+    """元の絵に描かれている線（両脇のどちらより暗い細い所と、両脇のどちらの色とも違う暗い細い所）の画素（bool）を、なぞる線のずれの分だけ広げた物。
+    border_lines が線の両脇を見る決まり（BORDER_SIDE）と同じ幅で、なぞる線の上ではなく画素ごとに測る。なぞる線の上で測ると、
+    ずれた所で線の真ん中を外し、描かれた線を色の境と読む"""
+    import math
+    import numpy as np
+    from scipy import ndimage
+    from skimage.color import rgb2lab
+    from atelier.ai import border_lines
+
+    lab=rgb2lab(np.asarray(reference.convert("RGB")))
+    lab=np.stack([ndimage.gaussian_filter(lab[...,c],.5) for c in range(3)],-1).astype(np.float32)
+    L=lab[...,0]
+    side=2*round(border_lines.BORDER_SIDE)+1
+    line=ndimage.grey_closing(L,size=(side,side))-L>=DRAWN_VALLEY
+    # 明るさが隣の面と近い線（青緑の面の茶色の枠など）は、明るさの谷では見えない。両脇のどちらよりも暗く、色が両脇の間（にじんだ
+    # 面の境の色）から外れている所も線とみる
+    reach=round(border_lines.BORDER_SIDE)
+    h,w=L.shape
+    padded=np.pad(lab,((reach,reach),(reach,reach),(0,0)),mode="edge")
+    for dy,dx in ((0,reach),(reach,0),(round(reach*.7),round(reach*.7)),(round(reach*.7),-round(reach*.7))):
+        a=padded[reach+dy:reach+dy+h,reach+dx:reach+dx+w]
+        b=padded[reach-dy:reach-dy+h,reach-dx:reach-dx+w]
+        ab,ac=b-a,lab-a
+        t=np.clip((ab*ac).sum(-1)/np.maximum((ab*ab).sum(-1),1e-6),0,1)[...,None]
+        line|=(L<=np.minimum(a[...,0],b[...,0]))&(((ac-t*ab)**2).sum(-1)>=DRAWN_HUE**2)
+    line&=L<DRAWN_DARK
+    labels,count=ndimage.label(line,structure=np.ones((3,3)))
+    least=DRAWN_LEAST*min(reference.size)
+    long=np.array([False]+[max(s.stop-s.start for s in box)>=least for box in ndimage.find_objects(labels)])
+    # _legacy_trace_ops は長い辺 TRACE_SIDE 画素の絵で細線化し、升の左上を元の座標に写して折れ線を間引くので、線の真ん中からずれる。
+    # 囲みは縮めた絵の 1.1 画素分と、抜いた線の帯が描かれた線の片側へ太る分の 1 画素（幅 1〜8 画素の枠の線で測って足りた広さ。私の推測）
+    grow=1.1*max(1,max(reference.size)/TRACE_SIDE)+1
+    return ndimage.distance_transform_edt(~long[labels])<=math.ceil(grow)
 
 
 def _clean_legacy_ink(ink):
@@ -577,6 +673,16 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     paths.sort(key=lambda p:-sum(math.dist(a,b) for a,b in zip(p,p[1:])))
     paths=paths[:100]
     restored=len(old_ops)>=5 or not paths
+    if not restored and old_ops:
+        # 絵に描かれている線があれば、本数が少なくてもその線をなぞる。面の境の粗い線（composition）は、線の外と内へ離れた所を通るので、
+        # 線の近くを通る所は捨て、線の無い面の境だけを足す。前は線が 5 本より少ない絵で面の境だけをなぞり、枠の線が清書に
+        # 1 画素も入らず、その両側に別の 2 本の線が出た（B-275。832×1216 の幅 3 画素の枠の線で、清書が覆うのは 7,172 画素のうち 0）
+        from atelier.ai.figure_ink import ink_paths
+        drawn,_=ink_paths(old_ink,reference=reference if scene is None else None)
+        if drawn:
+            rest=_beyond_ink(paths,old_ink,stop)
+            paths=drawn+rest
+            restored=not rest
     details=[]
     cleaned=paths
     if portrait and not restored:
@@ -602,7 +708,10 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     def human_order(ops):
         return ink_order.order(ops,reference.size,labels)
     # 同じ物の中の色の境（服の柄・色の切り替え・影の境）の線は輪郭ではないので、短い物は引かず、長い物は細く薄く引く（border_lines）
+    # 絵に描かれている線の上は、色の境とみなさずに輪郭のまま引く。なぞる線が描かれた線の真ん中からずれた所と、隣の面との明るさの差が
+    # 小さい所で、細い枠の線が色の境として細く薄くなった（B-275。1024×1536 の幅 2 画素の右と下の辺）
     from atelier.ai import border_lines
+    drawn_lines=_drawn_lines(reference)
     for layer,tool,lines in (
         ("線画","pen",cleaned+details),
         ("清書","gpen",cleaned+details),
@@ -627,11 +736,13 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
                     ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
                     ops=[dict(op,tool=tool) for op in old_ops]
             parts={}
-            soft=border_lines.soften(reference,ops,reference.size,parts=parts)
+            # 線画は前と同じく、色の境に掛かる短い切れ端を引かない（清書は、写した線の絵の墨を消さないよう短い線も残す）
+            soft=border_lines.soften(reference,ops,reference.size,parts=parts,keep=drawn_lines,
+                                     keep_from=border_lines.BORDER_DROP*min(reference.size) if layer=="線画" else 0.0)
             yield border_lines.repaint(ink,parts,reference.size),human_order(soft),layer,tool
             continue
         ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)),hair=hair,eyes=eyes)
-        ops=human_order(border_lines.soften(reference,ops,reference.size))
+        ops=human_order(border_lines.soften(reference,ops,reference.size,keep=drawn_lines))
         yield render(ops,reference.size),ops,layer,tool
 
 

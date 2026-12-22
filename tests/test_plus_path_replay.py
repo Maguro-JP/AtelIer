@@ -209,7 +209,9 @@ class PlusPathReplayTest(unittest.TestCase):
         last_tip = None
         for image, tip in iter(replay.frame, None):
             shown = qimage_to_pil(image).convert("RGB").tobytes()
-            frames += 1
+            # 色のまとめを裏の糸で待つコマの数は、機械の速さで変わる（遅い CI で 2,500 コマ増えた）。筆の道のりではないので
+            # 上限には数えず、画素が動かないことだけを下で見る
+            frames += not replay.waiting
             if tip is None:
                 self.assertEqual(shown, last, "a pen lift must not reveal pixels")
                 lifts += 1

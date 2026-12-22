@@ -66,6 +66,7 @@ CUT_MOST = 4
 # 描いてあるレイヤーへ足した線の縦の幅が、手本より細くてよい幅（画素）。押して運ぶ線で丸ごと引いた形は、太さ 5 が 0.77、太さ 9 が
 # 0.61 画素細かった。0.1.495 と直したあとは、どの太さも手本より細くない（+0.19〜+0.74 画素。私の推測の値）
 THIN_MOST = 0.35
+FAT_MOST = 0.15      # 足した線が手本より太くてよい幅（画素。0.1.498 は 0.22〜0.74 太く、直したあとは 0.05 まで。境は私の推測）
 # 足した線の入り（左端）と抜き（右端）の筆圧の上限。入りと抜きのある線は 0.06〜0.19、押して運ぶ線は 0.85〜0.86
 ENTRY_MOST = 0.3
 # 消えた線と交わる、変わっていない線の暗い画素のうち、直しの回が見えなくしてよい数（1 回目は見えていた画素）。覆う線の丸い端が
@@ -381,6 +382,7 @@ class AddedLinesRedrawTest(unittest.TestCase):
             with self.subTest(width=wd):
                 self.assertLess(max(entry, leave), ENTRY_MOST, "足した線の入りと抜きが無い（押して運ぶ線で丸ごと引いた）")
                 self.assertGreaterEqual(drawn_w, sample_w - THIN_MOST, "足した線が、手本より細い")
+                self.assertLessEqual(drawn_w, sample_w + FAT_MOST, "足した線が、手本より太い（細く引いてから縁を継ぎ足した）")
         print("\n足した線: " + "、".join(report), file=sys.stderr)
 
 
