@@ -38,9 +38,6 @@ FIT = 0.2                  # 大きく塗る段で、筆の丸の中の塗る所
 KEEP = 0.1                 # 大きく塗るストロークは、筆の丸の中の塗る所の割合がこれを下回るまで伸ばす（塗った所の上を少し越えてよい）
 MAX_STEPS = 40             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
 MEND = 0.3                 # 縁の筆の半径の上限（基の半径に掛ける）。大きく塗った残りを、その場の面の幅に合う同じ色の筆で拾う
-SPLIT_MIN = 6.0            # _mend: 残りへ近づく所がこれ（画素）より長ければ、塗る区切りと分ける。短い近づきまで分けると、画面のコマが
-                           # 塗った区切りのあとの何も置かない区切りの前で止まり（replay_job）、筆の 1 コマの道のりの中央が決めた速さの
-                           # 0.91 倍に落ちた（分けないと 0.98 だが、塗る秒が 13% 延びた。6 で 0.97 と 8%。私の推測）
 REACH = 3.0                # 直しのストロークは、次の残りが筆の半径のこの倍より近ければ筆を上げずにそこまで運ぶ
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
 FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
@@ -242,7 +239,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             mask = mask.reshape(h, w)
             value = chosen[c]
             for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=(sel // w, sel % w),
-                                     rmin=rmin, cap=cap):
+                                     rmin=rmin, cap=cap, spread=exact):
                 if event[0] == "move":
                     pos = event[1][:2]
                 yield event
@@ -523,11 +520,12 @@ def _room(m: np.ndarray, radius: float, rmin: float) -> np.ndarray:
     return np.maximum(_inside_dist(grown, radius + g) - g, 0.0)
 
 
-def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=None, rmin=None, cap=None):
+def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=None, rmin=None, cap=None, spread=False):
     """mask の面を value の 1 色で塗る運び。筆の段（sizes。太い順の半径）を太い方から使い、筆の丸がその場の面の幅に収まる所
     （面の外までの距離が筆の半径以上で、色の変わり目の込み入り（cap）が許す所）だけを形の流れに沿って長く塗る。広い所を太い筆で
     塗ってから、細い所・境目・角を細い筆で塗り、最後の残りを、その場の幅に合う細い筆（_mend）で拾う。
-    どのストロークも value の 1 色で、mask の外には色を置かない。at は mask の画素の (行, 列)（行の順。無ければ数える）"""
+    どのストロークも value の 1 色で、mask の外には色を置かない。at は mask の画素の (行, 列)（行の順。無ければ数える）。
+    spread は _mend に渡す（仕上げの値ごとの色）"""
     left = mask.copy()
     ctuple = tuple(int(v) for v in value)
     ys0, xs0 = np.nonzero(mask) if at is None else at
@@ -588,16 +586,17 @@ def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, 
             yield from events
             pos = events[-1][1][:2]
     hi = max(rmin, float(radius) * MEND)
-    yield from _mend(left, ctuple, rmin, w, h, pos, at=(ys0, xs0), reach=hi * REACH,
+    yield from _mend(left, ctuple, rmin, w, h, pos, at=(ys0, xs0), reach=hi * REACH, spread=spread,
                      size=lambda x, y: min(hi, max(rmin, float(room[int(round(y)), int(round(x))]))))
 
 
-def _mend(left, ctuple, r, w, h, pos, at=None, size=None, reach=None):
+def _mend(left, ctuple, r, w, h, pos, at=None, size=None, reach=None, spread=False):
     """大きく塗った残り（left）を、同じ 1 色（ctuple）の細い筆で拾う運び。筆の半径は size(x, y)（その場の面の幅に収まる太さ。
     無ければどこも r）で、区切りごとに選び直す（境目・細い所では細く、広い所の残りでは太く）。
-    次の残りが reach（無ければ REACH × r）より近ければ、筆を上げずにそこへ向かって半径の 0.9 倍ずつ進み、遠ければ筆を上げて
-    一番近い残りへ移る。reach は筆の太さによらない（細い筆でも、手の届く近くの残りは筆を上げずに続けて塗る。細い筆の半径で
-    測ると、粒の残りを 1 点ずつ筆を上げて塗り、256×384 の影の工程のストロークが 1,280 本から 1 万本を超えた）"""
+    次の残りが reach（無ければ REACH × r）より近ければ、筆を上げずにそこへ向かって進み、遠ければ筆を上げて一番近い残りへ移る。
+    紙に付けたまま進む 1 区切りは、その区切りの筆の半径まで（tests/test_pro_paint_lifts_between_strokes）。spread（仕上げの
+    値ごとの色）は、細い筆で届かない残りへ近づく区切りを、届く太さ（縁の筆の一番太い半径の 0.9 倍まで）にする。
+    reach は筆の太さによらない（細い筆でも、手の届く近くの残りは筆を上げずに続けて塗る。細い筆の半径で測ると、粒の残りを 1 点ずつ筆を上げて塗り、256×384 の影の工程のストロークが 1,280 本から 1 万本を超えた）"""
     size = (lambda x, y: float(r)) if size is None else size
     reach = float(r) * REACH if reach is None else float(reach)
     # 残りの画素の場所は初めに 1 回だけ数え（at があればそれを使い）、塗った所を外していく（行の順のまま）。前は残りの塊ごとに
@@ -627,24 +626,29 @@ def _mend(left, ctuple, r, w, h, pos, at=None, size=None, reach=None):
             tx, ty, dist = found
             if dist > reach:
                 break
-            # 残りが筆の丸の縁に入るところまで進む。1 区切りは、縁の筆の一番太い半径（reach / REACH）の 0.9 倍まで。
-            # 一番近い残りまでの間には残りが無いので、細い筆でも 1 区切りで近づいてよい（見せる速さは replay_job が筆の太さで決める）。
-            # 細い筆の半径の 0.9 倍ずつ刻むと、塗る順の区切りの 3 分の 2 が何も置かない 1 画素の運びになり、塗る順を作る
-            # 手間の多くを占めた（416×608 の塗りで、区切り 16 万のうち 10.7 万）
+            # 残りが筆の丸の縁に入るところまで進む。近づく道のりは、縁の筆の一番太い半径（reach / REACH）の 0.9 倍まで。
+            # 一番近い残りまでの間には残りが無いので、細い筆でも筆を上げずに近づいてよい
             go = min(max(1.0, 0.9 * reach / REACH), max(1.0, dist - rr * 0.8))
             nx, ny = x + (tx - x) * go / dist, y + (ty - y) * go / dist
             rn = min(rr, size(nx, ny))   # 区切りの先が細い所なら、そこに収まる太さで運ぶ
-            pre = go - 2.0 * rr
-            if pre >= SPLIT_MIN:
-                # 近づく所（残りに届く手前まで）は別の区切りにする。1 つの区切りにすると、何も置かない所まで塗る速さ
-                # （replay_job は筆の半径の半分ずつ）で運び、832×1216 の塗りの工程が道具の秒で 2,761 から 3,181 に延びた
-                mx, my = x + (tx - x) * pre / dist, y + (ty - y) * pre / dist
-                idx = _seg(left, (x, y), (mx, my), rn, w, h)
-                yield ("move", (mx, my, float(rn)), idx, [((x, y), (mx, my), float(rn))] if len(idx) else [], ctuple)
-                x, y = mx, my
-            idx = _seg(left, (x, y), (nx, ny), rn, w, h)
-            yield ("move", (nx, ny, float(rn)), idx, [((x, y), (nx, ny), float(rn))] if len(idx) else [], ctuple)
-            x, y = nx, ny
+            if spread:
+                # 仕上げの値ごとの色は、1 色が数画素ずつ散らばった面で、面の幅で筆の太さを選べない（測ると細い筆になる）。
+                # 細い筆の半径で刻むと、240×300 の布の仕上げで運びが 18.3 万から 43 万になり、先に作る運びの上限
+                # （replay_job.AHEAD_MAX の 20 万）を超えた。筆を上げて移っても 1 つ移るたびに運びが 2 つ要り、22.5 万になった。
+                # 次の残りに届く太さで 1 区切りに運ぶ（置くのは、その色の残りの画素だけ）
+                rn = max(rn, go)
+            # 紙に付けたまま 1 区切りで進むのは、その区切りの筆の半径まで。細い筆（半径 1〜2）で縁の筆の一番太い半径ほどを
+            # 1 区切りで運ぶと、筆を付けたまま離れた所へ跳ぶ運びになった（B-468。影の工程で 3,808 区切り）。近づく道のりを、
+            # 筆の半径より短い同じ長さの区切りに分ける。何も置かない区切りは、replay_job が運ぶ速さ（TRAVEL_X）でたどる。
+            # 筆を上げて移ると、細い筆の残りを 1 つずつ別のストロークで塗り、256×384 の塗りのストロークが 2,009 本から
+            # 10,082 本になった（tests/test_pro_paint_few_strokes の上限は 2,500 本）
+            k = max(1, int(math.ceil(go / rn - 1e-9)))
+            sx, sy = x, y
+            for q in range(1, k + 1):
+                px, py = sx + (nx - sx) * q / k, sy + (ny - sy) * q / k
+                idx = _seg(left, (x, y), (px, py), rn, w, h)
+                yield ("move", (px, py, float(rn)), idx, [((x, y), (px, py), float(rn))] if len(idx) else [], ctuple)
+                x, y = px, py
             way -= go
         pos = (x, y)
 
