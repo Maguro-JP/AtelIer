@@ -100,7 +100,9 @@ def _flags(st, ctx, scale, *, split=True, keep=None):
     from scipy.ndimage import median_filter
 
     pts = st.get("points") or []
-    if st.get("what") == "顔" or len(pts) < 3:
+    # 目の線（eye_strokes の「目・瞳」など）も顔の線。瞳の輪を色の境として捨てると、実寸の絵で片目の瞳だけが線画から消えた（B-202）
+    what = str(st.get("what") or "")
+    if what == "顔" or what.startswith("目・") or len(pts) < 3:
         return np.zeros(len(pts), bool)
     sx, sy = scale
     xy = [(p[0] * sx, p[1] * sy) for p in pts]
