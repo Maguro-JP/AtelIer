@@ -2778,6 +2778,23 @@ def _box_weight(size, box, feather):
 REF_FAR = 8.0   # 手本へ戻す囲みの縁で、手本との差（色の 1 成分）がこれより大きい画素は崩れとして戻しきる。これ以下の差は継ぎ目が見えない（私の推測）
 
 
+FOLLOW_LEAST = 0.95   # 線がなぞった元の線のままとみる割合。清書の太い線で 0.96 以上、模型が形を変えた線画の手で 0.94 以下（832×1216）
+FOLLOW_REACH = 0.006   # 同じ線とみるずれ（短い辺に対する割合。832 で 5 画素。G ペンで太った線の縁まで入る）
+
+
+def follows_lines(image, trace, box) -> bool:
+    """囲みの中の線が、なぞった元の線（trace）のままか。足した線も消えた線も、離れた物として数える"""
+    import numpy as np
+    from scipy.ndimage import distance_transform_edt
+    x0, y0, x1, y1 = max(0, int(box[0])), max(0, int(box[1])), int(box[2]), int(box[3])
+    now, was = ((np.asarray(im.convert("L"))[y0:y1, x0:x1] < 128) for im in (image, trace))
+    if not now.any() or not was.any():
+        return False
+    reach = max(2.0, min(image.size) * FOLLOW_REACH)
+    return bool((distance_transform_edt(~was)[now] <= reach).mean() >= FOLLOW_LEAST
+                and (distance_transform_edt(~now)[was] <= reach).mean() >= FOLLOW_LEAST)
+
+
 def restore_boxes_from_reference(image, reference, boxes, keep_lines=True):
     """囲みの中を手本（土台の絵）の画素に戻す。縁は数画素でなめらかにつなぐ。囲みの外は 1 画素も変えない。
     返すのは (絵, 変えた画素の数)。手本の大きさが違えば合わせる。

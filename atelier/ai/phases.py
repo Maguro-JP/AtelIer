@@ -2634,6 +2634,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if prefer_quality:
             result = ink_scene(pen_brush) if scene else ink_figure(pen_brush)
             result["words"] = words
+            st["line_trace"] = result["image"]   # 土台をなぞったままの線。直しの線が土台から離れたかを比べる（hands_through_base）
             return result
         if scene and img is not None and raw is not None:
             from atelier.ai import scene_strokes
@@ -3938,7 +3939,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     return res
                 from atelier.qc import hand_check as handcheck
                 hr = hands_of(img, st.get("base_tags"))
+                if own:
+                    hr = hands_through_base(img, hr)
                 res = dict(res)
+                if hr.get("on_base"):
+                    res["on_base"] = hr["on_base"]
                 flaws = list(res.get("flaws") or [])
                 regions = list(res.get("regions") or [])
                 if own:
@@ -4645,6 +4650,87 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             plan.insert([step("check", 2, it, visit=visits[2]) for it in more], plan.end_of_phase(2))
             grew(old)
 
+    def hands_through_base(img, hr):
+        """線の絵で読めない手を、その線をなぞった元の色の絵（土台）の同じ手で測り直す（B-456）。
+        手の模型は写真と色の絵を読む物で、5 本指が正しく描けた線の手も「手の形が読めない」と返す。それを崩れとして描き直すと、
+        描けていた手を崩した（hires-bench の線画の直し 4 回目）。線が土台の線のままの手だけを土台で測る。線が土台から離れた手と、
+        読めたうえで崩れている手は、線の絵の結果のまま。土台の手が崩れていれば on_base に枠を入れ、土台の側で直す"""
+        raw, trace = (st.get("base") or {}).get("image"), st.get("line_trace")
+        blind = [h for h in hr.get("hands") or [] if h.get("bad") and (h.get("unreadable") or h.get("missed"))]
+        if raw is None or trace is None or not blind or trace.size != img.size or pt.line_like(raw):
+            return hr
+        got = memo.get("base_hands")
+        if got is None or got[0] is not raw:
+            got = memo["base_hands"] = (raw, hands_of(raw, st.get("base_tags")))
+        sx, sy = img.width / raw.width, img.height / raw.height
+        hands, on_base = [], []
+        for h in hr["hands"]:
+            if any(h is b for b in blind) and pt.follows_lines(img, trace, h["box"]):
+                x0, y0, x1, y1 = h["box"]
+                same = []
+                for b in got[1].get("hands") or []:
+                    box = [round(b["box"][0] * sx), round(b["box"][1] * sy), round(b["box"][2] * sx), round(b["box"][3] * sy)]
+                    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+                    if x0 <= cx <= x1 and y0 <= cy <= y1:
+                        same.append({**b, "box": box})
+                if same:   # 土台でも手が見つからない所は、読めないまま崩れに残す
+                    hands += [b for b in same if not any(b["box"] == o["box"] for o in hands)]
+                    on_base += [b["box"] for b in same if b.get("bad")]
+                    continue
+            hands.append(h)
+        bad = [f"手 {k}: {x}" for k, h in enumerate(hands, 1) for x in h.get("bad") or []]
+        return {**hr, "readable": True, "hands": hands, "on_base": on_base,
+                "bad": bad + [f for f in hr.get("bad", []) if not str(f).startswith("手 ")]}
+
+    def mend_hand_on_base(i, item, boxes, words, seed, strength, on_step):
+        """線画の手の崩れが、なぞった元の土台にあるとき、土台の手の囲みだけを裏で描き直し、線画を引き直す。
+        線だけを直すと、清書と塗りの元になる土台に崩れが残り、色の工程でまた同じ手を直した。
+        直した手は土台で測り、崩れが軽くなったときだけ採る。返すのは (引き直した線画か None, 線画の囲み)"""
+        raw, cur = st["base"]["image"], st["image"]
+        sx, sy = raw.width / cur.width, raw.height / cur.height
+        spots = [(round(b[0] * sx), round(b[1] * sy), round(b[2] * sx), round(b[3] * sy)) for b in boxes]
+        mask, line_mask = _mask(raw.size, [(b, "hand") for b in spots]), _mask(cur.size, [(tuple(b), "hand") for b in boxes])
+        fixed = _inside(painter.redraw(words, seed, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+
+        def flaws_at(res):
+            """囲みの中の手の崩れ。手が見つからなければ None（消えた手を直ったと数えない）"""
+            found = [h for h in res.get("hands") or [] for x0, y0, x1, y1 in spots
+                     if x0 <= (h["box"][0] + h["box"][2]) / 2 <= x1 and y0 <= (h["box"][1] + h["box"][3]) / 2 <= y1]
+            return [x for h in found for x in h.get("bad") or []] if found else None
+
+        tags = st.get("base_tags")
+        old, new = hands_of(raw, tags), hands_of(fixed, tags)
+        before, after = flaws_at(old), flaws_at(new)
+        lighter = after is not None and before is not None and _severity(after) < _severity(before)
+        if not lighter or _severity(new.get("bad", [])) >= _severity(old.get("bad", [])):
+            say("裏で描き直した手は、崩れが軽くならなかったので採りません")
+            return None, line_mask
+        if pt.new_specks(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{item}」の土台の直し") is raw:
+            return None, line_mask
+        kept, trace = dict(st), st["line_trace"]
+        untouched = cur.tobytes() == trace.tobytes()
+        # 直しで崩れが増えたら、責任の判定が土台ごとここへ戻す
+        mend_before.setdefault((i, item), (measure(i), kept))
+        st["base"] = {**st["base"], "image": fixed}
+        if st.get("pro_foundation"):
+            st["pro_foundation"] = (st["pro_foundation"][0], fixed)
+        try:
+            line = (ink_scene if _explicit_scene(st["prompt"]) else ink_figure)(pen_brush)["image"]
+        except Exception:
+            st.clear()
+            st.update(kept)
+            raise
+        # 引き直すと、囲みの外の線も数画素ずれる。外は今の線のまま（ほかの直しも残る）、手の囲みの中だけを引き直した線にする
+        tried = _inside(line, cur, line_mask)
+        st["line_trace"] = _inside(line, trace, line_mask)
+        if untouched:
+            # 清書が引き直した線の道をそのまま使えるように、道の組の絵を採った線画にそろえる
+            if st.get("figure_ink_layout"):
+                st["figure_ink_layout"] = (*st["figure_ink_layout"][:2], tried)
+            if st.get("scene_pen_layout"):
+                st["scene_pen_layout"] = (scene_identity(tried), *st["scene_pen_layout"][1:])
+        return tried, line_mask
+
     def part_inherited(i, item):
         """色の工程で見つけた手・足・顔の崩れが、工程の比べる相手（出口の形・数の見張り shape_guard と同じ: 線の絵に初めて
         色を付けた工程は土台、ほかは工程の入り口の絵）に既にあったか。既にあった崩れ（土台からある 6 本指。B-456）は出口の見張りが
@@ -4732,6 +4818,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 線画の形・数の崩れは、崩れた囲みだけを模型で描き直す（囲みの外は 1 画素も変えない）。絵全体を回す・描き直す手は使わない
             new = [candidate for candidate in new if candidate["how"].get("op") is None
                    and candidate["how"].get("mask") in ("regions", "boxes")]
+            on_base = [list(b) for b in res.get("on_base") or ()]
+            for candidate in new:
+                if item == "手" and all(list(b) in on_base for b, _t in candidate["how"].get("regions") or [[None, None]]):
+                    candidate["how"]["on"] = "base"
         elif prefer_quality:
             # 色の工程のパーツの崩れは、その囲みだけを模型で描き直す（how の mask が regions。囲みの外は 1 画素も変えない。B-456）。
             # 清書は模型で描き直さない（形は線画で直しきる。清書の直しは線画の形へ戻す region_reference だけ）
@@ -4948,7 +5038,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def parts_of(img):
         """線の絵でも数える手・足・顔の崩れ（線画・清書の検品 with_parts と同じ物差し）。人物でなければ顔・目・足だけ"""
-        res = hands_of(img, st.get("base_tags"))
+        res = hands_through_base(img, hands_of(img, st.get("base_tags")))
         bad = list(res.get("bad", [])) if _is_person() else _face_bad(res)
         return [f for f in bad if items.item_of(f) in items.REGION_ITEMS]
 
@@ -6655,6 +6745,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["rejected"] = True
                             dd = diff(cur, tried)
                             full = True
+                            attempted = True
+                        elif how.get("on") == "base":
+                            strength = FIXES[min(k, len(FIXES) - 1)]
+                            words = fix_words(how["regions"])
+                            say(f"線画の元の絵の手を、囲みの中だけ裏で描き直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
+                            tell(words)
+                            line, m = mend_hand_on_base(i, item, [b for b, _t in how["regions"]], words, mseed, strength, on_step)
+                            tried = cur if line is None else line
+                            dd = diff(cur, tried, m)
+                            if line is None:
+                                s["rejected"] = True
+                            else:
+                                dd["inside"] = max(dd["inside"] or 0, DIFF_MIN)   # 線がほとんど同じでも、土台が変わったので測り直す
                             attempted = True
                         else:
                             mask = mend_mask(cur, how) if cur is not None else None
