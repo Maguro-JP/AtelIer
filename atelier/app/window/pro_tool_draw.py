@@ -347,7 +347,16 @@ class ProToolDrawMixin:
                     drawn = (drawn | (ink & ~white)) & ~(ink & white)
                     under = np.where(ink & white, np.where(px[..., 3] >= COVER_DONE, 0, under),
                                      np.maximum(under, px[..., 3])).astype(np.uint8)
-                gone = to_cover(drawn & changed & ~dilate(target_ink(sample), 1))
+                # 今の手本の線の隣 1 画素は、今の線の縁のにじみと見分けられないので、消えた線とみない（直しのレイヤーを立てるかは
+                # これで決める。線が 1 画素揺れただけの描き直しでレイヤーを増やさない）
+                now = target_ink(sample)
+                far = drawn & changed & ~dilate(now, 1)
+                gone = to_cover(far)
+                if gone.any():
+                    # 直しのレイヤーを立てる回は、前の手本にだけ線があった画素を、今の線の隣でも覆う。消えた線そのものなので、
+                    # 覆わないと、消えた線・動いた線の縁が今の線の脇に残った（832×1216 の清書で、手本に無い暗い画素が 300。B-475）
+                    was = target_ink(pro.fit(previous, sample.size))
+                    gone = to_cover(far | (drawn & changed & was & ~now))
             if gone is not None and gone.any():
                 # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの画素には
                 # 触らない（消しゴムが消してよいのは同じ工程がいま置いた誤りだけ。前の回の線を消すと出来ていた絵を壊した）。
