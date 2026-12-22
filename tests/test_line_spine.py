@@ -52,5 +52,26 @@ class BrushWidthTableTest(unittest.TestCase):
         self.check("pen", DRAWN_CRISP)
 
 
+class FaintLineTest(unittest.TestCase):
+    """薄い灰色の線は、薄いまま引く。前は絵の中のいちばん濃い線の色で全部を引き、薄い線が黒い線になった（B-484）"""
+
+    def test_faint_line_beside_dark_lines_keeps_its_shade(self):
+        from PIL import Image, ImageDraw
+        from atelier.paint.line_spine import traced_ops
+        img = Image.new("RGB", (832, 1216), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        draw.line([(100, 200), (700, 260)], fill=(20, 20, 20), width=4)
+        draw.line([(100, 300), (700, 420)], fill=(20, 20, 20), width=1)   # 細くても濃い線は濃いまま
+        draw.line([(100, 500), (700, 620)], fill=(165, 165, 165), width=2)
+        ops = traced_ops(img, "pen", wide=3.0)
+        for y0, y1, want in ((190, 270, 20), (290, 430, 20), (490, 630, 165)):
+            mine = [o for o in ops if y0 <= float(o.points[:, 1].mean()) <= y1]
+            self.assertTrue(mine, f"縦 {y0}〜{y1} の線を引いていない")
+            long = sum(o.length for o in mine)
+            self.assertGreater(long, 560, f"縦 {y0}〜{y1} の線が短い")
+            for o in mine:
+                self.assertLessEqual(abs(o.color[0] - want), 15, f"明るさ {want} の線を、明るさ {o.color[0]} で引いた")
+
+
 if __name__ == "__main__":
     unittest.main()

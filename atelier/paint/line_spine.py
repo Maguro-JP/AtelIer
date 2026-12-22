@@ -56,6 +56,10 @@ LOOK = 6            # 道の向きを、前後この数の点（3 画素）の�
 REACH_FIRST = 4     # 縁を探す窓の半径の初めの値（画素）。見つけた距離が窓に近ければ、窓を広げて探し直す
 REACH_MOST = 32     # 縁を探す幅の上限（画素。これより太い所は、線ではなく面として帯に分けて引く）
 RADIUS_LEAST = 0.25  # 穂先の半径の下限（画素。筆の点の直径の下限 0.5 画素の半分）
+FAINT = 0.6         # まわり 2 画素のいちばん濃い所でも濃さがこれに届かない線は、薄い線とみて、その線の濃さの色で引く（私の推測）
+FAINT_NEAR = 2      # 薄い線かを見るまわりの幅（画素。濃い線の縁の薄い画素は、この幅の中に線の芯がある）
+FAINT_LEAST = 12    # 薄い線とみるつながりの画素の下限（線の縁や端の薄いかけらを、別の線にしない。私の推測）
+FAINT_STEPS = 10    # 薄い線の濃さを何段に分けるか（段ごとに 1 色で引く）
 CHUNK = 1 << 18     # 点と窓の画素の組を一度に何個まで測るか（メモリを抑える）
 
 
@@ -483,6 +487,35 @@ def _footprint(ops: list, shape, brush) -> np.ndarray:
     return out
 
 
+def _faint(key, colors, shade, paper_rgb) -> tuple:
+    """線の色の系統 key（紙は -1）から、薄い線だけを、その濃さの色の系統に分けた (key, colors)。
+    split は灰色の線と黒い線を同じ無彩色の系統にまとめ、系統の色はいちばん多い濃い線の色になる。分けずに引くと、薄い灰色の線が
+    黒い線になり、濃さが半分に届かない線は全部が縁とみなされて太さも測れない"""
+    from PIL import Image, ImageFilter
+    from atelier.paint.stroke_marks import label
+    level = Image.fromarray(np.rint(shade * 255).astype(np.uint8))
+    peak = np.asarray(level.filter(ImageFilter.MaxFilter(2 * FAINT_NEAR + 1))).astype(np.float32) / 255.0
+    lab, n = label((key >= 0) & (peak < FAINT))
+    if not n:
+        return key, colors
+    key, colors, seen = key.copy(), list(colors), {}
+    flat = lab.ravel()
+    order = np.argsort(flat, kind="stable")
+    ends = np.cumsum(np.bincount(flat, minlength=n + 1))
+    for i in range(1, n + 1):
+        pix = order[ends[i - 1]:ends[i]]
+        if len(pix) < FAINT_LEAST:
+            continue
+        k = int(np.bincount(key.flat[pix]).argmax())
+        step = max(1, int(round(float(np.median(peak.flat[pix])) * FAINT_STEPS)))
+        if (k, step) not in seen:
+            part = step / FAINT_STEPS
+            seen[(k, step)] = len(colors)
+            colors.append(tuple(int(round(p + (c - p) * part)) for p, c in zip(paper_rgb, colors[k])))
+        key.flat[pix] = seen[(k, step)]
+    return key, colors
+
+
 def traced_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), only=None, wide: float = 1.0,
                size_cap: float | None = None) -> list:
     """sample（PIL の絵か RGB の配列）の線を、手本の線の太さのまま引く操作の列。only を渡すと、その画素（bool の配列）だけを描く
@@ -508,14 +541,23 @@ def traced_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), only=Non
     wanted = key >= 0 if only is None else (key >= 0) & np.asarray(only, bool)
     if not wanted.any():
         return []
+    colors = marks.colors
+
+    def shade_of(key, colors):
+        solid = np.array([c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114 for c in colors], np.float32)
+        out = np.clip((paper - lm) / np.maximum(paper - solid[np.maximum(key, 0)], 1.0), 0.0, 1.0).astype(np.float32)
+        out[key < 0] = 0.0
+        return out
+
     # 線の濃さ（0〜1）。紙の明るさを 0、その線の色（色の系統ごとの 1 色）を 1 とする。縁の画素の濃さは、線がその画素を覆う割合
-    solid = np.array([c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114 for c in marks.colors], np.float32)
-    shade = np.clip((paper - lm) / np.maximum(paper - solid[np.maximum(key, 0)], 1.0), 0.0, 1.0).astype(np.float32)
-    shade[key < 0] = 0.0
+    shade = shade_of(key, colors)
+    if color is None:   # 1 本の鉛筆・色鉛筆で引く線は、芯の 1 色のまま
+        key, colors = _faint(key, colors, shade, (paper, paper, paper))
+        shade = shade_of(key, colors)
     off = edge_table(shade)
     by_color: dict = {}
     for k in np.unique(key[wanted]).tolist():
-        by_color.setdefault(tuple(color) if color is not None else marks.colors[k], []).append(k)
+        by_color.setdefault(tuple(color) if color is not None else colors[k], []).append(k)
     area = {c: np.isin(key, ks) & wanted for c, ks in by_color.items()}
     _lo, hi = tool_motion.size_range_px(tool, px_mm)
     hi *= max(1.0, float(wide))
