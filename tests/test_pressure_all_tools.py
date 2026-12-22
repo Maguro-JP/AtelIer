@@ -123,6 +123,18 @@ class AiStrokePressureTest(unittest.TestCase):
         op = stroke_to_op(st, "gpen", (0, 0, 0), "line", 320)
         self._check(op.pressures, "道具の線（G ペン）")
 
+    def test_tool_ops_pressed_line_keeps_entry_exit_and_swell(self):
+        """線の内側を押して埋める線（硬いペンの描き足し。B-463）も筆圧を一定にしない。押して運ぶが、入りと抜きと途中の強弱を持つ"""
+        from atelier.paint import stroke_paths
+        from atelier.paint.stroke_pressure import FILL_LOW
+        from atelier.paint.tool_ops import stroke_to_op
+        path = np.stack([np.linspace(10, 300, 200), np.full(200, 40.0)], 1)
+        st = stroke_paths.Stroke("line", 0, path)
+        st.need = np.full(len(path), 3.0)
+        op = stroke_to_op(st, "gpen", (0, 0, 0), "line", 320, press=True)
+        self.assertGreaterEqual(float(op.pressures.min()), FILL_LOW - 1e-9, "押して運ぶ線の筆圧を弱めすぎた（線の内側に紙が残る）")
+        self._check(op.pressures, "線の内側を埋める線（G ペン）")
+
     def test_tool_ops_eraser_presses_firmly(self):
         from atelier.paint import stroke_paths
         from atelier.paint.tool_ops import stroke_to_op

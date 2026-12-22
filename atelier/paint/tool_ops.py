@@ -99,12 +99,13 @@ def taper(u: np.ndarray, low: float, length: float | None = None, size: float | 
 
 
 def stroke_to_op(st, tool: str, color, kind: str, width: int, size_cap: float | None = None, min_size: float = 1.0,
-                 px_mm: float | None = None, steady: bool = False) -> Op:
+                 px_mm: float | None = None, press: bool = False) -> Op:
     """stroke_paths.Stroke（通り道と、その道が受け持つ画素）を操作にする。太さは道が受け持つ画素までの距離（need）から決め、
     筆圧は点ごとの need の割合と入り抜き（道具の low）を掛ける。筆圧で太さの変わらない道具（細いペン）は、太さだけが効く。
     px_mm を渡すと、太さを道具の実物の太さの範囲（tool_motion.size_range_px）に収める。塗り（fill）は、点の縁の薄い所で
     受け持つ画素が塗り残らないよう、点のほぼ塗りつぶせる半径（tool_fit.solid_share）で need を覆う太さにする。
-    steady を渡すと、入り抜きと強弱を付けず同じ筆圧で引く（線の中に残った紙を埋める描き足し。refine_ops.refine_lines）"""
+    press（線の内側を押して埋める線。refine_ops の内側の描き足し）は、筆圧を塗りと同じ形にする（押して運び、入りと抜きだけ軽く、
+    途中に浅い強弱）。受け持つ画素の割合では弱めない（弱めると穂先が細り、線の内側に紙が残った）"""
     st.settle(width)
     need = np.maximum(np.asarray(st.need, np.float64) - 0.5, 0.5)
     if not len(need):
@@ -127,11 +128,12 @@ def stroke_to_op(st, tool: str, color, kind: str, width: int, size_cap: float | 
     if len(st.path) > 1 and st.length > 0:
         u = st.arc / st.length
         seed = int(abs(st.path[0][0]) * 7 + abs(st.path[0][1]) * 13)
-        if steady:
-            pr = np.ones(len(st.path))
-        elif tool in ("eraser", "kneaded_eraser"):
+        if tool in ("eraser", "kneaded_eraser"):
             # 消しゴムは筆圧で消す強さが変わる。受け持つ画素の割合で弱めると消し残したので、押し切って消し、入りと抜きだけ弱める
             pr = taper(u, ERASE_LOW, st.length, size, seed)
+        elif press:
+            from atelier.paint.stroke_pressure import fill
+            pr = fill(st.path, size)
         else:
             low = t.low if t.width_by_pressure else LINE_LOW
             pr = np.clip(need / max(half, 1e-6), 0.1, 1.0) * taper(u, low, st.length, size, seed)

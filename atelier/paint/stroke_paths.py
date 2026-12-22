@@ -261,6 +261,50 @@ def trace(piece: Piece, width: int, half_px: float, flip: bool = False):
     return chain_near([s for s in strokes if len(s.pix)], flip)
 
 
+def centered(st: Stroke, width: int, rounds: int = 2) -> Stroke:
+    """通り道の点を、その点が受け持つ画素の真ん中へ、道に直角の向きにだけ寄せたストロークを返す（道の向きには動かさない）。
+    trace の道は升の重心をつなぐ。升より太い帯（升 2 つぶんの幅）では片方の升の並びだけを通り、もう片方の並びを持ち物にするので、
+    道が帯の縁に寄る。描き足しの帯（線の内側に残った紙）でそうなると、細い道具は帯の縁の描いてある線の上だけをなぞり、
+    帯は何回描き足しても白いまま残った（B-463）"""
+    if len(st.path) < 2 or not len(st.pix):
+        return st
+    py, px = np.divmod(st.pix, width)
+    px = px + 0.0
+    py = py + 0.0
+    path = st.path.copy()
+    idx = np.arange(len(path))
+    for _ in range(rounds):
+        seg = np.hypot(*np.diff(path, axis=0).T)
+        arc = np.concatenate([[0.0], np.cumsum(seg)])
+        if arc[-1] <= 0:
+            break
+        pos = project(path, arc, px, py)
+        k = np.searchsorted((arc[1:] + arc[:-1]) / 2.0, pos)   # 画素ごとの、道のりで一番近い点
+        n = np.bincount(k, minlength=len(path))
+        has = n > 0
+        if not has.any():
+            break
+        mx = np.bincount(k, weights=px, minlength=len(path)) / np.maximum(n, 1)
+        my = np.bincount(k, weights=py, minlength=len(path)) / np.maximum(n, 1)
+        d = np.empty_like(path)
+        d[1:-1] = path[2:] - path[:-2]
+        d[0] = path[1] - path[0]
+        d[-1] = path[-1] - path[-2]
+        ln = np.hypot(d[:, 0], d[:, 1])
+        ln[ln <= 0] = 1.0
+        nx, ny = -d[:, 1] / ln, d[:, 0] / ln
+        off = (mx - path[:, 0]) * nx + (my - path[:, 1]) * ny
+        off = np.interp(idx, idx[has], off[has])   # 画素を持たない点は、前後の点の寄せ方をつなぐ
+        if len(off) >= 3:   # 画素の段の揺れをならす
+            sm = off.copy()
+            sm[1:-1] = (off[:-2] + 2 * off[1:-1] + off[2:]) / 4.0
+            off = sm
+        path = path + np.stack([nx * off, ny * off], 1)
+    out = Stroke(st.kind, st.key, path, st.pix, None)
+    out.pos = project(out.path, out.arc, px, py) if out.length > 0 else np.zeros(len(st.pix))
+    return out
+
+
 def reverse(st: Stroke) -> Stroke:
     """同じ道を逆の向きに運ぶストローク（画素の道のりの位置も裏返す）"""
     out = Stroke(st.kind, st.key, st.path[::-1].copy(), st.pix, st.length - np.asarray(st.pos, np.float64))
