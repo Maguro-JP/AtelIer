@@ -48,6 +48,36 @@ def open_head(size):
     return im, d
 
 
+def coat(size):
+    """閉じた頭の輪郭と、裾の開いた体の線 2 本。その間に、縦に並ぶ丸いボタン 3 つ。ボタンの中心の一覧も返す"""
+    im = Image.new("RGB", size, "white")
+    d = ImageDraw.Draw(im)
+    w, h = size
+    d.ellipse([w * 0.35, h * 0.1, w * 0.65, h * 0.35], outline=(0, 0, 0), width=6)
+    d.line([(w * 0.4, h * 0.36), (w * 0.3, h * 0.9)], fill=(0, 0, 0), width=6)
+    d.line([(w * 0.6, h * 0.36), (w * 0.7, h * 0.9)], fill=(0, 0, 0), width=6)
+    return im, [dot(d, size, (0.5, y), share=5 / 256) for y in (0.5, 0.62, 0.74)]
+
+
+def mark(im, at, shape):
+    """効果の印（汗・星など）を 1 つ描く。dot は塗った点、ring は輪、cross は十字、joined は長い線とつながった点"""
+    size = im.size
+    d = ImageDraw.Draw(im)
+    side = min(size)
+    if shape == "dot":
+        return dot(d, size, at, share=5 / 256)
+    cx, cy, r = size[0] * at[0], size[1] * at[1], side * 7 / 512
+    if shape == "ring":
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(0, 0, 0), width=4)
+    elif shape == "cross":
+        d.line([(cx - r, cy), (cx + r, cy)], fill=(0, 0, 0), width=4)
+        d.line([(cx, cy - r), (cx, cy + r)], fill=(0, 0, 0), width=4)
+    else:
+        dot(d, size, at, share=5 / 256)
+        d.line([(cx, cy), (size[0] * 0.7, cy)], fill=(0, 0, 0), width=6)
+    return cx, cy
+
+
 class BigDotTest(unittest.TestCase):
     def test_big_round_dots_are_dust(self):
         for size in SIZES:
@@ -91,10 +121,91 @@ class BigDotTest(unittest.TestCase):
                 im, d = open_head(size)
                 dot(d, size, (0.8, 0.375), share=4 / 256)    # 頭の右のすぐ外
                 corner = dot(d, size, (0.06, 0.05))
-                self.assertEqual(pt.dust(im)["count"], 2, pt.dust(im))
+                self.assertEqual(pt.dust(im)["count"], 1, pt.dust(im))   # 主役の近くの大きい印は、土台を渡さなくても数えない
                 m = np.asarray(pt.dust_mask(im, base=im)) > 0
                 self.assertTrue(m[int(corner[1]), int(corner[0])])
                 self.assertFalse(m[int(size[1] * 0.375), int(size[0] * 0.8)])
+
+    def test_buttons_between_open_body_lines_are_kept(self):
+        """裾の開いた服のボタンは、下に線が無くてもゴミにしない。清書の消し方でも、線を重ねる見え方でも、黒いまま残す"""
+        for size in SIZES:
+            with self.subTest(size=size):
+                im, at = coat(size)
+                white = Image.new("RGB", size, "white")
+                for name, base in (("base 無し", None), ("base 有り", im)):
+                    self.assertEqual(pt.dust(im, base=base)["count"], 0, name)
+                    out = pt.erase_fill(im, pt.dust_mask(im, base=base))
+                    self.assertEqual([out.getpixel((int(x), int(y))) for x, y in at], [(0, 0, 0)] * 3, name)
+                seen = pt.over_lines(white, im)
+                self.assertEqual([seen.getpixel((int(x), int(y))) for x, y in at], [(0, 0, 0)] * 3)
+
+    def test_pupil_in_a_head_open_below_is_kept(self):
+        """あごの線の無い（下の開いた）頭の瞳は、base の有無によらずゴミにしない。弧の端より下にある瞳も同じ"""
+        for size in SIZES:
+            for y in (0.36, 0.44):
+                with self.subTest(size=size, y=y):
+                    w, h = size
+                    im = Image.new("RGB", size, "white")
+                    d = ImageDraw.Draw(im)
+                    d.arc([w * 0.25, h * 0.2, w * 0.75, h * 0.6], 170, 370, fill=(0, 0, 0), width=6)
+                    d.line([(w * 0.78, h * 0.45), (w * 0.8, h * 0.9)], fill=(0, 0, 0), width=6)
+                    dot(d, size, (0.42, y), share=5 / 256)
+                    self.assertEqual(pt.dust(im)["count"], 0)
+                    self.assertEqual(pt.dust(im, base=im)["count"], 0)
+
+    def test_mark_redrawn_in_another_shape_is_kept(self):
+        """ラフにあった印は、清書で塗った点に形が変わってもゴミにしない。主役のそばの印と、主役から離れた印（遠くの鳥など）の両方で見る。
+        ラフに無かった同じ点は、離れた所ではゴミに数える"""
+        for size in SIZES:
+            for at, far in (((0.8, 0.375), False), ((0.93, 0.5), True)):
+                clean, _d = open_head(size)
+                mark(clean, at, "dot")
+                self.assertEqual(pt.dust(clean, base=open_head(size)[0])["count"], int(far))
+                for shape in ("dot", "ring", "cross", "joined"):
+                    with self.subTest(size=size, at=at, shape=shape):
+                        rough, _d = open_head(size)
+                        mark(rough, at, shape)
+                        self.assertEqual(pt.dust(clean, base=rough)["count"], 0)
+
+    def test_line_layer_mark_away_from_the_corner_is_shown(self):
+        """清書が残した離れた印は、線を重ねる見え方と線の戻しでも残す。隅の点は重ねない"""
+        for size in SIZES:
+            with self.subTest(size=size):
+                line, d = open_head(size)
+                x, y = mark(line, (0.93, 0.5), "dot")
+                cx, cy = dot(d, size, (0.06, 0.05))
+                seen = pt.over_lines(Image.new("RGB", size, "white"), line)
+                self.assertEqual(seen.getpixel((int(x), int(y))), (0, 0, 0))
+                self.assertEqual(seen.getpixel((int(cx), int(cy))), (255, 255, 255))
+
+    def test_snow_of_mixed_sizes_is_a_pattern(self):
+        """大きさの混ざった粒が散らばる絵（雪・星）は、大きい粒も小さい粒もゴミにしない"""
+        for size in SIZES:
+            with self.subTest(size=size):
+                im = Image.new("RGB", size, "white")
+                d = ImageDraw.Draw(im)
+                w, h = size
+                d.polygon([(w * 0.3, h * 0.95), (w * 0.5, h * 0.55), (w * 0.7, h * 0.95)], fill=(90, 110, 90))   # 山
+                for i in range(12):   # 小さい粒
+                    dot(d, size, (0.05 + 0.08 * i, 0.06 + 0.11 * (i % 4)), share=1.5 / 256, fill=(120, 150, 200))
+                for i in range(10):   # 大きい粒
+                    dot(d, size, (0.09 + 0.09 * i, 0.1 + 0.12 * (i % 3)), share=5 / 256, fill=(120, 150, 200))
+                self.assertEqual(pt.dust(im)["count"], 0)
+
+    def test_part_near_the_mask_is_not_a_leftover(self):
+        """囲みの中の線とつながっていた瞳は、線を描き直して離れても、後始末で消さない"""
+        for size in SIZES:
+            with self.subTest(size=size):
+                w, h = size
+                after, d = open_head(size)
+                x, y = dot(d, size, (0.42, 0.4), share=5 / 256)
+                r = min(size) * 5 / 512
+                before = after.copy()
+                ImageDraw.Draw(before).line([(x, y), (x, y - 5 * r)], fill=(0, 0, 0), width=4)   # 瞳とまつげをつなぐ線
+                mask = Image.new("L", size, 0)
+                ImageDraw.Draw(mask).rectangle([x - 5 * r, y - 6 * r, x + 5 * r, y - r - 2], fill=255)
+                left = pt.edge_leftovers(before, after, mask)
+                self.assertTrue(left is None or left.getpixel((int(x), int(y))) == 0)
 
     def test_round_leftover_at_the_edge_of_a_mask(self):
         """消して描き直した囲みの縁の外に残った、丸い欠片を拾う"""

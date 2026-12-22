@@ -2681,7 +2681,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         rough = st["layers"].get("ラフ")
         if not scene and rough is not None and rough.size == cleaned.size:
             under = rough
-            rmask = pt.dust_mask(rough)
+            rmask = pt.dust_mask(rough, origin=rough)
             if rmask is not None and rmask.getextrema()[1] != 0:
                 under = pt.erase_fill(rough, rmask)   # 門の外: 見せるための下敷きだけに使う（次の工程へは渡さない）
             display = pt.underlay(cleaned, under)

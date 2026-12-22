@@ -28,6 +28,8 @@ OUTLINE_GROW = 0.0015      # 外の輪郭を太らせる幅（短い辺の割合
 DUST_MAX_PIXELS = 64       # ゴミ: 塊の画素数がこれ以下ならゴミ（私の推測）
 DUST_DOT_SIDE = 256        # ゴミ: 上の 64 画素を決めた絵の短い辺。これより大きい絵では、丸い点の面積の上限だけを短い辺の 2 乗に比例させる
 DUST_DOT_ROUND = 1.6       # ゴミ: 塊の面積が、中に入る一番大きい円の面積のこの倍までなら丸い点とみる（円は 1.0〜1.2、正方形は 1.3、長さが太さの 2 倍の線は 2.3 以上。私の推測）
+DUST_DOT_AWAY = 0.08       # ゴミ: 64 画素より大きい丸い点は、ほかの描いた物を囲む凸の形から、短い辺のこの割合より離れているときだけゴミとみる（_base_scene_mask の「主役の近く」と同じ割合）
+DUST_CORNER = 0.125        # ゴミ: 絵の隅とみる範囲（幅と高さの、端からこの割合）。土台にあった大きい点のうち、消すのはここにある孤立した点だけ（私の推測）
 DUST_SIZE_MOST = 0.05      # ゴミ: 塊の長い辺が短い辺のこの割合以下（ただし 3 画素以上）ならゴミ（私の推測）
 DUST_PATTERN_MIN = 8       # ゴミ: 同じくらいの大きさの小さい塊がこれ以上あれば、ゴミではなく模様（星・雪・質感）（私の推測）
 DUST_PATTERN_SPAN = 0.25   # ゴミ: 模様とみなすには、塊の集まりが絵の幅・高さのこの割合以上に広がっていること（私の推測）。一か所に固まった欠片は模様ではない
@@ -905,7 +907,7 @@ def over_lines(color, line):
     from PIL import Image
     c = _np(color).astype(np.float32)
     src = line.convert("RGB").resize(color.size)
-    dm = dust_mask(src)
+    dm = dust_mask(src, origin=src)   # ラフにあって清書が残した大きい点（遠くの鳥・太陽など）を、ここで消さない。隅の点だけを消す
     if dm is not None and dm.getextrema()[1] != 0:
         # 暗さの出どころ（ラフ等）自身のゴミは、乗算で線画に乗り移らせない。
         # ゴミの所は紙の白にしておけば、乗せても暗くならない（ゴミ監査の直し）。
@@ -952,20 +954,50 @@ def _components(image):
     return lab, sizes, int(np.argmax(sizes)) + 1
 
 
-def _dust_dots(lab, sizes, big, isolated=True):
-    """DUST_MAX_PIXELS より大きいが、絵の大きさに比例させた上限までの、丸い点の番号の集まり。
+def _hull(ink):
+    """描いた物（真偽の配列）をすべて囲む、一番小さい凸の形の内側（真偽の配列）"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    ys = np.flatnonzero(ink.any(axis=1))
+    if not len(ys):
+        return np.zeros(ink.shape, bool)
+    rows = ink[ys]
+    left, right = rows.argmax(axis=1).tolist(), (ink.shape[1] - 1 - rows[:, ::-1].argmax(axis=1)).tolist()
+    ys = ys.tolist()
+
+    def side(xs, sign):   # 各行の端の画素だけを上から順に見て、へこむ所を外す
+        out = []
+        for x, y in zip(xs, ys):
+            while len(out) > 1 and sign * ((out[-1][0] - out[-2][0]) * (y - out[-2][1])
+                                           - (out[-1][1] - out[-2][1]) * (x - out[-2][0])) <= 0:
+                out.pop()
+            out.append((x, y))
+        return out
+
+    edge = side(left, -1) + side(right, 1)[::-1]
+    im = Image.new("L", (ink.shape[1], ink.shape[0]), 0)
+    d = ImageDraw.Draw(im)
+    d.line(edge + edge[:1], fill=255)   # 1 画素幅・1 行だけの物でも形が残るように、縁も引く
+    if len(edge) > 2:
+        d.polygon(edge, fill=255)
+    return np.asarray(im) > 0
+
+
+def _dust_dots(lab, sizes, big):
+    """DUST_MAX_PIXELS より大きいが、絵の大きさに比例させた上限までの丸い点。(丸い点の番号, そのうち主役から離れた点の番号) を返す。
 
     模型の描いた点は絵の大きさに比例して大きくなるので、64 画素のままでは 832×1216 の直径 10 画素の点を見落とす。
     一方、道具で引いた線は太さが mm と画素の下限で決まり、絵の大きさに比例しない。上限を全部の塊で広げると、
     眉やマフラーの短い線までゴミとして消えた。そこで、太さと長さの違う塊（線）は前の上限のままにし、丸い点だけを足す。
-    isolated なら、線の近くの点と、上下左右のどちらへ伸ばしても線に当たる点（輪郭の途切れた頭の中の瞳など）を外す"""
+    離れた点は、ほかの描いた物をすべて囲む凸の形（_hull）から DUST_DOT_AWAY より遠い物。上下左右の線の有無で見ると、
+    裾の開いた服のボタンと、あごの線の無い頭の瞳のように、1 方向でも線が無い所の部品をゴミとして消した"""
     import numpy as np
     from scipy import ndimage
     h, w = lab.shape
     most = DUST_MAX_PIXELS * (min(h, w) / DUST_DOT_SIDE) ** 2
     limit = max(3, min(h, w) * DUST_SIZE_MOST)
     if most <= DUST_MAX_PIXELS:
-        return set()
+        return set(), set()
     dots = set()
     objs = ndimage.find_objects(lab)
     for k, sl in enumerate(objs, 1):
@@ -976,26 +1008,15 @@ def _dust_dots(lab, sizes, big, isolated=True):
         r = float(ndimage.distance_transform_edt(np.pad(lab[sl] == k, 1)).max())
         if sizes[k - 1] <= DUST_DOT_ROUND * np.pi * r * r:
             dots.add(k)
-    if not dots or not isolated:
-        return dots
+    if not dots:
+        return dots, set()
     solid = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS and k not in dots])
-    inside = ndimage.binary_fill_holes(solid)
-    dist = ndimage.distance_transform_edt(~solid)
-    margin = max(3, min(h, w) // 50)
-    keep = set()
-    for k in dots:
-        sl = objs[k - 1]
-        comp = lab[sl] == k
-        if inside[sl][comp].any() or float(dist[sl][comp].min()) <= margin:
-            continue
-        cy, cx = (sl[0].start + sl[0].stop) // 2, (sl[1].start + sl[1].stop) // 2
-        if solid[cy, :cx].any() and solid[cy, cx:].any() and solid[:cy, cx].any() and solid[cy:, cx].any():
-            continue
-        keep.add(k)
-    return keep
+    dist = ndimage.distance_transform_edt(~_hull(solid))
+    away = min(h, w) * DUST_DOT_AWAY
+    return dots, {k for k in dots if float(dist[objs[k - 1]][lab[objs[k - 1]] == k].min()) > away}
 
 
-def _dust_labels(image, base=None):
+def _dust_labels(image, base=None, origin=None):
     """ゴミとみなす成分の番号の一覧と、成分の表を返す。主役・実の線から離れた所に孤立した
     小さな塊だけをゴミとする。主役の中にある小さな塊（目・ボタン・模様）や、線の近くの欠片は
     ディテールなのでゴミにしない（必要な線までゴミとして消される事故の再発防止）。
@@ -1003,6 +1024,8 @@ def _dust_labels(image, base=None):
     守られる印（模様・主役の近くの効果印など、_base_scene_mask）と重なる塊は
     ゴミにしない。土台になかった塊と、土台自身のゴミ（隅の孤立点）はゴミのまま
     （ゴミ監査 2026-11-27 の直し）。
+    64 画素より大きい丸い点は、土台の印と形や大きさが違っても、土台の描いた所と重なれば守る（_base_ink）。
+    origin は、大きい丸い点の守りだけに使う土台（省けば base と同じ）。
     主役が読めなければ None"""
     import numpy as np
     got = _components(image)
@@ -1015,48 +1038,92 @@ def _dust_labels(image, base=None):
     limit = max(3, min(h, w) * DUST_SIZE_MOST)
     margin = max(3, min(h, w) // 50)
     from scipy import ndimage
-    dots = _dust_dots(lab, sizes, big)
-    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS and k not in dots])
-    inside = ndimage.binary_fill_holes(anchor) if anchor.any() else np.zeros(lab.shape, bool)
-    dist = ndimage.distance_transform_edt(~anchor) if anchor.any() else None
+    rounds, dots = _dust_dots(lab, sizes, big)
+    origin = base if origin is None else origin
+    origin_got = None
+    if dots and origin is not None and origin.size == image.size:
+        origin_got = _dust_labels(origin)
+        ink = _base_ink(origin_got)
+        if ink is not None:
+            dots = dots - set(np.unique(lab[ink]).tolist())
     bmask = None
     if base is not None and base.size == image.size:
         # 土台の中で場面の物として守られる印（_base_scene_mask は少し広げて返すので、
         # なぞりで線がずれても同じ印とみなす）
-        bmask = _base_scene_mask(base)
-    cand = []
-    for k, sl in enumerate(ndimage.find_objects(lab), 1):
-        if k == big or sl is None or (sizes[k - 1] > DUST_MAX_PIXELS and k not in dots):
-            continue
-        box = (sl[1].start, sl[0].start, sl[1].stop, sl[0].stop)
-        if max(box[3] - box[1], box[2] - box[0]) > limit:
-            continue
-        comp = lab[sl] == k
-        if bmask is not None and (comp & bmask[sl]).any():
-            continue   # 土台に最初からあった印は意図した物（星・汗・模様）。ゴミにしない
-        if inside[sl][comp].any():
-            continue   # 主役の中の小さな塊はディテール（目・ボタン・模様）
-        if dist is not None and float(dist[sl][comp].min()) <= margin:
-            continue   # 実の線の近くの欠片もディテール（線の一部）
-        cand.append(k)
-    if len(cand) >= DUST_PATTERN_MIN:
+        bmask = _base_scene_mask(base, origin_got if origin is base else None)
+    objs = ndimage.find_objects(lab)
+
+    def lonely(dots):
+        """線・主役から離れた塊の番号。64 画素より大きい塊のうち、dots は塊として見て、ほかは線・主役として使う"""
+        anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS and k not in dots])
+        inside = ndimage.binary_fill_holes(anchor) if anchor.any() else np.zeros(lab.shape, bool)
+        dist = ndimage.distance_transform_edt(~anchor) if anchor.any() else None
+        cand = []
+        for k, sl in enumerate(objs, 1):
+            if k == big or sl is None or (sizes[k - 1] > DUST_MAX_PIXELS and k not in dots):
+                continue
+            box = (sl[1].start, sl[0].start, sl[1].stop, sl[0].stop)
+            if max(box[3] - box[1], box[2] - box[0]) > limit:
+                continue
+            comp = lab[sl] == k
+            if bmask is not None and (comp & bmask[sl]).any():
+                continue   # 土台に最初からあった印は意図した物（星・汗・模様）。ゴミにしない
+            if inside[sl][comp].any():
+                continue   # 主役の中の小さな塊はディテール（目・ボタン・模様）
+            if dist is not None and float(dist[sl][comp].min()) <= margin:
+                continue   # 実の線の近くの欠片もディテール（線の一部）
+            cand.append(k)
+        return cand
+
+    def scattered(ks):
+        """塊が DUST_PATTERN_MIN 個以上あり、画面に広く散らばっているか"""
+        if len(ks) < DUST_PATTERN_MIN:
+            return False
+        cxs = [(objs[k - 1][1].start + objs[k - 1][1].stop) / 2 for k in ks]
+        cys = [(objs[k - 1][0].start + objs[k - 1][0].stop) / 2 for k in ks]
+        return (max(cxs) - min(cxs) >= w * DUST_PATTERN_SPAN
+                and max(cys) - min(cys) >= h * DUST_PATTERN_SPAN)
+
+    cand = lonely(dots)
+    if dots and scattered([k for k in cand if k not in dots] + sorted(rounds)):
+        # 大きい丸い点は、小さい粒や主役のそばの丸い点と合わせて散らばっていれば、模様（大きさの混ざった雪など）とみて残す
+        dots = set()
+        cand = lonely(dots)
+    # 小さい粒が模様かどうかは、大きい点を混ぜずに決める（混ぜると真ん中の大きさがずれて、模様の粒がゴミになる）
+    large, cand = [k for k in cand if k in dots], [k for k in cand if k not in dots]
+    if scattered(cand):
         # 同じくらいの大きさの小さい塊が、画面に広く散らばってたくさんあるのは、
         # ゴミではなく模様（星・雪・雨・背景の質感）。模様と同じ大きさの帯にある塊は
         # ゴミにしない。大きさの違う塊だけが、模様に紛れた本当のゴミとして残る。
         # 一か所に固まった塊（髪の線の欠片など）は広がっていないので模様にしない
-        objs = ndimage.find_objects(lab)
-        cxs = [(objs[k - 1][1].start + objs[k - 1][1].stop) / 2 for k in cand]
-        cys = [(objs[k - 1][0].start + objs[k - 1][0].stop) / 2 for k in cand]
-        if (max(cxs) - min(cxs) >= w * DUST_PATTERN_SPAN
-                and max(cys) - min(cys) >= h * DUST_PATTERN_SPAN):
-            ordered = sorted(sizes[k - 1] for k in cand)
-            med = ordered[len(ordered) // 2]
-            cand = [k for k in cand if not (med / 2 <= sizes[k - 1] <= med * 2)]
-    return lab, cand
+        ordered = sorted(sizes[k - 1] for k in cand)
+        med = ordered[len(ordered) // 2]
+        cand = [k for k in cand if not (med / 2 <= sizes[k - 1] <= med * 2)]
+    return lab, sorted(cand + large)
 
 
-def _base_scene_mask(base):
-    """土台（ラフ）の中で「場面の物」として守られる小さい塊の画素（無ければ None）。
+def _base_ink(got):
+    """土台に描いてあった所（真偽の配列）。got は土台の _dust_labels。形が変わっても重なるように、囲まれた穴を埋めて少し広げる（輪が塗った点になる、
+    輪郭とつながった印が点になる）。土台の隅に孤立した点は、土台自身のゴミなので入れない。主役が読めなければ None"""
+    import numpy as np
+    from scipy import ndimage
+    if got is None:
+        return None
+    lab, cand = got
+    h, w = lab.shape
+    objs = ndimage.find_objects(lab)
+
+    def end(sl, length):
+        at = (sl.start + sl.stop) / 2 / length
+        return min(at, 1 - at) < DUST_CORNER
+
+    dirt = [k for k in cand if end(objs[k - 1][0], h) and end(objs[k - 1][1], w)]
+    ink = ndimage.binary_fill_holes((lab > 0) & ~np.isin(lab, dirt))
+    return ndimage.binary_dilation(ink, iterations=max(2, min(h, w) // 128))
+
+
+def _base_scene_mask(base, got=None):
+    """土台（ラフ）の中で「場面の物」として守られる小さい塊の画素（無ければ None）。got は _dust_labels(base) の控え（無ければここで読む）。
 
     出どころの規則の対象は、土台に最初から描かれていた意図した印だけにする:
     - 土台自身のゴミ判定でゴミにならなかった小さい塊（主役の中・線の近く・模様の仲間）
@@ -1068,7 +1135,7 @@ def _base_scene_mask(base):
         from scipy import ndimage
     except Exception:   # noqa: BLE001  scipy が無ければ出どころは見られない
         return None
-    got = _dust_labels(base)
+    got = _dust_labels(base) if got is None else got
     comps = _components(base)
     if got is None or comps is None:
         return None
@@ -1077,16 +1144,17 @@ def _base_scene_mask(base):
     if big == 0 or len(sizes) == 0:
         return None
     cand = set(cand)
-    dots = _dust_dots(lab, sizes, big, isolated=False)   # 大きな絵の丸い印（汗など）も、小さい絵の小さな印と同じに守る
-    small = {k for k in range(1, len(sizes) + 1) if k != big and (sizes[k - 1] <= DUST_MAX_PIXELS or k in dots)}
-    keep = small - cand
-    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if k not in small])
+    # 大きな絵の丸い印（汗など）も、主役の近くにあれば、小さい絵の小さな印と同じに守る
+    rounds, far = _dust_dots(lab, sizes, big)
+    keep = {k for k in range(1, len(sizes) + 1)
+            if k != big and sizes[k - 1] <= DUST_MAX_PIXELS and k not in cand} | (rounds - far)
+    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
     if anchor.any():
         filled = ndimage.binary_fill_holes(anchor)
         dist = ndimage.distance_transform_edt(~filled)
         halo = max(4, int(min(lab.shape) * 0.08))
         for k, sl in enumerate(ndimage.find_objects(lab), 1):
-            if sl is None or k not in small:
+            if k == big or sl is None or sizes[k - 1] > DUST_MAX_PIXELS:
                 continue
             if float(dist[sl][lab[sl] == k].min()) <= halo:
                 keep.add(k)   # 主役の近くの小さい塊は、効果の印として守る
@@ -1113,15 +1181,16 @@ def dust(image, base=None) -> dict:
     return {"readable": True, "boxes": boxes, "count": len(boxes)}
 
 
-def dust_mask(image, base=None):
+def dust_mask(image, base=None, origin=None):
     """ゴミの塊そのものの囲み（L の絵）。dust と同じ物差しで選んだ塊の画素だけを囲む。
     枠の円で囲むと塊より何倍も広くなり、細い線の欠片が集まった所（顔など）では円が重なって広い面になる。
     その面を紙の色で消すと、絵が平らな塊に覆われる（検証 45696035067 の仕上げ）。
     base（土台・ラフ）を渡すと、土台に最初からあった塊は囲まない（出どころの規則）。
+    origin は大きい丸い点の守りだけに使う土台（_dust_labels）。
     主役が読めなければ None"""
     import numpy as np
     from PIL import Image
-    got = _dust_labels(image, base)
+    got = _dust_labels(image, base, origin)
     if got is None:
         return None
     lab, keep = got
@@ -1599,7 +1668,7 @@ def edge_leftovers(before, after, mask):
     n = 0
     # 囲みに掛かっていた直す前の塊の番号を先に 1 回だけ集める。塊ごとに絵全体の配列を作ると、粒の多い絵で塊の数 x 画素の数になる
     in_mask_b = set(np.unique(lab_b[m]).tolist())
-    dots = _dust_dots(lab_a, sizes_a, big_a, isolated=False)
+    _rounds, dots = _dust_dots(lab_a, sizes_a, big_a)
     for k, sl in enumerate(ndimage.find_objects(lab_a), 1):
         if sl is None or (sizes_a[k - 1] > DUST_MAX_PIXELS and k not in dots):
             continue
@@ -1663,7 +1732,7 @@ def restore_missing_lines(source, after):
         # 清書の中のゴミの塊（dust_mask）は線として戻さない。Pro の線の見え方（over_lines）はゴミを紙の白にして重ねるので、
         # 見え方と比べると、ゴミの所は毎回「消えた線」に見え、暗い面の隣のゴミが最終チェックで仕上げの上に戻って黒い斑点になった
         # （剣士 228×280 の manga の (94,81)。B-437）
-        dm = dust_mask(source)
+        dm = dust_mask(source, origin=source)   # over_lines と同じ物差し
         if dm is not None:
             missing &= ~(np.asarray(dm) > 0)
     if not missing.any():
