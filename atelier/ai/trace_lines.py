@@ -13,6 +13,11 @@ from __future__ import annotations
 
 import math
 
+EDGE_NEAR = 4         # 描かれた線の芯からこの画素の内の色の境は、同じ線の縁なので引かない
+EDGE_LEAST = 0.03     # 芯の無い所の色の境は、この割合（短い辺）より長い物だけを引く（私の推測）
+CORE_GAP = 0.008      # 描かれた線の切れをつなぐ距離の上限（割合、短い辺。832 画素の絵で 6.7 画素。隣の指や房へつながない）
+CORE_TURN = 0.85      # つなぐ所の向きの揃い（cos）の下限（私の推測）
+CORE_LEAST = 5        # 描かれた線の、これより短い物（画素）は引かない（全身の絵の鼻と口は 6〜12 画素）
 EDGE_SIGMA = 1.4      # 色の境目を測るぼかしの幅（画素）。jpg のむらを境目にしない（私の推測）
 EDGE_LOW, EDGE_HIGH = 0.07, 0.16   # 色の境目の強さ（0〜1 の色の差）。背景のなだらかな色の移りを境目にしない（私の推測）
 DARK = 100            # 暗い線: lines_from の絵でこれより暗い画素を線とみる（私の推測）
@@ -134,6 +139,43 @@ def source(reference):
 
 
 def _source(reference):
+    """描かれた線の芯（valley_lines）と、芯の無い所の色の境を合わせた線"""
+    core, edges = drawn_and_edges(reference)
+    return core | edges
+
+
+_PARTS = {}   # 同じ参照の絵の（描かれた線の芯、芯の無い所の色の境）。持つのは最後の 1 枚だけ
+
+
+def drawn_and_edges(reference):
+    """描かれた線の芯（周りより暗い細い谷）と、芯が無い所だけの色の境（どちらも bool の配列）。
+    前は色の境目と暗い所を合わせて細線化し、描かれた 1 本の線を両脇の 2 本の境目から作っていたので、
+    全身の絵の目・鼻・口が切れ端になり、指の間の線が消えた"""
+    import numpy as np
+    from scipy import ndimage
+
+    from atelier.ai import valley_lines
+
+    key = _key(reference)
+    got = _PARTS.get(key)
+    if got is None:
+        rgb, _ = _work(reference)
+        core = valley_lines.skeleton(rgb)
+        edges = _color_edges(reference)
+        if core.any():
+            edges = edges & (ndimage.distance_transform_edt(~core) > EDGE_NEAR)
+        label, n = ndimage.label(edges, structure=np.ones((3, 3), bool))
+        if n:
+            size = np.bincount(label.ravel())
+            size[0] = 0
+            edges = np.isin(label, np.flatnonzero(size >= EDGE_LEAST * min(edges.shape)))
+        got = (core, edges)
+        _PARTS.clear()
+        _PARTS[key] = got
+    return got[0].copy(), got[1].copy()
+
+
+def _color_edges(reference):
     import numpy as np
     from scipy import ndimage
     from skimage.feature import canny
@@ -173,74 +215,32 @@ def paths(reference, figure=True, *, bridge=True):
     測るので、線画で掛けると、実寸の人物 1 枚で 3.5〜3.8 秒かかっていた。線の元（source）と正解の線は同じ絵で 1 回だけ測るので、
     清書が同じ絵で測り直しても、線画で測った分を使い回す"""
     from atelier.ai import figure_ink
-    from atelier.ai import stroke_shapes as sh
 
-    skeleton = source(reference)
-    if not skeleton.any():
-        return [], 0
     w, h = reference.size
-    sh_, sw = skeleton.shape
-    u = min(sw, sh_)
-    sx, sy = (w - 1) / max(1, sw - 1), (h - 1) / max(1, sh_ - 1)
-    found = []
-    for pixels in figure_ink._chains(skeleton):
-        if len(pixels) < 2:
-            continue
-        length = sum(math.dist(a, b) for a, b in zip(pixels, pixels[1:]))
-        ends = [len(_around(skeleton, p)) for p in (pixels[0], pixels[-1])]
-        if length < MIN_CHAIN and min(ends) >= 3:
-            continue   # 分かれ目どうしの短いつなぎ（隣の線と重なる 2 本目になる）
-        if length < STUB * u and min(ends) <= 1:
-            continue   # 線から生えた短い切れ端（清書も残さないので、線画にだけ浮く）
-        smooth = figure_ink._smooth(pixels, SMOOTH)
-        points = sh.rdp([(float(x * sx), float(y * sy)) for y, x in smooth], 0.5)
-        if len(set(points)) < 2:
-            continue
-        found.append((length >= MAJOR * u, length, points))
-    found = _drop_doubles(found, (w, h))
-    lines = _link([p for _, _, p in found], LINK_GAP * min(w, h))
-    lines = _trim_doubles(lines, (w, h))
-    lines = _link(lines, LINK_GAP * min(w, h))   # 2 本目の所を切った残りを、続く線とつなぎ直す
-    lines = _cut_light(reference, lines)   # 影と光の境の所を切る
-    lines = _link(lines, min(LINK_GAP * min(w, h), LIGHT_RUN - 1))   # 切った残りと続く線をつなぎ直す（切った所は跨がない）
+    unit = min(w, h)
+
+    def pieces(skeleton):
+        for pixels in figure_ink._chains(skeleton):
+            if len(pixels) >= 2:
+                yield [(float(x), float(y)) for y, x in figure_ink._smooth(pixels, SMOOTH)]
+
+    core, edges = drawn_and_edges(reference)
+    # 描かれた線は、画素の段を消すだけでそのまま引く。前は、長さで捨てる・影の境として切る・揺れをならすの 3 つを描かれた線にも掛け、
+    # 鼻と口を捨て、髪の線を切り、指先を角の間の直線にして尖らせていた
+    lines = _link(list(pieces(core)), CORE_GAP * unit, CORE_TURN)
     if bridge:
         lines = _bridge(reference, lines)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
-    soft = _soft_share(reference, lines)
+    drawn = [fit(p) for p in lines]
+    # 色の境は、描かれた線の無い所の補い。影と光の境は塗りの工程が描くので引かない
+    rest = _cut_light(reference, _link(list(pieces(edges)), LINK_GAP * unit))
+    rest = [fit(p) for p in _link(rest, min(LINK_GAP * unit, LIGHT_RUN - 1))]
     found = []
-    for points, share in zip(lines, soft):
-        points = fit(points)
+    for points, least in [(p, CORE_LEAST) for p in drawn] + [(p, EDGE_LEAST * unit) for p in rest]:
         length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
-        if 100.0 * _bends(points, min(w, h)) / max(length, 1.0) > CALM_FROM:
-            points = calm(points, min(w, h))
-            length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
-        if share > SOFT_SHARE and length < SOFT_LONG * min(w, h):
-            continue
-        if _loop(points, length, min(w, h)) and _color_step(reference, points):
-            continue   # 色の段・照りの縁から生まれた小さな輪・雫
-        found.append((length >= MAJOR * min(w, h), length, points))
+        if len(set(points)) >= 2 and length >= least:
+            found.append((length >= MAJOR * unit, length, points))
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
-    out = [p for _, _, p in found]
-    try:
-        marks = face_lines(reference, out) if figure else []
-    except Exception:   # noqa: BLE001  顔の線が測れなくても道は前と同じに返す
-        marks = []
-    # 顔の線も、色の段・照りの縁から生まれた小さな輪は引かない。元の大きさで顔の線を探すと、騎士の鎧の肩の照りの縁（長さ 29 画素）を
-    # 顔の線として拾った（縮めて探していたときは輪にならなかった）
-    marks = [m for m in marks if not (_loop(m, sum(math.dist(a[:2], b[:2]) for a, b in zip(m, m[1:])), min(w, h))
-                                      and _color_step(reference, m))]
-    if not marks:
-        return out, sum(major for major, _, _ in found)
-    # 縮めた絵の道のうち目と眉の縁を走る所は、元の大きさの顔の線に任せて切る（同じ縁を 2 本引かない）。主の線の数は数え直す
-    pieces = []
-    for (major, length, _), points in zip(found, out):
-        if length >= MAJOR * min(w, h):   # 長い道（顔と髪の輪郭）は顔の線の側が避けたので切らない
-            pieces.append((major, length, points))
-            continue
-        for whole, piece in cut_near([points], marks, (w, h)):
-            length = sum(math.dist(a[:2], b[:2]) for a, b in zip(piece, piece[1:]))
-            pieces.append((major and (whole or length >= MAJOR * min(w, h)), length, piece))
-    pieces.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
-    return [p for _, _, p in pieces] + marks, sum(major for major, _, _ in pieces)
+    return [p for _, _, p in found], sum(major for major, _, _ in found)
 
 
 def _mark_zone(rgb):

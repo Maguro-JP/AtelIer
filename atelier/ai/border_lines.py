@@ -11,6 +11,7 @@
 - 部位分けで部位の違う境（phase_tools.parts_known が読めたとき）
 - 墨のように暗い所の縁（太い線、目、黒い服の縁）
 - 両脇の色がほとんど同じ所（境ではない）
+- 両脇の色が大きく違う所（別の物どうしの境。前は、人物の形が背景と分けられない絵で、手と脚の輪郭が薄い灰色になった）
 色の境の点が BORDER_RUN 画素より長く続く所を、線から切り分けて色の境の線にする（色の境の点が BORDER_SHARE より多い線は
 1 本ごと）。1 本の輪郭の線が途中だけ色の境を走ることが多く（手本の剣士で清書の線の 3 割）、線ごとに分けると半端に残った。
 色の境の線は、短い物は引かず、長い物は輪郭の線の半分以下の太さ（1 画素より細いと点線に割れるので BORDER_LEAST まで）・薄い墨で引く。
@@ -24,6 +25,7 @@ BORDER_VALLEY = 6.0   # 真ん中が両脇よりこれ（Lab の L）以上暗�
 BORDER_DARK = 35.0    # 真ん中がこれ（Lab の L）より暗い所は、墨の形（太い線、目、黒い服の縁）の上とみる（trace_lines.LIGHT_INK と同じ）
 BORDER_INK_SIDE = 22.0  # 両脇のどちらかがこれ（Lab の L）より暗い所も墨の形の縁とみる。影の濃い赤（L 30 前後）の縁は色の境のまま（私の推測）
 BORDER_STEP = 8.0     # 両脇の色の差（Lab の距離）がこれより小さい所は境でないとみる（私の推測）
+BORDER_OBJECT = 40.0  # 両脇の色の差（Lab の距離）がこれ以上の所は、別の物どうしの境（肌と壁、肌と紺の服）とみて輪郭のまま引く（私の推測）
 BORDER_SHARE = 0.6    # 線の点のこの割合より多くが色の境の点なら、1 本ごと色の境の線（私の推測）
 BORDER_RUN = 12.0     # 色の境の点がこの長さ（画素）より長く続く所だけを切り分ける。短い続きは測りのむら（trace_lines.LIGHT_RUN と同じ）
 BORDER_DROP = 0.04    # これより短い（割合、短い辺）色の境の線は引かない（私の推測）
@@ -68,7 +70,7 @@ def _border_points(xy, lab, body, labels):
     step = np.linalg.norm(a - b, axis=1)
     ya, xa = cell(qa)
     yb, xb = cell(qb)
-    border = (valley < BORDER_VALLEY) & (ridge < BORDER_VALLEY) & (step >= BORDER_STEP)
+    border = (valley < BORDER_VALLEY) & (ridge < BORDER_VALLEY) & (step >= BORDER_STEP) & (step < BORDER_OBJECT)
     border &= (c[:, 0] >= BORDER_DARK) & (np.minimum(a[:, 0], b[:, 0]) >= BORDER_INK_SIDE)
     border &= body[ya, xa] == body[yb, xb]
     if labels is not None:
