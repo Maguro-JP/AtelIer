@@ -3541,13 +3541,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         eyes = pt.eye_boxes_on(img, st.get("points") or {}, person=_is_person())
         return pt.blotch_mask(img, protect_boxes=eyes)
 
-    def coat_new_blotches(img):
-        """下塗りの斑点のうち、土台には無かった物だけの囲みと数。土台が初めから持っている斑点は
+    def mend_coat_blotches(img):
+        """下塗りの斑点のうち、土台には無かった物だけを埋めた絵と、その囲み。土台が初めから持っている斑点は
         検品でも崩れに数えない（coat_base の分は差し引く）ので、直しでも消さない。
-        土台と重なる斑点を消すと、土台の質感まで消して絵を変える"""
+        土台と重なる斑点を消すと、土台の質感まで消して絵を変える。
+        埋める色は土台の同じ所に近い色を選ぶ（暗い面の斑点を明るい面の色で埋めない。B-424）"""
         base_img = (st.get("base") or {}).get("image")
         eyes = pt.eye_boxes_on(img, st.get("points") or {}, person=_is_person())
-        return pt.new_blotch_mask(img, base_img, protect_boxes=eyes)
+        return pt.mend_blotches(img, base_img, protect_boxes=eyes, stop=stop)
 
     def coat_base():
         """土台の絵の、色の数・斑点の数・紙の色のままの割合。下塗りは土台の色から描き重ねた絵なので、
@@ -6501,14 +6502,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "blotch":
                             say(f"色の面の斑点を、周りの色で埋めて消しています: " + "、".join(s.get("flaws", [])[:3]))
-                            mask, _n = coat_new_blotches(cur)
+                            tried, mask = mend_coat_blotches(cur)
                             if mask is None:
                                 tried = cur
                                 dd = diff(cur, tried)
                                 dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
                                 changed = False
                             else:
-                                tried = pt.area_fill(cur, mask)
                                 dd = diff(cur, tried, mask)
                                 changed = (dd["inside"] or 0) >= 10
                         elif op == "cover":
