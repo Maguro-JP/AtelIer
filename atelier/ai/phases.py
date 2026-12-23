@@ -3531,7 +3531,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def coat_blotches(img):
         eyes = pt.eye_boxes_on(img, st.get("points") or {}, person=_is_person())
-        return pt.blotch_mask(img, protect_boxes=eyes)
+        base_img = (st.get("base") or {}).get("image")
+        if base_img is None or base_img is img or base_img.size != img.size:
+            return pt.blotch_mask(img, protect_boxes=eyes)
+        got = memo.get("coat_known")   # 土台の斑点は、同じ土台と同じ目の囲みでは 1 回だけ測る
+        if got is None or got[0] is not base_img or got[1] != eyes:
+            got = memo["coat_known"] = (base_img, eyes, pt.blotch_mask(base_img, protect_boxes=eyes)[0])
+        return pt.new_blotch_mask(img, base_img, eyes, known=(got[2],))
 
     def mend_coat_blotches(img):
         """下塗りの斑点のうち、土台には無かった物だけを埋めた絵と、その囲み。土台が初めから持っている斑点は
@@ -3567,7 +3573,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         colored = pt.colored_share(img)
         mono = any(w in st["prompt"].lower() for w in ("monochrome", "greyscale", "grayscale", "lineart", "白黒", "モノクロ"))
         p = pt.parts(img)
-        flaws = [f"色が散っている（{colors} 色）"] if colors > max(COLORS_MOST, ref["colors"]) else []
+        many = colors > max(COLORS_MOST, ref["colors"])
+        if many and (off := pt.off_base_share(img, (st.get("base") or {}).get("image"))) is not None:
+            many = off >= pt.COLOR_KIND_SHARE   # 土台のとおりの色なら、数え方の揺れで数が増えても散っていない
+        flaws = [f"色が散っている（{colors} 色）"] if many else []
         regions = []
         b = pt.bleed(img)
         unread = {} if b.get("readable") else {"色のにじみ": "主役の形が読めず、にじみを測れません"}
@@ -3584,7 +3593,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         _bm, blotches = coat_blotches(img)
         if ref["colors"] or ref["blotches"] or ref["uncolored"]:
             numbers["base"] = dict(ref)   # 土台が初めから持っている分（この分は崩れに数えない）
-        if blotches > ref["blotches"]:
+        here = (st.get("base") or {}).get("image")
+        if blotches > (0 if here is not None and here.size == img.size else ref["blotches"]):   # 土台があれば、数は新しい斑点だけ
             flaws.append(f"色に斑点がある（{blotches} 個）")   # 粒の物差し（grain）では塊の斑点は測れない。平らにした絵と比べて測る
             numbers["blotches"] = blotches
         base_img = (st.get("base") or {}).get("image")
