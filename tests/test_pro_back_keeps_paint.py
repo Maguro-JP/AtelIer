@@ -8,7 +8,7 @@
 
 確かめること:
 - ハイライトの前の絵が届いたあと、顔の色が前の絵の肌色に近い（明るさの膜だけで終えない）
-- 捨てた明暗とハイライトのレイヤーは残らない（B-455 のまま）
+- 捨てた工程を描いた所は消さず、上から塗って前の絵の色にする（B-512）
 """
 import os
 import sys
@@ -57,7 +57,6 @@ class BackKeepsPaintTest(_Window):
         lit = self.face_gap(accepted)
         self.send("ハイライト", accepted, 5, {"layer": "ハイライト", "tool": "brush", "back": True})
         names = [layer.name for layer in self.w.canvas.layers]
-        self.assertFalse([n for n in names if n.startswith(("明暗", "ハイライト"))], names)   # 捨てた工程のレイヤーは残さない
         gap = self.face_gap(accepted)
         self.assertLessEqual(gap, CLOSE, f"前の絵が届いたあとの顔の差 {gap:.1f}（捨てる前のハイライトで {lit:.1f}）: {names}")
 

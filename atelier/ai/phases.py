@@ -629,6 +629,9 @@ def _compare_severity(flaws) -> float:
     return total
 
 
+PART_TRIES = len(FIXES) + NO_PROGRESS   # 1 つの手・足・顔を、1 枚の絵の全部の工程で描き直す回数。アタリの強さの段と、後の工程の 1 回分
+
+
 def _same_place(a, b) -> bool:
     """2 つの枠が同じ手・足・顔を指すか（片方の枠の真ん中が、もう片方の枠の中にある）"""
     def inside(p, q):
@@ -4768,6 +4771,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {**hr, "readable": True, "hands": hands, "on_base": on_base,
                 "bad": bad + [f for f in hr.get("bad", []) if not str(f).startswith("手 ")]}
 
+    part_tried = []   # 手・足・顔を描き直した所と回数（[種類, 絵の大きさに対する割合の枠, 回数]）。アタリから仕上げまで通して数える
+
+    def note_part_try(size, regions):
+        for box, kind in regions:
+            share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
+            same = next((t for t in part_tried if t[0] == kind and _same_place(t[1], share)), None)
+            if same is None:
+                part_tried.append([kind, share, 1])
+            else:
+                same[2] += 1
+
+    def part_worn_out(size, box, kind):
+        """この手・足・顔は、もう全部の強さで描き直したか。色の工程は元の絵を写して塗るので、元の絵で直らなかった手は、どの工程にも
+        同じ形で出てくる。工程ごとに数え直すと、同じ手を下塗りから細部まで 3 回ずつ描き直し、筆が止まったまま進まなかった（B-511）"""
+        share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
+        return any(t[0] == kind and t[2] >= PART_TRIES and _same_place(t[1], share) for t in part_tried)
+
     def redraw_on_base(raw, spots, words, seed, strength, on_step, name, drawn=None):
         """土台（元の色の絵）の、同じ種類の囲み spots（枠と hand / foot / face の組）の中だけを裏で描き直す。
         直した所を測り、崩れが軽くなり、ほかの手・足・顔が重くならず、汚れも増えないときだけ返す。だめなら None（元の絵のまま）。
@@ -4982,6 +5002,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if base.get("kind") not in ("person", "face") or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix:
             return 0
         took, tried = 0, 0
+        part_tried.clear()   # 元の絵が新しくなったら、数え直す
         for kind in ("hand", "foot", "face") if base["kind"] == "person" else ("face",):
             name = BASE_PARTS[kind]
             for turn, strength in enumerate((*FIXES, None), 1):
@@ -5001,6 +5022,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 seed = st["seed"] + 733 * tried
                 drawn = painter.redraw(words, seed, raw, _mask(raw.size, spots), strength=strength, clean=True, on_step=on_step)
                 stop()
+                note_part_try(raw.size, spots)
                 for spot in spots:
                     fixed = redraw_on_base(st["base"]["image"], [spot], words, seed, strength, on_step, name, drawn=drawn)
                     if fixed is not None:
@@ -5071,6 +5093,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         sx, sy = raw.width / cur.width, raw.height / cur.height
         spots = [((round(b[0] * sx), round(b[1] * sy), round(b[2] * sx), round(b[3] * sy)), "hand") for b in boxes]
         line_mask = _mask(cur.size, [(tuple(b), "hand") for b in boxes])
+        note_part_try(raw.size, spots)
         fixed = redraw_on_base(raw, spots, words, seed, strength, on_step, item)
         if fixed is None:
             return None, line_mask
@@ -5190,8 +5213,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         elif prefer_quality:
             # 色の工程のパーツの崩れは、その囲みだけを模型で描き直す（how の mask が regions。囲みの外は 1 画素も変えない。B-456）。
             # 清書は模型で描き直さない（形は線画で直しきる。清書の直しは線画の形へ戻す region_reference だけ）
+            had = bool(new)
             new = [candidate for candidate in new if candidate["how"].get("op") in PURE_OPS
-                   or (own_parts and candidate["how"].get("mask") == "regions" and model_parts_at(i))]
+                   or (own_parts and candidate["how"].get("mask") == "regions" and model_parts_at(i)
+                       and not all(part_worn_out(st["image"].size, b, t) for b, t in candidate["how"]["regions"]))]
+            if why is None and had and not new and own_parts and model_parts_at(i):
+                why = f"同じ所を、ここまでの工程で {PART_TRIES} 回、強さを替えて描き直しています"
         if why is None and not new:
             # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す。残った崩れにする
             why = "この崩れを直す手がありません"
@@ -7196,6 +7223,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     say(f"{COMPLEMENT_NOTE}{hint['words']}")
                                 # 直しはどの工程でも、絵を広げて設定のステップ数で描く（前は線の段階だけ、時間を理由に
                                 # 広げず、ステップ数も減らしていた）。途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
+                                if how.get("mask") == "regions" and i >= LATE_FROM:
+                                    note_part_try(cur.size, how["regions"])
                                 raw = painter.redraw(sent, mseed, cur, m, strength=strength, clean=clean, on_step=on_step)
                                 if how.get("mask") == "wear":
                                     raw = keep_tone(raw, cur, "服・髪・持ち物", m)
