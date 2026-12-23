@@ -509,7 +509,7 @@ def _finish(blocks, info):
 
 def mass_blocks(base, subject=None, least_share=0.04, most=8):
     """体の点が無いときの塊: 人物（主役）の外形と、その中の大きな色の塊。名前は付けない（何かを当て推量しない）。
-    subject は目印（body_frame.mass_frame）が取った主役の形（画素の真偽）。あればそれを外形にする: 縁で止める流し込みは、
+    subject は目印（subject_shape.mass_frame）が取った主役の形（画素の真偽）。あればそれを外形にする: 縁で止める流し込みは、
     脚の間のように主役に囲まれた背景と、足元の明るい床を主役に入れた（両脚が 1 本の筒になり、床が外形に入った）"""
     import numpy as np
     from PIL import Image

@@ -4,7 +4,7 @@
   "character_designer/atelier_parts/atari_body.py": "04b766beff0bebada1d6d6afa6a18cbe9e8011a61afaea3b0878c532f0ff635a",
   "character_designer/atelier_parts/bangs_lines.py": "b0d412d4a2297724542eaae5bc6d8c3325299c8b188e4978fd50367e748c2b6a",
   "character_designer/atelier_parts/body_check.py": "1099a462c8339096d54c62a1b6be2ca7ec4241a5349be5c4bbc46bf0f53ddfdd",
-  "character_designer/atelier_parts/body_frame.py": "8bc7777199fb4625dfd6b611772664d04524fca028b331c0135e0fce1971a6ee",
+  "character_designer/atelier_parts/body_frame.py": "3a044873285fa9f2007154da04c5ad7c50bda0638877eefa871055edc1940625",
   "character_designer/atelier_parts/eye_fit.py": "052873dc07319c88630880a04fcc0ba499ac2220d5cbd267b414078740780388",
   "character_designer/atelier_parts/eye_strokes.py": "b39e65e0d6c2cff418a54ce42d1d90ca56186e85674778537022289cae995df3",
   "character_designer/atelier_parts/face_features.py": "b6992c5c1563d3212a8db4c60b90f479cd7d4fc9b350dcb35227b8b2203957f3",
@@ -12,11 +12,11 @@
   "character_designer/atelier_parts/figure_guess.py": "325d848dc5d21727bdb49a57603aad30ffa0df2a7bec9db47ceb6533439d5a12",
   "character_designer/atelier_parts/hair_gloss.py": "f62d9ea973178ef0a396c2c5bd3a3a044ea50c41e0e81814856a11cd3d3cbf96",
   "character_designer/atelier_parts/hair_strokes.py": "70e370ae79c6260241c82691dccb2c9a9076f7dc0487d3d1e2665a5fa219fe7e",
-  "character_designer/atelier_parts/hand_check.py": "3aeee3b619151921a246b60f053f280d35825da53cbd526fa475f2c2a44fbc22",
+  "character_designer/atelier_parts/hand_check.py": "bb64f9d35a7c39b1a7d2a016a1d4962eee3cf9a4933406589f7044bd6ee3f2e3",
   "character_designer/atelier_parts/hand_tools.py": "079dbe4b12f460c7c94afa0ae59bb8618b8e171644e8c1f7576c900415484f7b",
   "character_designer/atelier_parts/head_fit.py": "d0b1888fb3462db78b31d95226a388896db9d44547fb381d3ea0f5829c54f9ac",
   "character_designer/atelier_parts/limb_check.py": "ff52533f83ec0f01faeaa37f99ec502a82e012bf2a4d37ddc213219f5b705b8b",
-  "character_designer/atelier_parts/sanity.py": "1689a57a28ad58feee5e95b31fe9224a225c3c8883c109c59d480f383a092beb"
+  "character_designer/atelier_parts/sanity.py": "1fcf6ddef01d30d4c9e5869bfb439c7f23afcb8515e9935ca5ba20de48603350"
  },
  "garment": {
   "atelier_extension/fashion_designer/atelier_parts/__init__.py": "851a8725b08d9cf2fd45a01b98b6b7840be795b6d70a981632b2452989cc7fc4",

@@ -2,7 +2,7 @@
 
 模型は SAM 2.1 の tiny（facebook/sam2.1-hiera-tiny、Apache-2.0、重み 156MB）。選んだ理由は docs/knowledge/autosel.md。
 模型は共有の置き場（paths.HUB、Windows では C:\\LLM\\huggingface）に、初めて使うときに取る。取れない・メモリが足りない・
-読めないときは、部位分け（facefeat.seg_small の SegFormer）で押した所と同じ部位を選び、それも無ければ押した所に近い色の続きを選ぶ。
+読めないときは、部位分け（part_labels.seg_small の SegFormer）で押した所と同じ部位を選び、それも無ければ押した所に近い色の続きを選ぶ。
 どの道で選んだかは返り値の how で知らせる（代わりの道で選んだことを黙らない）。
 
 模型は選ぶたびに読み、選び終えたら降ろす（membudget.exclusive で描く模型とは同時に載せない）。
@@ -159,8 +159,8 @@ def parts_mask(image, point=None, box=None):
     部位分けが使えなければ (None, "")"""
     import numpy as np
     from PIL import Image
-    from atelier.person import face_features as facefeat
-    small = facefeat.seg_small(image)
+    from atelier.ai import part_labels
+    small = part_labels.seg_small(image)
     if small is None:
         return None, ""
     lab = np.asarray(small.resize(image.size, Image.NEAREST))

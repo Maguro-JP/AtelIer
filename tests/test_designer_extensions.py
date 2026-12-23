@@ -1,7 +1,7 @@
 """各 Designer の拡張を、各アプリの install.ps1 と同じ形で拡張の置き場に入れたとき、本体の窓に付いて真面に動くこと。
 
 本体は各 Designer の中身を持たない。写す元は、取っておいた各リポジトリの本物（scripts/extensions.py fetch、版は
-packaging/extensions.json）。前は本体の中の古い写しで試していて、各アプリの今の物が動くかは見えていなかった。
+atelier/assets/extensions.json）。前は本体の中の古い写しで試していて、各アプリの今の物が動くかは見えていなかった。
 install.ps1 は、置き場の `<アプリの名前>` のフォルダーに atelier_extension/ の中身と、核（logo_core.py など）を写す。
 """
 from __future__ import annotations
@@ -35,7 +35,7 @@ CASES = (
 
 
 # 拡張の名前: (置き場のフォルダーの名前, 取っておいたリポジトリ, install.ps1 が置き場の根へ写す核)
-PINS = json.loads((ROOT / "packaging" / "extensions.json").read_text(encoding="utf-8"))
+PINS = json.loads((ROOT / "atelier" / "assets" / "extensions.json").read_text(encoding="utf-8"))
 INSTALLS = {name: next((pin["repo"].split("/")[1], ROOT / ".cache" / "extensions" / key, tuple(pin["cores"]))
                        for key, pin in PINS.items() if pin.get("package") == package)
             for package, name, *_rest in CASES}

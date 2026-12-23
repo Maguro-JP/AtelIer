@@ -23,7 +23,7 @@ on:
       - "atelier/ai/phases.py"
       - "atelier/ai/phase_tools.py"
       - "atelier/bench/phase_bench.py"
-      - "atelier/person/hand_check.py"
+      - "atelier/assets/extensions.json"
       - "tools/gen/hands.py"
       - "library/handqc/**"
       - ".github/workflows/precise-fast.yml"
@@ -76,6 +76,8 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q libegl1
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6
+      - name: 分野の部品（各 Designer の拡張。人物・服を、利用者が拡張を入れたときと同じに描く）
+        run: python scripts/extensions.py fetch
       - name: 描く工程だけを 1 回ずつ流す
         if: ${{ matrix.ways != 'handqc' || !inputs.pro_tools }}
         env:

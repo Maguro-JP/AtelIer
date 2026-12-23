@@ -541,6 +541,8 @@ class HistoryMixin:
         open_player(self, Path(self.settings.get("output_dir")))
 
     def open_3d(self, path: str):
+        if self.need_extension("solid"):
+            return
         from atelier.solid.to_3d import To3DDialog
         To3DDialog(path, self).show()
 

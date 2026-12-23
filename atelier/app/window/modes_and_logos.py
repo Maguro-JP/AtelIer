@@ -92,10 +92,14 @@ class ModesAndLogosMixin:
     # ---- ロゴ・スタンプ（atelier/logo/logo_maker.py）。項目は logo.menu_items が返し、メニューバーと右クリックで同じ物を使う ----
 
     def _fill_logo_menu(self, m=None):
-        from atelier.logo import logo_maker as logo
+        from atelier import specialties
         m = m if m is not None else self.logo_menu
         m.clear()
         m.setToolTipsVisible(True)
+        if not specialties.ready("logo"):
+            m.addAction("LogoDesigner を入れる", lambda: self.need_extension("logo")).setToolTip("ロゴ・マーク・スタンプは LogoDesigner の拡張で作ります")
+            return m
+        from atelier.logo import logo_maker as logo
         busy = getattr(self, "thread", None) is not None
         for label, fn, tip in logo.menu_items(self):
             act = m.addAction(label, fn)

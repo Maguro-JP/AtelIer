@@ -10,6 +10,8 @@
 
 CharacterDesigner の描画アプリから、キャラクターデザイン以外の部品を移して作っています。いまは移している途中で、まだ直していない所は [docs/STRUCTURE.md](docs/STRUCTURE.md) に書いています。
 
+AtelIer は何でも描く道具だけを持ちます。人物は CharacterDesigner、服は FashionDesigner、ロゴとスタンプは LogoDesigner、立体は 3DDesigner の拡張を入れると、その分野をより正確に描けます。拡張は「ヘルプ」→「拡張（各 Designer）」から入れます。
+
 キャラクターデザイン（設定資料、三面図、表情差分、キャラクターファイル）は、CharacterDesigner が拡張として足します。AtelIer を入れたあとに CharacterDesigner のパッケージを入れると、起動したときに entry points（`atelier.extensions`）で見つかり、「キャラクターデザイン」のメニューとモードが出ます。拡張の口は `atelier/extensions.py`、つながり方は [docs/knowledge/integration.md](docs/knowledge/integration.md) に書いています。
 
 ## 主な機能

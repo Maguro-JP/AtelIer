@@ -83,6 +83,9 @@ jobs:
             done
           fi
           pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes segno
+      - name: 分野の部品（各 Designer の拡張。版は atelier/assets/extensions.json）
+        if: steps.gate.outputs.run == 'true'
+        run: python scripts/extensions.py fetch
       - name: torch の要らない試験の全部
         if: steps.gate.outputs.run == 'true'
         env:
@@ -91,6 +94,12 @@ jobs:
         # .claude/hooks/test.sh（マージ前に流す物）と同じ一覧を、同じ道具で流す。1 ファイルずつ別の処理で流す
         # （1 つの処理にまとめると、試験の間の Qt の後始末の順で落ちる）。前はこの段は 7 本しか流していなかった
         run: python scripts/run_tests.py -j 4 --shard ${{ matrix.shard }}
+      - name: 拡張が本当に使われているかと、拡張の側の試験
+        # 部品が拡張から読まれているか、AtelIer に写しが戻っていないか、無い名前を読んでいないか。拡張の側の試験を、この AtelIer と合わせて流す
+        if: steps.gate.outputs.run == 'true' && startsWith(matrix.shard, '1/')
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python scripts/extensions.py check && python scripts/extensions.py tests
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20

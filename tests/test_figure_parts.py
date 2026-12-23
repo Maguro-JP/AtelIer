@@ -35,7 +35,8 @@ class FigurePartsTest(unittest.TestCase):
             self.assertEqual(fn(), ("拡張", name))
         self.assertIn("見本 1.0 の部品", figure.summary())
         extensions.unregister(self.extension)
-        self.assertEqual((figure.in_use(), figure.summary()), ({}, ""))
+        self.assertEqual(figure.in_use(), {})
+        self.assertNotIn("見本", figure.summary())   # 分野の部品（specialties）の知らせは残ってよい
 
     def test_a_part_can_build_on_the_base(self):
         from atelier.ai import trace_lines

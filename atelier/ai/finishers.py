@@ -1043,14 +1043,14 @@ def seg_of(image):
 
 
 def _face_keep(image):
-    """部位分けは atelier/person/face_features.py の物を使い回す（前と後の顔の特徴の検品と同じ絵を 2 度測らない）"""
+    """部位分けは atelier/ai/part_labels.py の物を使い回す（前と後の顔の特徴の検品と同じ絵を 2 度測らない）"""
     try:
         import numpy as np
         from PIL import Image, ImageFilter
         from scipy import ndimage
-        from atelier.person import face_features as facefeat
+        from atelier.ai import part_labels
         src = image.convert("RGB")
-        small = facefeat.seg_small(src)
+        small = part_labels.seg_small(src)
         if small is None:
             return None   # 部位分けの模型が無い（守るためだけに 180MB を黙って取りには行かない）
         seg = np.asarray(small)
@@ -1458,16 +1458,16 @@ def _reuse_parts(orig, step):
     測り直し、2 工程の「まとめて綺麗にする」108 秒のうち 80 秒が部位分けだった"""
     import hashlib
     from PIL import Image
-    from atelier.person import face_features as facefeat
+    from atelier.ai import part_labels
 
     def key(im):
         return hashlib.md5(im.convert("RGB").resize((64, 64), Image.BOX).point(lambda v: v // 16).tobytes()).hexdigest()
     k0, k1 = key(orig), key(step)
     if k0 == k1:
         return
-    fk0, fk1 = facefeat._key(orig), facefeat._key(step)
-    if facefeat._SEG.get(fk0) is not None:   # 読めなかった印は写さない（face_features.seg_small と同じく、次に測り直す）
-        facefeat._SEG[fk1] = facefeat._SEG[fk0]
+    fk0, fk1 = part_labels._key(orig), part_labels._key(step)
+    if part_labels._SEG.get(fk0) is not None:   # 読めなかった印は写さない（part_labels.seg_small と同じく、次に測り直す）
+        part_labels._SEG[fk1] = part_labels._SEG[fk0]
     if k0 in _HANDS:
         _HANDS[k1] = _HANDS[k0]
     if k0 in _FACES:

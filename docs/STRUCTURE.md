@@ -26,12 +26,14 @@
 | `atelier/qc/` | 検品。手・体・左右・頼んだ物・数字の検品と、人物以外の題材の検品（subject_check）、その場で調べて検品する形（research_check）、絵の面の崩れ（透け・頼んでいない文字・左右の目の色・端の縦の筋、picture_flaws） |
 | `atelier/agent/` | AI が使う。チャット、言葉での操作、予約、音声 |
 | `atelier/dev/` | AtelIer Dev の試験の中身。設定のデバッグと「AtelIer Dev を使う」がオンで、入口（`atelier/app/window/dev_entry.py`。設定のメニューの「描画モデル（Dev）…」）を開いたときだけ読む。描画モデルの置き場を探す（`draw_model_find.py`。共通の置き場の `draw\`）、問い合わせる相手を選んで頼む（`draw_advisor.py`。描画モデル、無ければ言語モデルによる補助）、答えを一筆・保留・助言に読み分ける（`draw_proposal.py`）、見せた絵の状態の識別子（`draw_state.py`）、照らしてから一筆を足す（`stroke_apply.py`）、作画ログ（`draw_log.py`）、窓（`draw_model_dialog.py`）。通常の Pro・Plus・Select・AI はここを読まない |
-| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる |
-| `atelier/person/` | 人物の基本の部品（目・手・髪・骨組み・人物の検品）。CharacterDesigner の拡張が入っていれば、置き場ごと拡張の物を読む。改善は拡張の側に入れる |
+| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる。`with_without.py` は拡張の有無で、同じ絵のアタリと線画、秒を並べて比べる |
+| `atelier/person/`、`garment/`、`logo/`、`solid/` | 各 Designer の拡張の部品を読む差し込み口（人物・服・ロゴ・立体）。中身は持たない。部品は拡張の `atelier_parts/` にある |
+| `atelier/specialties.py`、`atelier/without_parts.py` | どの拡張のどの部品を読むかを決める所と、拡張が無いときの答え（測れない・していない）。工程は止めない |
 | `atelier/moved.py` | 置き場を移した部品を、前の名前でも読めるようにする |
 | `atelier/figure.py` | 何でも描く工程の中に残っている、人物と服の関数の口。拡張が渡した物があれば替える |
 | `atelier/extensions.py` | 拡張の登録口。外の部品が、窓にメニュー・モード・欄・ファイルの種類を足す入口 |
-| `atelier/assets/` | ロゴとアイコン（SVG） |
+| `atelier/assets/` | ロゴとアイコン（SVG）。`extensions.json` は確かめた拡張の版、`extension_files.json` はそのファイルの sha256 |
+| `scripts/extensions.py` | 拡張の部品を取り、AtelIer と合わせて確かめる（部品が拡張から読まれているか、写しが戻っていないか、無い名前を読んでいないか、拡張の側の試験） |
 | `tools/gen/`、`tools/engine/` | アプリが読む道具の台本（仕上げ、検品の測り方、3D）。置き場を `sys.path` に足して読む |
 | `styles/`、`casts/`、`config/` | 道具が読む基準と設定 |
 | `android/` | スマホから頼むアプリ（APK）。PC に出た URL を覚えて開く WebView だけを持つ。atelier-e2e の apk の段で組み、Release に付ける。ホーム画面のアイコンは `android/app/src/main/res/mipmap-*/` に置く |

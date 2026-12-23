@@ -8,8 +8,10 @@
 
 ## 0.1.512
 
-- 人物の部品（目・手・髪・骨組み・人物の検品など 15 個）を、CharacterDesigner の拡張へ移しました。拡張に新しい部品があれば、AtelIer はそれで人物を描きます。拡張が無いときや版が合わないときは、これまで通りに描きます。
-- 何でも描く工程の中の、顔・口・指の線、描き直しの言葉、服の範囲と色も、拡張の部品に替えられるようにしました（人物は CharacterDesigner、服は FashionDesigner）。
+- AtelIer を、何でも描く道具だけにしました。人物・服・ロゴとスタンプ・立体の部品は、CharacterDesigner・FashionDesigner・LogoDesigner・3DDesigner の拡張へ移しました。拡張を入れた AtelIer は、今までと同じに描きます。
+- 「ヘルプ」に「拡張（各 Designer）」を足しました。7 つの Designer の拡張を、押すだけで入れられます。0.1.511 までから上げた人には、初めの起動で、AtelIer の中にあった 4 つの分野の部品を自動で入れます（ネットにつながっているとき）。
+- CharacterDesigner 0.5.44 の部品で、Pro の線画の目の位置と形を測れる絵が増えました（測り方を決めるのに使っていない 40 枚で、11 枚から 18 枚）。
+- 拡張の有無で、同じ絵の引き方と速さを並べて比べる台を足しました（`atelier/bench/with_without.py`、Actions の hires-bench の `extensions`）。
 
 ## 0.1.511
 

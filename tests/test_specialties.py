@@ -30,7 +30,7 @@ class SpecialtiesTest(unittest.TestCase):
         self.addCleanup(self.home.cleanup)
         self.folder = Path(self.home.name) / "extensions" / "character_designer" / "character_designer" / specialties.PARTS_FOLDER
 
-    def extension(self, api=person.API, revision=person.REVISION, needs="0.1.0"):
+    def extension(self, api=specialties.FIELDS["person"].api, revision=person.REVISION, needs="0.1.0"):
         """拡張の置き場に、今の人物の部品を、版だけを変えて置く"""
         shutil.copytree(person.FOLDER, self.folder, ignore=shutil.ignore_patterns("__pycache__", "__init__.py"))
         (self.folder / "__init__.py").write_text(f'API = {api}\nREVISION = {revision}\nNEEDS = "{needs}"\n', encoding="utf-8")
@@ -39,7 +39,7 @@ class SpecialtiesTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ATELIER_HOME": self.home.name}), mock.patch.object(specialties, "_found", lambda package: [self.folder]), \
                 redirect_stderr(io.StringIO()):
             os.environ.pop(ENV, None)
-            return specialties.choose("person", person.API)
+            return specialties.choose("person")
 
     def run_code(self, code, **env):
         env = {**os.environ, "ATELIER_HOME": self.home.name, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8", **env}
@@ -51,7 +51,7 @@ class SpecialtiesTest(unittest.TestCase):
         """口の版違い・新しすぎる・部品が欠けた拡張は使わず、訳を言う（描く途中で落とさない）"""
         self.extension()
         self.assertEqual(self.choose(), (self.folder, person.REVISION, ""))
-        for change, word in (({"api": person.API + 1}, "口の版"), ({"needs": "999.0.0"}, "新しい版が要ります"), ({}, "eye_strokes")):
+        for change, word in (({"api": specialties.FIELDS["person"].api + 1}, "口の版"), ({"needs": "999.0.0"}, "新しい版が要ります"), ({}, "eye_strokes")):
             with self.subTest(word=word):
                 shutil.rmtree(self.folder)
                 self.extension(**change)

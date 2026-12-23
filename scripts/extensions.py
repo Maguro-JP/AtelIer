@@ -1,8 +1,11 @@
 """拡張（各 Designer）の部品を試験の置き場へ取り、AtelIer と合わせて動くかを確かめる道具。
 
-    python3 scripts/extensions.py fetch         packaging/extensions.json の版を .cache/extensions/<分野>/ へ取る
+    python3 scripts/extensions.py fetch         atelier/assets/extensions.json の版を .cache/extensions/<分野>/ へ取る
     python3 scripts/extensions.py fetch --heads 決めた版の代わりに、各リポジトリの main の今の物を取る（先の食い違いを早く見つける）
+                       --ref person=<ブランチ> その分野だけ、決めた版の代わりに取る
+    python3 scripts/extensions.py without       Actions の後の段を、拡張を 1 つも入れていない人と同じに動かす
     python3 scripts/extensions.py check         部品が拡張から読まれているか、AtelIer に分野の部品が戻っていないかを見る
+    python3 scripts/extensions.py pin           取った版のファイルの sha256 を atelier/assets/extension_files.json に書く（版を上げたとき）
     python3 scripts/extensions.py tests         拡張の側にある部品の試験を、この AtelIer と合わせて流す
 
 parts は AtelIer が分野の部品として読む置き場、package と cores はメニューを足す拡張と、その核のファイル。
@@ -12,6 +15,7 @@ AtelIer の試験の結果が日によって変わらないようにするため
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib
 import json
 import os
@@ -26,12 +30,20 @@ sys.path.insert(0, str(ROOT))
 
 
 def pins() -> dict:
-    return json.loads((ROOT / "packaging" / "extensions.json").read_text(encoding="utf-8"))
+    return json.loads((ROOT / "atelier" / "assets" / "extensions.json").read_text(encoding="utf-8"))
 
 
-def fetch(heads: bool = False) -> None:
+def for_later_steps(folders: dict[str, str]) -> None:
+    """Actions の後の段が起動する AtelIer にも、同じ部品を読ませる"""
+    if os.environ.get("GITHUB_ENV"):
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+            f.writelines(f"ATELIER_{field.upper()}_DIR={folder}\n" for field, folder in folders.items())
+
+
+def fetch(heads: bool = False, refs: dict[str, str] | None = None) -> None:
+    for_later_steps({field: str(PLACE / field / pin["parts"]) for field, pin in pins().items() if "parts" in pin})
     for field, pin in pins().items():
-        ref, target = "main" if heads else pin["ref"], PLACE / field
+        ref, target = (refs or {}).get(field) or ("main" if heads else pin["ref"]), PLACE / field
         got = target / "REF"
         if not heads and got.is_file() and got.read_text(encoding="utf-8") == ref:
             continue
@@ -39,12 +51,31 @@ def fetch(heads: bool = False) -> None:
             shutil.rmtree(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         run = lambda *a: subprocess.run(["git", *a], cwd=target if target.exists() else ROOT, check=True)   # noqa: E731
-        run("clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", "--branch", ref, f"https://github.com/{pin['repo']}.git", str(target))
+        # 版の名前（タグ、ブランチ）でも commit の番号でも取れる形にする（clone --branch は commit の番号を受け取れない）
+        run("init", "-q", str(target))
+        run("remote", "add", "origin", f"https://github.com/{pin['repo']}.git")
         wanted = [f"/{pin[k]}/" for k in ("parts", "tests") if k in pin] + (["/atelier_extension/"] if "package" in pin else [])
         run("sparse-checkout", "set", "--no-cone", "/VERSION", *wanted, *[f"/{c}" for c in pin.get("cores", ())])
-        run("checkout", "-q")
+        run("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", ref)
+        run("checkout", "-q", "FETCH_HEAD")
         got.write_text(ref, encoding="utf-8")
         print(f"{field}: {pin['repo']} {ref}")
+
+
+def files(field: str) -> dict[str, str]:
+    """拡張を入れるときに取るファイル（リポジトリの中の道 → sha256）"""
+    pin, repo = pins()[field], PLACE / field
+    paths = sorted((repo / pin["parts"]).glob("*.py")) if "parts" in pin else []
+    if "package" in pin:
+        paths += [repo / "atelier_extension" / "extension.json", *sorted((repo / "atelier_extension" / pin["package"]).glob("*.py")),
+                  *[repo / core for core in pin["cores"]]]
+    return {p.relative_to(repo).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+
+
+def pin() -> None:
+    """取った版の中身を atelier/assets/extension_files.json に書く。AtelIer が拡張を入れるときの照合に使う"""
+    (ROOT / "atelier" / "assets" / "extension_files.json").write_text(
+        json.dumps({field: files(field) for field in pins()}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def strays() -> list[str]:
@@ -125,7 +156,7 @@ def check() -> int:
                 bad.append(f"{field}/{module} が拡張から読まれていません（{read}）")
         missing = reads(package.FOLDER) - set(pins()[field].get("reads", ()))
         if missing:
-            bad.append(f"{spec.title} の部品が読む {sorted(missing)} が packaging/extensions.json の reads にありません（配る版に入らない）")
+            bad.append(f"{spec.title} の部品が読む {sorted(missing)} が atelier/assets/extensions.json の reads にありません（配る版に入らない）")
         bad += [f"{spec.title}: 無い名前を読んでいます {x}" for x in lost_names([package.FOLDER])]
         print(f"{spec.title}: 部品 {len(spec.modules)} 個、中身の版 {package.REVISION}")
     bad += [f"AtelIer: 無い名前を読んでいます {x}" for x in lost_names([ROOT / "atelier"])]
@@ -156,7 +187,11 @@ def tests() -> int:
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     if what == "fetch":
-        fetch("--heads" in sys.argv)
+        fetch("--heads" in sys.argv, dict(sys.argv[i + 1].split("=", 1) for i, a in enumerate(sys.argv) if a == "--ref"))
+    elif what == "without":
+        for_later_steps({field: "none" for field, spec in pins().items() if "parts" in spec})
+    elif what == "pin":
+        pin()
     elif what in ("check", "tests"):
         importlib.import_module("tests")   # tests/__init__.py が、取った部品の置き場を環境変数に入れる
         sys.exit(check() if what == "check" else tests())

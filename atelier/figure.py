@@ -1,9 +1,8 @@
 """人物・キャラクターと服を描く部品の口。拡張が、人物の部品をより正確な物に替えるための入口。
 
 AtelIer は道具の本体で、人物（目・口・手・髪・骨組み・検品）の描き方を育てるのは CharacterDesigner、服は FashionDesigner の
-拡張の役目。ここに載せた部品（目・髪・手・骨格・
-アタリ・線など）は、拡張が入っていれば拡張の物で、入っていなければ本体の物で動く。本体の部品は、拡張の無い人の絵が
-悪くならないための土台として残す。人物の描き方の改善は、ここではなく拡張の側に足す。
+拡張の役目。ここに載せた関数は、線のなぞりのように何でも描く道具で、人物のときだけ拡張が替えられる。拡張が無ければ本体の道具で動く。
+人物の描き方の改善は、ここではなく拡張の側に足す。
 
 拡張は `figure_parts()` で {部品の名前: 関数} を返す（atelier/extensions.py の register が渡す）。関数の形は
 `fn(base, *args, **kwargs)` で、base は本体の部品。本体の結果を直して返しても、まるごと置き換えてもよい。
@@ -23,13 +22,11 @@ import traceback
 API = 1   # 口の版。部品の名前や返す物の形を変えたら上げる
 # 部品の名前 → その部品のあるモジュール。名前は「モジュール.関数」。拡張が当てにしてよいのは、ここに載せた物だけ
 PARTS = {
-    "atari_strokes.strokes": "atelier.ai.atari_strokes",   # アタリの線
     "figure_ink.paths": "atelier.ai.figure_ink",           # 人物の線をなぞる
     "trace_lines.closer": "atelier.ai.trace_lines",        # 小さい顔と手を拡大してなぞる
     "trace_lines.face_lines": "atelier.ai.trace_lines",    # 顔の線
     "rough_strokes.face_marks":  "atelier.ai.rough_strokes",  # 描き込みラフの目・眉・鼻・口の線
     "trace_lines.mouth_lines":   "atelier.ai.trace_lines",    # 口の線
-    "atari_strokes.finger_lines": "atelier.ai.atari_strokes",  # アタリの指の骨の線
     "phases.fix_words":          "atelier.ai.phases",         # 手・足・顔を描き直すときに模型へ渡す言葉
     # 服（FashionDesigner の拡張が育てる）
     "phase_tools.wear_mask":     "atelier.ai.phase_tools",    # 服・髪・持ち物を描いてよい範囲
@@ -107,12 +104,12 @@ def in_use() -> dict[str, str]:
 
 
 def summary() -> str:
-    """描き始めに出す知らせ。拡張の部品が無ければ空"""
+    """描き始めに出す知らせ。どの部品で描くか。拡張が無ければ、入れ方"""
     used = in_use()
     from atelier import specialties
     used = {**used, **{m: who for m, who in specialties.in_use().items() if m in specialties.FIELDS["person"].modules}}
     if not used:
-        return ""
+        return "人物が写る絵は、CharacterDesigner を入れると目・手・髪・体の形を測って描けます（ヘルプの「拡張（各 Designer）」）"
     return "人物が写る絵は、" + "・".join(f"{who} の部品 {list(used.values()).count(who)} 個" for who in sorted(set(used.values()))) + "を使って描きます"
 
 

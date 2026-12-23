@@ -1228,7 +1228,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     can_refine = hasattr(painter, "refine")
     checks = _Safe(checks)
     from atelier import figure
-    if figure.summary():
+    if figure.summary() and not resume:   # 再開は、どの工程から続けるかを先に知らせる
         say(figure.summary())
     motion_told: set = set()
     _plain_request = checks.request
@@ -1944,7 +1944,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if frame is not None:
                 from atelier.ai import atari_strokes
                 try:
-                    # 部位分けはラフ画と同じ物（同じ土台なので face_features が覚えた結果を使い回し、模型は呼び直さない）。
+                    # 部位分けはラフ画と同じ物（同じ土台なので part_labels が覚えた結果を使い回し、模型は呼び直さない）。
                     # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
                     people = draws_people(base_img)
                     atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img), person=people,

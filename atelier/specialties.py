@@ -1,18 +1,20 @@
-"""分野ごとの部品の置き場を、担当の Designer の拡張と切り替える仕組み。
+"""分野ごとの部品の置き場を、担当の Designer の拡張から読む仕組み。
 
-AtelIer は何でも描く道具で、分野に特化した部品を育てるのは担当の Designer の役目（下の FIELDS）。`atelier/<分野>/` にある .py は、
-拡張の無い人の絵が今より悪くならないための基本の物で、改善は足さない（落ちるバグだけを直す）。
-`from atelier.person import eye_strokes` と読むと、CharacterDesigner に使える部品があればそちらを、無ければ基本の物を読む。
-1 枚の絵で新旧の部品が混ざらないように、分野の置き場ごと切り替える（分野のパッケージの __path__ を向ける）。
+AtelIer は何でも描く道具で、分野に特化した部品（下の FIELDS）は持たない。持つのも育てるのも、担当の Designer。
+`from atelier.person import eye_strokes` と読むと、CharacterDesigner の拡張の部品が読まれる。拡張が無ければ、同じ名前で
+「測れない」と答える物（atelier/without_parts.py）が読まれ、人物も題材によらない描き方で最後まで描く。
+1 枚の絵で新旧の部品が混ざらないように、分野の置き場ごと決める（分野のパッケージの __path__ を向ける）。
 
 拡張の側の決まり: `<拡張のパッケージ>/atelier_parts/__init__.py` に API（口の版。同じ数だけを読む）、REVISION（中身の版。
-大きいほど新しい）、NEEDS（要る AtelIer の版）を書き、分野の部品を全部そろえる。どれかが合わなければ、訳を出して基本の物で動く。
+大きいほど新しい）、NEEDS（要る AtelIer の版）を書き、分野の部品を全部そろえる。どれかが合わなければ、訳を出して、拡張が無いときと同じに動く。
 """
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import sys
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,11 +25,12 @@ class Field(NamedTuple):
     package: str    # 担当の拡張のパッケージ
     title: str      # 知らせに出す名前
     modules: tuple
+    api: int = 1    # 口の版。部品の名前や返す物の形を変えたら上げる
 
 
 FIELDS = {
     "person": Field("character_designer", "CharacterDesigner", (
-        "bangs_lines", "body_check", "body_frame", "eye_fit", "eye_strokes", "face_features", "figure_details", "figure_guess",
+        "atari_body", "bangs_lines", "body_check", "body_frame", "eye_fit", "eye_strokes", "face_features", "figure_details", "figure_guess",
         "hair_gloss", "hair_strokes", "hand_check", "hand_tools", "head_fit", "limb_check", "sanity")),
     "garment": Field("fashion_designer", "FashionDesigner", ("garment_finish",)),
     "logo": Field("logo_designer", "LogoDesigner", ("logo_maker",)),
@@ -36,7 +39,7 @@ FIELDS = {
 
 
 def dir_env(field: str) -> str:
-    """拡張の開発と試験で、読む置き場を決める環境変数の名前。中身を "base" にすると、拡張があっても基本の物を読む"""
+    """拡張の開発と試験で、読む置き場を決める環境変数の名前。中身を "none" にすると、拡張があっても読まない"""
     return f"ATELIER_{field.upper()}_DIR"
 
 
@@ -82,13 +85,13 @@ def _unfit(folder: Path, modules: tuple, api: int) -> tuple[int, str]:
     return revision, ""
 
 
-def choose(field: str, base: Path, api: int, revision: int) -> tuple[Path, int, str]:
-    """分野の (読む置き場, 中身の版, 拡張を使わなかった訳)"""
-    package, title, modules = FIELDS[field]
+def choose(field: str) -> tuple[Path | None, int, str]:
+    """分野の (読む置き場, 中身の版, 使えない訳)。拡張が無ければ置き場は None"""
+    package, title, modules, api = FIELDS[field]
     asked = os.environ.get(dir_env(field), "")
-    if asked == "base":
-        return base, revision, ""
-    best, why = (base, revision), ""
+    if asked == "none":
+        return None, 0, ""
+    best, revision, why = None, 0, ""
     for folder in ([Path(asked).resolve()] if asked else _found(package)):
         theirs, unfit = _unfit(folder, modules, api)
         if unfit:
@@ -96,16 +99,47 @@ def choose(field: str, base: Path, api: int, revision: int) -> tuple[Path, int, 
                 raise ImportError(f"{dir_env(field)}={asked}: {unfit}")   # 試験で、違う物を測って気づかないことを防ぐ
             why = f"{title} の部品（{folder}）は使えません: {unfit}"
             print(f"[specialties] {why}", file=sys.stderr)
-        elif theirs > best[1] or best[0] == base and theirs == best[1]:
-            best = (folder, theirs)
-    return (*best, why)
+        elif best is None or theirs > revision:
+            best, revision = folder, theirs
+    return best, revision, why
+
+
+class _WithoutParts:
+    """拡張の無い分野の部品を、atelier/without_parts.py の答えで作る"""
+
+    def find_spec(self, name, path=None, target=None):
+        parts = name.split(".")
+        if len(parts) != 3 or parts[0] != "atelier" or parts[1] not in FIELDS or parts[2] not in FIELDS[parts[1]].modules:
+            return None
+        read = sys.modules.get(f"atelier.{parts[1]}")
+        return ModuleSpec(name, self) if read is not None and read.FOLDER is None else None
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        from atelier.without_parts import ANSWERS
+        name = module.__name__.rsplit(".", 1)[1]
+        if name not in ANSWERS:   # 窓の道具（ロゴ、3D）は、入口が拡張の有無を見てから読む
+            raise ImportError(f"{FIELDS[module.__name__.split('.')[1]].title} の拡張が入っていません")
+        module.__dict__.update(ANSWERS[name])
+
+
+def install() -> None:
+    if not any(isinstance(f, _WithoutParts) for f in sys.meta_path):
+        sys.meta_path.append(_WithoutParts())   # 後ろに置く。拡張の部品があれば、そちらが先に見つかる
+
+
+def ready(field: str) -> bool:
+    """その分野の拡張の部品が使えるか"""
+    return importlib.import_module(f"atelier.{field}").FOLDER is not None
 
 
 def in_use() -> dict[str, str]:
     """読んだ分野のうち、拡張の部品で動く物: 部品の名前 → 拡張の名前"""
     out = {}
-    for field, (_package, title, modules) in FIELDS.items():
+    for field, (_package, title, modules, _api) in FIELDS.items():
         read = sys.modules.get(f"atelier.{field}")
-        if read is not None and read.FOLDER != read.BASE:
+        if read is not None and read.FOLDER is not None:
             out.update({m: title for m in modules})
     return out

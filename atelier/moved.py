@@ -12,7 +12,8 @@ from importlib.machinery import ModuleSpec
 from atelier.specialties import FIELDS
 
 _QC = ("body_check", "hand_check", "sanity")   # 前の置き場が atelier/qc だった物。ほかは atelier/ai
-MOVED = {f"atelier.{'qc' if m in _QC else 'ai'}.{m}": f"atelier.{field}.{m}" for field, spec in FIELDS.items() for m in spec.modules}
+_NEW = ("atari_body",)                         # 移すときに切り出した物。前の名前は無い
+MOVED = {f"atelier.{'qc' if m in _QC else 'ai'}.{m}": f"atelier.{field}.{m}" for field, spec in FIELDS.items() for m in spec.modules if m not in _NEW}
 
 
 class _Moved:

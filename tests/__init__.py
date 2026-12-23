@@ -18,7 +18,7 @@ atexit.register(shutil.rmtree, _CONFIG, True)
 import json as _json  # noqa: E402
 from pathlib import Path as _P  # noqa: E402
 _ROOT = _P(__file__).resolve().parents[1]
-for _field, _pin in _json.loads((_ROOT / "packaging" / "extensions.json").read_text(encoding="utf-8")).items():
+for _field, _pin in _json.loads((_ROOT / "atelier" / "assets" / "extensions.json").read_text(encoding="utf-8")).items():
     _env = f"ATELIER_{_field.upper()}_DIR"
     if "parts" in _pin and not os.environ.get(_env):
         _parts = _ROOT / ".cache" / "extensions" / _field / _pin["parts"]
