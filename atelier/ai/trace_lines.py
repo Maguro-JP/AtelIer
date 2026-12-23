@@ -139,7 +139,9 @@ def _key(reference):
 def source(reference):
     """参照の絵の色の境目と暗い線を合わせて細線化し、点・切れ端・毛羽を落とした 1 画素の線（bool の配列、測った大きさ）。
     影と光の境も入る（線の元の候補）。人が引く線（正解）は drawn_truth"""
-    key = _key(reference)
+    from atelier.ai import phase_tools as pt
+
+    key = _key(reference), pt.parts_known(reference) is not None
     got = _SOURCE.get(key)
     if got is None:
         got = _source(reference)
@@ -160,14 +162,19 @@ _MEASURED = {}   # 同じ参照の絵の（描かれた線の道、芯、全部�
 
 def _measured(reference):
     """描かれた線の道・その芯・全部の色の境。小さい絵のなぞりは、同じ絵を倍率だけ替えて 2 回測り、時間の半分を同じ計算に使っていた"""
-    from atelier.ai import valley_lines
+    from atelier.ai import hair_gloss, valley_lines
+    from atelier.ai import phase_tools as pt
 
-    key = _key(reference)
+    labels = pt.parts_known(reference)
+    key = _key(reference), labels is not None   # 部位分けを読んだあとは、髪のつやを除いて測り直す
     got = _MEASURED.get(key)
     if got is None:
         rgb, _ = _work(reference)
-        strokes = valley_lines.strokes(rgb)
-        got = strokes, valley_lines.skeleton(rgb, strokes), _color_edges(reference)
+        strokes, edges = valley_lines.strokes(rgb), _color_edges(reference)
+        gloss = hair_gloss.spots(rgb, labels)
+        if gloss.any():
+            strokes, edges = hair_gloss.without(strokes, gloss), edges & ~gloss
+        got = strokes, valley_lines.skeleton(rgb, strokes), edges
         _MEASURED.clear()
         _MEASURED[key] = got
     return [list(p) for p in got[0]], got[1].copy(), got[2].copy()
@@ -182,7 +189,9 @@ def drawn_and_edges(reference, scale=1):
 
     from atelier.ai import valley_lines
 
-    key = _key(reference), scale
+    from atelier.ai import phase_tools as pt
+
+    key = _key(reference), scale, pt.parts_known(reference) is not None
     got = _PARTS.get(key)
     if got is None:
         rgb, _ = _work(reference)
@@ -259,7 +268,6 @@ def paths(reference, figure=True, scale=None):
     unit = min(w, h)
     if scale is None and unit < SMALL:
         # 小さい絵は大きくしてからなぞり、道を元の大きさへ戻す（形の間が数画素しか無く、隣の輪郭どうしが 1 本につながった）
-        from PIL import Image
         k = math.ceil(SMALL / unit)
         lines, major = paths(_enlarged(reference, k), figure, k)
         return [type(p)(((q[0] + 0.5) / k - 0.5, (q[1] + 0.5) / k - 0.5) for q in p) for p in lines], major
@@ -1278,7 +1286,9 @@ _TRUTH = {}   # 同じ参照の絵の正解の線は 1 回だけ測る（清書�
 def drawn_truth(reference):
     """人の線画が引く線（正解）: source の線から、影と光の境（同じ色相・同じ部位の明るさだけの段）の所を除いた物（測った大きさ）。
     影の境も正解に数えると、影の境を引かない線画ほど再現率が下がり、影を塊の形に囲む線画を良いと測った"""
-    key = _key(reference)
+    from atelier.ai import phase_tools as pt
+
+    key = _key(reference), pt.parts_known(reference) is not None
     got = _TRUTH.get(key)
     if got is None:
         got = _drawn_truth(reference.convert("RGB"))

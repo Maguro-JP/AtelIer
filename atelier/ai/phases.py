@@ -2499,6 +2499,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 顔の目・眉の線は人物の絵のときだけ。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）。
             # 線画は線の太さと色以外ほぼ完成した絵。切れた線をつなぐのも線画で終え、清書は同じ道の太さと色だけを変える
             trace_kw = {} if subject_kind(st["prompt"]) == "person" else {"figure": False}
+            if not trace_kw:
+                pt.parts(raw)   # なぞる前に部位を読んでおく（髪のつやと、部位の境を、線の元で見分ける。直した土台では、まだ読んでいない）
             paths, major = trace_lines.paths(raw, **trace_kw)
             if prefer_quality and not trace_kw:
                 # 小さく写った目と口は、体の点で囲みを決め、その中だけを大きくしてなぞる
