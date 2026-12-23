@@ -94,7 +94,23 @@ def perspective(base, frame, persp=None, person=False):
         persp["drawn"].remove("eye_level")
         persp.pop("eye_level", None)
         eye = {}
-    if "eye_level" in persp["drawn"] and eye.get("source") != "horizon":
+    joints = frame.get("joints")   # 体の点が読めた人物では、腕や服の縁を奥へ向かう線と数えない
+    try:
+        from atelier.ai import vanish_point
+        found = vanish_point.measure(base, joints, frame["head_h"] if joints else None)
+    except Exception as e:   # noqa: BLE001  測れなくても、地平線と 2 本の線の測りで続ける。訳は残す
+        found = None
+        persp["unread"]["vanish_point"] = f"{type(e).__name__}: {e}"
+    if found is not None:
+        # 奥へ向かう線の過半が集まる点は、横の線 1 本より確かな目の高さ。低い所から見上げた絵では腰より下に来ることもある
+        eye = persp["eye_level"] = {"source": "vanish", "row": int(round(found["point"][1])), "tilt": 0.0}
+        persp["vanish"] = {"point": list(found["point"]), "count": found["count"], "share": found["share"],
+                           "segments": [[*a, *b] for a, b in found["segments"]]}
+        for name in ("eye_level", "vanish"):
+            persp["unread"].pop(name, None)
+            if name not in persp["drawn"]:
+                persp["drawn"].append(name)
+    if "eye_level" in persp["drawn"] and eye.get("source") not in ("horizon", "vanish"):
         persp["drawn"].remove("eye_level")
         persp.pop("eye_level", None)
     if "eye_level" not in persp["drawn"]:

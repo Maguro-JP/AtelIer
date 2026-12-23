@@ -4746,7 +4746,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             put_base(fixed)
 
     def eye_row(raw, pts):
-        """地平線の行。人物の腰より下の長い線は床の線なので使わない（atari_strokes.perspective と同じ見方）"""
+        """目の高さの行。奥へ向かう線の消失点か、人物の腰より上の地平線（atari_strokes.perspective と同じ見方）。測れなければ None"""
+        from atelier.ai import object_scale, vanish_point
+        scale = object_scale.metre(pts)
+        found = vanish_point.measure(raw, pts, 0.24 * scale) if scale else None   # 頭の高さは 24 センチとみる（私の推測）
+        if found is not None:
+            return found["point"][1]
         got = pt.horizon(raw)
         hips = [pts[k][1] for k in ("left_hip", "right_hip") if k in pts]
         return got["row"] if got.get("readable") and hips and got["row"] < min(hips) else None

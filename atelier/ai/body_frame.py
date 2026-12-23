@@ -277,7 +277,7 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
     if lows:
         fb = [b for b in foot_boxes.values() if b is not None]
         elements["shoes"] = {"box": [int(min(b[0] for b in fb)), int(min(b[1] for b in fb)), int(max(b[2] for b in fb)), int(sole)]}
-    return {"kind": "figure", "size": (w, h), "head_box": head_box, "head_h": H, "head_w": head_w, "face_box": face_box,
+    return {"kind": "figure", "size": (w, h), "joints": dict(p), "head_box": head_box, "head_h": H, "head_w": head_w, "face_box": face_box,
             "eye_y": eye_y, "nose_x": nose_x, "neck": neck, "shoulders": sh, "hips": hp, "crotch": crotch,
             "elbows": elbows, "wrists": wrists, "knees": knees, "ankles": ankles, "hands": hand_boxes, "feet": foot_boxes,
             "subject_box": sbox, "mask": mask if mask is not None and mask.any() else None, "feet_y": feet_y, "bottom": bottom,
