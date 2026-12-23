@@ -901,6 +901,8 @@ TOUCH_MIN_AREA = 8
 WIDE_GAP = 20          # 広い面のずれとして塗り直す差と、その広さ（画素。私の推測）
 WIDE_MIN_AREA = 60
 TOUCH_SIDE = 1216
+# A bright place up to this share of the picture is left to the highlight step (私の推測).
+LIGHT_MOST = 0.0003
 # Width of one pigment step when grouping the pixels of a touch (私の推測).
 TOUCH_STEP = 40
 
@@ -960,7 +962,11 @@ def _small_touches(layer, full, ids, off=None, least=None):
     # would leave that step nothing to paint.
     lit = np.asarray(Image.fromarray(full).convert("L"), np.int16)
     painted = np.asarray(layer.convert("L"), np.int16)
-    wrong &= ~((lit >= 188) & (lit - painted >= 38))
+    bright = (lit >= 188) & (lit - painted >= 38)
+    # Only marks of highlight size wait for that step. A wide bright area is a
+    # paint area of its own; left out here, nothing ever painted it (B-502).
+    spots = label(bright, background=0, connectivity=2)
+    wrong &= ~(bright & (np.bincount(spots.ravel())[spots] <= LIGHT_MOST * bright.size))
     if not wrong.any():
         return layer, 0
     q = (ref // TOUCH_STEP).astype(np.int64)
