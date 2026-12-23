@@ -20,6 +20,8 @@ import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from atelier.ai import phase_tools as pt  # noqa: E402
+from atelier.ai import trace_lines  # noqa: E402
+from atelier.ai.phases import FIXES  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
 from tests.test_phase_tools import Clean, Rec  # noqa: E402
@@ -28,12 +30,13 @@ from tests.test_phases import CLEAN_HAND, HAND  # noqa: E402
 
 class ProPartsInStageTest(unittest.TestCase):
     def test_six_finger_hand_is_redrawn_in_the_underpaint(self):
-        state = {"fixed": False}
+        state = {"fixed": False, "calls": 0}   # アタリの直し（FIXES の全部の強さ）では直らず、後の工程まで残った手
 
         class Painter(Rec):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                state["calls"] += 1
                 box = mask.getbbox() if mask is not None else None
-                if box and box[0] <= 30 and box[2] >= 10 and box[1] <= 30 and box[3] >= 10:
+                if state["calls"] > len(FIXES) and box and box[0] <= 30 and box[2] >= 10 and box[1] <= 30 and box[3] >= 10:
                     state["fixed"] = True   # 手の囲み（HAND の box）を描き直した
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
@@ -79,9 +82,10 @@ class ProPartsInStageTest(unittest.TestCase):
                             for s in said), [s for s in said if ("線画" in s or "清書" in s) and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def blind_line_hand(self, base_bad, fixes=True):
-        """線の手は読めず、土台の手は読める検品で最後まで描く。返すのは（線の絵の手の描き直し, 色の絵の手の描き直し, 結果, 知らせ）"""
-        state = {"fixed": not base_bad, "line": 0, "color": 0}
+    def blind_line_hand(self, base_bad, stubborn=0):
+        """線の手は読めず、土台の手は読める検品で最後まで描く。stubborn は、手が直るまでに空振りする色の絵の描き直しの数。
+        返すのは（線の絵の手の描き直し, 色の絵の手の描き直し, 結果, 知らせ）"""
+        state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": []}
         blind = {"readable": True, "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"], "feet": [], "faces": [],
                  "hands": [{"box": [10, 10, 40, 50], "bad": ["手の形が読めない（指がくっついたか、ぼやけている）"], "seen": True,
                             "unreadable": True}]}
@@ -92,7 +96,7 @@ class ProPartsInStageTest(unittest.TestCase):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 line = pt.line_like(image)
                 state["line" if line else "color"] += 1
-                if not line and fixes:
+                if not line and state["color"] > stubborn:
                     state["fixed"] = True
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
@@ -101,8 +105,15 @@ class ProPartsInStageTest(unittest.TestCase):
             def hands(image, prompt):
                 return dict(blind if pt.line_like(image) else sound if state["fixed"] else broken)
 
+        real_paths = trace_lines.paths
+
+        def paths(*args, **kw):
+            state["traced"].append(state["fixed"])   # 線をなぞった時に、元の絵の手が直っていたか
+            return real_paths(*args, **kw)
+
         said = []
-        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                patch.object(trace_lines, "paths", side_effect=paths):
             got = pro_stop.draw(Painter(), "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
                                 prefer_quality=True, pause_key=f"blind-line-{base_bad}", say=said.append)
             files = sorted(f for f in Path(d).rglob("*.png") if "線画" in f.name and "layer" not in f.name and "確かめ" not in f.name)
@@ -115,10 +126,18 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertEqual(0, state["line"] + state["color"], [s for s in said if "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f)], got.get("left"))
 
-    def test_broken_hand_in_the_source_is_mended_there_during_the_line_stage(self):
-        """土台の手の崩れは、線画の工程の中で土台の側を直して線を引き直す（線だけを直すと、塗りの元に崩れが残る）"""
+    def test_broken_hand_in_the_source_is_settled_before_any_line_is_drawn(self):
+        """アタリの工程が、線を 1 本も引く前に元の絵の手を直しきる。前は知らせるだけで、崩れた手を線にしてから直した"""
         state, got, said = self.blind_line_hand(base_bad=True)
         self.assertEqual((0, 1), (state["line"], state["color"]), [s for s in said if "手" in s])
+        self.assertTrue(state["traced"] and all(state["traced"]), "直す前の手をなぞって線を引いた")
+        self.assertEqual(1, len(state["lines"]), "線画を引き直した")
+        self.assertFalse([f for f in got.get("left") or [] if "手" in str(f) or "指" in str(f)], got.get("left"))
+
+    def test_broken_hand_in_the_source_is_mended_there_during_the_line_stage(self):
+        """土台の手の崩れは、線画の工程の中で土台の側を直して線を引き直す（線だけを直すと、塗りの元に崩れが残る）"""
+        state, got, said = self.blind_line_hand(base_bad=True, stubborn=len(FIXES))
+        self.assertEqual((0, len(FIXES) + 1), (state["line"], state["color"]), [s for s in said if "手" in s])
         first, mended = state["lines"]
         outside = np.abs(first.astype(int) - mended.astype(int)).max(axis=2)
         outside[5:55, 0:50] = 0   # 手の囲み（枠 12,12,38,46 の長い辺の 1.2 倍の円）

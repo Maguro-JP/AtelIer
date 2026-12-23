@@ -100,21 +100,23 @@ def find_hands(hands, im, keep: bool = True):
 
 
 
-def _palms_and_wrists(im):
-    """Read hand wrist and palm center in canvas coordinates, not the detector box center."""
+def finger_points(im) -> list:
+    """読めた手ごとの関節 21 点（絵の座標の 21×2 の配列）。手首が 0、親指 1〜4、人差し指 5〜8、中指 9〜12、薬指 13〜16、小指 17〜20。
+    手らしさの低い手と、手のひらの点が枠の外に出た手は入れない"""
     import math
     import numpy as np
 
     hands = _hands()
     if not ensure_models(fetch=False):
-        return
+        return []
+    out = []
     for _, _, entry in find_hands(hands, im, keep=False):
         coords, rotation = entry.split(":")
         box = tuple(int(x) for x in coords.split(","))
         crop, rect, angle = hands.best_crop(im, box, float(rotation), return_transform=True)
         _, points, confidence = hands.landmarks(crop)
         joints = points[[0, 5, 9, 13, 17]]
-        if not np.isfinite(confidence) or confidence < .8 or not np.isfinite(joints).all() \
+        if not np.isfinite(confidence) or confidence < .8 or not np.isfinite(points).all() \
                 or (joints < 0).any() or (joints >= 448).any():
             continue
         cw, ch = crop.size
@@ -122,11 +124,19 @@ def _palms_and_wrists(im):
         center = np.array([(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2])
         angle = math.radians(angle)
         rotation_matrix = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
-        within = joints * side / 448 - np.array([(side-cw)//2 + cw/2, (side-ch)//2 + ch/2])
+        within = points * side / 448 - np.array([(side-cw)//2 + cw/2, (side-ch)//2 + ch/2])
         mapped = within @ rotation_matrix.T + center
-        if (mapped < 0).any() or (mapped >= im.size).any():
+        palm = mapped[[0, 5, 9, 13, 17]]
+        if (palm < 0).any() or (palm >= im.size).any():
             continue
-        yield tuple(mapped[0]), tuple(mapped[1:].mean(axis=0))
+        out.append(mapped)
+    return out
+
+
+def _palms_and_wrists(im):
+    """手ごとの手首と手のひらの真ん中（絵の座標。検出の枠の真ん中ではない）"""
+    for points in finger_points(im):
+        yield tuple(points[0]), tuple(points[[5, 9, 13, 17]].mean(axis=0))
 
 
 def raised_palm(im, points) -> bool:

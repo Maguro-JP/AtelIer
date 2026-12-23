@@ -59,6 +59,34 @@ def anime_hand(n: int, width: int = 24, back=SKIN, line: int = 2):
     return a, _lm(_four(xs), base=262, step=48), SKIN
 
 
+def split_hand(back, tip=SKIN, n=4, width=20, gap=26):
+    """指を開いた手。指は輪郭の線で囲み、指の間から背景（back）が見える。指先の色は tip"""
+    a = np.empty((448, 448, 3))
+    a[:] = back
+    x0 = 224 - (n * width + (n - 1) * gap) // 2
+    a[262:400, x0 - 6:x0 + n * width + (n - 1) * gap + 6] = SKIN
+    for i in range(n):
+        x = x0 + i * (width + gap)
+        a[118:262, x - 2:x + width + 2] = LINE
+        a[120:264, x:x + width] = tip
+    return a, _lm(_four([x0 + i * (width + gap) + width / 2 for i in range(n)])), SKIN
+
+
+class GapIsNotAFingerTest(unittest.TestCase):
+    """指の間に見える背景が肌に近い明るい色でも、指と数えない。4 本の指と隙間を 6 本と読み、正しい手を描き直させて崩した"""
+
+    def test_pale_pink_background_between_fingers_is_not_counted(self):
+        import hands
+        a, lm, palm = split_hand(np.array([228.0, 212.0, 218.0]))
+        self.assertEqual(4, hands.count_fingers(a, lm, palm)["count"])
+
+    def test_bright_fingers_with_little_red_are_still_counted(self):
+        """光の当たった白い指は赤みが弱いが、指先で終わるので指と数える（6 本指の手を 4 本と数え落とさない）"""
+        import hands
+        a, lm, palm = split_hand(np.array([110.0, 100.0, 100.0]), tip=np.array([250.0, 235.0, 226.0]), n=5, gap=8)
+        self.assertEqual(5, hands.count_fingers(a, lm, palm)["count"])
+
+
 class FingerCountTest(unittest.TestCase):
     def test_counts(self):
         from hands import count_fingers

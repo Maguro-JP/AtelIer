@@ -391,6 +391,18 @@ class Checks:
         return {"readable": True, "points": twostage.keypoints(image)}
 
     @staticmethod
+    def things(image):
+        """絵の中の物の種類と枠"""
+        from atelier.qc import sanity
+        return {"readable": True, "things": sanity.find_things(image.convert("RGB") if image.mode != "RGB" else image)}
+
+    @staticmethod
+    def finger_points(image):
+        """読めた手ごとの関節 21 点（絵の座標）"""
+        from atelier.qc import hand_check
+        return {"readable": True, "hands": hand_check.finger_points(image.convert("RGB"))}
+
+    @staticmethod
     def points_lacking(image, kp) -> str:
         """体の点が足りないときの崩れの文（足りていれば空）。要る点の数は絵で決める。主役が絵の下の縁で切れている絵
         （上半身の絵など）は、腰から下・手が絵に無いので、顔と両肩だけを要る点にする。前は 17 点のうち 10 点を必ず要るとし、
@@ -436,7 +448,7 @@ class Checks:
         return handcheck.check(image, asked=prompt, tags=tags)
 
 
-SAME_CHECKS = ("request", "body", "points", "pose", "hands")   # 同じ絵なら結果を使い回す検品（模型を使う重い検品）
+SAME_CHECKS = ("request", "body", "points", "pose", "hands", "things")   # 同じ絵なら結果を使い回す検品（模型を使う重い検品）
 SAME_KEEP = 12   # 使い回すために覚えておく結果の数。絵を持つので、多すぎるとメモリを使う（832x1216 の絵 1 枚で約 3 MB。私の推測の値）
 
 
@@ -583,6 +595,13 @@ def _compare_severity(flaws) -> float:
     for f in flaws:
         total += 1.0 if str(f).startswith("ゴミがある") else _severity([f])
     return total
+
+
+def _same_place(a, b) -> bool:
+    """2 つの枠が同じ手・足・顔を指すか（片方の枠の真ん中が、もう片方の枠の中にある）"""
+    def inside(p, q):
+        return q[0] <= (p[0] + p[2]) / 2 <= q[2] and q[1] <= (p[1] + p[3]) / 2 <= q[3]
+    return inside(a, b) or inside(b, a)
 
 
 def _mask(size, regions):
@@ -1799,6 +1818,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tool_atari = prefer_quality
         retry = st.pop("atari_retry", False) and base is not None
         hand_repairs = mend_atari_guide() if tool_atari and not only_draw and not retry else 0
+        base_repairs = settle_background() + settle_limbs() + settle_things() + settle_base() if tool_atari and not only_draw and not retry else 0   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
             say("今のアタリを土台に描き直します")
@@ -1835,8 +1855,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 try:
                     # 部位分けはラフ画と同じ物（同じ土台なので face_features が覚えた結果を使い回し、模型は呼び直さない）。
                     # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
-                    atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img),
-                                                                    person=draws_people(base_img))
+                    people = draws_people(base_img)
+                    atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img), person=people,
+                                                                  **({"hands": finger_bones(base_img)} if people else {}))
                 except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
                     say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
                     atari_list, atari_rec = [], None
@@ -1904,6 +1925,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         numbers = {"brush": rough_brush}
         if hand_repairs:
             numbers["guide_hand_repairs"] = hand_repairs
+        if base_repairs:
+            numbers["base_repairs"] = base_repairs
         if ginfo is not None:
             numbers["atari"] = {"source": ginfo["source"], "elements": sorted(ginfo["elements"]),
                                 **({"unread": ginfo["unread"]} if ginfo.get("unread") else {})}
@@ -2476,6 +2499,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 顔の目・眉の線は人物の絵のときだけ。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）。
             # 線画は線の太さと色以外ほぼ完成した絵。切れた線をつなぐのも線画で終え、清書は同じ道の太さと色だけを変える
             trace_kw = {} if subject_kind(st["prompt"]) == "person" else {"figure": False}
+            if not trace_kw:
+                pt.parts(raw)   # なぞる前に部位を読んでおく（髪のつやと、部位の境を、線の元で見分ける。直した土台では、まだ読んでいない）
             paths, major = trace_lines.paths(raw, **trace_kw)
             if prefer_quality and not trace_kw:
                 # 小さく写った目と口は、体の点で囲みを決め、その中だけを大きくしてなぞる
@@ -4648,20 +4673,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {**hr, "readable": True, "hands": hands, "on_base": on_base,
                 "bad": bad + [f for f in hr.get("bad", []) if not str(f).startswith("手 ")]}
 
-    def mend_hand_on_base(i, item, boxes, words, seed, strength, on_step):
-        """線画の手の崩れが、なぞった元の土台にあるとき、土台の手の囲みだけを裏で描き直し、線画を引き直す。
-        線だけを直すと、清書と塗りの元になる土台に崩れが残り、色の工程でまた同じ手を直した。
-        直した手は土台で測り、崩れが軽くなったときだけ採る。返すのは (引き直した線画か None, 線画の囲み)"""
-        raw, cur = st["base"]["image"], st["image"]
-        sx, sy = raw.width / cur.width, raw.height / cur.height
-        spots = [(round(b[0] * sx), round(b[1] * sy), round(b[2] * sx), round(b[3] * sy)) for b in boxes]
-        mask, line_mask = _mask(raw.size, [(b, "hand") for b in spots]), _mask(cur.size, [(tuple(b), "hand") for b in boxes])
+    def redraw_on_base(raw, spots, words, seed, strength, on_step, name):
+        """土台（元の色の絵）の、同じ種類の囲み spots（枠と hand / foot / face の組）の中だけを裏で描き直す。
+        直した所を測り、崩れが軽くなり、ほかの手・足・顔が重くならず、汚れも増えないときだけ返す。だめなら None（元の絵のまま）。
+        アタリの直しと、線画の工程で見つけた手の直しが、同じ基準で採る"""
+        mask = _mask(raw.size, spots)
         fixed = _inside(painter.redraw(words, seed, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+        keys = {"hand": "hands", "foot": "feet", "face": "faces"}
 
         def flaws_at(res):
-            """囲みの中の手の崩れ。手が見つからなければ None（消えた手を直ったと数えない）"""
-            found = [h for h in res.get("hands") or [] for x0, y0, x1, y1 in spots
-                     if x0 <= (h["box"][0] + h["box"][2]) / 2 <= x1 and y0 <= (h["box"][1] + h["box"][3]) / 2 <= y1]
+            """囲みの中の崩れ。何も見つからなければ None（消えた手を直ったと数えない）"""
+            found = [h for (x0, y0, x1, y1), kind in spots for h in res.get(keys[kind]) or [] if h.get("box")
+                     and x0 <= (h["box"][0] + h["box"][2]) / 2 <= x1 and y0 <= (h["box"][1] + h["box"][3]) / 2 <= y1]
             return [x for h in found for x in h.get("bad") or []] if found else None
 
         tags = st.get("base_tags")
@@ -4669,17 +4692,247 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         before, after = flaws_at(old), flaws_at(new)
         lighter = after is not None and before is not None and _severity(after) < _severity(before)
         if not lighter or _severity(new.get("bad", [])) >= _severity(old.get("bad", [])):
-            say("裏で描き直した手は、崩れが軽くならなかったので採りません")
-            return None, line_mask
-        if pt.new_specks(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{item}」の土台の直し") is raw:
+            say(f"裏で描き直した{name}は、崩れが軽くならなかったので採りません")
+            return None
+        if pt.new_specks(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{name}」の土台の直し") is raw:
+            return None
+        return fixed
+
+    def redraw_limb(raw, limb, words, seed, strength):
+        """骨の長さが食い違う腕か脚 limb（limb_check.broken の 1 つ）を、土台の、その骨に沿った帯の中だけ裏で描き直す。
+        体の点を読み直し、骨の比が合い、ほかの腕・脚・手が悪くならないときだけ返す"""
+        from atelier.ai import limb_check
+        mask = limb_check.mask(raw.size, limb)
+        if _share(mask) > GROW_MOST:
+            return None
+        fixed = _inside(painter.redraw(words, seed, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+        now = points(fixed)
+        if not limb_check.settled(limb, points(raw), now):
+            say(f"裏で描き直した{limb['name']}は、骨の長さがまだ合わないので採りません")
+            return None
+        tags = st.get("base_tags")
+        if _severity(hands_of(fixed, tags).get("bad", [])) > _severity(hands_of(raw, tags).get("bad", [])) \
+                or pt.new_specks(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{limb['name']}」の土台の直し") is raw:
+            return None
+        return fixed
+
+    def settle_limbs():
+        """アタリの仕事: 元の絵の腕・脚の骨の長さの食い違い（前腕が上腕の 2 倍より長い、3 本目の腕をまたいだ骨）を、線を引く前に直す。
+        前は食い違いを数えるだけで「直す手がありません」と残し、その骨のまま線画へ進んだ。返すのは採った直しの数"""
+        from atelier.ai import limb_check
+        base = st.get("base") or {}
+        if base.get("kind") != "person" or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix \
+                or not re.search(r"\b(?:1girl|1boy|1other|solo)\b", st["prompt"]):
+            return 0   # 2 人より多い絵では、体の点が別の人の腕をまたいで読まれるので、骨の比で直さない
+        took, given_up, tried = 0, set(), 0
+        while True:
+            stop()
+            raw = st["base"]["image"]
+            limb = next((b for b in limb_check.broken(base_points(raw)) if b["name"] not in given_up), None)
+            if limb is None:
+                return took
+            fixed = None
+            for strength in FIXES:
+                tried += 1
+                say(f"アタリ: 線を引く前に、元の絵の{limb['name']}（{limb['why']}）を裏で描き直しています（強さ {strength}）")
+                tell(limb["words"])
+                fixed = redraw_limb(raw, limb, limb["words"], st["seed"] + 911 * tried, strength)
+                stop()
+                if fixed is not None:
+                    break
+            if fixed is None:
+                given_up.add(limb["name"])
+                say(f"アタリ: 元の絵の{limb['name']}は、強さを替えても骨の長さが合いませんでした。残った崩れとして数えます")
+                continue
+            took += 1
+            put_base(fixed)
+
+    def settle_background():
+        """アタリの仕事: 床の線と、壁や天井の線の集まる高さが食い違う背景を、線を引く前に元の絵で直す（vanish_point.contradiction）。
+        人物は 1 画素も変えない。食い違いが消え、手・足・顔が重くならないときだけ採る。返すのは採った直しの数"""
+        import numpy as np
+        from PIL import Image
+        from atelier.ai import object_scale, vanish_point
+        base = st.get("base") or {}
+        raw = base.get("image")
+        if raw is None or not hasattr(painter, "redraw") or not can_fix \
+                or any(word in st["prompt"].lower() for word in vanish_point.SLOPES):
+            return 0
+        person = base.get("kind") == "person"
+        pts = base_points(raw) if person else {}
+        scale = object_scale.metre(pts) if pts else None
+        labels = pt.parts(raw) if person else None
+        if person and (scale is None or labels is None):
+            return 0   # 人物の範囲が読めなければ、背景だけを直せない
+        head = 0.24 * scale if scale else None   # 頭の高さは 24 センチとみる（eye_row と同じ）
+        wrong = vanish_point.contradiction(raw, pts or None, head)
+        if wrong is None:
+            return 0
+        upper, lower = wrong["rows"]
+        behind = np.asarray(labels) == 0 if person else np.ones((raw.height, raw.width), bool)
+        if wrong["side"] == "lower":
+            behind[:min(upper, lower)] = False
+        else:
+            behind[max(upper, lower):] = False
+        mask = Image.fromarray(behind.astype(np.uint8) * 255)
+        where = "床" if wrong["side"] == "lower" else "壁と天井"
+        words, tags = "background, consistent one-point perspective, straight lines, same vanishing point", st.get("base_tags")
+        for tried, strength in enumerate(FIXES, 1):
+            stop()
+            say(f"アタリ: 背景の遠近が合っていません（上の線は {upper} 行目、床の線は {lower} 行目へ集まる）。線を引く前に、元の絵の{where}を裏で描き直しています（強さ {strength}）")
+            tell(words)
+            fixed = _inside(painter.redraw(words, st["seed"] + 733 * tried, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+            stop()
+            if vanish_point.contradiction(fixed, pts or None, head) is None and vanish_point.measure(fixed, pts or None, head) is not None \
+                    and _severity(hands_of(fixed, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
+                    and pt.new_specks(raw, fixed) <= SPECKS_MOST and admit(raw, fixed, "「背景の遠近」の土台の直し") is not raw:
+                put_base(fixed)
+                return 1
+            say("裏で描き直した背景は、遠近がまだ合わないか、ほかの所が崩れたので採りません")
+        say("アタリ: 背景の遠近は、強さを替えても合わなかったので、元の絵のまま進みます")
+        return 0
+
+    def eye_row(raw, pts):
+        """目の高さの行。奥へ向かう線の消失点か、人物の腰より上の地平線（atari_strokes.perspective と同じ見方）。測れなければ None"""
+        from atelier.ai import object_scale, vanish_point
+        scale = object_scale.metre(pts)
+        found = vanish_point.measure(raw, pts, 0.24 * scale) if scale else None   # 頭の高さは 24 センチとみる（私の推測）
+        if found is not None:
+            return found["point"][1]
+        got = pt.horizon(raw)
+        hips = [pts[k][1] for k in ("left_hip", "right_hip") if k in pts]
+        return got["row"] if got.get("readable") and hips and got["row"] < min(hips) else None
+
+    def settle_things():
+        """アタリの仕事: 人物と比べて、物の大きさが本物とあり得ないほど違う所を、線を引く前に元の絵で直す。返すのは採った直しの数。
+        本物の大きさは object_scale の表。直した絵で同じ物が見つかり、大きさが合い、手の崩れが増えないときだけ採る"""
+        from atelier.ai import object_scale
+        base = st.get("base") or {}
+        if base.get("kind") != "person" or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix \
+                or not re.search(r"\b(?:1girl|1boy|1other|solo)\b", st["prompt"]):
+            return 0   # 2 人より多い絵では、体の点がどの人の物か決まらず、奥行きの物差しにならない
+        took, given_up, tried, tags = 0, [], 0, st.get("base_tags")
+
+        def off(img):
+            got = checks.things(img)
+            if not got.get("readable") or "things" not in got:
+                return None, []
+            pts = points(img) if img is not st["base"]["image"] else base_points(img)
+            return got["things"], object_scale.disagreements(got["things"], pts, st["prompt"], eye_row(img, pts))
+
+        while True:
+            stop()
+            raw = st["base"]["image"]
+            _all, wrong = off(raw)
+            thing = next((t for t in wrong if not any(t["label"] == g["label"] and _same_place(t["box"], g["box"]) for g in given_up)), None)
+            if thing is None:
+                return took
+            words, mask = f"normal-sized {thing['label']}, realistic scale", object_scale.mask(raw.size, thing)
+            fixed = None
+            for strength in FIXES if _share(mask) <= GROW_MOST else ():
+                tried += 1
+                say(f"アタリ: {thing['why']}。線を引く前に、元の絵の{thing['name']}を裏で描き直しています（強さ {strength}）")
+                tell(words)
+                new = _inside(painter.redraw(words, st["seed"] + 577 * tried, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+                stop()
+                found, still = off(new)
+                there = [b for label, b in found or [] if label == thing["label"] and _same_place(b, mask.getbbox())]
+                if there and not any(t["label"] == thing["label"] and _same_place(t["box"], mask.getbbox()) for t in still) \
+                        and _severity(hands_of(new, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
+                        and pt.new_specks(raw, new) <= SPECKS_MOST and admit(raw, new, f"「{thing['name']}」の土台の直し") is not raw:
+                    fixed = new
+                    break
+                say(f"裏で描き直した{thing['name']}は、大きさがまだ合わないか、ほかの所が崩れたので採りません")
+            if fixed is None:
+                given_up.append(thing)
+                say(f"アタリ: {thing['why']}。描き直しても合わなかったので、元の絵のまま進みます")
+                continue
+            took += 1
+            put_base(fixed)
+
+    def put_base(fixed):
+        """直した土台を、これから先の全部の工程（線・色・後の描き直し）の元にする"""
+        st["base"] = {**st["base"], "image": fixed}
+        if st.get("pro_foundation"):
+            st["pro_foundation"] = (st["pro_foundation"][0], fixed)
+
+    def finger_bones(raw):
+        """元の絵の手ごとの関節 21 点。手の模型が動かない所では空（指の骨を引かないだけで、アタリは続ける）"""
+        if not hasattr(checks, "finger_points"):
+            return []
+        try:
+            got = checks.finger_points(raw)
+            return got["hands"] if got.get("readable") and "hands" in got else []
+        except Exception as e:   # noqa: BLE001  手の模型の故障でアタリ全体を止めない。訳は知らせる
+            say(f"指の骨を測れませんでした（{type(e).__name__}: {e}）")
+            return []
+
+    BASE_PARTS = {"hand": "手", "foot": "足", "face": "顔"}
+
+    def settle_base():
+        """アタリの仕事の 1 つ目: 線を引く前に、元の絵の手・足・顔の崩れを直しきる。返すのは採った直しの数。
+        前は崩れを知らせるだけで、アタリは崩れた絵の上に目安の線を引き、線画に入ってから同じ手を直した。線になった手は検品が
+        読めず、線の上の描き直しは指のある手を指の無い塊に変えた。色の絵の間なら、測れて、模型も手の形を描ける。
+        1 か所ずつ、弱い描き直しから強い描き直しへ進め、軽くなったら採って、その絵からまた弱い段で続ける。崩れの重さは採るたびに
+        必ず減り、どの段でも軽くならなければその所は終えるので、止まらずに繰り返すことは無い"""
+        from atelier.qc import hand_check as handcheck
+
+        base = st.get("base") or {}
+        if base.get("kind") not in ("person", "face") or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix:
+            return 0
+        took, given_up, tried = 0, [], 0
+        while True:
+            stop()
+            raw = st["base"]["image"]
+            res = hands_of(raw, st.get("base_tags"))
+            if not res.get("readable"):
+                return took
+            spot = next(((tuple(b), k) for b, k in handcheck.bad_regions(res)
+                         if (base["kind"] == "person" or k == "face") and not any(k == g and _same_place(b, o) for o, g in given_up)), None)
+            if spot is None:
+                break
+            name = BASE_PARTS[spot[1]]
+            fixed = None
+            for strength in FIXES:
+                tried += 1
+                words = fix_words([spot])
+                say(f"アタリ: 線を引く前に、元の絵の{name}を囲みの中だけ裏で描き直しています（強さ {strength}）")
+                tell(words)
+                fixed = redraw_on_base(raw, [spot], words, st["seed"] + 733 * tried, strength, on_step, name)
+                stop()
+                if fixed is not None:
+                    break
+            if fixed is None:
+                given_up.append(spot)
+                say(f"アタリ: 元の絵の{name}は、強さを替えても軽くなりませんでした。線画の工程で、この{name}の直しを続けます")
+                continue
+            took += 1
+            put_base(fixed)
+        if took:
+            raw = st["base"]["image"]
+            request = checks.request(raw, st["prompt"])
+            memo["base_parts"] = (raw, st["prompt"], request, hands_of(raw, st.get("base_tags")))
+            if on_base is not None:
+                on_base(raw.copy())
+            say(f"アタリ: 線を引く前に、元の絵を {took} か所直しました")
+        return took
+
+    def mend_hand_on_base(i, item, boxes, words, seed, strength, on_step):
+        """線画の手の崩れが、なぞった元の土台にあるとき、土台の手の囲みだけを裏で描き直し、線画を引き直す。
+        線だけを直すと、清書と塗りの元になる土台に崩れが残り、色の工程でまた同じ手を直した。
+        直した手は土台で測り、崩れが軽くなったときだけ採る。返すのは (引き直した線画か None, 線画の囲み)"""
+        raw, cur = st["base"]["image"], st["image"]
+        sx, sy = raw.width / cur.width, raw.height / cur.height
+        spots = [((round(b[0] * sx), round(b[1] * sy), round(b[2] * sx), round(b[3] * sy)), "hand") for b in boxes]
+        line_mask = _mask(cur.size, [(tuple(b), "hand") for b in boxes])
+        fixed = redraw_on_base(raw, spots, words, seed, strength, on_step, item)
+        if fixed is None:
             return None, line_mask
         kept, trace = dict(st), st["line_trace"]
         untouched = cur.tobytes() == trace.tobytes()
         # 直しで崩れが増えたら、責任の判定が土台ごとここへ戻す
         mend_before.setdefault((i, item), (measure(i), kept))
-        st["base"] = {**st["base"], "image": fixed}
-        if st.get("pro_foundation"):
-            st["pro_foundation"] = (st["pro_foundation"][0], fixed)
+        put_base(fixed)
         try:
             line = (ink_scene if _explicit_scene(st["prompt"]) else ink_figure)(pen_brush)["image"]
         except Exception:

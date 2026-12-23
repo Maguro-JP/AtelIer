@@ -37,6 +37,7 @@ SCARF = (225, 35, 50)
 WALL, FLOOR = (226, 206, 180), (150, 118, 92)
 
 # 人形の体の 17 点（人物から見た左右。right は画面の左）。腕を上げた形・脚を曲げた形・横向きを含む
+EYE_ROW = 130   # 人形の胸の高さ（腰より上）の地平線
 STAND = {"nose": (128, 52), "left_eye": (138, 46), "right_eye": (118, 46), "left_ear": (148, 50), "right_ear": (108, 50),
          "right_shoulder": (102, 96), "left_shoulder": (154, 96), "right_elbow": (92, 150), "left_elbow": (164, 150),
          "right_wrist": (90, 200), "left_wrist": (166, 200), "right_hip": (112, 206), "left_hip": (144, 206),
@@ -61,12 +62,13 @@ def grainless(ink):
 def doll(points, details=False, room=False):
     """体の点から人形の土台の絵を描く。頭は HEAD の楕円、胴は肩と腰の四角、手足は関節を結ぶ太い線、首にマフラー。
     details なら、まつ毛・ひだ・模様の細い線を描き足す（なぞり書きなら構図ラフが変わる所）。
-    room なら、白い紙ではなく壁と床（境は FLOOR_ROW の横の線）の前に立たせる"""
+    room なら、白い紙ではなく壁と床（境は FLOOR_ROW の横の線）の前に立たせる。room に行を渡すと、境をその高さに置く"""
     im = Image.new("RGB", SIZE, "white")
     d = ImageDraw.Draw(im)
     if room:
-        d.rectangle([0, 0, SIZE[0], FLOOR_ROW], fill=WALL)
-        d.rectangle([0, FLOOR_ROW, SIZE[0], SIZE[1]], fill=FLOOR)
+        row = FLOOR_ROW if room is True else room
+        d.rectangle([0, 0, SIZE[0], row], fill=WALL)
+        d.rectangle([0, row, SIZE[0], SIZE[1]], fill=FLOOR)
     p = points
     for s in ("right", "left"):   # 脚はスカートの下（スカートが太ももを覆う）
         d.line([p[f"{s}_hip"], p[f"{s}_knee"], p[f"{s}_ankle"]], fill=SKIN, width=16)
@@ -1106,8 +1108,8 @@ class RoundFourShapesTest(unittest.TestCase):
 
     def test_eye_level_is_one_level_line_across_the_picture(self):
         """S6: 目の高さの線は人物の上で切らず、画面の端から端まで 1 本の水平な線（幅の 90% 以上、傾き 1 度以内）。
-        目の高さは地平線を測れたときだけ引くので、壁と床の境のある部屋の人形で見る"""
-        base = doll(STAND, room=True)
+        目の高さは地平線を測れたときだけ引くので、地平線が胸の高さにある所に立つ人形で見る"""
+        base = doll(STAND, room=EYE_ROW)
         atari, _info = atari_strokes.strokes(base, body_frame.measure(base, points=STAND))
         eyes = [polyline(st) for st in atari if st["what"] == "目の高さ"]
         self.assertEqual(len(eyes), 1)
@@ -1116,12 +1118,19 @@ class RoundFourShapesTest(unittest.TestCase):
         tilt = math.degrees(math.atan2(abs(q[-1][1] - q[0][1]), abs(q[-1][0] - q[0][0])))
         self.assertLessEqual(tilt, 1.0)
 
+    def test_floor_line_below_the_hips_is_not_the_eye_level(self):
+        """立つ人物の腰より下を渡る横の線（壁と床の境、段差）は床の線で、目の高さとして引かない（見る人の目が膝の高さになり、遠近と食い違う）"""
+        base = doll(STAND, room=True)
+        atari, info = atari_strokes.strokes(base, body_frame.measure(base, points=STAND))
+        self.assertEqual([st for st in atari if st["what"] == "目の高さ"], [])
+        self.assertNotIn("目の高さ", info["unread"])
+
     def test_guide_lines_are_whole_lines(self):
         """S7: 長い真っ直ぐな目安の線（目の高さ、地面）は、それぞれ 1 本のつながった線で、途中（入りと抜きの間）で太さが段にならない
         （筆圧で太さの変わる筆では、長い線の途中で太さが段になり、縮めて見ると切れて見えた。箱の辺は図形の当てはめとして外した）。
-        目の高さは地平線を測れたときだけ引くので、部屋の人形で見る"""
+        目の高さは地平線を測れたときだけ引くので、地平線が胸の高さにある所に立つ人形で見る"""
         from atelier.paint import stroke_render
-        base = doll(STAND, room=True)
+        base = doll(STAND, room=EYE_ROW)
         atari, info = atari_strokes.strokes(base, body_frame.measure(base, points=STAND))
         sides = [st for st in atari if st["what"] in ("目の高さ", "地面")]
         self.assertEqual(len(sides), 2)
@@ -1257,7 +1266,7 @@ class RoundFourCheckTest(unittest.TestCase):
         太さが段になって縮めた絵で切れて見えた。小さな人形の絵では刻みをまたがず、段が出なかった）"""
         from atelier.paint import stroke_render
         k = 3
-        base = doll(STAND, room=True).resize((SIZE[0] * k, SIZE[1] * k), Image.NEAREST)
+        base = doll(STAND, room=EYE_ROW).resize((SIZE[0] * k, SIZE[1] * k), Image.NEAREST)
         pts = {n: (x * k, y * k) for n, (x, y) in STAND.items()}
         frame = body_frame.measure(base, points=pts)
         atari, _info = atari_strokes.strokes(base, frame)
@@ -1607,7 +1616,7 @@ class RoundFiveTest(unittest.TestCase):
         def run(strip):
             calls.clear()
             real = atari_strokes.strokes
-            cut = (lambda base, frame, persp=None, labels=None, person=False: real(base, frame, persp)) if strip else real
+            cut = (lambda base, frame, persp=None, labels=None, person=False, hands=None: real(base, frame, persp)) if strip else real
             with TemporaryDirectory() as d, mock.patch.dict(facefeat._SEG, clear=True), \
                     mock.patch.object(facefeat, "ready", lambda: True), \
                     mock.patch.object(finishers, "_gen", lambda _name: Model), \

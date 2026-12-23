@@ -238,7 +238,7 @@ GUIDE_NAMES = frozenset(("動きの線", "中心の軸", "中心線", "中心の
 def is_guide(what) -> bool:
     """ストロークの名前が、目安だけの線か（形の線ではない）"""
     what = str(what or "")
-    return what in GUIDE_NAMES or what.endswith(("の印", "の軸", "の向き"))
+    return what in GUIDE_NAMES or what.endswith(("の印", "の軸", "の向き", "の骨", "の肉付き"))
 
 
 def shape_only(strokes):

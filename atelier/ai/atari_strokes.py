@@ -51,7 +51,7 @@ SHOULDER_AGREE = 20.0  # 絵の肩の上の縁の傾きが、体の点の肩の�
 HEAD_WIDE_MOST = 1.35  # 頭の形の幅として取る区間は、体の点から出した頭の幅のこの倍まで（広げた髪や肩まで頭にしない。私の推測）
 ON_SUBJECT = 0.12      # 体の点がこの距離（頭の高さの倍）の内に主役の形があれば、その点は絵の中に在る物とみる（私の推測）
 SEAM_BELOW = 0.85      # 人物の絵で、主役の枠の上からこの割合より下（足元の近く）を渡る地平線は、壁と床の継ぎ目とみる（私の推測）。
-                       # 手本の室内の人物 3 枚の継ぎ目は 0.87〜0.88。試験の部屋の人形の壁と床の境（0.83）は目の高さとして残す
+                       # 手本の室内の人物 3 枚の継ぎ目は 0.87〜0.88。腰の点が読めた立つ人物は、この割合ではなく腰の高さで見る
 SECONDS_MOST = 3.0     # アタリの工程（内訳・線を測る・筆で描く）にかける秒の上限。768x1152 の人形の土台で、直す前は 4.8 秒、直したあとは 1.8 秒（試験が見る）
 
 
@@ -81,14 +81,36 @@ def perspective(base, frame, persp=None, person=False):
     persp["assumed"] = []
     eye = persp.get("eye_level") or {}
     sb = frame.get("subject_box")
-    if ("eye_level" in persp["drawn"] and (person or frame.get("kind") == "figure") and sb is not None
-            and eye.get("row") is not None and eye["row"] > sb[1] + SEAM_BELOW * (sb[3] - sb[1])):
+    hips = [q[1] for q in (frame.get("hips") or {}).values() if q is not None] if isinstance(frame.get("hips"), dict) else []
+    # 足で立つ人物の腰より下を渡る長い横の線は、床か地面の上の線（壁と床の境、段差、縁石）。目の高さの線はそこには来ない:
+    # 目の高さをそこへ置くと、見る人の目が膝の高さにある絵になり、描いてある床や道の広がり（遠近）と食い違う
+    floor_from = min(hips) if hips and frame.get("feet_y") is not None else None
+    if sb is not None and floor_from is None:
+        floor_from = sb[1] + SEAM_BELOW * (sb[3] - sb[1])
+    if ("eye_level" in persp["drawn"] and (person or frame.get("kind") == "figure") and floor_from is not None
+            and eye.get("row") is not None and eye["row"] > floor_from):
         # 立った人物の足元の近くを横に渡る長い線は、壁と床の継ぎ目（床の奥の端）で、目の高さではない。前は継ぎ目を地平線と読んで
         # 足元に目の高さの線を引いた（手本の室内の人物 3 枚）。絵に無い線なので、測れなかった線にも数えない
         persp["drawn"].remove("eye_level")
         persp.pop("eye_level", None)
         eye = {}
-    if "eye_level" in persp["drawn"] and eye.get("source") != "horizon":
+    joints = frame.get("joints")   # 体の点が読めた人物では、腕や服の縁を奥へ向かう線と数えない
+    try:
+        from atelier.ai import vanish_point
+        found = vanish_point.measure(base, joints, frame["head_h"] if joints else None)
+    except Exception as e:   # noqa: BLE001  測れなくても、地平線と 2 本の線の測りで続ける。訳は残す
+        found = None
+        persp["unread"]["vanish_point"] = f"{type(e).__name__}: {e}"
+    if found is not None:
+        # 奥へ向かう線の過半が集まる点は、横の線 1 本より確かな目の高さ。低い所から見上げた絵では腰より下に来ることもある
+        eye = persp["eye_level"] = {"source": "vanish", "row": int(round(found["point"][1])), "tilt": 0.0}
+        persp["vanish"] = {"point": list(found["point"]), "count": found["count"], "share": found["share"],
+                           "segments": [[*a, *b] for a, b in found["segments"]]}
+        for name in ("eye_level", "vanish"):
+            persp["unread"].pop(name, None)
+            if name not in persp["drawn"]:
+                persp["drawn"].append(name)
+    if "eye_level" in persp["drawn"] and eye.get("source") not in ("horizon", "vanish"):
         persp["drawn"].remove("eye_level")
         persp.pop("eye_level", None)
     if "eye_level" not in persp["drawn"]:
@@ -115,7 +137,111 @@ def perspective(base, frame, persp=None, person=False):
     return persp
 
 
-def strokes(base, frame, persp=None, labels=None, person=False):
+FLESH_NEAR = 0.05         # 腕と脚の縁を探し始める、骨からの距離（頭の高さの倍。私の推測）
+FLESH_FAR = {"腕": 0.34, "脚": 0.42}   # 探す距離の上限（頭の高さの倍。袖とズボンの幅を含む。私の推測）
+FLESH_EDGE = 14.0         # 縁とみる、2 画素をはさんだ色の差（Lab の距離。私の推測）
+FLESH_SEEN = 0.8          # 骨に沿った行のこの割合より多くで縁が読めた側だけを引く（読めない側を当て推量で埋めない。私の推測）
+FLESH_BEND = 0.6          # 骨に沿って 1 画素進む間に、縁が横へ動いてよい画素。これより急な縁は、隣の部位か物へ跳んだとみる（私の推測）
+
+
+def flesh_sides(lab, start, end, H, limb, other=None):
+    """骨 start→end に沿って、両側の縁（腕・脚の肉付きの外形）までの距離を元の絵の色から測る。返すのは
+    [(縁の点の列, 骨からの距離の中央値) か None]×2。縁は、色の差が大きく、骨に近く、骨に沿ってなめらかに続く 1 本の道として選ぶ。
+    行ごとに一番強い縁を取ると、もう片方の脚や、腕に掛かった鞄へ跳んだ。other はもう片方の脚の骨（始まり, 終わり）で、
+    2 本の骨の真ん中より先は探さない。読めない側は None"""
+    import numpy as np
+    from scipy import ndimage
+
+    a, b = np.asarray(start, float), np.asarray(end, float)
+    span = float(np.hypot(*(b - a)))
+    if span < 0.3 * H:
+        return [None, None]
+    way = (b - a) / span
+    side = np.array([-way[1], way[0]])
+    t = np.linspace(0.12, 0.9, max(8, int(span / max(2.0, 0.04 * H))))   # 関節のすぐそばは、隣の部位の縁と交わる
+    gap = span * float(t[1] - t[0])
+    r = np.arange(FLESH_NEAR * H, FLESH_FAR[limb] * H, 1.0)
+    axis = a + (b - a) * t[:, None]
+    out = []
+    for sign in (1.0, -1.0):
+        spot = axis[:, None, :] + sign * side * r[None, :, None]
+        inside = (spot >= 0).all(axis=2) & (spot[..., 0] <= lab.shape[1] - 1) & (spot[..., 1] <= lab.shape[0] - 1)
+        if other is not None:
+            c, d = np.asarray(other[0], float), np.asarray(other[1], float)
+            along = np.clip(((spot - c) @ (d - c)) / max(1.0, float((d - c) @ (d - c))), 0.0, 1.0)
+            inside &= np.linalg.norm(spot - (c + along[..., None] * (d - c)), axis=2) >= r[None, :]
+        color = np.stack([ndimage.map_coordinates(lab[..., k], [spot[..., 1], spot[..., 0]], order=1, mode="nearest") for k in range(3)], -1)
+        step = np.zeros(inside.shape)
+        step[:, 1:-1] = np.linalg.norm(color[:, 2:] - color[:, :-2], axis=2) * inside[:, 2:]
+        # 行から行へ、横へ動いてよい幅の中だけをたどる一番良い道
+        worth = np.minimum(step / FLESH_EDGE, 1.5) - 0.5 * np.arange(len(r)) / len(r)
+        reach = max(1, int(FLESH_BEND * gap))
+        total, back = worth[0].copy(), []
+        for row in worth[1:]:
+            best = np.full(len(r), -np.inf)
+            come = np.zeros(len(r), int)
+            for move in range(-reach, reach + 1):
+                was = np.full(len(r), -np.inf)
+                was[max(0, move):len(r) + min(0, move)] = total[max(0, -move):len(r) - max(0, move)] - 0.3 * abs(move) / reach
+                better = was > best
+                best[better], come[better] = was[better], (np.arange(len(r)) - move)[better]
+            back.append(come)
+            total = best + row
+        k = [int(total.argmax())]
+        for come in reversed(back):
+            k.append(int(come[k[-1]]))
+        k = np.asarray(k[::-1])
+        seen = step[np.arange(len(t)), k] >= FLESH_EDGE
+        if seen.mean() < FLESH_SEEN:
+            out.append(None)
+            continue
+        far = ndimage.gaussian_filter1d(np.interp(t, t[seen], r[k][seen]), 1.0, mode="nearest")
+        line = axis + sign * side * far[:, None]
+        out.append(([tuple(map(float, q)) for q in line], float(np.median(far))))
+    return out
+
+
+def flesh_lines(base, bones, H, add) -> dict:
+    """腕と脚の骨 bones（(名前, 部位, 始まり, 終わり) の並び）の両脇に、測った肉付きの縁を引く。返すのは、両側が読めた骨の太さ（頭の高さの倍）"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import color
+
+    if not bones:
+        return {}
+    lab = color.rgb2lab(np.asarray(base.convert("RGB"), np.float32) / 255.0)
+    lab = np.stack([ndimage.gaussian_filter(lab[..., c], 1.0) for c in range(3)], -1)
+    thick = {}
+    legs = {name: (start, end) for name, limb, start, end in bones if limb == "脚"}
+    for name, limb, start, end in bones:
+        sides = flesh_sides(lab, start, end, H, limb, legs.get({"右": "左", "左": "右"}[name[0]] + name[1:]))
+        for got in sides:
+            if got is not None:
+                add(got[0], f"{name}の肉付き")
+        if all(got is not None for got in sides):
+            thick[name] = round((sides[0][1] + sides[1][1]) / H, 2)
+    return thick
+
+
+FINGER_BONES = (("親指", (0, 1, 2, 3, 4)), ("人差し指", (0, 5, 6, 7, 8)), ("中指", (0, 9, 10, 11, 12)),
+                ("薬指", (0, 13, 14, 15, 16)), ("小指", (0, 17, 18, 19, 20)))   # 手首から指先までの関節（手の模型の点の番号）
+
+
+def finger_lines(hands, size, add) -> int:
+    """読めた手ごとに、手首から 5 本の指先までの骨を引く。関節は手の模型が元の絵から測った点で、絵の外へ出た指は引かない。
+    前のアタリは手首の印で止まり、指の数と向きを線画に任せていた。返すのは引いた指の数"""
+    w, h = size
+    drawn = 0
+    for points in hands or ():
+        for name, chain in FINGER_BONES:
+            line = [(float(points[k][0]), float(points[k][1])) for k in chain]
+            if all(0 <= x < w and 0 <= y < h for x, y in line):
+                add(line, f"{name}の骨")
+                drawn += 1
+    return drawn
+
+
+def strokes(base, frame, persp=None, labels=None, person=False, hands=None):
     """描き終わりの絵（土台）と体の点から、アタリの色鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
     内訳: {"drawn": [描いた線の what], "unread": {線: 絵の中に在るのに測れなかった訳}, "assumed": [], "count", "perspective",
     "measured", "present": [絵の中に見つかった物]}。引く線は present からだけ決める（決め打ちの一覧と照らさない）。
@@ -164,6 +290,9 @@ def strokes(base, frame, persp=None, labels=None, person=False):
         failed = [u for u in (frame.get("unread") or []) if u.startswith(("体の点を読めなかった訳", "体の点の見当"))]
         if skeleton is None and failed:
             unread["人物の骨組み"] = failed[0]
+    fingers = finger_lines(hands, base.size, add) if person else 0
+    if fingers:
+        present.append(f"指{fingers}本")
     # 人物のほかの物（動物・乗り物・建物・小物・背景の大きな形）: 物ごとに形・向き・大きさの当たり
     person_mask = None
     if skeleton is not None and skeleton.get("source") == "mask" and mf is not None:
@@ -238,7 +367,7 @@ def _upper_frame(base, frame):
     return {"kind": "figure", "size": base.size, "head_box": (cx - hw / 2, top, cx + hw / 2, top + H), "head_h": H,
             "head_w": hw, "eye_y": eye_y, "nose_x": nose_x, "shoulders": sh, "hips": dict(none), "elbows": elbows,
             "wrists": wrists, "knees": dict(none), "ankles": dict(none), "mask": mask, "feet_y": None,
-            "measured": {"points": "upper"}}
+            "joints": p, "measured": {"points": "upper"}}
 
 
 def present_point(c, frame, H):
@@ -405,6 +534,16 @@ def measured_head(base, frame):
     return (float(x0), float(top), float(x1), float(chin)), src
 
 
+def _fit_head(base, frame, chin):
+    """背景のある絵（主役の形が紙との差で取れていない絵）で、頭の丸を髪の外の縁へ合わせる。合わせられなければ None"""
+    from atelier.ai import body_frame, head_fit
+    joints, how = frame.get("joints") or {}, frame.get("measured") or {}
+    if how.get("points") == "guess" or (how.get("mask") != "local" and body_frame.mask_reliable(frame.get("mask"))) \
+            or "left_eye" not in joints or "right_eye" not in joints:
+        return None
+    return head_fit.measure(base, [joints["left_eye"][:2], joints["right_eye"][:2]], frame["head_h"], chin)
+
+
 def shoulder_line(frame):
     """肩の線の両端。体の点の肩を結び、描き終わりの絵の肩の上の縁（肩の点の列で、点を含むか点のすぐ下から始まる主役の形の
     上の端）の傾きが読めて、体の点の傾きと SHOULDER_AGREE 度以内なら、その傾きで、2 点の真ん中を通るように引き直す。
@@ -461,8 +600,19 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
         box, src = frame["head_box"], {"top": "mask", "chin": "skin", "width": "skin"}
     else:
         box, src = measured_head(base, frame)
+    fit = _fit_head(base, frame, box[3] if src["chin"] == "skin" else None)
+    chin_at = ((box[0] + box[2]) / 2, box[3])
+    if fit is None:
+        head_cross(add, box, frame["nose_x"], frame["eye_y"])
+    else:   # 顔の傾きのまま、丸と十字を引く
+        from atelier.ai.head_fit import turned
+        box, pivot, tilt = fit["box"], fit["pivot"], fit["tilt"]
+        src = {"top": "hair_edge", "width": "hair_edge", "chin": src["chin"], "tilt": round(math.degrees(tilt), 1)}
+        nose = (frame.get("joints") or {}).get("nose")
+        nose_x = turned(nose[:2], pivot, -tilt)[0] if nose is not None else pivot[0]
+        head_cross(lambda points, what: add([turned(q, pivot, tilt) for q in points], what), box, nose_x, pivot[1])
+        chin_at = turned(((box[0] + box[2]) / 2, box[3]), pivot, tilt)
     measured["頭"] = src
-    head_cross(add, box, frame["nose_x"], frame["eye_y"])
     present.append("頭")
     if (frame.get("measured") or {}).get("points") == "guess":
         unread["肩と腰の線・関節の位置"] = "体の点を模型で読めず見当しか無いので、見当の位置には描きません"
@@ -482,8 +632,7 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
     # 体の中心線: 頭の下（顎）から首・肩の真ん中・腰の真ん中を通す。主役の形から測った目印は、行ごとの胴の真ん中の折れ線を持つ
     center = frame.get("center_line")
     if not center and here["肩"]["右"] is not None and here["肩"]["左"] is not None:
-        chin_x = (box[0] + box[2]) / 2
-        center = [(chin_x, box[3]), ((shs["右"][0] + shs["左"][0]) / 2, (shs["右"][1] + shs["左"][1]) / 2)]
+        center = [chin_at, ((shs["右"][0] + shs["左"][0]) / 2, (shs["右"][1] + shs["左"][1]) / 2)]
         if here["腰"]["右"] is not None and here["腰"]["左"] is not None:
             center.append(((hps["右"][0] + hps["左"][0]) / 2, (hps["右"][1] + hps["左"][1]) / 2))
     if center and len(center) >= 2:
@@ -495,6 +644,7 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
             add([a, b], name)
         else:   # 横向きで線が短い。線は引かず、関節の印で示す（無い物ではないので測った訳に残す）
             measured[name] = "short"
+    bones = []
     # 手足の棒: 絵の中に在る関節を、肩→肘→手首、腰→膝→足首の順に結ぶ。肘の無い腕は手首へ結ばない（曲がりが分からない）
     for limb, chain in (("腕", ("肩", "肘", "手首")), ("脚", ("腰", "膝", "足首"))):
         for s in ("右", "左"):
@@ -509,6 +659,12 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
             if len(run) >= 2:
                 add(run, f"{s}{limb}の軸")
                 present.append(f"{s}{limb}")
+            if len(run) == 3:
+                names = ("上腕", "前腕") if limb == "腕" else ("もも", "すね")
+                bones += [(f"{s}{n}", limb, p, q) for n, p, q in zip(names, run, run[1:])]
+    thick = flesh_lines(base, bones, H, add)
+    if thick:
+        measured["肉付き"] = thick
     r = max(lw * 2, H * JOINT_TICK)
     for joint, store in here.items():
         for s in ("右", "左"):

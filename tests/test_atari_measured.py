@@ -29,7 +29,7 @@ STICKS = {f"{s}{limb}の軸" for s in ("右", "左") for limb in ("腕", "脚")}
 
 
 def kinds_ok(what):
-    return what in ALLOWED or what in STICKS or what.endswith("の印")
+    return what in ALLOWED or what in STICKS or what.endswith(("の印", "の肉付き"))   # 肉付きは、絵の縁で測れた腕と脚の外形
 
 
 def polyline(st):
