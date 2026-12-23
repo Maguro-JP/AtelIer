@@ -389,5 +389,19 @@ class RoundCountTest(unittest.TestCase):
         self.assertEqual(r["flaws"], [])
 
 
+class RoomTest(unittest.TestCase):
+    """室内は建物の外観と別に見る。測り方の試験は InteriorDesigner にある"""
+
+    def test_a_tilted_room_is_told_and_a_level_or_asked_one_is_not(self):
+        wide = building(size=768)
+        d = ImageDraw.Draw(wide)
+        for x in range(30, 768, 45):
+            d.line([(x, 30), (x, 740)], fill=(20, 20, 20), width=5)
+        tilted = wide.rotate(8, resample=Image.BICUBIC, fillcolor=(200, 220, 240))
+        self.assertEqual(sc.check(wide, "a cozy bedroom")["flaws"], [])
+        self.assertIn("部屋が傾いている", " ".join(sc.check(tilted, "a cozy bedroom")["flaws"]))
+        self.assertEqual(sc.check(tilted, "a cozy bedroom, dutch angle")["flaws"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,10 @@
   "mechanical_designer/atelier_parts/__init__.py": "7216a25a9c374a26f0bc112a4483930d8fb6d47a78f66fe7b02f1af6b04d6685",
   "mechanical_designer/atelier_parts/wheels.py": "73ab2f53e8fba5c49b3c963697d49d1b5ae3b1e4bbc3cca35d27b64031c492cf"
  },
+ "interior": {
+  "interior_designer/atelier_parts/__init__.py": "751802b6c930c7a58263e19c7468aac840de6a224ee8616230785095c9da4481",
+  "interior_designer/atelier_parts/rooms.py": "c2222f2864dbd71e005075248f312d6886727b273586f8a6cf72afddee796cd3"
+ },
  "solid": {
   "atelier_extension/designer3d/atelier_parts/__init__.py": "f3d164b6b9ff492b6227ff7f5b45a77e2353883a4445ba97a024649f45f584cb",
   "atelier_extension/designer3d/atelier_parts/to_3d.py": "8d789df1ffc2b6ce8054ff7f2ffe235c45c6bc49af01afa4867c932704458e47",

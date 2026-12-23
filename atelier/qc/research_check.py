@@ -94,13 +94,13 @@ def checklist_for(subject: str, research=None, ask_web=None, fetch=None, path: P
             "note": res.get("note", "")}
 
 
-def _measure_count(image, tool: str):
+def _measure_count(image, tool: str, want: int):
     from atelier.qc import subject_check as sc
     if tool == "wheels":
         from atelier.ai import phase_tools as pt
         from atelier.machine import wheels
-        r = wheels.check(pt.luminance(image))
-        return (len(r["tires"]), "") if r["readable"] else (None, r.get("reason", "車輪が読めません"))
+        r = wheels.count(pt.luminance(image), want)
+        return (r["count"], "") if r["readable"] else (None, r.get("reason", "車輪が読めません"))
     r = sc.count_blobs(image)
     return (r["count"], "") if r.get("readable") else (None, r.get("reason", "塊が読めません"))
 
@@ -127,7 +127,7 @@ def evaluate(image, checklist) -> dict:
             if tool is None:
                 unreadable.append(f"{name}: 数える道具がありません")
                 continue
-            n, why = _measure_count(image, tool)
+            n, why = _measure_count(image, tool, e)
             if n is None:
                 unreadable.append(f"{name}: {why}")
                 continue

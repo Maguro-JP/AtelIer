@@ -92,8 +92,8 @@ class FetchTest(unittest.TestCase):
             self.assertEqual(got, list(specialties.FIELDS))
             # 0.1.512 で 4 つを入れ終えた人（印は "1"）には、そのあとの版で移した分野だけを入れる
             got.clear()
-            self.assertEqual(setup.carry_over(Store(update_checked="2026-12-24", parts_carried="1")), ["MechanicalDesigner"])
-            self.assertEqual(got, ["machine"])
+            self.assertEqual(setup.carry_over(Store(update_checked="2026-12-24", parts_carried="1")), ["MechanicalDesigner", "InteriorDesigner"])
+            self.assertEqual(got, ["machine", "interior"])
 
     def test_the_list_matches_the_pinned_versions(self):
         """照合の一覧は、取っておいた版の中身と同じ（ずれると、利用者の所で必ず入らない）"""

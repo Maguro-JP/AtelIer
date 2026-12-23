@@ -51,6 +51,7 @@ PATTERN_DIFF_MOST = 0.18     # 模様の繰り返しの、隣の区画との差�
 TEXT_SIMILAR_LEAST = 0.8     # 頼んだ文字と読んだ文字の近さ
 LOW_ANGLE = ("from below", "from above", "low angle", "high angle", "worm's eye", "bird's eye", "fisheye",
              "見上げ", "見下ろし", "俯瞰", "あおり", "魚眼")
+TILTED = ("dutch angle", "tilted", "fisheye", "isometric", "傾い", "斜めのカメラ", "魚眼")   # 部屋の縦の線が傾いてよい頼み
 # 数の決まった乗り物の車輪（見える数の上限）。車は向きで見える数が変わるので入れない
 WHEELS = {"unicycle": 1, "bicycle": 2, "bike": 2, "motorcycle": 2, "tricycle": 3,
           "一輪車": 1, "自転車": 2, "バイク": 2, "三輪車": 3}
@@ -107,8 +108,8 @@ COVERAGE = {
                  ["窓の大きさのそろい", "階の数"]),
     "landscape": (["地平線の傾き", "水の光・葉のつや", "空と地面の間の塗り残し（この検品）", "空が下の逆さの絵（この検品）"],
                   ["山の稜線の重なり", "影の向きのそろい"]),
-    "interior": (["地平線の傾き", "遠近の収束", "縦の線の倒れ（この検品）", "消える点のそろい（この検品）"],
-                 ["家具の脚の数", "床と壁の境目"]),
+    "interior": (["地平線の傾き", "遠近の収束", "部屋の傾き（InteriorDesigner の rooms）"],
+                 ["家具の脚の数", "床と壁の境目", "奥へ向かう線のそろい"]),
     "object": (["頼んだ物（wd-tagger）", "画面の重さ", "頼んだ数と塊の数（この検品）", "その場で調べた項目（research_check）"],
                ["部品の並び（その場で調べた項目のうち order は測る道具が無い）"]),
     "text": (["頼んだ文字が読めるか（OCR があるとき、この検品）"], ["字の形の崩れ（OCR が無いとき）", "ロゴの左右対称"]),
@@ -368,7 +369,14 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
         (missing if res.get("missing_part") else unreadable).append(f"{name}: {res.get('reason', '読めません')}")
         return False
 
-    if k in ("building", "interior"):
+    if k == "interior":
+        from atelier.ai import phase_tools as pt
+        from atelier.interior import rooms
+        room = rooms.check(pt.luminance(image), tilted=any(_has(low, w) for w in TILTED))
+        if need("部屋の傾き", room):
+            numbers["room_lean"] = room["lean"]
+            flaws += room["flaws"]
+    if k == "building":
         if not any(_has(low, w) for w in LOW_ANGLE):
             v = vertical_lean(image)
             if need("縦の線", v):
