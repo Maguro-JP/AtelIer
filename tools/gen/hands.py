@@ -23,6 +23,7 @@ from __future__ import annotations
 import cdhome
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -228,6 +229,24 @@ def _sample(a, xy):
             + a[y0 + 1, x0] * (1 - fx) * fy + a[y0 + 1, x0 + 1] * fx * fy)
 
 
+def _hue_step(col, palm_col, least):
+    """1 本の筋が、手のひらと同じ赤みの側と、赤みの無い側に分かれるなら、その境の位置。分かれなければ None。
+    指の影や光では、赤みは筋の中でなだらかに変わる。両側の赤みの差が手のひらの半分を超える境だけで切る"""
+    warm = float(palm_col[0] - palm_col[2])
+    least = max(3, int(np.ceil(least)))
+    if warm < WARM_LEAST or len(col) < 2 * least:
+        return None
+    red = (col[:, 0] - col[:, 2]) / warm
+    best = None
+    for k in range(least, len(red) - least + 1):
+        a, b = float(np.median(red[:k])), float(np.median(red[k:]))
+        if max(a, b) >= WARM_SHARE and min(a, b) < 0.5 and abs(a - b) > 0.5:
+            gap = abs(float(red[:k].mean() - red[k:].mean()))
+            if best is None or gap > best[0]:
+                best = (gap, k)
+    return None if best is None else best[1]
+
+
 def _strips(a, lm, t, palm_col, tol, ext=1.0, depth=0.07):
     """指の扇を横に切る 1 本の線の上で、両側を区切られた手の色の筋（中心と幅）を返す。
     線は 4 本の指の点（付け根から指先へ t の所）を結び、両端の指から指 1 本分だけ外へ延ばす。
@@ -261,7 +280,9 @@ def _strips(a, lm, t, palm_col, tol, ext=1.0, depth=0.07):
         while j < n and not cut[j]:
             j += 1
         if i > 0 and j < n and j - i >= 0.2 * s:
-            out.append((xy[(i + j) // 2], float(j - i)))
+            k = _hue_step(col[i:j], palm_col, 0.2 * s)   # 指と隣の隙間が、輪郭の線の薄い所でつながった筋
+            for p0, p1 in ((i, j),) if k is None else ((i, i + k), (i + k, j)):
+                out.append((xy[(p0 + p1) // 2], float(p1 - p0)))
         i = j
     return out
 
@@ -310,7 +331,8 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0, *, ghost_paths=None) -> d
                 ch["at"].append((xy, w))
             else:
                 chains.append({"c": c, "w": [w], "last": r, "at": [(xy, w)]})
-    gaps = {id(xy) for ch in chains if _gap(a, ch, palm_col, perp, lm) for xy, _w in ch["at"]}
+    opened = [ch["c"] for ch in chains if _gap(a, ch, palm_col, perp, lm)]
+    gaps = {id(xy) for ch in chains if ch["c"] in opened for xy, _w in ch["at"]}
     chains = [ch for ch in chains if id(ch["at"][0][0]) not in gaps]
     rows = [[(c, w) for c, w, xy in r if id(xy) not in gaps] for r in rows]
     out["rows"] = [len(r) for r in rows]
@@ -342,7 +364,7 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0, *, ghost_paths=None) -> d
     # 指の点どうしの一番狭い間（真ん中で切った所）。指 1 本の幅より広く離れていれば、指どうしは重なっていない
     mid = np.array([lm[k] + (lm[k + 3] - lm[k]) * 0.5 for k in FAN])
     out["apart"] = round(float(np.linalg.norm(np.diff(mid, axis=0), axis=1).min()) / (width or 1.0), 2)
-    out["ghost"] = ghost_fingers(a, lm, palm_col, fingers, perp, width, paths=ghost_paths)
+    out["ghost"] = ghost_fingers(a, lm, palm_col, fingers, perp, width, paths=ghost_paths, opened=opened)
     return out
 
 
@@ -388,7 +410,7 @@ def _gap(a, chain, palm_col, perp, lm) -> bool:
     return float(np.abs(col[step:] - col[:-step]).sum(1).max()) < TIP_STEP
 
 
-def ghost_fingers(a, lm, palm_col, fingers, perp, width, *, paths=None) -> int:
+def ghost_fingers(a, lm, palm_col, fingers, perp, width, *, paths=None, opened=()) -> int:
     """数えた指の間に、薄く出た余分な指（下の色が透けた指）がいくつあるか。
     指の間の隙間のうち、指 1 本の幅の 0.6 倍より広い所の真ん中の色を、切った線ごとに見る。
     隙間の色が、手の色と扇の外（背景）の色の間（手の色への近さが背景の 3〜8 割）にある線が 3 本以上なら、薄い指とする。
@@ -405,6 +427,8 @@ def ghost_fingers(a, lm, palm_col, fingers, perp, width, *, paths=None) -> int:
     n = 0
     for c0, c1 in zip(cs, cs[1:]):
         if c1 - c0 < 1.6 * width:   # 隙間が指 0.6 本分に満たない
+            continue
+        if any(c0 < c < c1 for c in opened):   # 背景の見えている隙間と分かった所。背景が手の色に近いだけで、薄い指ではない
             continue
         hits = 0
         trail = []
@@ -533,6 +557,76 @@ def best_crop(im, box, rot, *, return_transform=False):
             if best is None or p > best[0]:
                 best = (p, c, rect, rot + d)
     return best[1:] if return_transform else best[1]
+
+
+ROOMS = (1.35, 1.5, 1.75, 2.0)   # 読んだ点の広がりに対する枠の余白。切り方を変えて読み直す回数でもある（私の推測の値）
+
+
+def _refit(im, best, room):
+    """読んだ手の点から枠を取り直した切り出し。手らしさの高い切り出しは手が枠いっぱいで、指先を切り落とすことがある。
+    点の広がりの room 倍の正方形を、手首から中指の付け根への向きを上にして切り直す（MediaPipe の追跡と同じやり方）"""
+    c, rect, rot = best
+    lm = landmarks(c)[1].astype(float)
+    # landmarks は、正方形に余白を足した 448 画素の座標で返す。回して広げた切り出しの点を、元の絵の座標へ戻す
+    t = np.radians(rot)
+    back = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    mid = np.array([(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2])
+    pts = (lm - 224) * max(c.size) / 448 @ back.T + mid
+    way = pts[9] - pts[0]
+    turn = float(np.degrees(np.arctan2(way[0], -way[1])))
+    t = np.radians(turn)
+    up = np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]])
+    flat = (pts - mid) @ up.T
+    lo, hi = flat.min(0), flat.max(0)
+    r = float((hi - lo).max()) / 2 * room
+    if not np.isfinite(r) or r < 32 or r > max(im.size):   # 小さすぎる切り出しは手と読み違え（best_crop）、大きすぎる枠は点がでたらめ
+        return None
+    x, y = up.T @ ((lo + hi) / 2) + mid
+    big = r * 1.42   # 回した四角の角まで絵の画素で埋める（角が 1 色だと、指先の外が見えない）
+    wide = im.crop((round(x - big), round(y - big), round(x + big), round(y + big)))
+    wide = wide.rotate(turn, resample=Image.BICUBIC, fillcolor=im.getpixel((0, 0)))
+    at = (wide.width - 2 * r) / 2
+    return wide.crop((round(at), round(at), round(at + 2 * r), round(at + 2 * r)))
+
+
+def _kind(note):
+    """指摘の種類（数値と括弧の中を除いた語）。切り方で変わる数値の違いを、別の指摘と数えないため"""
+    return re.sub(r" [0-9.]+", "", re.sub(r"（.*", "", note)).strip()
+
+
+def measure_steady(im, box, rot):
+    """手を 5 通りに切り出して測り、読めた回の過半数で出た指摘だけを崩れとして返す（数値, 指摘）。
+    読めない回は指摘を数え切らずに終わるので、票に混ぜない（混ぜると、崩れの票が足りずに通る）。読めない回の方が多い手は、読めない手とする。
+    1 回の切り出しでは、枠の数画素の違いで指の数や長さの比が揺れ、正しい 5 本指の手を「指が多い」と読んで描き直した（B-497）。
+    固定の見本では、崩れた手 21 を 1 つも通さずに、崩れていない手の指摘が減った。
+    最初の切り出しで手と読めないときは、枠を取り直せないので、その結果のまま返す"""
+    first = best_crop(im, box, rot, return_transform=True)
+    m, bad, _ = measure(first[0])
+    if any(b.startswith("読めない") for b in bad):
+        return m, bad
+    reads = [(m, bad)]
+    for room in ROOMS:
+        c = _refit(im, first, room)
+        if c is not None:
+            m, bad, _ = measure(c)
+            reads.append((m, bad))
+    if len(reads) <= len(ROOMS):
+        return reads[0]
+    blind = [r for r in reads if any(b.startswith("読めない") for b in r[1])]
+    if len(blind) * 2 > len(reads):
+        return blind[0]
+    reads = [r for r in reads if r not in blind]
+    votes = {}
+    for _m, notes in reads:
+        for k in {_kind(b) for b in notes}:
+            votes[k] = votes.get(k, 0) + 1
+    kept = {k for k, n in votes.items() if n * 2 > len(reads)}
+    # 数値は、残った指摘に最も近い読みから取る（同じなら先に読んだ方）。その読みに無い指摘は、出た読みの文を足す
+    m, notes = min(reads, key=lambda r: len({_kind(b) for b in r[1]} ^ kept))
+    out = [b for b in notes if _kind(b) in kept]
+    for k in kept - {_kind(b) for b in out}:
+        out.append(next(b for _m, more in reads for b in more if _kind(b) == k))
+    return m, sorted(out, key=lambda b: next(i for i, b2 in enumerate(b for _m, more in reads for b in more) if b2 == b))
 
 
 def main():

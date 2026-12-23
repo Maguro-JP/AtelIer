@@ -94,12 +94,10 @@ class CleanKeepsOriginalTest(unittest.TestCase):
             def _litert(self):
                 pass
 
-            def best_crop(self, im, box, ang):
-                return im.crop(box)
-
-            def measure(self, crop):
+            def measure_steady(self, im, box, ang):
+                crop = im.crop(box)
                 dark = sum(crop.convert("L").getdata()) / (crop.width * crop.height) < 128
-                return ({"palm": 1.0, "thumb": 1.0 if dark else 1.3, "fingers": {"count": 5}}, [], None)
+                return ({"palm": 1.0, "thumb": 1.0 if dark else 1.3, "fingers": {"count": 5}}, [])
         with mock.patch.object(handcheck, "_hands", lambda: Hands()), \
                 mock.patch.object(handcheck, "ensure_models", lambda fetch=True: True), \
                 mock.patch.object(handcheck, "find_hands", lambda h, im: ["10,10,60,60:0", "100,100,150,150:0"]):

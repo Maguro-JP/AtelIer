@@ -24,6 +24,7 @@ class LandmarkBoundsTest(unittest.TestCase):
                 self.assertTrue(problems[0].startswith("読めない"), problems)
 
     def test_bad_first_hand_does_not_skip_checking_the_second(self):
+        from itertools import chain, repeat
         from unittest.mock import patch
         from atelier.qc import hand_check
         from tests.test_hand_thresholds import hands
@@ -31,13 +32,14 @@ class LandmarkBoundsTest(unittest.TestCase):
         image, good = hand()
         bad = good.copy()
         bad[5] = (448, 200)
+        reads = chain([bad], repeat(good))   # 1 本目の手は読めない。2 本目の手は、切り出しを変えて何回読んでも読める
         with patch.dict("os.environ", {"ATELIER_CHECK": ""}), \
                 patch.object(hand_check, "_hands", return_value=hands), \
                 patch.object(hands, "_litert"), \
                 patch.object(hand_check, "ensure_models", return_value=True), \
                 patch.object(hand_check, "find_hands", return_value=["1,2,64,65:0", "70,20,140,90:0"]), \
-                patch.object(hands, "best_crop", return_value=image), \
-                patch.object(hands, "landmarks", side_effect=[(image.copy(), bad, 0.9), (image.copy(), good, 0.9)]), \
+                patch.object(hands, "best_crop", return_value=(image, (0, 0, *image.size), 0.0)), \
+                patch.object(hands, "landmarks", side_effect=lambda _c: (image.copy(), next(reads), 0.9)), \
                 patch.object(hand_check, "_add_missed_hands"), \
                 patch.object(hand_check, "check_feet", return_value=([], [], "")), \
                 patch.object(hand_check, "_add_face", side_effect=lambda out, *args: out), \

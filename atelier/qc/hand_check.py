@@ -396,9 +396,8 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     for i, b in enumerate(boxes, 1):
         box, ang = b.split(":")
         x0, y0, x1, y1 = (int(v) for v in box.split(","))
-        # 枠の大きさと向きを少しずつ変え、手らしさの最も高い切り出しで測る（枠のままでは指先が切れ、指を数えられなかった）
-        crop = hands.best_crop(im, (x0, y0, x1, y1), float(ang))
-        m, bad, _ = hands.measure(crop)
+        # 枠の大きさと向きを少しずつ変えて切り出し、5 通りの読みの多数で決める（1 回の読みは、枠の数画素の違いで揺れた）
+        m, bad = hands.measure_steady(im, (x0, y0, x1, y1), float(ang))
         seen = not any(str(x).startswith("読めない") for x in bad)
         out["hands"].append({"box": [x0, y0, x1, y1], "angle": float(ang), "measure": m, "bad": bad, "seen": seen})
         out["readable"] = out["readable"] or seen
