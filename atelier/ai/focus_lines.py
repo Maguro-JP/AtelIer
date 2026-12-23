@@ -11,11 +11,13 @@ NEAR = 4             # 線の縁を探す距離（同じ。私の推測）
 SOFT = 5.0           # 縁の幅がこれ以上ならぼけた縁（画素、短い辺 832 のとき。くっきりした線は 2〜4。私の推測）
 SOFTER = 1.6         # その絵の線の幅の中央の、これ倍以上であること（絵の全体が柔らかい絵では外さない。私の推測）
 FAINT = 3.0          # 縁の一番急な所の色の差（Lab、1 画素あたり）がこれより小さい線は、長くても物の縁とみない（私の推測）
+HARD = 8.0           # 一番急な所の色の差がこれ以上なら、くっきりした縁（ぼけた背景の縁は 7.6 まで。私の推測）
+DRAWN = 2.5          # 線の所が、両脇（NEAR 画素）よりこれ（Lab の L）以上暗ければ、元の絵に描かれた線とみて残す（私の推測）
 LONG = 0.15          # これより長く（短い辺の割合）、色の差のある線は残す（私の推測）
 
 
 def widths(reference, paths):
-    """線ごとの（縁の幅、一番急な所の色の差、長さ）。幅と長さは短い辺 832 の画素。短くて測れない線は None"""
+    """線ごとの（縁の幅、一番急な所の色の差、長さ、両脇より暗い量）。幅と長さは短い辺 832 の画素。短くて測れない線は None"""
     import numpy as np
     from scipy.ndimage import gaussian_filter, map_coordinates
     from skimage.color import rgb2lab
@@ -47,7 +49,9 @@ def widths(reference, paths):
             while b < len(row) - 1 and row[b + 1] >= 0.5 * top:
                 b += 1
             wide.append(b - a + 1)
-        out.append((float(np.median(wide)), float(np.median(peak)), 2.0 * len(q)))
+        light = color[..., 0]
+        valley = np.minimum(light[:, REACH - NEAR], light[:, REACH + NEAR]) - light[:, REACH - 1:REACH + 2].min(1)
+        out.append((float(np.median(wide)), float(np.median(peak)), 2.0 * len(q), float(np.median(valley))))
     return out
 
 
@@ -62,6 +66,7 @@ def sharp(reference, paths, major, size=None):
     if not known:
         return paths, major
     least = max(SOFT, SOFTER * statistics.median(known))
-    keep = [getattr(path, "mark", False) or g is None or g[0] < least or (g[1] >= FAINT and g[2] > LONG * 832)
+    keep = [getattr(path, "mark", False) or g is None or g[0] < least or g[1] >= HARD or g[3] >= DRAWN
+            or (g[1] >= FAINT and g[2] > LONG * 832)
             for path, g in zip(paths, got)]
     return [p for p, k in zip(paths, keep) if k], sum(keep[:major])
