@@ -15,7 +15,7 @@ on:
         required: false
         default: "7"
       only:
-        description: "face を入れると、描き切らずに、小さい顔の描き直しだけを比べる（atelier/bench/face_bench.py）"
+        description: "face か hand を入れると、描き切らずに、小さい顔か崩れた手の描き直しだけを比べる（atelier/bench/face_bench.py）"
         required: false
         default: ""
 permissions:
@@ -53,7 +53,8 @@ jobs:
           ATELIER_FETCH: "1"
           BENCH_MODEL: ${{ inputs.model }}
           BENCH_SEED: ${{ inputs.seed }}
-          BENCH_SCRIPT: ${{ inputs.only == 'face' && 'face_bench' || 'hires_bench' }}
+          BENCH_SCRIPT: ${{ inputs.only && 'face_bench' || 'hires_bench' }}
+          BENCH_ONLY: ${{ inputs.only }}
         run: |
           mkdir -p hires-out
           nohup bash -c 'python -u -m atelier.bench.$BENCH_SCRIPT hires-out > hires-out/run.log 2>&1; echo $? > hires-out/exit' > /dev/null 2>&1 &

@@ -1,8 +1,8 @@
-"""全身の絵の小さい顔を、本物の模型で囲みの中だけ描き直すと、目が整うかを見る台。
+"""全身の絵の小さい顔と崩れた手を、本物の模型で囲みの中だけ描き直すと、整うかを見る台。
 
 全身の絵では瞳が 18 画素ほどしか無く、模型は瞳の中を描ききれない。アタリで顔を描き直すかどうかと、強さ・言葉を決めるために、
 元の絵 1 枚から条件を変えて描き直し、全部の絵と、体の点・手足顔の検品の結果を残す。どれが良いかは絵を見て決める（点では決めない）。
-使い方: python -m atelier.bench.face_bench 出力の置き場（Actions の hires-bench で only に face を入れる）"""
+使い方: python -m atelier.bench.face_bench 出力の置き場（Actions の hires-bench で only に face か hand を入れる）"""
 from __future__ import annotations
 
 import json
@@ -14,7 +14,9 @@ from pathlib import Path
 from atelier.bench.hires_bench import PROMPT, default_model, fetch_checkers, fetch_painter
 
 SIZE = (832, 1216)
-WAYS = (("prompt", 0.4), ("prompt", 0.5), ("fix", 0.4))   # 渡す言葉（頼みの言葉のまま / 直しの言葉）と強さ
+# 渡す言葉（頼みの言葉のまま / 直しの言葉 / 両方）と強さ
+WAYS = {"face": (("prompt", 0.4), ("prompt", 0.5), ("fix", 0.4)),
+        "hand": (("fix", 0.6), ("both", 0.6), ("fix", 0.75), ("both", 0.75), ("both", 0.9))}
 
 
 def run(out: Path) -> int:
@@ -37,17 +39,23 @@ def run(out: Path) -> int:
         print(name, rows[-1], flush=True)
         return points
 
+    part = os.environ.get("BENCH_ONLY") or "face"
     start = time.time()
     base = painter.paint(prompt, seed, size=SIZE).convert("RGB")
-    box = pt.face_box(look("base", base, time.time() - start))
-    if box is None:
-        print("顔の点が読めないので、描き直しません", flush=True)
+    points = look("base", base, time.time() - start)
+    if part == "face":
+        spots = [(pt.face_box(points), "face")]
+    else:   # アタリと同じ、崩れた手の 1 つ目
+        from atelier.qc import hand_check
+        spots = [r for r in hand_check.bad_regions(phases.Checks.hands(base, prompt)) if r[1] == "hand"][:1]
+    if not spots or spots[0][0] is None:
+        print("描き直す所が見つかりません", flush=True)
         return 1
-    mask = phases._mask(base.size, [(box, "face")])
+    mask = phases._mask(base.size, [(tuple(b), k) for b, k in spots])
     mask.save(out / "mask.png")
-    for words, strength in WAYS:
+    for words, strength in WAYS[part]:
         start = time.time()
-        text = prompt if words == "prompt" else phases.FIX_WORDS["face"]
+        text = {"prompt": prompt, "fix": phases.FIX_WORDS[part], "both": f"{phases.FIX_WORDS[part]}, {prompt}"}[words]
         fixed = phases._inside(painter.redraw(text, seed + 733, base, mask, strength=strength, clean=True), base, mask)
         look(f"{words}-{strength}", fixed, time.time() - start)
     return 0
