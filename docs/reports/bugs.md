@@ -3348,4 +3348,4 @@
 - 数字: 本物の模型の直し 11 枚（顔 5、手 6）で 18〜251 個。新しい物差しで増えた孤立した斑点は 0〜4 個、わざと散らかした点は 14 個のうち 14 個
 - 直し: 形を描き直す直しは、孤立した斑点の増えた数（`phase_dirt.spots_added`。どの線にもつながらない小さい暗い塊と、周りから浮いた印を絵ごとに数えて比べる）で見る。仕上げの直しのあとの後始末も、孤立した斑点だけを戻す（前は描き直した線の切れ端を前の絵に戻し、直した目や指を欠けさせた）
 - 一緒に入れた守り: 手・足・顔を 1 つずつ比べ、正しかった所が 1 つでも崩れた直しは採らない（`phases.broken_parts`）。前は合計の重さで比べ、直った手の陰で別の手が崩れても採れた
-- 試験: tests/test_phase_dirt.py の `test_a_moved_line_is_not_a_spot`、tests/test_atari_lift.py
+- 試験: tests/test_phase_dirt.py の `test_a_moved_line_is_not_a_spot`、tests/test_atari_small_face.py
