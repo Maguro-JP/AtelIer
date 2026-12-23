@@ -4808,7 +4808,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"裏で描き直した{limb['name']}は、骨の長さがまだ合わないので採りません")
             return None
         tags = st.get("base_tags")
-        if _severity(hands_of(fixed, tags).get("bad", [])) > _severity(hands_of(raw, tags).get("bad", [])) \
+        if broken_parts(hands_of(raw, tags), hands_of(fixed, tags), mask) \
                 or pd.spots_added(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{limb['name']}」の土台の直し") is raw:
             return None
         return fixed
