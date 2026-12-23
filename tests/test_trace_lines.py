@@ -185,44 +185,37 @@ def ink_until_clean(path, request, width):
     return ref, shown["線画"], shown["清書"]
 
 
-class CleanInkCarriesMoreThanLineArt(unittest.TestCase):
-    """清書（G ペン）は線画の線をなぞるだけで終わらず、線画の道が落とした元絵の線（兜の格子・鍔・輪郭の切れ目のような短い線）と、
-    線画で引かなかった髪の 1 本 1 本を引く（利用者の指摘「ラフ画から清書まで線の量が少なくて、描きたい絵がわからない」
-    「線画は細部まで確り描く必要は無い。清書以降に時間をあげてほしい」）。実寸の騎士（832×1216）で、直す前は清書が線画と同じ
-    164 本・再現率 0.854、直した後は 183 本・0.886。足す線は G ペンの入り抜きで切れ端に見えない長さ（短い辺の 3%）からにしている"""
+class CleanInkKeepsTheLineArt(unittest.TestCase):
+    """線画は線の太さと色以外ほぼ完成した絵。元絵の線（兜の格子・鍔・髪の 1 本 1 本のような短い線を含む）は線画で引き終え、
+    清書（G ペン）は同じ線の太さと色だけを変える。実寸の騎士（832×1216）で、前は清書が線画に無い線を足して形を直していた"""
 
-    def test_knight_clean_ink_adds_the_missed_lines(self):
+    def test_knight_line_art_is_already_complete(self):
         from atelier.paint import stroke_render
 
         ref, line, clean = ink_until_clean(KNIGHT, "a knight standing, full body", 0)
         got_line = trace_lines.agreement(stroke_render.render(line, ref.size), ref)
         got_clean = trace_lines.agreement(stroke_render.render(clean, ref.size), ref)
         numbers = {"線画": (len(line), got_line), "清書": (len(clean), got_clean)}
-        self.assertGreaterEqual(len(clean), len(line) + 10, numbers)
-        self.assertGreaterEqual(got_clean["recall"], 0.88, numbers)
-        self.assertGreaterEqual(got_clean["recall"], got_line["recall"] + 0.03, numbers)
-        self.assertGreaterEqual(got_clean["precision"], 0.9, numbers)   # 足した線も元絵の線の上にある
+        self.assertGreaterEqual(got_line["recall"], 0.92, numbers)   # 線画だけで元絵の線がそろう
+        self.assertGreaterEqual(got_clean["recall"], got_line["recall"] - 0.01, numbers)   # 清書は線画の線を落とさない
+        self.assertGreaterEqual(got_clean["precision"], 0.9, numbers)
 
-    def test_line_art_leaves_hair_strands_to_the_clean_ink(self):
-        """線画は髪の 1 本 1 本（髪の上の短い補足の線）を引かず、清書が引く。線画の線の数は減っても、清書には全部ある"""
-        import math as _m
-
+    def test_line_art_already_has_the_hair_strands(self):
+        """髪の 1 本 1 本（髪の上の短い補足の線）も線画で引き、清書で初めて出る髪の線を残さない"""
         from atelier.ai import hair_strokes
 
         ref, line, clean = ink_until_clean(FEMALE, "a girl standing, full body", 0)
         hair = hair_strokes.mask(ref, ref.size)
         self.assertIsNotNone(hair)
-        u = min(ref.size)
 
         def strands(strokes):
             minor = [[p[:2] for p in s["points"]] for s in strokes if s.get("what") == "形の補足"]
-            flags = hair_strokes.hair_paths(minor, hair)
-            return [p for p, f in zip(minor, flags)
-                    if f and sum(_m.dist(a, b) for a, b in zip(p, p[1:])) < phases.HAIR_STRAND * u]
+            return [p for p, f in zip(minor, hair_strokes.hair_paths(minor, hair)) if f]
 
-        self.assertEqual(strands(line), [], "線画に髪の 1 本 1 本の線がある")
-        # 線画の影・明暗のペンの斜線（線で入れる影）は清書に載せないので、線の数は斜線を除いて比べる
-        self.assertGreater(len(clean), len([s for s in line if s.get("what") != "線で入れる影"]))
+        drawn = np.asarray([p[:2] for s in line for p in s["points"]], float)
+        self.assertGreater(len(strands(clean)), 0)
+        late = [p for p in strands(clean) if np.median([np.hypot(*(drawn - q).T).min() for q in np.asarray(p, float)]) > 3]
+        self.assertEqual(late, [], "清書で初めて出た髪の線がある")
 
 
 def _wobble(points):

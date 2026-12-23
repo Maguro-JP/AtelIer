@@ -6,12 +6,13 @@
 塗りに任せる。引くとしても細く薄い線にする。
 
 線ごとに、元絵で線の両脇（法線の向きに BORDER_SIDE 画素）の色を読み、次のどれにも当たらない所を「色の境の点」とする。
-- 元絵に描かれた線（真ん中が両脇より暗い谷、または明るい筋）
+- 元絵に描かれた線（真ん中が両脇より暗い谷、または明るい筋。細い線は valley_lines.drawn で見る。4 画素離れた両脇だけで見ると、
+  片側の暗い細い線を見落とし、手と脚の輪郭が薄い灰色になった）
 - 人物と背景の境（trace_lines._figure）
 - 部位分けで部位の違う境（phase_tools.parts_known が読めたとき）
 - 墨のように暗い所の縁（太い線、目、黒い服の縁）
 - 両脇の色がほとんど同じ所（境ではない）
-- 両脇の色が大きく違う所（別の物どうしの境。前は、人物の形が背景と分けられない絵で、手と脚の輪郭が薄い灰色になった）
+- 両脇の明るさが大きく違う所（別の物どうしの境。人物の形が背景と分けられない絵で、手と脚の輪郭が薄い灰色になった）
 色の境の点が BORDER_RUN 画素より長く続く所を、線から切り分けて色の境の線にする（色の境の点が BORDER_SHARE より多い線は
 1 本ごと）。1 本の輪郭の線が途中だけ色の境を走ることが多く（手本の剣士で清書の線の 3 割）、線ごとに分けると半端に残った。
 色の境の線は、短い物は引かず、長い物は輪郭の線の半分以下の太さ（1 画素より細いと点線に割れるので BORDER_LEAST まで）・薄い墨で引く。
@@ -25,7 +26,7 @@ BORDER_VALLEY = 6.0   # 真ん中が両脇よりこれ（Lab の L）以上暗�
 BORDER_DARK = 35.0    # 真ん中がこれ（Lab の L）より暗い所は、墨の形（太い線、目、黒い服の縁）の上とみる（trace_lines.LIGHT_INK と同じ）
 BORDER_INK_SIDE = 22.0  # 両脇のどちらかがこれ（Lab の L）より暗い所も墨の形の縁とみる。影の濃い赤（L 30 前後）の縁は色の境のまま（私の推測）
 BORDER_STEP = 8.0     # 両脇の色の差（Lab の距離）がこれより小さい所は境でないとみる（私の推測）
-BORDER_OBJECT = 40.0  # 両脇の色の差（Lab の距離）がこれ以上の所は、別の物どうしの境（肌と壁、肌と紺の服）とみて輪郭のまま引く（私の推測）
+BORDER_LIGHT = 15.0   # 両脇の明るさの差（Lab の L）がこれ以上の所は、別の物どうしの境（肌や赤いマフラーと暗い壁）とみて輪郭のまま引く（私の推測）
 BORDER_SHARE = 0.6    # 線の点のこの割合より多くが色の境の点なら、1 本ごと色の境の線（私の推測）
 BORDER_RUN = 12.0     # 色の境の点がこの長さ（画素）より長く続く所だけを切り分ける。短い続きは測りのむら（trace_lines.LIGHT_RUN と同じ）
 BORDER_DROP = 0.04    # これより短い（割合、短い辺）色の境の線は引かない（私の推測）
@@ -45,7 +46,7 @@ def _lab(reference):
     return np.stack([gaussian_filter(lab[..., c], 1.0) for c in range(3)], -1)
 
 
-def _border_points(xy, lab, body, labels):
+def _border_points(xy, lab, body, labels, drawn):
     """線の点（元絵の大きさの (x, y)）ごとに、色の境の点かどうか"""
     import numpy as np
     from scipy.ndimage import map_coordinates
@@ -70,9 +71,12 @@ def _border_points(xy, lab, body, labels):
     step = np.linalg.norm(a - b, axis=1)
     ya, xa = cell(qa)
     yb, xb = cell(qb)
-    border = (valley < BORDER_VALLEY) & (ridge < BORDER_VALLEY) & (step >= BORDER_STEP) & (step < BORDER_OBJECT)
+    border = (valley < BORDER_VALLEY) & (ridge < BORDER_VALLEY) & (step >= BORDER_STEP)
     border &= (c[:, 0] >= BORDER_DARK) & (np.minimum(a[:, 0], b[:, 0]) >= BORDER_INK_SIDE)
+    border &= np.abs(a[:, 0] - b[:, 0]) < BORDER_LIGHT
     border &= body[ya, xa] == body[yb, xb]
+    ym, xm = cell(r)
+    border &= ~drawn[ym, xm]
     if labels is not None:
         border &= labels[ya, xa] == labels[yb, xb]
     return border
@@ -82,7 +86,7 @@ def _context(reference):
     import numpy as np
 
     from atelier.ai import phase_tools as pt
-    from atelier.ai import trace_lines
+    from atelier.ai import trace_lines, valley_lines
 
     lab = _lab(reference)
     body = trace_lines._figure(lab)
@@ -92,7 +96,8 @@ def _context(reference):
         labels = None
     if labels is not None and np.asarray(labels).shape != body.shape:
         labels = None
-    return lab, body, labels
+    rgb = reference.convert("RGB")
+    return lab, body, labels, valley_lines.drawn(rgb, trace_lines.drawn_and_edges(rgb)[2])
 
 
 def _flags(st, ctx, scale, *, split=True, keep=None, keep_from=0.0):

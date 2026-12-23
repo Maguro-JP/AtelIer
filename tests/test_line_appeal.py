@@ -31,8 +31,19 @@ SHEET = ROOT / "library/feedback/settei/2026-10-18/swordswoman/swordswoman-1-mai
 SIDE = (960, 220, 1530, 2170)   # 設定画の横向きの人物（元の大きさのまま切り出す）
 
 
-def taper_share(strokes, ratio=0.6):
-    """開いた線（太さの 4 倍より長い物）のうち、端の筆圧の小さい方が胴の筆圧の ratio 倍より小さい線の割合"""
+def taper_share(strokes, ratio=0.6, among=None):
+    """離れた端（among、既定は strokes のほかの線から 3 画素より離れた端）を持つ開いた線（太さの 4 倍より長い物）のうち、
+    離れた端の筆圧が胴の筆圧の ratio 倍より小さい線の割合。ほかの線につながる端は、細くすると継ぎ目が欠けるので数えない
+    （線がつながるほどこの数が下がり、切れた線ほど良く出ていた）"""
+    from atelier.ai import stroke_shapes as sh
+    from scipy.spatial import cKDTree
+    among = strokes if among is None else among
+    spots, owner = [], []
+    for s in among:
+        dense = sh.densify([p[:2] for p in s["points"]], 1.0)
+        spots += dense
+        owner += [id(s)] * len(dense)
+    tree = cKDTree(np.asarray(spots, float))
     got = []
     for s in strokes:
         pts = s["points"]
@@ -41,7 +52,9 @@ def taper_share(strokes, ratio=0.6):
         if sum(math.dist(a[:2], b[:2]) for a, b in zip(pts, pts[1:])) < 4 * s["width"]:
             continue
         pr = np.array([p[2] for p in pts])
-        got.append(min(pr[0], pr[-1]) < ratio * np.median(pr[len(pr) // 3: 2 * len(pr) // 3]))
+        free = [pr[k] for k in (0, -1) if all(owner[j] == id(s) for j in tree.query_ball_point(pts[k][:2], 3.0))]
+        if free:
+            got.append(min(free) < ratio * np.median(pr[len(pr) // 3: 2 * len(pr) // 3]))
     return float(np.mean(got)) if got else 0.0
 
 
@@ -82,8 +95,8 @@ class LineAppealOnRealFigure(unittest.TestCase):
         from atelier.ai import hair_strokes, phase_tools, scene_strokes, trace_lines
         from atelier.paint import stroke_render as sr
         raw = Image.open(SHEET).convert("RGB").crop(SIDE)
-        # Pro と同じ分け方: 線画は切れた線をつながずになぞり、清書はつないだ道（trace_lines.paths の既定）をなぞる
-        paths, major = trace_lines.paths(raw, bridge=False)
+        # Pro と同じ: 線画と清書は同じ道（trace_lines.paths）をなぞる
+        paths, major = trace_lines.paths(raw)
         hair = hair_strokes.mask(raw, raw.size)
         white = Image.new("RGB", raw.size, "white")
         cls.raw = raw
@@ -135,7 +148,7 @@ class LineAppealOnRealFigure(unittest.TestCase):
         th = np.array([2 * edt[min(h - 1, int(round(y))), min(w - 1, int(round(x)))] for s in outer for x, y, _ in s["points"]])
         th = th[th > 0]
         self.assertGreaterEqual(float(np.percentile(th, 90) / np.percentile(th, 10)), 1.9)
-        self.assertGreaterEqual(taper_share(outer), 0.55)
+        self.assertGreaterEqual(taper_share(outer, among=self.clean_st), 0.55)
         # 再現率は前から下げない。正解の線（trace_lines.drawn_truth）は、前は長い辺 1024 画素に縮めて測り、2 画素の許しが元の絵の
         # 3.8 画素だった（前の線で 0.977）。今は元の大きさで測るので許しが狭い。同じ元の大きさの正解で比べると、前の線は 0.887、
         # 縮めずになぞる今の線は 0.971。Actions の Linux と手元の 0.001 の違い（12 月 13 日の main の実行）の分だけ許す

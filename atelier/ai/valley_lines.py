@@ -14,6 +14,11 @@ FINE = 3                   # 絵を何倍に拡大して芯をたどるか。元
 JOIN = 3                   # 芯の飛びを埋める幅（拡大した絵の画素。元の絵の 1 画素）
 SPUR = 4                   # 線の脇の、これより短い枝（画素）は毛羽として払う
 LEAST = 6                  # つながった線の長さがこれより短い物（画素）は点として描かない
+SIDE = 2.5                 # 線の両脇の明るさを読む距離（画素。私の推測）
+DRAWN = 2.0                # 真ん中が両脇よりこれ（Lab の L）以上暗い所を、描かれた線とみる（私の推測）
+SHIFT = 3.5                # 色の段の縁を探す距離の上限（画素。太いぼかしで測った谷のずれより少し長く）
+STEP_LONG = 24             # 段の縁へ寄せるのは、これより長い線（画素）だけ。小さな線は隣の段へ引かれて形が崩れた（私の推測）
+TURN = 9                   # 折り返しを見る腕の長さ（拡大した絵の画素。私の推測）
 EIGHT = [[1, 1, 1]] * 3     # 斜めの隣もつながりとみる
 
 
@@ -68,23 +73,123 @@ def strokes(reference):
     around = ndimage.convolve(thin.astype(np.uint8), np.ones((3, 3), np.uint8), mode="constant") - 1
     forks, many = ndimage.label(thin & (around >= 3), structure=EIGHT)
     middle = ndimage.center_of_mass(forks > 0, forks, range(1, many + 1)) if many else []
-    found = []
+    pieces = []   # (点の列, 始まりの分かれ目の番号, 終わりの分かれ目の番号)。番号 0 は分かれ目に触れない端
     for path in figure_ink._chains(thin & (forks == 0)):
         points = [(float(y), float(x)) for y, x in path]
-        sides = [bool(_fork_beside(forks, path[end])) for end in (0, -1)]
-        if sides[0] != sides[1] and len(path) < SPUR * FINE:
+        first, last = _fork_beside(forks, path[0]), _fork_beside(forks, path[-1])
+        if bool(first) != bool(last) and len(path) < SPUR * FINE:
             continue   # 分かれ目から出て途中で終わる短い枝（毛羽）
-        if len(path) > 2 and math.dist(path[0], path[-1]) <= 1.5 and not _fork_beside(forks, path[0]):
+        if len(path) > 2 and math.dist(path[0], path[-1]) <= 1.5 and not first:
             points.append(points[0])
+            first = last = 0
         else:
-            for end, put in ((0, 0), (-1, len(points) + 1)):
-                near = _fork_beside(forks, path[end])
-                if near:
-                    points.insert(put, middle[near - 1])
+            points = ([middle[first - 1]] if first else []) + points + ([middle[last - 1]] if last else [])
         if len(points) >= 2:
-            found.append([((x + 0.5) / FINE - 0.5, (y + 0.5) / FINE - 0.5)
-                          for y, x in figure_ink._smooth(points, FINE)])
-    return found
+            pieces.append((points, first or 0, last or 0))
+    found = [[((x + 0.5) / FINE - 0.5, (y + 0.5) / FINE - 0.5) for y, x in figure_ink._smooth(points, FINE)]
+             for points in _through(pieces)]
+    return _onto_steps(rgb, found)
+
+
+def _turns_back(line, more):
+    """line の終わりから more の始まりへ、直角より鋭く折り返すか（どちらも (y, x) の点の列）"""
+    a, b, c = line[-min(len(line), TURN)], line[-1], more[min(len(more), TURN) - 1]
+    return (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) < 0
+
+
+def _through(pieces):
+    """線が 2 本しか集まらない所で切れた道を 1 本に戻した点の列。細線化した線の斜めの角は 3 つの画素が隣り合い、分かれ目に見える。
+    そこで切ったままでは、ボタンや瞳の小さな丸が 10 個ほどの切れ端になり、2 本目とみなされて半分が消えた"""
+    from collections import Counter
+
+    meets = Counter(k for _, first, last in pieces for k in (first, last) if k)
+    waiting = {k: None for k, n in meets.items() if n == 2}
+    done = {}
+    for at, (points, first, last) in enumerate(pieces):
+        points, whole = list(points), False
+        while not whole:
+            whole = True
+            for end in (first, last):
+                other = waiting.get(end)
+                if end and other in done:
+                    more, a, b = done[other]
+                    more, b = (more, b) if a == end else (more[::-1], a)
+                    ahead = points if end == last else points[::-1]
+                    if _turns_back(ahead, more):
+                        waiting.pop(end)   # 折り返す角は、別の 2 本の線の端（髪の先とまぶた）が出会った所
+                        continue
+                    done.pop(other)
+                    points, first = ahead, first if end == last else last
+                    points, last, whole = points + more[1:], b, False
+                    waiting.pop(end)
+                    break
+        for end in (first, last):
+            if end in waiting:
+                waiting[end] = at
+        done[at] = (points, first, last)
+    return [points for points, _, _ in done.values()]
+
+
+def _sides(reference, points):
+    """道の点ごとの、線を横切る向き・両脇（SIDE 画素）の明るさ・真ん中の明るさを読む物（明るさは 1 画素足らずぼかした Lab の L）"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import color
+
+    light = ndimage.gaussian_filter(color.rgb2lab(np.asarray(reference.convert("RGB"), np.float32) / 255.0)[..., 0], 0.6)
+    for path in points:
+        at = np.asarray(path, np.float64)
+        along = np.gradient(at, axis=0)
+        along /= np.maximum(np.hypot(*along.T), 1e-9)[:, None]
+        across = np.stack([-along[:, 1], along[:, 0]], 1)
+
+        def read(step, at=at, across=across):
+            spot = at + np.multiply(step, across.T).T
+            return ndimage.map_coordinates(light, [spot[:, 1], spot[:, 0]], order=1, mode="nearest")
+        yield at, across, read
+
+
+def _onto_steps(reference, found):
+    """線の無い色の段（片側だけが明るい所）では、谷の芯が段の暗い側へ 2〜3 画素ずれる。その点を、明るさがいちばん急に変わる所へ寄せる"""
+    import numpy as np
+    from scipy import ndimage
+
+    out = []
+    for at, across, read in _sides(reference, found):
+        middle, one, other = read(0.0), read(SIDE), read(-SIDE)
+        step = np.minimum(one, other) - middle < DRAWN
+        if len(at) < STEP_LONG * FINE or step.mean() < 0.5:
+            out.append([(float(x), float(y)) for x, y in at])   # 目・口・ボタンのような小さな線と、描かれた線は動かさない
+            continue
+        steps = np.arange(0.0, SHIFT + 0.01, 0.5)
+        way = np.where(one > other, 1.0, -1.0)
+        rise = np.stack([read(way * (d + 0.5)) - read(way * (d - 0.5)) for d in steps])
+        move = np.where(step, steps[rise.argmax(0)], 0.0) * way
+        if len(move) >= 9:
+            move = ndimage.gaussian_filter1d(ndimage.median_filter(move, 9, mode="nearest"), 2.0, mode="nearest")
+        out.append([(float(x), float(y)) for x, y in at + move[:, None] * across])
+    return out
+
+
+def darkness(reference, found):
+    """道ごとに、線の真ん中が両脇のどちらよりもどれだけ暗いか（Lab の L、道の点の中央の値）。線の無い色の段は 0 以下になる"""
+    import numpy as np
+
+    return [float(np.median(np.minimum(read(SIDE), read(-SIDE)) - read(0.0))) for _, _, read in _sides(reference, found)]
+
+
+def drawn(reference, found):
+    """元の絵に線として描かれた所（bool の配列）: 真ん中が両脇のどちらよりも暗い点と、その周り 2 画素。線の無い色の段は入らない"""
+    import numpy as np
+    from scipy import ndimage
+
+    mask = np.zeros((reference.height, reference.width), bool)
+    for at, _across, read in _sides(reference, found):
+        dark = np.minimum(read(SIDE), read(-SIDE)) - read(0.0) >= DRAWN
+        dark = ndimage.median_filter(dark.astype(np.uint8), 9, mode="nearest") > 0
+        x, y = np.rint(at[dark]).astype(int).T if dark.any() else (np.zeros(0, int),) * 2
+        mask[y.clip(0, reference.height - 1), x.clip(0, reference.width - 1)] = True
+    return ndimage.binary_dilation(mask, np.ones((5, 5), bool)) if mask.any() else mask
 
 
 def _fork_beside(forks, cell):

@@ -283,7 +283,6 @@ NAMES = [p[0] for p in PHASES]
 # 描く工程の数（ステップ数）は、土台・アタリ・線画・直しのどれも設定のまま描く。時間を理由に減らさない（質が先。
 # 前は土台を 20、アタリを 0.5 倍、線画を 0.8 倍に減らしていた）
 LINE_STRENGTH = 0.6   # 下描き: アタリの線に沿う強さ（T2I-Adapter の効き。0.8 では霞みと枠が出た）
-HAIR_STRAND = 0.06    # 線画で引かない髪の 1 本 1 本: 髪の上の補足の線で、長さがこの割合（短い辺）より短い物。長い髪の流れは引く（私の推測）
 LINE_INK_KEEP = 0.6   # 線画: ペンなぞりのあと、濃い線の割合が土台のこの割合を切ったら線の暗さを戻す（私の推測）
 REFINE = 0.45         # 下描き: アタリの絵に描き重ねる強さ（色と明るさを残す）
 REPAINT = 0.35        # 服・髪・持ち物: 描かれていない物を足すときの描き直しの強さ（形は残す）
@@ -2320,38 +2319,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             (major if float(numpy.median(gray[ys, xs])) <= MAJOR_INK else minor).append(path)
         return major + minor, len(major)
 
-    def shape_lines(paths, major, hair=None):
-        """線画で引く道: 細部の描き込みのうち、髪の 1 本 1 本（髪の上の短い補足の線）だけを除いた物。線画はペンだけの下描きで、
-        髪の毛の 1 本ずつまで描き込むと時間を取り、清書から後の工程に時間を回せなかった。顔の目鼻口・髪の大きな流れ・服の形と
-        しわ・手と指・持ち物は、何の絵か分かるよう線画でも引く（線を減らしすぎると、何の絵か分からなかった）。
-        除いた線は清書が G ペンで引く（道は figure_ink_layout に全部を残す）。髪の形が読めない絵は何も除かない"""
-        if hair is None or len(paths) <= major:
-            return paths, major
-        import math
-        from atelier.ai import hair_strokes
-        is_hair = hair_strokes.hair_paths(paths, hair)
-        u = min(hair.shape)
-        keep = [path for i, path in enumerate(paths)
-                if i < major or not is_hair[i] or sum(math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:])) >= HAIR_STRAND * u]
-        return keep, major
-
     def missed_lines(reference, paths, size):
-        """清書で足す線: 元絵の人の線のうち、paths（size の大きさの道）から離れた所（trace_lines.missed）を size の大きさにした物。
-        清書は線画の道をなぞるだけで終わらず、線画の道が落とした短い線（兜の格子、鍔、輪郭の切れ目）も引く"""
+        """足す線: 元絵の人の線のうち、paths（size の大きさの道）から離れた所（trace_lines.missed）を size の大きさにした物
+        （兜の格子、鍔、輪郭の切れ目のような短い線）"""
         from atelier.ai import trace_lines
         sx, sy = reference.width / size[0], reference.height / size[1]
         found = trace_lines.missed(reference, [[(p[0] * sx, p[1] * sy) for p in path] for path in paths])
         return [[(p[0] / sx, p[1] / sy) for p in path] for path in found]
-
-    def with_details(paths, major, planned, planned_major, size, planned_size, hair=None):
-        """線画のインクから測り直した清書の道に、線画で引かなかった細部の線（計画の道のうち shape_lines が選ばなかった物）を足す。
-        測り直すのは線画の形の線だけなので、足さないと細部の線がどの工程にも描かれずに消える"""
-        drawn = {tuple(tuple(q[:2]) for q in path) for path in shape_lines(planned, planned_major, hair)[0]}
-        details = [path for path in planned if tuple(tuple(q[:2]) for q in path) not in drawn]
-        if tuple(size) != tuple(planned_size):
-            sx, sy = size[0] / planned_size[0], size[1] / planned_size[1]
-            details = [[(p[0] * sx, p[1] * sy) for p in path] for path in details]
-        return list(paths) + details, major
 
     def reference_lines_at(reference, size):
         """元絵の線（ink_source.reference_lines）を size の大きさにそろえた物"""
@@ -2500,8 +2474,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 前はアタリの近くに乗る長い線だけを残したので、中の線と体の下半分が消え、絵の形を写さなかった（facebox-fox で再現率 0.436）
             from atelier.ai import trace_lines
             # 顔の目・眉の線は人物の絵のときだけ。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）。
-            # Pro で清書が後に来る線画は細いペンでなぞるまで。切れた線をつなぐ（つなぎ）のは清書（清書はつないだ道をなぞる）
-            trace_kw = ({} if subject_kind(st["prompt"]) == "person" else {"figure": False}) | ({"bridge": False} if pro_cleanup_follows else {})
+            # 線画は線の太さと色以外ほぼ完成した絵。切れた線をつなぐのも線画で終え、清書は同じ道の太さと色だけを変える
+            trace_kw = {} if subject_kind(st["prompt"]) == "person" else {"figure": False}
             paths, major = trace_lines.paths(raw, **trace_kw)
             if draft.size != raw.size:
                 sx, sy = draft.width / raw.width, draft.height / raw.height
@@ -2509,14 +2483,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 paths = [type(path)((x * sx, y * sy) for x, y in path) for path in paths]
         elif same_ink:
             paths, major = ink_layout[:2]
-            if st.get("figure_ink_unbridged"):
-                # 線画の道は切れた線をつないでいない。清書は、つないだ道（trace_lines.paths の既定）をなぞる。線の元と正解の線は
-                # 線画で測った物を使い回すので、測り直すのはつなぎと仕上げの分だけ
-                from atelier.ai import trace_lines
-                paths, major = trace_lines.paths(raw) if subject_kind(st["prompt"]) == "person" else trace_lines.paths(raw, figure=False)
-                if draft.size != raw.size:
-                    sx, sy = draft.width / raw.width, draft.height / raw.height
-                    paths = [type(path)((x * sx, y * sy) for x, y in path) for path in paths]
         else:
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
@@ -2530,14 +2496,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import hair_strokes
         figure = subject_kind(st["prompt"]) == "person"   # 髪と目の引き方は人物の部品。人物の写らない絵では呼ばず、輪郭のなぞりだけで引く
         hair = hair_strokes.mask(raw, draft.size, labels=pt.parts_known(raw)) if figure else None
-        if retrace_ink(cleanup, ink_retry, traced=same_ink) and ink_layout is not None:
-            paths, major = with_details(paths, major, ink_layout[0], ink_layout[1], draft.size, ink_layout[2].size, hair)
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
+        if prefer_quality and not direct and not (cleanup and same_ink):
+            # 道が落とした短い線も線画で引き終える（清書は同じ道の太さと色だけを変える。線画の後に筆が入った絵だけ、清書でも補う）
+            paths = list(paths) + missed_lines(raw, paths, draft.size)
         layout = (paths, major)
-        if not cleanup and not direct:
-            paths, major = shape_lines(paths, major, hair)   # 髪の 1 本 1 本は清書が引く
-        if cleanup and prefer_quality:
-            paths = list(paths) + missed_lines(raw, paths, draft.size)   # 線画の道が落とした短い線も清書で引く
         # 目は元絵から位置と形を測り、上まぶたを太く・まつ毛を束で・下まぶたを細く、まぶたの向きに沿って引く（eye_strokes。
         # 目が読めなければ None で、前と同じなぞり方）
         from atelier.ai import eye_strokes
@@ -2583,8 +2546,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 st["figure_ink_shadow"] = {"contours": contours}
             else:
                 st.pop("figure_ink_shadow", None)
-            st["figure_ink_layout"] = (*layout, image)   # 清書がなぞる道は、線画で引かなかった髪の 1 本 1 本も含めた全部
-            st["figure_ink_unbridged"] = not direct and pro_cleanup_follows   # 線画の道はつないでいない（つなぎは清書が掛ける）
+            st["figure_ink_layout"] = (*layout, image)   # 清書は、線画で引いた道の全部を同じ形でなぞる
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def d_line_finish(v):
