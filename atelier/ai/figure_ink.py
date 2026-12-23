@@ -6,19 +6,27 @@ import math
 from atelier.ai import stroke_shapes as sh
 
 
-def _chains(mask):
-    """Follow each skeleton edge once, favoring a smooth continuation at junctions."""
+def _cells(mask):
+    """真の画素の (y, x) の集まり。numpy の数ではなく Python の整数で持つ（比べる・引くのが数倍速い）"""
     import numpy as np
 
-    cells = set(zip(*np.nonzero(mask)))
-    neighbors = _neighbors_of(cells)
-    unseen = {tuple(sorted((a, b))) for a, adjacent in neighbors.items() for b in adjacent}
+    y, x = np.nonzero(mask)
+    return set(zip(y.tolist(), x.tolist()))
+
+
+def _chains(mask, neighbors=None):
+    """Follow each skeleton edge once, favoring a smooth continuation at junctions. neighbors は測り終えた隣の表（_neighbors_of）"""
+    neighbors = _neighbors_of(_cells(mask)) if neighbors is None else neighbors
+
+    def edge(a, b):
+        return (a, b) if a < b else (b, a)
+    unseen = {edge(a, b) for a, adjacent in neighbors.items() for b in adjacent}
 
     def walk(a, b):
         path = [a, b]
-        unseen.remove(tuple(sorted((a, b))))
+        unseen.remove(edge(a, b))
         while b != path[0]:
-            choices = [c for c in neighbors[b] if tuple(sorted((b, c))) in unseen]
+            choices = [c for c in neighbors[b] if edge(b, c) in unseen]
             if not choices:
                 break
             dy, dx = b[0] - a[0], b[1] - a[1]
@@ -30,7 +38,7 @@ def _chains(mask):
             c = max(choices, key=alignment)
             if len(neighbors[b]) > 2 and alignment(c) < 0.5:
                 break
-            unseen.remove(tuple(sorted((b, c))))
+            unseen.remove(edge(b, c))
             path.append(c)
             a, b = b, c
         return path
@@ -39,7 +47,7 @@ def _chains(mask):
         if len(neighbors[node]) == 2:
             continue
         for other in neighbors[node]:
-            if tuple(sorted((node, other))) in unseen:
+            if edge(node, other) in unseen:
                 yield walk(node, other)
     while unseen:
         yield walk(*min(unseen))
@@ -73,14 +81,11 @@ def _neighbors_of(cells):
 
 def _prune_spurs(mask, longest):
     """分かれ目から端まで longest より短い枝を払う（縁の毛羽）。払うと分かれ目が消えて新しい枝が見えるので 3 回まで繰り返す"""
-    import numpy as np
-
     mask = mask.copy()
     for _ in range(3):
-        cells = set(zip(*np.nonzero(mask)))
-        nb = _neighbors_of(cells)
+        nb = _neighbors_of(_cells(mask))
         cut = False
-        for path in list(_chains(mask)):
+        for path in list(_chains(mask, nb)):
             if len(path) < 2:
                 continue
             if len(nb.get(path[0], ())) != 1:

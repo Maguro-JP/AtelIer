@@ -137,16 +137,31 @@ def _sides(reference, points):
     from skimage import color
 
     light = ndimage.gaussian_filter(color.rgb2lab(np.asarray(reference.convert("RGB"), np.float32) / 255.0)[..., 0], 0.6)
+    ats, sides = [], []
     for path in points:
         at = np.asarray(path, np.float64)
         along = np.gradient(at, axis=0)
         along /= np.maximum(np.hypot(*along.T), 1e-9)[:, None]
-        across = np.stack([-along[:, 1], along[:, 0]], 1)
+        ats.append(at)
+        sides.append(np.stack([-along[:, 1], along[:, 0]], 1))
+    if not ats:
+        return
+    all_at, all_across = np.concatenate(ats), np.concatenate(sides)
+    whole = {}   # 同じ離れで読む明るさは、全部の道をまとめて 1 回で読む（道ごとに読むと数千回に分かれ、表の筆と順番待ちになった）
 
-        def read(step, at=at, across=across):
-            spot = at + np.multiply(step, across.T).T
-            return ndimage.map_coordinates(light, [spot[:, 1], spot[:, 0]], order=1, mode="nearest")
+    def look(step, at, across):
+        spot = at + np.multiply(step, across.T).T
+        return ndimage.map_coordinates(light, [spot[:, 1], spot[:, 0]], order=1, mode="nearest")
+    start = 0
+    for at, across in zip(ats, sides):
+        def read(step, at=at, across=across, span=slice(start, start + len(at))):
+            if np.ndim(step):
+                return look(step, at, across)
+            if step not in whole:
+                whole[step] = look(step, all_at, all_across)
+            return whole[step][span].copy()
         yield at, across, read
+        start += len(at)
 
 
 def _onto_steps(reference, found):
