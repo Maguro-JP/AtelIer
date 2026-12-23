@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QMenu  # noqa: E402
 
 import atelier.ui.motion  # noqa: E402
 from atelier.ai.engine import Studio  # noqa: E402
+from tests import qt_wait  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords, wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import app, figure  # noqa: E402
 
@@ -187,7 +188,7 @@ class Base(unittest.TestCase):
         self.assertTrue(self.drawing())
 
     def pump(self, ms: int = 30):
-        QTest.qWait(ms)
+        qt_wait.wait(ms)
 
     def drawing(self) -> bool:
         """描くワーカーが動いていて、止める印も立っていない"""

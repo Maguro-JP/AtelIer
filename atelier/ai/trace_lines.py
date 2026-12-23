@@ -155,6 +155,22 @@ def _source(reference):
 
 
 _PARTS = {}   # 同じ参照の絵の（描かれた線の芯、芯の無い所の色の境）。持つのは最後の 1 枚だけ
+_MEASURED = {}   # 同じ参照の絵の（描かれた線の道、芯、全部の色の境）。倍率（scale）によらないので、なぞりと正解の線で 1 回だけ測る
+
+
+def _measured(reference):
+    """描かれた線の道・その芯・全部の色の境。小さい絵のなぞりは、同じ絵を倍率だけ替えて 2 回測り、時間の半分を同じ計算に使っていた"""
+    from atelier.ai import valley_lines
+
+    key = _key(reference)
+    got = _MEASURED.get(key)
+    if got is None:
+        rgb, _ = _work(reference)
+        strokes = valley_lines.strokes(rgb)
+        got = strokes, valley_lines.skeleton(rgb, strokes), _color_edges(reference)
+        _MEASURED.clear()
+        _MEASURED[key] = got
+    return [list(p) for p in got[0]], got[1].copy(), got[2].copy()
 
 
 def drawn_and_edges(reference, scale=1):
@@ -170,9 +186,7 @@ def drawn_and_edges(reference, scale=1):
     got = _PARTS.get(key)
     if got is None:
         rgb, _ = _work(reference)
-        strokes = valley_lines.strokes(rgb)
-        core = valley_lines.skeleton(rgb, strokes)
-        edges = _color_edges(reference)
+        strokes, core, edges = _measured(reference)
         if core.any():
             # 短い毛筋のそばを通る長い輪郭まで消さない（髪の外の輪郭が、内側の 10 画素の毛筋のせいで切れた）
             least = EDGE_LEAST * min(edges.shape)
@@ -438,6 +452,19 @@ def _reach(lines, gap):
     return out
 
 
+def _stamp(near, heading, x, y, disk, way):
+    """線の点ごとに disk（ずれの並び）の形を押して near を真にし、way があれば線の向きも書く。重なる所は後の点の向きが残る。
+    ずれ 1 つずつ書くと 1 枚で 20 万回を超え、表が筆を動かしている間は 1 回ごとに画面の側と順番待ちになって裏が止まって見えた"""
+    import numpy as np
+
+    h, w = near.shape
+    dy, dx = np.asarray(disk).T[:, :, None]
+    rows, cols = (y[None] + dy).clip(0, h - 1).ravel(), (x[None] + dx).clip(0, w - 1).ravel()
+    near[rows, cols] = True
+    if way is not None:
+        heading[rows, cols] = np.tile(way, (len(disk), 1))
+
+
 def _without_scraps(reference, found, short, along=None):
     """(主か, 長さ, 道) の並びから、長い線のすぐ脇の短い切れ端と、置いた線に並んで走る 2 本目を除いた物。
     どの長い線からも離れた短い線（鼻・口・へそ）は残す。along は _trim_doubles と同じ（向きの内積がそれ以上の所だけを脇とみる）"""
@@ -466,10 +493,7 @@ def _without_scraps(reference, found, short, along=None):
         elif beside.mean() >= CORE_BESIDE:
             continue
         kept.append(item)
-        for dy, dx in disk:
-            near[(y + dy).clip(0, h - 1), (x + dx).clip(0, w - 1)] = True
-            if along is not None:
-                heading[(y + dy).clip(0, h - 1), (x + dx).clip(0, w - 1)] = way
+        _stamp(near, heading, x, y, disk, way if along is not None else None)
     return kept
 
 
@@ -926,22 +950,21 @@ def _trim_doubles(lines, size, near=DOUBLE, shortest=None, along=None):
             d = np.rint(np.asarray(laid)).astype(int)
             px, py = d[:, 0].clip(0, w - 1), d[:, 1].clip(0, h - 1)
             way = _headings(laid) if along is not None else None
-            for dy, dx in disk:
-                near[(py + dy).clip(0, h - 1), (px + dx).clip(0, w - 1)] = True
-                if along is not None:
-                    heading[(py + dy).clip(0, h - 1), (px + dx).clip(0, w - 1)] = way
+            _stamp(near, heading, px, py, disk, way)
     return kept
 
 
-def _light_points(reference, line, lab, body, labels, ink=None):
-    """線の点（1 画素おき）ごとに、影と光の境（同じ物の中の明るさだけの段）かどうか"""
+def _light_points(lines, lab, body, labels, ink=None):
+    """線ごとの、点（1 画素おき。どの線も 3 点以上）が影と光の境（同じ物の中の明るさだけの段）かどうかの並び。
+    色は全部の線の点をまとめて 1 回で読む"""
     import numpy as np
     from scipy.ndimage import map_coordinates
 
-    r = np.asarray(line, np.float64)
-    if len(r) < 3:
-        return np.zeros(len(r), bool)
-    t = np.gradient(r, axis=0)
+    if not lines:
+        return []
+    each = [np.asarray(line, np.float64) for line in lines]
+    r = np.concatenate(each)
+    t = np.concatenate([np.gradient(e, axis=0) for e in each])
     t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
     n = np.stack([-t[:, 1], t[:, 0]], 1)
     h, w = body.shape
@@ -977,7 +1000,8 @@ def _light_points(reference, line, lab, body, labels, ink=None):
     if ink is not None:
         yc, xc = cell(r)
         same &= ~(ink[yc, xc] & (hi[:, 0] > LIGHT_LIT))
-    return same & (valley < LIGHT_VALLEY) & (ridge < LIGHT_VALLEY) & (ratio > LIGHT_RATIO)
+    found = same & (valley < LIGHT_VALLEY) & (ridge < LIGHT_VALLEY) & (ratio > LIGHT_RATIO)
+    return np.split(found, np.cumsum([len(e) for e in each])[:-1])
 
 
 def _figure(lab):
@@ -1020,12 +1044,13 @@ def _cut_light(reference, lines, shortest=None):
     def length(p):
         return sum(math.dist(a, b) for a, b in zip(p, p[1:]))
     out = []
-    for line in lines:
-        dense = sh.densify(line, 1.0) + [tuple(line[-1])]
+    spots = [sh.densify(line, 1.0) + [tuple(line[-1])] for line in lines]
+    lit = iter(_light_points([[p[:2] for p in dense] for dense in spots if len(dense) >= LIGHT_RUN], lab, body, labels, ink))
+    for line, dense in zip(lines, spots):
         if len(dense) < LIGHT_RUN:
             out.append(line)
             continue
-        light = median_filter(_light_points(reference, [p[:2] for p in dense], lab, body, labels, ink).astype(np.uint8), 5, mode="nearest") > 0
+        light = median_filter(next(lit).astype(np.uint8), 5, mode="nearest") > 0
         runs = np.split(np.arange(len(dense)), np.flatnonzero(np.diff(light.astype(int)) != 0) + 1)
         for r in runs:
             if light[r[0]] and len(r) < LIGHT_RUN:
