@@ -182,6 +182,23 @@ class ProPartsInStageTest(unittest.TestCase):
         _state, _got, said = self.blind_line_hand(base_bad=True, bad=self.MISSING, mended=self.MANGLED)
         self.assertFalse([s for s in said if s.startswith("アタリ: 線を引く前に、元の絵を") and "か所直しました" in s])
 
+    # 本物の模型が同じ下ろした手を描き直した絵への、検品の指摘（B-517）。元の手、指の塊になった手（強さ 0.45）、指の分かれた手（強さ 0.5）
+    CURLED = ("指を数えられない（指が 0 本にしか見えない（重なって隠れている））", "thumb 1.21（0.8〜1.12）", "palm 1.4（0.85〜1.35）",
+              "thumbの手の色 0.75（0.85〜1.01）", "middleの手の色 0.38（0.85〜1.01）")
+    LUMP = ("手の形が読めない（指がくっついたか、ぼやけている）",)
+    OPENED = ("indexの手の色 0.42（0.85〜1.01）",)
+
+    def test_a_hand_turned_into_an_unreadable_lump_is_not_taken(self):
+        """形の読めない塊になった手は、指摘が 1 件だけでも、読めた手より軽いと数えない"""
+        _state, _got, said = self.blind_line_hand(base_bad=True, bad=self.CURLED, mended=self.LUMP)
+        self.assertFalse([s for s in said if s.startswith("アタリ: 線を引く前に、元の絵を") and "か所直しました" in s])
+
+    def test_a_lump_mended_to_a_readable_hand_is_taken(self):
+        """読めない塊が読める手に直ったら、細かい指摘が残っていても採る"""
+        for bad, mended in ((self.LUMP, self.CURLED), (self.CURLED, self.OPENED)):
+            _state, _got, said = self.blind_line_hand(base_bad=True, bad=bad, mended=mended)
+            self.assertIn("アタリ: 線を引く前に、元の絵を 1 か所直しました", said, [s for s in said if s.startswith("アタリ: ")])
+
     def test_broken_hand_in_the_source_is_mended_there_during_the_line_stage(self):
         """土台の手の崩れは、線画の工程の中で土台の側を直して線を引き直す（線だけを直すと、塗りの元に崩れが残る）"""
         state, got, said = self.blind_line_hand(base_bad=True, stubborn=len(FIXES))
