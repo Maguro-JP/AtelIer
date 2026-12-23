@@ -154,7 +154,8 @@ class ProBrushColorChangeFrameTest(unittest.TestCase):
             self.assertEqual([], mixed[:5], f"advance({n}) の 1 回に 2 色以上が出た（{len(mixed)} 回）")
 
     def test_new_color_starts_after_the_lift_frame(self):
-        """色を替えるコマの前のコマは、前の色のストロークを描き終えて筆を上げている"""
+        """前の色を最後に置いたコマと、次の色を初めに置くコマの間に、筆を上げたコマがある（筆を下ろしただけで何も置かないコマが
+        間に入ってもよい）"""
         from atelier.paint.replay_job import ReplayJob
         pic = _gradient()
         job = ReplayJob(Image.new("RGB", pic.size, "white"), pic, np.zeros((H, W, 4), np.uint8), opaque=True)
@@ -166,15 +167,16 @@ class ProBrushColorChangeFrameTest(unittest.TestCase):
             return _o(n)
         job.advance = advance
         calls = _advance_colors(job, 2)
-        last, changes = None, 0
+        last, changes, lifted = None, 0, False
         for i, cs in enumerate(calls):
+            lifted = lifted or ups[i]
             if not cs:
                 continue
             (c,) = tuple(cs)[:1] if len(cs) == 1 else (None,)
             if last is not None and c != last:
                 changes += 1
-                self.assertTrue(ups[i], f"{i} 回目のコマで、筆を上げずに次の色を始めた")
-            last = c
+                self.assertTrue(lifted, f"{i} 回目のコマで、筆を上げずに次の色を始めた")
+            last, lifted = c, False
         self.assertGreater(changes, 2, "色を替える所が無い（試せていない）")
 
 

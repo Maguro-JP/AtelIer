@@ -38,6 +38,11 @@ class ReplayJob:
     replay_job = True
     kind = "fill"
     TRAVEL_X = 2.5     # 筆を上げて次のストロークの始めへ運ぶ速さ（塗る速さの倍数。tool_motion の運びの速さも描く速さより速い。私の推測）
+    # 筆を上げて運ぶ 1 回にかけるコマの上限。人は筆を上げたら、離れた所へも手をさっと動かす（描く速さに縛られない）。道のりに
+    # 比例した時間だけだと、実寸（832×1216）の下塗りは筆の時間の 67%（上げて運ぶ 4,973 回、道のり 102 万画素）が、画面の
+    # 変わらない運びだった（B-513）。塗る速さ、運びの順、置く画素は変えない。値は私の推測
+    LIFT_FRAMES = 2.0
+    NEAR_SHARE = 0.01   # near の、絵の短い辺に対する割合（832×1216 で 8 画素。画面では 1 本の線の続きに見える近さ。私の推測）
     # 1 コマに筆先が進む道のりの上限（その区切りの筆の半径に掛ける）。筆の跡が 1 コマごとに筆の丸の半分ずつ伸びて見える。
     # 前は人の筆の PRO_SPEED 倍（270×976 で 1 コマ 30 画素、半径 18 の筆の 1.7 倍）だけで決め、筆の丸より大きな塊が
     # コマごとに現れ、筆を上げて運ぶ所は 1 コマに 76 画素（半径の 4.2 倍）飛んだ。太い筆の人の筆の速さは 1 コマに半径の 0.42 倍ほど
@@ -93,6 +98,10 @@ class ReplayJob:
         self._up = False          # 筆を上げて運んでいるか（筆先は見せたまま、紙には付けない）
         self._started = False
         self._layer = None
+        # 画面の 1 コマで、続きの 1 本に見える離れの上限（画素）。細い筆（半径 1.6）では丸の外がすぐ別の所になり、影の細かい所で
+        # 2 画素離れるたびにコマを使った（B-513）
+        self.near = min(self.before.size) * self.NEAR_SHARE
+        self._air = None          # 筆を上げて運んでいる間の速さ（塗る速さの倍数）。運び始めに決める
         self.speed = None         # 1 コマの道のり（画素）。描き始めに決め、工程の終わりまで変えない
         self._box = None          # 前に画面へ写してから筆が画素を置いた所の四角 (y0, y1, x0, x1)
         self._part = None         # 筆先が途中まで進んだ区切り [運びの番号, 射影の順の画素, 射影, 置いた数]
@@ -212,7 +221,8 @@ class ReplayJob:
                 up = up or e[0] == "lift"
                 continue
             if prev is not None:
-                total += math.dist(prev[:2], e[1][:2]) * (lifted if up else 1.0)
+                d = math.dist(prev[:2], e[1][:2])
+                total += min(d * lifted, self.speed * self.LIFT_FRAMES) if up and self.speed else d * (lifted if up else 1.0)
             prev, up = e[1], False
         return total
 
@@ -275,6 +285,7 @@ class ReplayJob:
         # 2〜4 か所の塗りが出た（筆が分かれて同時に塗っているように見えた）。画素を置いたあとは、筆を上げる所と、塗らずに運ぶ所で
         # この回を終える（運びと置く画素は捨てない。残りの道のりを捨てて遅れるだけ）
         put = None    # この回（n コマ）で最初に画素を置いたときの筆先 (x, y)。最後の所から測ると、短い区切りを続けて通った分だけ離れる。置いていなければ None
+        ended = False   # この回ではもう塗らないか（筆を上げた、または塗った所から離れた）
         for _ in range(max(1, int(n))):
             self._budget = min(self._budget, 0.0) + self.speed
             self.frames += 1
@@ -296,19 +307,21 @@ class ReplayJob:
                     break
                 if event[0] == "lift":
                     self._at += 1
-                    self._up = True   # 筆を紙から上げる。次のストロークの始めまで、上げたまま運ぶ
-                    if put:
-                        return self._pos   # 塗ったストロークを終えた。次のストロークは次の回から（同じコマに 2 か所を塗らない）
+                    self._up, self._air = True, None   # 筆を紙から上げる。次のストロークの始めまで、上げたまま運ぶ
+                    # 塗ったストロークを終えた。次のストロークを塗るのは次の回から（同じコマに 2 か所を塗らない）。この回の残りの
+                    # コマは、上げた筆を次の始めへ運ぶのに使う（前は残りを捨て、筆を上げるたびに 1 コマずつ遅れた。B-513）
+                    ended = True
                     if moved:
                         break   # ストロークを終えたコマは、筆を上げた所で止める（塗った所から離れた所に筆を見せない）
                     continue
                 _kind, tip, idx, capsules, color = event
-                if put and not len(idx) and not self._up and math.dist(put, tip[:2]) > tip[2]:
-                    # 画素を置いたあとは、置く画素の無い区切りを通って、置いた所から筆の丸より離れる前で止める（次に塗る所が
-                    # 離れて見え、筆が分かれて 2 か所を塗っているように見える）。前はコマだけを止め、同じ回の次のコマが区切りを運んだ先を
-                    # 塗った。丸の中に収まる短い区切りは 1 本の続きに見えるので、止めずに通る。どんなに短くても止めていたとき、
-                    # 実寸（832×1216）の影は区切りごとに画面の 1 コマを使い、筆の速さでは 18 分の所に 41 分掛かった（B-505）
-                    return self._pos
+                if put and not len(idx) and not self._up and math.dist(put, tip[:2]) > max(tip[2], self.near):
+                    # 画素を置いたあとに、置く画素の無い区切りで筆の丸より離れたら、この回ではもう塗らない（次に塗る所が離れて見え、
+                    # 筆が分かれて 2 か所を塗っているように見える）。丸の中か near の内に収まる短い区切りは 1 本の続きに見えるので、そのまま塗る
+                    # （B-505）。残りのコマは運ぶのに使う（前はここで回を終えて残りを捨て、離れるたびに遅れた。B-513）
+                    ended = True
+                if ended and len(idx) and not self._up:
+                    return self._pos   # 次に塗る所に着いた。塗るのは次の回から
                 if color is not None and self._shown_value is not None and self._rgba(color) != self._shown_value:
                     return self._pos   # 次の色は次の回から（この回は前の色のストロークを終えて筆を上げた所で止める）
                 if self._pos is not None:
@@ -319,8 +332,13 @@ class ReplayJob:
                     # （細い筆の半径 2 で 1 コマ 2.5 画素）、絵の端から端へ移る間ずっと画面が止まって見えた（実寸の Pro の色の工程で、
                     # 止まっている秒の多くがこの運びだった）。上げて運ぶ所は筆の太さによらず、塗る速さの TRAVEL_X 倍で運ぶ。
                     # 紙に付けたままでも、置く画素の無い区切り（塗り終えた所を通ってつなぐ所）は画面が変わらないので、同じ速さで運ぶ
-                    rate = self.TRAVEL_X if (self._up or not len(idx)) else self._fine(tip[2])
                     gap = math.dist(self._pos[:2], tip[:2])
+                    if self._up:
+                        if self._air is None:   # 上げた所から次のストロークの始めまでを LIFT_FRAMES コマまでで運ぶ速さ
+                            self._air = max(self.TRAVEL_X, gap / (self.speed * self.LIFT_FRAMES))
+                        rate = self._air
+                    else:
+                        rate = self.TRAVEL_X if not len(idx) else self._fine(tip[2])
                     if gap > self._budget * rate:
                         k = self._budget * rate / gap
                         x, y, r = self._pos
@@ -334,6 +352,9 @@ class ReplayJob:
                             put = put or self._pos[:2]
                         break
                     self._budget -= gap / rate
+                    if ended and self._up:
+                        self._pos = tip   # 次の始めの上まで運んだ。紙に付けるのは次の回
+                        return self._pos
                 self._at += 1
                 self._part = None
                 if self._up or self._pos is None:

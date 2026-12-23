@@ -153,7 +153,8 @@ class ProFillLooksPaintedTest(unittest.TestCase):
                 # 筆を上げて運ぶ所と、置く画素の無い区切りは、画面が変わらないので、筆の太さで刻まず塗る速さの TRAVEL_X 倍で運ぶ
                 # （B-374。半径で刻むと、細い筆の運びの間ずっと画面が止まって見えた）。画素を置く所は今までどおり半径の STEP_R 倍まで
                 # 細い筆は人の筆の FINE_FLOOR 倍までは進む（細い所を人の 10 分の 1 の速さでなぞらない）
-                limit = (job.speed * ReplayJob.TRAVEL_X if (prev_up or not job.touching or glided)
+                # 上げて運ぶ所は、筆の印も画素も出ないので、離れた所へも LIFT_FRAMES コマまでで運ぶ（B-513）
+                limit = (math.hypot(w, h) if (prev_up or not job.touching) else job.speed * ReplayJob.TRAVEL_X if glided
                          else max(ReplayJob.STEP_R * max([r, prev[2]] + [e[1][2] for e in passed if e[0] == "move"]),
                                   ReplayJob.FINE_FLOOR * job.speed))
                 # 筆圧で区切りごとに半径が変わる（0.1.466）ので、そのコマで通った区切りのいちばん太い筆の半径で見る
@@ -161,7 +162,10 @@ class ProFillLooksPaintedTest(unittest.TestCase):
             if new.any():
                 ys, xs = np.nonzero(new)
                 # 色が現れてよいのは、このコマに筆先が通った所の丸の中（細い筆は人の筆の FINE_FLOOR 倍まで進むので、その道のりの分も）
-                far += float(np.sqrt((xs - tip[0]) ** 2 + (ys - tip[1]) ** 2).max()) > max(2.3 * r, ReplayJob.FINE_FLOOR * job.speed + 1.3 * r)
+                # 塗り終えて筆を上げ、同じコマのうちに次の所へ運んだとき（B-513）は、最後に塗った所から測る。細い筆がすぐ近く
+                # （job.near の内）の続きを塗ったコマは、その近さの分も（塗って進む分と合わせる）
+                (ax, ay) = job.dabs[-1][1] if job.dabs else tip[:2]
+                far += float(np.sqrt((xs - ax) ** 2 + (ys - ay) ** 2).max()) > max(2.3 * r, ReplayJob.FINE_FLOOR * job.speed + job.near + 1.3 * r)
             part = job._part
             if job.touching and part is not None and part[0] == job._at:
                 sidx = part[1]

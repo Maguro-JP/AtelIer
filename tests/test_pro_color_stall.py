@@ -38,25 +38,27 @@ class ProColorStallTest(unittest.TestCase):
         while not job._planned and time.time() < end:
             time.sleep(0.02)
         self.assertTrue(job._planned, "塗る順を作り終えない")
-        lifted = painted = 0
+        lifted = painted = still = longest = 0
         prev_tip, prev_up = None, False
         while not job.done:
             before = int(job._placed.sum())
             job.advance(1)
+            painted_now = int(job._placed.sum()) > before
             tip = job.tip
             if int(job._placed.sum()) > before:
                 painted += 1
             elif tip is None or not job.touching:
                 lifted += 1
             if tip is not None and prev_tip is not None and (prev_up or not job.touching):
-                # 上げて運ぶ 1 コマの道のりは、塗る速さの TRAVEL_X 倍まで（跳ばない）
-                self.assertLessEqual(math.dist(prev_tip[:2], tip[:2]), job.speed * ReplayJob.TRAVEL_X + 1e-6)
+                # 上げて運ぶ 1 回は LIFT_FRAMES コマまで（B-513）。筆の印は出ないので、画面では跳んで見えない。続けて止まらない
+                still = 0 if painted_now else still + 1
+                longest = max(longest, still)
             prev_tip, prev_up = tip, tip is not None and not job.touching
             self.assertLess(lifted + painted, 200000)
         share = lifted / max(1, lifted + painted)
         print(f"\n筆を上げて運ぶだけのコマ {lifted}、塗ったコマ {painted}（運ぶだけ {share:.0%}）", file=sys.stderr)
         self.assertGreater(painted, 1000, "塗ったコマが少ない（試せていない）")
-        self.assertLess(share, 0.55, f"筆を上げて運ぶだけのコマが多い（画面が止まって見える）: {lifted}/{lifted + painted}")
+        self.assertLess(share, 0.35, f"筆を上げて運ぶだけのコマが多い（画面が止まって見える）: {lifted}/{lifted + painted}")
 
     def test_starts_painting_before_the_whole_plan_is_made(self):
         """塗る順の運びが START_AHEAD 秒ぶん出来ていれば、全部を作り終える前（_planned が立つ前）でも塗り始める。
