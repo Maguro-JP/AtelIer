@@ -367,7 +367,7 @@ def _upper_frame(base, frame):
     return {"kind": "figure", "size": base.size, "head_box": (cx - hw / 2, top, cx + hw / 2, top + H), "head_h": H,
             "head_w": hw, "eye_y": eye_y, "nose_x": nose_x, "shoulders": sh, "hips": dict(none), "elbows": elbows,
             "wrists": wrists, "knees": dict(none), "ankles": dict(none), "mask": mask, "feet_y": None,
-            "measured": {"points": "upper"}}
+            "joints": p, "measured": {"points": "upper"}}
 
 
 def present_point(c, frame, H):
@@ -534,6 +534,16 @@ def measured_head(base, frame):
     return (float(x0), float(top), float(x1), float(chin)), src
 
 
+def _fit_head(base, frame, chin):
+    """背景のある絵（主役の形が紙との差で取れていない絵）で、頭の丸を髪の外の縁へ合わせる。合わせられなければ None"""
+    from atelier.ai import body_frame, head_fit
+    joints, how = frame.get("joints") or {}, frame.get("measured") or {}
+    if how.get("points") == "guess" or (how.get("mask") != "local" and body_frame.mask_reliable(frame.get("mask"))) \
+            or "left_eye" not in joints or "right_eye" not in joints:
+        return None
+    return head_fit.measure(base, [joints["left_eye"][:2], joints["right_eye"][:2]], frame["head_h"], chin)
+
+
 def shoulder_line(frame):
     """肩の線の両端。体の点の肩を結び、描き終わりの絵の肩の上の縁（肩の点の列で、点を含むか点のすぐ下から始まる主役の形の
     上の端）の傾きが読めて、体の点の傾きと SHOULDER_AGREE 度以内なら、その傾きで、2 点の真ん中を通るように引き直す。
@@ -590,8 +600,19 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
         box, src = frame["head_box"], {"top": "mask", "chin": "skin", "width": "skin"}
     else:
         box, src = measured_head(base, frame)
+    fit = _fit_head(base, frame, box[3] if src["chin"] == "skin" else None)
+    chin_at = ((box[0] + box[2]) / 2, box[3])
+    if fit is None:
+        head_cross(add, box, frame["nose_x"], frame["eye_y"])
+    else:   # 顔の傾きのまま、丸と十字を引く
+        from atelier.ai.head_fit import turned
+        box, pivot, tilt = fit["box"], fit["pivot"], fit["tilt"]
+        src = {"top": "hair_edge", "width": "hair_edge", "chin": src["chin"], "tilt": round(math.degrees(tilt), 1)}
+        nose = (frame.get("joints") or {}).get("nose")
+        nose_x = turned(nose[:2], pivot, -tilt)[0] if nose is not None else pivot[0]
+        head_cross(lambda points, what: add([turned(q, pivot, tilt) for q in points], what), box, nose_x, pivot[1])
+        chin_at = turned(((box[0] + box[2]) / 2, box[3]), pivot, tilt)
     measured["頭"] = src
-    head_cross(add, box, frame["nose_x"], frame["eye_y"])
     present.append("頭")
     if (frame.get("measured") or {}).get("points") == "guess":
         unread["肩と腰の線・関節の位置"] = "体の点を模型で読めず見当しか無いので、見当の位置には描きません"
@@ -611,8 +632,7 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
     # 体の中心線: 頭の下（顎）から首・肩の真ん中・腰の真ん中を通す。主役の形から測った目印は、行ごとの胴の真ん中の折れ線を持つ
     center = frame.get("center_line")
     if not center and here["肩"]["右"] is not None and here["肩"]["左"] is not None:
-        chin_x = (box[0] + box[2]) / 2
-        center = [(chin_x, box[3]), ((shs["右"][0] + shs["左"][0]) / 2, (shs["右"][1] + shs["左"][1]) / 2)]
+        center = [chin_at, ((shs["右"][0] + shs["左"][0]) / 2, (shs["右"][1] + shs["左"][1]) / 2)]
         if here["腰"]["右"] is not None and here["腰"]["左"] is not None:
             center.append(((hps["右"][0] + hps["左"][0]) / 2, (hps["右"][1] + hps["左"][1]) / 2))
     if center and len(center) >= 2:
