@@ -4027,7 +4027,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if not _is_person() or img is None:
                     return res
                 from atelier.qc import hand_check as handcheck
-                hr = hands_of(img, st.get("base_tags"))
+                hr = without_look_alikes(img, hands_of(img, st.get("base_tags")))
                 if own:
                     hr = hands_through_base(img, hr)
                 res = dict(res)
@@ -4739,6 +4739,37 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             plan.insert([step("check", 2, it, visit=visits[2]) for it in more], plan.end_of_phase(2))
             grew(old)
 
+    def without_look_alikes(img, hr):
+        """読めない「手」のうち、手ではない物を外す（B-516）。手の模型は、線の絵ではマフラーの房や髪の束も手と見て「手の形が読めない」と
+        返す。それを崩れとして描き直すと、正しく描けていた房が指の形に変わった。元の色の絵のその場所に手が見つからず、体の点で読めた手首からも
+        離れていれば、手ではない。手首が読めない絵と、手首に近い所は、読めない手のまま残す（消えた手を見落とさないように）"""
+        raw = (st.get("base") or {}).get("image")
+        blind = [h for h in hr.get("hands") or [] if h.get("bad") and (h.get("unreadable") or h.get("missed"))]
+        if raw is None or not blind or pt.line_like(raw):
+            return hr
+        sx, sy = img.width / raw.width, img.height / raw.height
+        wrists = [(p[0] * sx, p[1] * sy) for name, p in base_points(raw).items() if name.endswith("_wrist")]
+        if not wrists:
+            return hr
+        got = memo.get("base_hands")
+        if got is None or got[0] is not raw:
+            got = memo["base_hands"] = (raw, hands_of(raw, st.get("base_tags")))
+        if not got[1].get("readable"):
+            return hr
+        real = [((b["box"][0] + b["box"][2]) / 2 * sx, (b["box"][1] + b["box"][3]) / 2 * sy) for b in got[1].get("hands") or [] if b.get("box")]
+
+        def look_alike(h):
+            x0, y0, x1, y1 = h["box"]
+            w, t = x1 - x0, y1 - y0
+            return not any(x0 - w <= x <= x1 + w and y0 - t <= y <= y1 + t for x, y in wrists + real)   # 手の大きさ 1 つ分の内
+        gone = [h for h in blind if h.get("box") and look_alike(h)]
+        if not gone:
+            return hr
+        hands = [h for h in hr["hands"] if not any(h is g for g in gone)]
+        bad = [f"手 {k}: {x}" for k, h in enumerate(hands, 1) for x in h.get("bad") or []]
+        return {**hr, "readable": True, "hands": hands,
+                "bad": bad + [f for f in hr.get("bad", []) if not str(f).startswith("手 ")]}
+
     def hands_through_base(img, hr):
         """線の絵で読めない手を、その線をなぞった元の色の絵（土台）の同じ手で測り直す（B-456）。
         手の模型は写真と色の絵を読む物で、5 本指が正しく描けた線の手も「手の形が読めない」と返す。それを崩れとして描き直すと、
@@ -5430,7 +5461,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def parts_of(img):
         """線の絵でも数える手・足・顔の崩れ（線画・清書の検品 with_parts と同じ物差し）。人物でなければ顔・目・足だけ"""
-        res = hands_through_base(img, hands_of(img, st.get("base_tags")))
+        res = hands_through_base(img, without_look_alikes(img, hands_of(img, st.get("base_tags"))))
         bad = list(res.get("bad", [])) if _is_person() else _face_bad(res)
         return [f for f in bad if items.item_of(f) in items.REGION_ITEMS]
 
