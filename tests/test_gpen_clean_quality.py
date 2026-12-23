@@ -119,6 +119,30 @@ class GPenCleanQuality(unittest.TestCase):
         self.assertGreater(sts[0]["width"], sts[1]["width"])
         self.assertGreater(sts[1]["width"], sts[2]["width"])
 
+    def test_fingers_are_not_filled_by_their_outlines(self):
+        """幅 10 画素の指を 6 画素あけて並べた手は、指の両側・指先・指の間の線を細く引いて白を残し、広い胴の輪郭は太いままにする。
+        指が 1 本の続いた線でも、指ごとに別の線でも同じ（B-522）"""
+        import math
+        from PIL import Image
+        from atelier.ai import scene_strokes
+        paper = Image.new("RGB", (832, 1216), "white")
+
+        def finger(x, top):
+            tip = [(x - 5 * math.cos(math.pi * t / 12), top + 5 - 5 * math.sin(math.pi * t / 12)) for t in range(13)]
+            return [(x - 5, 600), *tip, (x + 5, 600)]
+
+        def dense(line):
+            return [(a[0] + (b[0] - a[0]) * k / 20, a[1] + (b[1] - a[1]) * k / 20) for a, b in zip(line, line[1:]) for k in range(20)] + [line[-1]]
+        hand = [finger(300, 510), finger(316, 500), finger(332, 510)]
+        body = [(337, 600), (520, 600), (520, 1000), (240, 1000), (240, 600), (295, 600)]
+        for paths in ([dense(sum(hand, []) + body[1:])], [dense(f) for f in [*hand, body]]):
+            strokes = scene_strokes.ink(paper, paths, "gpen", major_count=len(paths))
+            spots = [(x, y, p * st["width"]) for st in strokes for x, y, p in st["points"]]
+            fingers = [w for x, y, w in spots if y < 580 and 290 < x < 340]
+            trunk = [w for x, y, w in spots if 700 < y < 900 and x > 500]
+            self.assertLess(max(fingers), 4.0, len(paths))   # 両側の線の内側に 6 画素の白が残る
+            self.assertGreater(max(trunk), 4.0, len(paths))
+
     def test_joined_ends_do_not_thin(self):
         """ほかの線につながる端は細くしない（継ぎ目が欠けて見えないように）。外の輪郭は胴の太さが曲がりと影の側で
         変わるので（_outer_weight）、つながる端はその線の胴より細くならないことを見る。中の線は GPEN_JOINT のまま"""
