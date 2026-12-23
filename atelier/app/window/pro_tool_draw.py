@@ -469,7 +469,7 @@ class ProToolDrawMixin:
         job = ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り" and not mend),
                         allow_white=(kind in ("ハイライト", "仕上げ")), under=under,
                         exact=(kind == "仕上げ"), light=(kind in ("影", "落ち影", "明暗")), pace_x=pace_x,
-                        broad=(kind in ("影", "落ち影")))
+                        broad=(kind in ("影", "落ち影", "明暗")))
         stage_jobs = getattr(self, "_pro_stage_jobs", None)
         if stage_jobs is None:
             stage_jobs = self._pro_stage_jobs = {}

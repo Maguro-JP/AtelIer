@@ -279,9 +279,9 @@ class ProFinishCompositeTest(unittest.TestCase):
         calls = []
         real = hp._palette
 
-        def spy(values, rng_, tol):
+        def spy(values, *args, **kw):
             calls.append(len(values))
-            return real(values, rng_, tol)
+            return real(values, *args, **kw)
         job = ReplayJob(below, goal, np.zeros((H, W, 4), np.uint8), below=below, allow_white=True, exact=True)
         with mock.patch.object(hp, "_palette", spy):
             _run(job)

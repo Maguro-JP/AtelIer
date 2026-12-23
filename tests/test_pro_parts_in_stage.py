@@ -129,6 +129,36 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertEqual(0, state["line"] + state["color"], [s for s in said if "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f)], got.get("left"))
 
+    def look_alike(self, wrist):
+        """線の絵でだけ手と読まれる物（マフラーの房。元の絵のその場所に手は無い）がある絵を最後まで描く。返すのは、線画と清書の検品が手の崩れと
+        報告した知らせ（報告した崩れが描き直しに回る）"""
+        blind = {"readable": True, "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"], "feet": [], "faces": [],
+                 "hands": [{"box": [44, 60, 58, 76], "bad": ["手の形が読めない（指がくっついたか、ぼやけている）"], "seen": True, "unreadable": True}]}
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                return dict(blind) if pt.line_like(image) else dict(CLEAN_HAND)
+
+            @staticmethod
+            def points(image):
+                return {"readable": True, "points": {"left_wrist": wrist, "right_wrist": (12, 40)}}
+
+        said = []
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+            pro_stop.draw(Rec(), "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
+                          prefer_quality=True, pause_key=f"look-alike-{wrist[0]}", say=said.append)
+        self.assertTrue([m for m in said if m.startswith("「線画／確かめる 手」")], "線画の手の検品まで進まなかった")
+        return [m for m in said if m.startswith(("「線画／確かめる 手」", "「清書／確かめる 手」")) and "崩れ 手" in m]
+
+    def test_a_scarf_fringe_read_as_a_hand_is_not_redrawn(self):
+        """手首から離れ、元の絵のその場所に手が無い「読めない手」は、手ではない。描き直すと、正しく描けていた房が指の形に変わった（B-516）"""
+        self.assertEqual([], self.look_alike((20, 20)))
+
+    def test_an_unreadable_hand_at_the_wrist_is_still_mended(self):
+        """手首の先にある読めない手は、元の絵で手が見つからなくても崩れとして直す"""
+        self.assertTrue(self.look_alike((50, 58)), "手首の先の読めない手を見逃した")
+
     def test_broken_hand_in_the_source_is_settled_before_any_line_is_drawn(self):
         """アタリの工程が、線を 1 本も引く前に元の絵の手を直しきる。前は知らせるだけで、崩れた手を線にしてから直した"""
         state, got, said = self.blind_line_hand(base_bad=True)
