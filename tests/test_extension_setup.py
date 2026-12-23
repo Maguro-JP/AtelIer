@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -60,7 +61,37 @@ class FetchTest(unittest.TestCase):
                 "print(all(data_home() in Path(importlib.import_module(f'atelier.{f}.{m}').__file__).parents for f in s.FIELDS for m in s.FIELDS[f].modules))\n"
                 "print(len(extensions.load_all_dropins(data_home())))")
         out = subprocess.run([sys.executable, "-c", code], cwd=self.home, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, check=True)
-        self.assertEqual(out.stdout.split(), ["True", "6"], out.stderr)
+        self.assertEqual(out.stdout.split(), ["True", "7"], out.stderr)
+
+    def test_what_atelier_placed_follows_the_new_version(self):
+        """0.1.512 が置いた物（印が無く、人物は部品だけ）と、前の版の中身を、この版の物に替える。利用者の物には触らない"""
+        home = self.home / "extensions"
+        setup.fetch("person", opener=repository)
+        (home / "CharacterDesigner").rename(home / "CharacterDesigner-parts")
+        for name in ("extension.json", setup.MARK):
+            (home / "CharacterDesigner-parts" / name).unlink()
+        self.assertFalse(setup.installed("person"))   # 部品だけでは、キャラクターデザインのメニューが無い
+        setup.fetch("logo", opener=repository)
+        setup.fetch("stamp", opener=repository)
+        core = home / "LogoDesigner" / "logo_core.py"
+        want = core.read_bytes()
+        mine = home / "StampMaker" / "stamp_core.py"
+        mine.write_text("# 利用者が直した物", encoding="utf-8")
+        gone = home / "LogoDesigner" / "logo_designer" / "gone.py"
+        for path, body in ((core, b"old"), (gone, b"old")):
+            path.write_bytes(body)
+        mark = home / "LogoDesigner" / setup.MARK
+        said = json.loads(mark.read_text(encoding="utf-8"))
+        said["files"].update({"logo_core.py": setup._sha(core), "logo_designer/gone.py": setup._sha(gone)})
+        mark.write_text(json.dumps(said), encoding="utf-8")
+        with mock.patch.object(setup, "fetch", side_effect=OSError("offline")):
+            self.assertEqual(setup.refresh(), [])
+        with mock.patch.object(setup.fetch, "__defaults__", (None, repository)):
+            self.assertEqual(setup.refresh(), ["CharacterDesigner", "LogoDesigner"])
+            self.assertEqual(setup.refresh(), [])
+        self.assertTrue(setup.installed("person"))
+        self.assertEqual((core.read_bytes(), gone.exists()), (want, False))
+        self.assertEqual(mine.read_text(encoding="utf-8"), "# 利用者が直した物")
 
     def test_wrong_or_broken_files_change_nothing(self):
         setup.fetch("logo", opener=repository)
@@ -99,6 +130,40 @@ class FetchTest(unittest.TestCase):
         """照合の一覧は、取っておいた版の中身と同じ（ずれると、利用者の所で必ず入らない）"""
         for field, pin in setup.catalog().items():
             self.assertEqual(pin["files"], extensions.files(field), field)
+
+
+class PlaceFromExtensionTest(unittest.TestCase):
+    """拡張が作った SVG を置く口（place_svg）。LogoDesigner・EmblemDesigner・StampMaker・VirtualDesigner が使う"""
+
+    def test_it_lands_in_the_middle_of_a_new_top_layer(self):
+        from atelier.app.window.image_editing import ImageEditingMixin
+        from atelier.paint.canvas import Canvas
+        app()
+
+        class Host(ImageEditingMixin):
+            def __init__(self):
+                self.canvas, self.said = Canvas(), []
+
+            def _refresh_layers(self):
+                pass
+
+            def say(self, text):
+                self.said.append(text)
+
+            def notify(self, *a, **_k):
+                self.said.append(a[0])
+        host = Host()
+        host.canvas.new_canvas(200, 300)
+        before = len(host.canvas.layers)
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50" viewBox="0 0 50 50"><rect width="50" height="50" fill="#ff0000"/></svg>'
+        self.assertTrue(host.place_svg(svg, "印影"))
+        top = host.canvas.layers[-1]
+        self.assertEqual((len(host.canvas.layers), host.canvas.current, top.name), (before + 1, before, "印影"))
+        self.assertEqual([top.image.pixelColor(100, y).alpha() for y in (45, 55, 245, 255)], [0, 255, 255, 0])
+        host.canvas.undo()
+        self.assertEqual(len(host.canvas.layers), before)
+        self.assertFalse(host.place_svg("<svg", "印影"))
+        self.assertIn("置けませんでした", host.said[-1])
 
 
 class WindowWithoutExtensionsTest(unittest.TestCase):

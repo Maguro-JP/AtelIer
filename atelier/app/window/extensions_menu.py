@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from atelier.app import extension_setup
 
-WHAT = {"person": "人物・キャラクターを、目・口・手・髪・体の形を測って描き、検品します",
+WHAT = {"person": "人物・キャラクターを、目・口・手・髪・体の形を測って描き、検品します。三面図・表情差分・キャラクターシートも作れます",
+        "machine": "乗り物の車輪を測って検品します", "interior": "部屋の傾きを測って検品します",
         "garment": "服の色と形を測って直します", "logo": "ロゴ・マーク・スタンプを作ります", "solid": "絵を 3D の形にします",
         "emblem": "エンブレムを作ります", "stamp": "はんこ・スタンプの形を作ります", "virtual": "アバター・空間・道具を作ります"}
 
