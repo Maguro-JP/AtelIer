@@ -3175,3 +3175,18 @@
 - 原因: 清書を確かめる工程の直しを、線の強弱の門が採らなかった回に、手の崩れが残った崩れの記録に入る。出口の戻しは絵だけを直し、記録を外していなかった
 - 直し: 戻した絵を測り直し、無くなった崩れだけを記録から外す（phases.py の clean_shape_exit）。線画にも元からある崩れは外さない
 - 試験: tests/test_pro_lineart_complete.py の test_clean_up_that_changes_the_hand_goes_back_to_the_line_art_shape
+
+## B-490 指の間の背景を指と数え、正しい手を描き直す
+- 重さ: 重い／状態: 直した（claude/FIX-atari-does-its-job）／見つけた日: 2026-12-23／知った所: 本物の模型で描いた絵の、上げた手
+- 様子: 開いた手の指の間の背景が、指として数に入り、5 本の手が「指が多い」になった。背景が一様な色のときに起きる
+- 原因: 指先の先まで帯を延ばして数える所で、切り抜きの外を埋めた色に帯が届き、背景の筋が指の続きに見えた
+- 直し: 切り抜きの外に届いたら延ばすのを止め、指の間と分かった筋は数から外す（tools/gen/hands.py の _gap）
+- 確かめ: 見本の手 101 個で、数え方の変わった物は 0 個。上げた手は指の間を数えない
+- 試験: tests/test_finger_count.py の GapIsNotAFingerTest
+
+## B-491 縁石や壁と床の境を、目の高さの線として引く
+- 重さ: 軽い／状態: 直した（claude/FIX-atari-does-its-job）／見つけた日: 2026-12-23／知った所: 本物の模型で描いた 832×1216 の全身の絵のアタリ
+- 様子: 膝の高さを渡る縁石に「目の高さ」の線を引いた
+- 原因: 画面を渡る長い横の線を地平線と読み、足元のすぐ近くだけを除いていた
+- 直し: 腰の点が読めた立つ人物では、腰より下の線を床の線とみる（atari_strokes.perspective）
+- 試験: tests/test_rough_atari_strokes.py の test_floor_line_below_the_hips_is_not_the_eye_level

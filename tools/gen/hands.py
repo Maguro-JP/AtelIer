@@ -298,18 +298,22 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0, *, ghost_paths=None) -> d
     axis = np.mean([lm[k + 3] - lm[k] for k in FAN], axis=0)
     axis = axis / (np.linalg.norm(axis) or 1.0)
     perp = np.array([-axis[1], axis[0]])
-    rows = [[(float(c @ perp), w) for c, w in _strips(a, lm, t, palm_col, tol)] for t in CUTS]
-    out["rows"] = [len(r) for r in rows]
+    rows = [[(float(c @ perp), w, c) for c, w in _strips(a, lm, t, palm_col, tol)] for t in CUTS]
     chains: list[dict] = []
     for r, strips in enumerate(rows):
-        for c, w in strips:
+        for c, w, xy in strips:
             near = [ch for ch in chains if ch["last"] == r - 1 and abs(ch["c"] - c) < 0.5 * max(w, ch["w"][-1])]
             if near:
                 ch = min(near, key=lambda ch: abs(ch["c"] - c))
                 ch.update(c=c, last=r)
                 ch["w"].append(w)
+                ch["at"].append((xy, w))
             else:
-                chains.append({"c": c, "w": [w], "last": r})
+                chains.append({"c": c, "w": [w], "last": r, "at": [(xy, w)]})
+    gaps = {id(xy) for ch in chains if _gap(a, ch, palm_col, perp, lm) for xy, _w in ch["at"]}
+    chains = [ch for ch in chains if id(ch["at"][0][0]) not in gaps]
+    rows = [[(c, w) for c, w, xy in r if id(xy) not in gaps] for r in rows]
+    out["rows"] = [len(r) for r in rows]
     fingers = [ch for ch in chains if len(ch["w"]) >= 3]
     n = len(fingers)
     if n <= 2:
@@ -340,6 +344,48 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0, *, ghost_paths=None) -> d
     out["apart"] = round(float(np.linalg.norm(np.diff(mid, axis=0), axis=1).min()) / (width or 1.0), 2)
     out["ghost"] = ghost_fingers(a, lm, palm_col, fingers, perp, width, paths=ghost_paths)
     return out
+
+
+WARM_LEAST = 24.0   # 手のひらの赤みの強さ（赤と青の差）がこれより弱い手（青い光、灰色の肌、線の絵）は、赤みで隙間を見分けない
+WARM_SHARE = 0.6    # 指の筋の赤みの強さが手のひらのこの割合に満たない筋だけを、指の間に見える背景かどうか調べる
+TIP_STEP = 60.0     # 筋の先で色（6 画素の間の RGB の差の和）がこれより急に変われば、そこで指先が終わったとみる。指先は 200 以上、ぼけた背景の中は 47 まで
+
+
+def _gap(a, chain, palm_col, perp, lm) -> bool:
+    """指として続いた筋が、実は指の間に見える背景か。背景が肌に近い明るい桃色だと、手の色との差（tol）だけでは
+    隙間も手の色に数えられ、4 本の指と隙間 2 つを 6 本と読んで、正しい手を描き直させた。
+    赤みの弱さだけでは決めない（光の当たった白い指先も赤みが弱く、6 本指の手を 4 本に数え落とす）。指は指先で必ず終わり、
+    隙間は指先の外の背景へ切れ目なく続くので、筋を先へ延ばして、輪郭の線か急な色の変わり目に当たるかを見る"""
+    warm = float(palm_col[0] - palm_col[2])
+    if warm < WARM_LEAST:
+        return False
+    seen = []
+    for xy, w in chain["at"]:   # 輪郭の線が混ざらないよう、筋の真ん中だけを見る
+        col = np.median(_sample(a, np.linspace(-0.3 * w, 0.3 * w, 15)[:, None] * perp + xy), axis=0)
+        seen.append(float(col[0] - col[2]))
+    if float(np.median(seen)) >= WARM_SHARE * warm:
+        return False
+    first, last = chain["at"][0][0], chain["at"][-1][0]
+    way = last - first
+    span = float(np.linalg.norm(way))
+    if span < 4:
+        return False
+    way = way / span
+    reach = float(np.median([np.linalg.norm(lm[k + 3] - lm[k]) for k in FAN]))
+    q = last + np.arange(0.0, reach, 1.0)[:, None] * way
+    h, w = a.shape[:2]
+    q = q[(q[:, 0] >= 1) & (q[:, 1] >= 1) & (q[:, 0] < w - 2) & (q[:, 1] < h - 2)]
+    # 回して切り出した枠の外は 1 色で埋まっている。そこへ入る縁を指先と取り違えないよう、手前で止める
+    # （背景が初めから枠の外と同じ 1 色の絵では、縁が無いので止めない）
+    outside = np.abs(_sample(a, q) - a[0, 0]).sum(1) < 2.0 if len(q) else np.zeros(0, bool)
+    if outside.any() and not outside[0]:
+        q = q[:max(0, int(np.argmax(outside)) - 10)]
+    if len(q) < 0.5 * reach:   # 枠の端に近く、指先の外を見られない
+        return False
+    side = np.array([-way[1], way[0]])
+    col = np.mean([_sample(a, q + side * d) for d in (-2, -1, 0, 1, 2)], axis=0)
+    step = 6
+    return float(np.abs(col[step:] - col[:-step]).sum(1).max()) < TIP_STEP
 
 
 def ghost_fingers(a, lm, palm_col, fingers, perp, width, *, paths=None) -> int:
