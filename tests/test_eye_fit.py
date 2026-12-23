@@ -56,6 +56,22 @@ class EyeFitTest(unittest.TestCase):
             for eye, centre in zip(got, ((66.5, 72), (134.5, 57.5))):
                 self.assertLess(math.dist(eye["iris"][:2], centre), 4.0, (dx, dy))
 
+    def test_the_iris_reaches_its_real_sides(self):
+        """暗い芯だけでなく、瞳の左右の縁までを瞳の幅にする。前は元の絵より細い瞳を引いた（B-521）。
+        幅は、瞳の真ん中の高さで、肌・白目との明るさの境の間を数えた値と比べる"""
+        picture = Image.open(Path(__file__).parent / "fixtures" / "eyes-under-bangs.png").convert("RGB")
+        lum = np.asarray(picture.convert("L"), float)
+        for eye in eye_fit.measure(picture, {"left_eye": (134.5, 57.5), "right_eye": (66.5, 72)}):
+            cx, cy, rx, _ry = eye["iris"]
+            row = lum[int(cy) - 1:int(cy) + 4].mean(0)
+            sides = []
+            for way in (-1, 1):
+                far = np.arange(5, 13)
+                step = [row[int(cx + way * (k + 1))] - row[int(cx + way * (k - 1))] for k in far]
+                sides.append(far[int(np.argmax(step))])
+            self.assertGreater(2 * rx, 0.9 * sum(sides), (eye["iris"], sides))
+            self.assertLess(2 * rx, 1.15 * sum(sides), (eye["iris"], sides))
+
     def test_no_eye_under_the_points_gives_none(self):
         """点が目に無い（頬、マフラー、無地）、点が無い、小さすぎる絵では、作り物の目を返さない"""
         self.assertIsNone(eye_fit.measure(self.picture, {}))

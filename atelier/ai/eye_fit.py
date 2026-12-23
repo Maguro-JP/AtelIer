@@ -23,6 +23,7 @@ STEP_LEAST = 9.0                  # 瞳の縁とみる、内と外の色の差�
 BOTTOM_STEP, BOTTOM_AROUND = 9.0, 0.7   # 瞳の下の縁の線とみる色の差と、続く割合の下限（私の推測）
 RIM_STEP = 8.0                    # 瞳の縁とみる、外と内の明るさの差（私の推測）
 SEEN_LEAST, RIM_LEAST, SIDE_LEAST = 0.93, 0.7, 0.8   # 瞳と認める、縁の続く割合の下限（見本で測った値は docs/knowledge/accuracy.md）
+WIDER_MOST = 1.4                  # 瞳の横の縁を外へ探す幅の上限（当てた半径の倍。私の推測）
 LOWER_STEP = 4.0                  # 下まぶたとみる、白目・瞳から肌への変わり目の強さの下限（私の推測）
 LID_STEP = 14.0                   # 上まぶたの線とみる、すぐ上の肌との明るさの差の下限（私の推測）
 
@@ -122,7 +123,34 @@ def measure(image, points):
     if found is None:
         return None
     # 見つけた瞳の中心から、もう一度測る（点のずれた向きによらず、同じ形になる）
-    return [_eye(rgb, e) for e in _pair(lab, [_place(e, *e["iris"][:2]) for e in found]) or found]
+    return [_eye(rgb, e) for e in _wider(_pair(lab, [_place(e, *e["iris"][:2]) for e in found]) or found)]
+
+
+def _wider(eyes):
+    """瞳の楕円を、左右の本当の縁まで広げる。当てはめは暗い芯を囲んだ所で止まり、瞳が元の絵より細く引かれた（B-521）。
+    両目の左右の 4 つの縁が、どれもはっきり読めたときだけ広げ、狭めはしない。瞳であることの確かめは済んでいる"""
+    import numpy as np
+    from scipy import ndimage
+    edges = []
+    for e in eyes:
+        cx, cy, rx, ry = e["iris"]
+        lum = ndimage.gaussian_filter(e["patch"][..., 0], 0.7)
+        rows = cy + np.linspace(-0.25, 0.2, 9) * ry   # 瞳の一番広い高さ（下寄りで測ると、すぼまる分だけ狭く読む）
+        out = np.arange(rx - 3.0, WIDER_MOST * rx + 0.1, 0.5)
+
+        def at(xs):
+            return np.median([ndimage.map_coordinates(lum, [np.full(len(xs), y + UP), xs + HALF_W], order=1, mode="nearest") for y in rows], 0)
+        for way in (-1, 1):
+            step = at(cx + way * (out + 1.5)) - at(cx + way * (out - 1.5))
+            k = int(step.argmax())
+            if step[k] < 2 * RIM_STEP:
+                return eyes
+            edges.append(cx + way * out[k])
+    rx = eyes[0]["iris"][2]
+    wide = min(WIDER_MOST * rx, sum((edges[i + 1] - edges[i]) / 2 for i in (0, 2)) / 2)
+    if wide <= rx:
+        return eyes
+    return [dict(e, iris=((edges[2 * i] + edges[2 * i + 1]) / 2, e["iris"][1], wide, e["iris"][3])) for i, e in enumerate(eyes)]
 
 
 def _agreed(lab, a, b, gap):
