@@ -14,10 +14,14 @@ on:
         description: "種"
         required: false
         default: "7"
+      only:
+        description: "face を入れると、描き切らずに、小さい顔の描き直しだけを比べる（atelier/bench/face_bench.py）"
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
-  group: hires-bench-${{ github.ref }}
+  group: hires-bench-${{ github.ref }}-${{ inputs.only }}
   cancel-in-progress: false
 jobs:
   # 模型は目録のおすすめ（動作を確かめた模型のうち点の一番高い物。今は cagliostrolab/animagine-xl-4.0、SDXL）。
@@ -49,9 +53,10 @@ jobs:
           ATELIER_FETCH: "1"
           BENCH_MODEL: ${{ inputs.model }}
           BENCH_SEED: ${{ inputs.seed }}
+          BENCH_SCRIPT: ${{ inputs.only == 'face' && 'face_bench' || 'hires_bench' }}
         run: |
           mkdir -p hires-out
-          nohup bash -c 'python -u -m atelier.bench.hires_bench hires-out > hires-out/run.log 2>&1; echo $? > hires-out/exit' > /dev/null 2>&1 &
+          nohup bash -c 'python -u -m atelier.bench.$BENCH_SCRIPT hires-out > hires-out/run.log 2>&1; echo $? > hires-out/exit' > /dev/null 2>&1 &
       - name: 待つ（1 回目、45 分まで）
         id: wait1
         if: always()

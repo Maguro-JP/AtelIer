@@ -26,7 +26,7 @@
 | `atelier/qc/` | 検品。手・体・左右・頼んだ物・数字の検品と、人物以外の題材の検品（subject_check）、その場で調べて検品する形（research_check）、絵の面の崩れ（透け・頼んでいない文字・左右の目の色・端の縦の筋、picture_flaws） |
 | `atelier/agent/` | AI が使う。チャット、言葉での操作、予約、音声 |
 | `atelier/dev/` | AtelIer Dev の試験の中身。設定のデバッグと「AtelIer Dev を使う」がオンで、入口（`atelier/app/window/dev_entry.py`。設定のメニューの「描画モデル（Dev）…」）を開いたときだけ読む。描画モデルの置き場を探す（`draw_model_find.py`。共通の置き場の `draw\`）、問い合わせる相手を選んで頼む（`draw_advisor.py`。描画モデル、無ければ言語モデルによる補助）、答えを一筆・保留・助言に読み分ける（`draw_proposal.py`）、見せた絵の状態の識別子（`draw_state.py`）、照らしてから一筆を足す（`stroke_apply.py`）、作画ログ（`draw_log.py`）、窓（`draw_model_dialog.py`）。通常の Pro・Plus・Select・AI はここを読まない |
-| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える |
+| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`face_bench.py` は小さい顔の描き直しだけを、強さと言葉を変えて比べる |
 | `atelier/extensions.py` | 拡張の登録口。外の部品が、窓にメニュー・モード・欄・ファイルの種類を足す入口 |
 | `atelier/assets/` | ロゴとアイコン（SVG） |
 | `tools/gen/`、`tools/engine/` | アプリが読む道具の台本（仕上げ、検品の測り方、3D）。置き場を `sys.path` に足して読む |
