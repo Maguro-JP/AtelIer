@@ -82,15 +82,18 @@ class ProPartsInStageTest(unittest.TestCase):
                             for s in said), [s for s in said if ("線画" in s or "清書" in s) and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def blind_line_hand(self, base_bad, stubborn=0):
+    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=()):
         """線の手は読めず、土台の手は読める検品で最後まで描く。stubborn は、手が直るまでに空振りする色の絵の描き直しの数。
+        bad は土台の手の指摘、mended は描き直した手に残る指摘。
         返すのは（線の絵の手の描き直し, 色の絵の手の描き直し, 結果, 知らせ）"""
         state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": []}
         blind = {"readable": True, "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"], "feet": [], "faces": [],
                  "hands": [{"box": [10, 10, 40, 50], "bad": ["手の形が読めない（指がくっついたか、ぼやけている）"], "seen": True,
                             "unreadable": True}]}
-        sound = {**CLEAN_HAND, "hands": [{"box": [12, 12, 38, 46], "bad": [], "seen": True}]}
-        broken = {**sound, "bad": ["手 1: 指が 6 本"], "hands": [{"box": [12, 12, 38, 46], "bad": ["指が 6 本"], "seen": True}]}
+
+        def color_hand(notes):
+            return {**CLEAN_HAND, "bad": [f"手 1: {n}" for n in notes], "hands": [{"box": [12, 12, 38, 46], "bad": list(notes), "seen": True}]}
+        sound, broken = color_hand(mended), color_hand(bad)
 
         class Painter(Rec):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
@@ -133,6 +136,21 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertTrue(state["traced"] and all(state["traced"]), "直す前の手をなぞって線を引いた")
         self.assertEqual(1, len(state["lines"]), "線画を引き直した")
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f) or "指" in str(f)], got.get("left"))
+
+    # 本物の模型が同じ手を描き直した絵への、検品の指摘（強さ 0.6 と 0.75。B-507）
+    MISSING = ("指が足りない（親指の外に 3 本。4 本のはず）", "thumb 1.14（0.8〜1.12）", "pinky 0.89（0.55〜0.85）")
+    FIVE = ("thumb 1.16（0.8〜1.12）", "指を数えられない（切った線ごとに数が揺れる（4 本と同じ線が 3 本））")
+    MANGLED = ("指を数えられない（切った線ごとに数が揺れる（7 本と同じ線が 1 本））",)
+
+    def test_a_hand_mended_to_five_fingers_is_taken(self):
+        """指の足りない手が 5 本に直ったら採る。前は指の本数を重さに足して、直った手を「軽くならなかった」と捨てた"""
+        _state, _got, said = self.blind_line_hand(base_bad=True, bad=self.MISSING, mended=self.FIVE)
+        self.assertIn("アタリ: 線を引く前に、元の絵を 1 か所直しました", said, [s for s in said if s.startswith("アタリ: ")])
+
+    def test_a_hand_mangled_by_the_mend_is_not_taken(self):
+        """指の塊になった手は、指摘の数が減っても採らない"""
+        _state, _got, said = self.blind_line_hand(base_bad=True, bad=self.MISSING, mended=self.MANGLED)
+        self.assertFalse([s for s in said if s.startswith("アタリ: 線を引く前に、元の絵を") and "か所直しました" in s])
 
     def test_broken_hand_in_the_source_is_mended_there_during_the_line_stage(self):
         """土台の手の崩れは、線画の工程の中で土台の側を直して線を引き直す（線だけを直すと、塗りの元に崩れが残る）"""

@@ -553,13 +553,32 @@ def release() -> float:
         return 0.0
 
 
+def _off_count(text: str):
+    """指・足の本数を言う崩れの、正しい本数からのずれ。本数の崩れでなければ None。
+    前は本数をそのまま重さに足したので、指の足りない手（親指の外に 3 本）と、5 本に直ったが切り口の 1 つで数が揺れた手（4 本）が
+    同じ重さになり、アタリが直った手を「軽くならなかった」と捨てた（本物の模型、強さ 0.6。B-507）。
+    本数を読めない手・足は、少なくとも 1 本ずれているとみる（指の足りない手を、つぶれて読めない手に替えない）"""
+    m = re.search(r"(\d+) 本[。、に] ?(\d+) 本のはず", text)
+    if m:
+        return float(abs(int(m[1]) - int(m[2])))
+    if not re.search(r"指を数え(られない|きれない)", text):
+        return None
+    m = re.search(r"(\d+) 本(と同じ線|しか見えない|にしか見えない)", text)
+    return float(abs(int(m[1]) - 4)) if m else 1.0
+
+
 def _severity(flaws) -> float:
     """崩れの重さ。文の数に、（）の中の数（1 以上）を足したもの。
     「体から離れている物がある（124 個）」「ゴミがある（2349 個）」のように数が文に埋まっている崩れは、
     文の数だけでは増えたことが分からない（いつも 1 本のまま数が増える）。
-    1 未満の数（線の鋭さの倍率など）は小さいほど悪いことがあるので数えない"""
+    1 未満の数（線の鋭さの倍率など）は小さいほど悪いことがあるので数えない。
+    指・足の本数は、数の大きさではなく正しい本数からのずれを足す（_off_count）"""
     total = float(len(flaws))
     for f in flaws:
+        off = _off_count(str(f))
+        if off is not None:
+            total += off
+            continue
         for n in re.findall(r"（[^）]*?(\d+(?:\.\d+)?)", str(f)):
             if float(n) >= 1:
                 total += float(n)
