@@ -18,6 +18,10 @@ on:
         description: "face か hand を入れると、描き切らずに、小さい顔か崩れた手の描き直しだけを比べる（atelier/bench/face_bench.py）"
         required: false
         default: ""
+      picture:
+        description: "only のとき、描き直す元の絵（リポジトリの中の道）。空なら種から 1 枚描く"
+        required: false
+        default: ""
       extensions:
         description: "分野の部品（各 Designer の拡張）を使うか。「なし」と同じ種で描いて、拡張の有無を比べる"
         type: choice
@@ -70,6 +74,7 @@ jobs:
           ATELIER_FETCH: "1"
           BENCH_MODEL: ${{ inputs.model }}
           BENCH_SEED: ${{ inputs.seed }}
+          BENCH_PICTURE: ${{ inputs.picture }}
           BENCH_SCRIPT: ${{ inputs.only && 'face_bench' || 'hires_bench' }}
           BENCH_ONLY: ${{ inputs.only }}
         run: |
