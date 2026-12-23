@@ -467,7 +467,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         m = np.asarray(_rank_filter(rgb, ImageFilter.MedianFilter(3)), np.int16)
         calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
         # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
-        flat = light_steps.base_split(Image.fromarray(calm))["flat"]
+        flat = light_steps.base_split(Image.fromarray(calm), ink=below)["flat"]
         out = without_lines(np.asarray(flat.convert("RGB")))
         # 手本が紙でない（線や線の縁のぼけの）画素を、固有色の絵が紙の色にまとめた所は塗らない（下の見え方のまま）。
         # 塗りは不透明なので、そこに紙の色を置くと、描いた外の線の上に白い筋が現れた（B-363）。
