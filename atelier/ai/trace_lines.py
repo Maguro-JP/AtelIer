@@ -326,6 +326,8 @@ CLOSER_LEAST = 16      # 目の間がこれ（画素）より狭い顔は、大�
 CLOSER_EYE = (0.42, 0.32)     # 目の囲みの、中心から縁まで（横、縦。目の間の倍。私の推測）
 CLOSER_MOUTH = (0.65, 0.40, 0.25)   # 口の囲みの、目の間の真ん中から下への距離と、中心から縁まで（横、縦。目の間の倍。私の推測）
 CLOSER_BESIDE = 2.5    # 替えない線からこの画素の内を並んで走る、大きくしてなぞった線は、2 本目として引かない（私の推測）
+MOUTH_GAP = 0.2          # 口の線の切れ目としてつなぐ長さの上限（2 つの目の間の倍。私の推測）
+MOUTH_DIP, MOUTH_SIDE = 1.5, 2.5   # 切れ目に線が続いているとみる、両脇（この画素だけ離れた所）との明るさの差の下限（私の推測）
 CLOSER_SNAP = 5.0      # 囲みの縁で切れた線の端どうしをつなぐ距離の上限（画素。私の推測）
 
 
@@ -403,6 +405,7 @@ def closer(reference, lines, major, boxes):
                 inner.append([type(p)(sh.rdp(run, 0.3)) if (start or end) else p, start, end])
     if not inner:
         return lines, major
+    inner = _whole_mouth(reference, inner, mouth[0], gap)
     gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
     first, second = [], []
     for i, p in enumerate(lines):
@@ -423,6 +426,60 @@ def closer(reference, lines, major, boxes):
             (first if i < major else second).append(type(p)(run))
     # 目と口の線は印を付け、主の線の濃さのまま一番細いペンで引く
     return first + second + [ClosePath(p) for p, _, _ in inner], len(first)
+
+
+def _whole_mouth(reference, inner, box, gap):
+    """口の線の切れ目をつなぐ。閉じた口は真ん中が細く薄く、なぞりが 2 本に切れて口が割れて見えた。
+    向かい合う端の間に、両脇より暗い筋が元の絵で続いているときだけ、その筋の上をつなぐ（筋が無い口の隙間は、つながない）"""
+    import numpy as np
+    from scipy import ndimage
+
+    from atelier.ai import stroke_shapes as sh
+    lum = ndimage.gaussian_filter(np.asarray(reference.convert("L"), np.float32), 0.6)
+
+    def at(q):
+        return ndimage.map_coordinates(lum, [q[:, 1], q[:, 0]], order=1, mode="nearest")
+
+    def seam(p, q):
+        """端 p から端 q までの筋の点。両脇より暗い筋が続いていなければ None"""
+        n = max(3, int(math.dist(p, q)) + 1)
+        t = np.linspace(0, 1, n)[:, None]
+        way = np.asarray(p) * (1 - t) + np.asarray(q) * t
+        d = (np.asarray(q) - p) / math.dist(p, q)
+        side = np.array([-d[1], d[0]])
+        steps = np.arange(-1.5, 1.51, 0.25)
+        rows = np.stack([at(way + s * side) for s in steps]) + 0.5 * np.abs(steps)[:, None]
+        off = ndimage.gaussian_filter1d(steps[rows.argmin(0)], 1.0)
+        off[0] = off[-1] = 0.0
+        line = way + off[:, None] * side
+        dip = np.minimum(at(line + MOUTH_SIDE * side), at(line - MOUTH_SIDE * side)) - at(line)
+        return [tuple(float(v) for v in z) for z in line] if (dip >= MOUTH_DIP).mean() >= 0.8 else None
+
+    def inside(p):
+        return all(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in (q[:2] for q in p))
+
+    whole = [e for e in inner if not (e[1] or e[2]) and e[0][0] != e[0][-1] and inside(e[0])]
+    rest = [e for e in inner if not any(e is m for m in whole)]
+    while True:
+        best = None
+        for i, (a, _, _) in enumerate(whole):
+            for j, (b, _, _) in enumerate(whole):
+                if i == j:
+                    continue
+                # 左の線の右端から、右の線の左端へ
+                left = a if a[0][0] <= a[-1][0] else type(a)(a[::-1])
+                right = b if b[0][0] <= b[-1][0] else type(b)(b[::-1])
+                p, q = tuple(left[-1][:2]), tuple(right[0][:2])
+                far = math.dist(p, q)
+                if not 0 < q[0] - p[0] or far > MOUTH_GAP * gap or abs(q[1] - p[1]) > 0.6 * (q[0] - p[0]):
+                    continue
+                if (best is None or far < best[0]) and (line := seam(p, q)) is not None:
+                    best = (far, i, j, left, line, right)
+        if best is None:
+            return rest + whole
+        _, i, j, left, line, right = best
+        joined = type(left)(sh.rdp([tuple(q[:2]) for q in left] + line[1:-1] + [tuple(q[:2]) for q in right], 0.3))
+        whole = [e for k, e in enumerate(whole) if k not in (i, j)] + [[joined, False, False]]
 
 
 def _reach(lines, gap):

@@ -67,6 +67,7 @@ LID_DIP = 1.5         # 上まぶたの点のうち、窓の中央値より下�
 EYE_DETAIL = 10.0      # 目の高さがこれより低い（画素）小さな目は、上まぶたとまつ毛だけを引く。下まぶたと瞳の線は上まぶたから
                        # 2〜4 画素の内を並び、同じ所を 2 本で引いた線になった（384 画素の全身の絵で 6 本。私の推測）
 CUT_LEAST = 0.02       # 目の囲みで切った道の残りが、この割合（短い辺）より短ければ捨てる（目尻に浮く切れ端になる。私の推測）
+OVER_LID = 0.11          # 上まぶたの弧からこれ（目の幅の倍）より上の線は、目の線でなく眉や前髪とみる（私の推測）
 EYE_SHARE = 0.6        # 道の点のこの割合より多くが目の所（少し広げた）にある線を、目の線とみる（私の推測）
 
 # 塗りの順の役目（小さいほど先に塗る）
@@ -468,7 +469,8 @@ def scale(eyes, size_from, size_to):
         cx, cy, rx, ry = e["iris"]
         out.append(dict(e, box=box, mask=m, upper=[(x * sx, y * sy) for x, y in e["upper"]],
                         lower=[(x * sx, y * sy) for x, y in e["lower"]], iris=(cx * sx, cy * sy, rx * sx, ry * sy),
-                        pupil=(e["pupil"][0] * sx, e["pupil"][1] * sy), width=e["width"] * sx, height=e["height"] * sy))
+                        pupil=(e["pupil"][0] * sx, e["pupil"][1] * sy), width=e["width"] * sx, height=e["height"] * sy,
+                        shines=[[(x * sx, y * sy) for x, y in ring] for ring in e.get("shines") or []]))
     return out
 
 
@@ -488,9 +490,18 @@ def eye_paths(paths, eyes, size):
         if len(path) < 2:
             out.append(False)
             continue
-        inside = sum(1 for p in path if any(b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3] for b in boxes))
+        inside = sum(1 for p in path if any(b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3] and not _over_lid(e, p[0], p[1])
+                                            for b, e in zip(boxes, eyes)))
         out.append(inside / len(path) > EYE_SHARE)
     return out
+
+
+def _over_lid(eye, x, y):
+    """体の点から測った目（eye_fit）で、上まぶたの弧より上へ離れた点（眉、前髪の先）か。目の線は受け持たないので切らない"""
+    if not eye.get("measured"):
+        return False
+    lid = min(eye["upper"], key=lambda q: abs(q[0] - x))
+    return lid[1] - y >= OVER_LID * eye["width"]
 
 
 def cut_paths(paths, major_count, eyes, size):
@@ -513,7 +524,7 @@ def cut_paths(paths, major_count, eyes, size):
         if len(path) < 2:
             continue
         dense = sh.densify([tuple(p[:2]) for p in path], 1.0)
-        hit = [any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in boxes) for x, y in dense]
+        hit = [any(b[0] <= x <= b[2] and b[1] <= y <= b[3] and not _over_lid(e, x, y) for b, e in zip(boxes, eyes)) for x, y in dense]
         if not any(hit):
             (major if i < major_count else minor).append(path)
             continue

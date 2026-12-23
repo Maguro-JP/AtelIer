@@ -2532,7 +2532,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 目は元絵から位置と形を測り、上まぶたを太く・まつ毛を束で・下まぶたを細く、まぶたの向きに沿って引く（eye_strokes。
         # 目が読めなければ None で、前と同じなぞり方）
         from atelier.ai import eye_strokes
-        eyes = eye_strokes.scale(eye_strokes.find(raw, labels=pt.parts_known(raw)), raw.size, draft.size) if figure else None
+        eyes = eye_strokes.find(raw, labels=pt.parts_known(raw)) if figure else None
+        if eyes is None and figure and prefer_quality:
+            # 髪の束が目に触れた絵は、目が肌の穴にならず読めない。体の点の目の場所で、瞳の丸とまぶたの弧を測る（B-498）
+            from atelier.ai import eye_fit
+            eyes = eye_fit.measure(raw, base_points(raw))
+        eyes = eye_strokes.scale(eyes, raw.size, draft.size)
         # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）
         # Pro で清書が後に来る線画は太さのそろった線（強弱は清書）。線画で終わる頼みと Plus は前のまま
         shade = dict(light=pt.light(raw), reference=raw) if cleanup else ({"even": True} if pro_cleanup_follows else {})
