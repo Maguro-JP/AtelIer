@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import math
 
+from atelier import figure
+
 HALF_W, UP, DOWN = 46, 46, 40     # 目の点の周りで見る広さ（横の半分、上、下）
 LEAST_GAP = 24                    # 2 つの目の間がこれより狭い（画素）絵は、瞳が 4 画素ほどになり、形を測れない（私の推測）
 SHIFTS = ((0, 0), (0, -0.05), (0, 0.05), (-0.05, 0), (0.05, 0), (-0.05, -0.05), (0.05, 0.05), (0.05, -0.05), (-0.05, 0.05))   # 測り直す点の動かし方（2 つの目の間の倍。私の推測）
@@ -100,6 +102,7 @@ def _walk(gain, turn=1, bend=0.6):
     return np.array(out[::-1])
 
 
+@figure.part("eye_fit.measure")
 def measure(image, points):
     """体の点（left_eye、right_eye）の 2 つの目の形を返す（左から。eye_strokes.find と同じ形の dict）。測れなければ None"""
     import numpy as np

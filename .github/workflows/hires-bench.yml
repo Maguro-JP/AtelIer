@@ -18,10 +18,14 @@ on:
         description: "face か hand を入れると、描き切らずに、小さい顔か崩れた手の描き直しだけを比べる（atelier/bench/face_bench.py）"
         required: false
         default: ""
+      character_designer:
+        description: "CharacterDesigner のブランチ名を入れると、その拡張を入れて描く（空なら拡張なし。人物の部品の比べに使う）"
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
-  group: hires-bench-${{ github.ref }}-${{ inputs.only }}-${{ inputs.seed }}
+  group: hires-bench-${{ github.ref }}-${{ inputs.only }}-${{ inputs.seed }}-${{ inputs.character_designer }}
   cancel-in-progress: false
 jobs:
   # 模型は目録のおすすめ（動作を確かめた模型のうち点の一番高い物。今は cagliostrolab/animagine-xl-4.0、SDXL）。
@@ -45,6 +49,16 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q libegl1
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6 pyyaml psutil segno
+      - name: CharacterDesigner の拡張（選んだときだけ）
+        if: inputs.character_designer != ''
+        uses: actions/checkout@v4
+        with:
+          repository: Maguro-JP/CharacterDesigner
+          ref: ${{ inputs.character_designer }}
+          path: .cache/character-designer
+      - name: 拡張を入れる（選んだときだけ）
+        if: inputs.character_designer != ''
+        run: pip install -q --no-deps ./.cache/character-designer
       - name: 既定の大きさで Pro を 1 枚描き切り、崩れを数える（裏で動かす）
         env:
           QT_QPA_PLATFORM: offscreen

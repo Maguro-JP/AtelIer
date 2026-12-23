@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 
+from atelier import figure
 from atelier.ai import stroke_shapes as sh
 
 
@@ -239,6 +240,7 @@ def _drop_doubles(chains, gap):
     return kept
 
 
+@figure.part("figure_ink.paths")
 def paths(reference, draft, *, ink_only=False, trim_short=False, folds=True):
     """Measure the visible ink detail, keeping sketch-supported shapes first."""
     import numpy as np

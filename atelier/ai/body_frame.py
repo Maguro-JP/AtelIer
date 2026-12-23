@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import math
 
+from atelier import figure
+
 SIDES = ("右", "左")
 _POINT_NAME = {"右": "right", "左": "left"}
 HEAD_FROM_EYES = 1.3    # 目から肩の中ほどの 1.3 倍を頭の高さとみる（phase_tools.heads と同じ見方）
@@ -125,6 +127,7 @@ def mass_frame(base, mask=None, unread=None) -> dict:
             "elements": {"subject": {"box": sbox}}, "unread": unread, "measured": {}}
 
 
+@figure.part("body_frame.measure")
 def measure(base, points=None, hands=None, mask=None) -> dict:
     """土台の絵の骨組みの目印。points は土台で読んだ体の 17 点（{名前: (x, y)}）、hands は土台の手・足・顔の検品の結果
     （{"hands": [{"box"}], "feet": [...], "faces": [...]}）、mask は主役の形（無ければ紙との差で取る）。

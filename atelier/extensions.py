@@ -15,6 +15,8 @@ import sys
 import traceback
 from typing import Protocol, runtime_checkable
 
+from atelier import figure
+
 GROUP = "atelier.extensions"                       # entry points の組の名前
 NO_BUNDLED_ENV = "ATELIER_NO_BUNDLED_EXTENSIONS"   # 1 にすると同梱の拡張を読まない（本体だけで動くかを確かめる）
 # 同梱の拡張（モジュールの名前を文字で持つ）。いまは無い。本体はほかのアプリ（CharacterDesigner、FashionDesigner など）の
@@ -26,7 +28,9 @@ BUNDLED: tuple[str, ...] = ()
 
 @runtime_checkable
 class Extension(Protocol):
-    """拡張の形。`unload()` を持っていれば、登録を外すときに呼ぶ（モードなど、窓の外に足した物を戻すため）"""
+    """拡張の形。`unload()` を持っていれば、登録を外すときに呼ぶ（モードなど、窓の外に足した物を戻すため）。
+    `figure_parts()` を持っていれば、登録のときに呼び、人物を描く部品をその物に替える（atelier/figure.py）。
+    窓に付く前から効くので、窓の無い試験の台でも同じ部品で描く。`figure_label` は知らせに出す名前"""
 
     name: str
 
@@ -46,13 +50,21 @@ def register(extension: Extension) -> None:
     """拡張を足す。同じ名前の拡張があれば入れ替える（同梱と entry points の両方から同じ物が来ても 2 回付けない）"""
     for old in [e for e in _registered if e is extension or e.name == extension.name]:
         _registered.remove(old)
+        figure.withdraw(old.name)
     _registered.append(extension)
+    give = getattr(extension, "figure_parts", None)
+    if callable(give):
+        try:
+            figure.provide(extension.name, give(), getattr(extension, "figure_label", ""))
+        except Exception:   # noqa: BLE001  部品を読めなくても、メニューなどほかの物は使える
+            _warn(f"拡張 {extension.name} の人物の部品を読めませんでした")
 
 
 def unregister(extension: Extension) -> None:
     """拡張を外す。次に作る窓から付かない。すでに開いている窓からは外さない"""
     if extension in _registered:
         _registered.remove(extension)
+        figure.withdraw(extension.name)
         unload = getattr(extension, "unload", None)
         if callable(unload):
             unload()

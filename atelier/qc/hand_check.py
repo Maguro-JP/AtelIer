@@ -13,6 +13,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+from atelier import figure
+
 ROOT = Path(__file__).resolve().parents[2]
 TASK = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 
@@ -374,6 +376,7 @@ def check_feet(im, fetch: bool = True, asked: str = "", tags: dict | None = None
     return found, bad, ""
 
 
+@figure.part("hand_check.check")
 def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) -> dict:
     """絵（PIL か道）の手を全部測る。bad に崩れの説明を並べる。readable が False なら手を読めなかった。
     顔の検品も通し、顔の崩れは bad の後ろに足し、顔の枠を faces に返す（asked は頼んだタグ。閉じた目を頼んだかを見る）"""

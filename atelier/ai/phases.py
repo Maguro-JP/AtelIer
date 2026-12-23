@@ -1225,6 +1225,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     can_line, can_fix = abilities(painter)
     can_refine = hasattr(painter, "refine")
     checks = _Safe(checks)
+    from atelier import figure
+    if figure.summary():
+        say(figure.summary())
     motion_told: set = set()
     _plain_request = checks.request
 

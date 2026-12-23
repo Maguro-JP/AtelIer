@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import math
 
+from atelier import figure
 from atelier.ai import stroke_shapes as sh
 
 TOOL = "color_pencil"
@@ -241,6 +242,7 @@ def finger_lines(hands, size, add) -> int:
     return drawn
 
 
+@figure.part("atari_strokes.strokes")
 def strokes(base, frame, persp=None, labels=None, person=False, hands=None):
     """描き終わりの絵（土台）と体の点から、アタリの色鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
     内訳: {"drawn": [描いた線の what], "unread": {線: 絵の中に在るのに測れなかった訳}, "assumed": [], "count", "perspective",

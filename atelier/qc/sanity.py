@@ -14,6 +14,8 @@ import os
 import re
 from pathlib import Path
 
+from atelier import figure
+
 # 描く前に必ず打ち消す物。余分な部位、顔の外の目、物の顔、物理的にあり得ない形
 # SDXL の打ち消しは CLIP の 77 語で切れるので、短く、強く効く物だけにする（長くすると後ろの言葉が模型に届かない）
 NEGATIVE = ("extra arms, extra legs, extra heads, extra bodies, conjoined, extra eyes, eyes on body, eyes on objects, "
@@ -288,6 +290,7 @@ def eyes_outside(got: dict, prompt: str = "") -> list[str]:
     return out
 
 
+@figure.part("sanity.check")
 def check(image, prompt: str = "", tags: dict | None = None) -> dict:
     """描いた絵（道か PIL）を検品する。bad は崩れの説明、avoid は次に描くときの打ち消しに足す言葉。
     部品が無ければ readable を False にして返す（見ていない絵を、通ったことにしない）"""

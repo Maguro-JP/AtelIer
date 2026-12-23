@@ -27,6 +27,32 @@ SVG・JSON・OBJ（FashionDesigner の出力）は、まだ開けない。
 2. FashionDesigner: PNG を受け渡す（AtelIer で描いた絵を FashionDesigner で開き、輪郭を取る）。次に、FashionDesigner の SVG の輪郭を AtelIer のレイヤーとして開けるようにする
 3. 3 つで同じ作業ファイルを読めるようにする形（FashionDesigner の `fashiondesigner.project.v1` の案と、AtelIer の `.atelier`）は、それぞれの開発者で合わせて決める
 
+## 人物を描く部品の口
+
+人物とキャラクターの描き方は CharacterDesigner が育てる。AtelIer は人物の部品ごとに口を持ち（`atelier/figure.py` の `PARTS`）、
+拡張が入っていれば拡張の部品で、入っていなければ本体の部品で描く。窓の無い試験の台でも同じ口を通る。
+
+| 部品 | 役目 |
+|---|---|
+| `body_frame.measure` | 体の骨格を測る |
+| `figure_guess.points` | 体の点の見当 |
+| `atari_strokes.strokes` | アタリの線 |
+| `eye_fit.measure` | 目の形を測る |
+| `eye_strokes.find` | 目の場所と形を見つける |
+| `hair_strokes.mask` | 髪の範囲 |
+| `bangs_lines.place` | 前髪の線 |
+| `figure_ink.paths` | 人物の線をなぞる |
+| `trace_lines.closer` | 小さい顔と手を拡大してなぞる |
+| `trace_lines.face_lines` | 顔の線 |
+| `hand_check.check` | 手・足・顔の検品 |
+| `sanity.check` | 体のつじつまの検品 |
+
+- 拡張は `figure_parts()` で `{部品の名前: fn(base, *args, **kwargs)}` を返す。`base` は本体の部品で、本体の結果を直して返しても、まるごと置き換えてもよい。返す物の形は本体の部品と同じにする
+- 拡張の部品が例外を出したら、訳を stderr に出して本体の部品で続ける。利用者の「止める」はそのまま通す
+- 本体に無い名前の部品は入れずに知らせる（新しい拡張と古い本体の組でも、残りの部品とメニューは動く）
+- 描き始めに「人物が写る絵は、〜の部品 N 個を使って描きます」と知らせる
+- 本物の模型で比べるときは、Actions の hires-bench の `character_designer` に CharacterDesigner のブランチ名を入れる
+
 ## 服飾の資料の置き場
 
 CharacterDesigner から移した服飾の資料（`casts/fashion*.json`、`casts/fashion-zukan/`、`docs/knowledge/` の服の資料、`library/feedback/fashion/`、`tools/gen/` の服の台本、`tests/test_fashion.py`、`tests/test_zukan.py`）は、FashionDesigner と相談して置き場を決めるまで AtelIer に置いておく。

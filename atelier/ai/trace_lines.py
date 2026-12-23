@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import math
 
+from atelier import figure
+
 SMALL = 500           # 短い辺がこれ（画素）より小さい絵は、整数倍に大きくしてからなぞる。200 では、256 画素の絵で、塊で描かれた目が棒と弧に
 #                      崩れ、短い切れ端が 16 本出た（私の推測。描く絵は短い辺 512 以上なので、元の大きさのままなぞる）
 EDGE_NEAR = 4         # 描かれた線の芯からこの画素の内の色の境は、同じ線の縁なので引かない
@@ -366,6 +368,7 @@ def _split_at(path, boxes, inside):
     return [([tuple(q) for q in dense[i:j]], i > 0, j < len(dense)) for i, j in _runs(np.array(keep)) if j - i >= 2]
 
 
+@figure.part("trace_lines.closer")
 def closer(reference, lines, major, boxes):
     """目と口の囲みの中だけを、CLOSER_ZOOM 倍に大きくしてなぞった線に替える。小さく写った目と口は、線と線の間が数画素しか無く、
     元の大きさのなぞりでは瞳が切れ端になり、まぶたの線が落ちた。囲みの外の道は変えず、縁で切れた端どうしだけをつなぐ"""
@@ -661,6 +664,7 @@ def _mark_zone(rgb):
     return zone
 
 
+@figure.part("trace_lines.face_lines")
 def face_lines(reference, paths, protect_least=None) -> list:
     """顔の目・眉の形の線（元の大きさの道。MarkPath）。顔の中の暗い形（まつ毛の塊・眉）の縁と、白目と瞳の境（瞳の輪とハイライトの抜き）を、
     元の画素のまま等高線でなぞる。paths のうち長い線（protect_least より長い。顔と髪の輪郭）の近くは、その線が受け持つので引かない。

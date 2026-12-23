@@ -14,6 +14,8 @@ from __future__ import annotations
 import hashlib
 import math
 
+from atelier import figure
+
 WORK_SIDE = 900        # 目を探す大きさ（長い辺）。全身の絵でも目が数画素に潰れない大きさ（私の推測）
 FULL_SIDE = 2000       # 900 で目の対が見つからない絵を、前の決まり（_skin）で探し直す大きさ（長い辺）。模型の絵（832×1216）を 900 に縮めると、
                        # 目が 20 画素ほどの塊になり、目の穴がまぶたの線で閉じずに読めなかった（library/feedback/body ほか 47 枚で、
@@ -157,6 +159,7 @@ def _pale_face(small, comp, sl, lum, sat):
     return touches <= 2
 
 
+@figure.part("eye_strokes.find")
 def find(image, labels=None):
     """元絵（PIL か RGB の配列）から、目の見当の並び（左から。対になる 2 つ）を返す。読めなければ None。
     目は dict: box（x0, y0, x1, y1。元絵の画素）、mask（box の中の目の穴の真偽の配列）、upper（上まぶたの点の列、目頭から目尻へ）、
