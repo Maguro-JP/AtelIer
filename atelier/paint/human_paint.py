@@ -196,7 +196,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             centers, labels = uniq.astype(np.float32), inv.reshape(-1)
         else:
             basis = fit[pending]
-            centers, labels = _palette(basis, pick, fit_tol[pending])
+            centers, labels = _palette(basis, pick, fit_tol[pending], fine=exact)
         if rnd == 0:
             labels = _settle(labels, pending, fit, centers, h, w)
             # ならしたあとの面の色は、その面の画素の平均にする（ならしで移った画素の分だけ、面の色を選び直す）
@@ -259,7 +259,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         # 768×512 の仕上げが 30 分を超えても終わらず（回は 20 秒に 1 回の速さで 26 回を超えた）、192×128 でも 343 回・
         # 筆の運び 108 万で、描き終わりの手本との差の平均 3.66・段 606 画素。値ごとに合わせると 3 回・15 万・1.87・463 画素
         # （docs/knowledge/accuracy.md「仕上げの色を選ぶ回を、値ごとの色で終える」）。回数で切るのではなく、合わせ切る手に移る
-        stuck = rnd + 1 >= PASSES_MAX
+        stuck = stuck or rnd + 1 >= PASSES_MAX or (exact and len(left) > STALL * len(pending))
         if not exact:
             # 仕上げ以外の工程は、色を選ぶ回を終えたら、手本から MISS より外れた画素だけを値ごとの色で 1 回塗って終える。
             # 前は選んだ色と外れたまま残し、残る数は色を選ぶ乱数で揺れた（416×608 の塗りで、手本と 16 より違う画素が
@@ -302,6 +302,10 @@ def _step_pixels(lum: np.ndarray, glum: np.ndarray, h: int, w: int) -> np.ndarra
 
 PALETTE_ERR = 0.03   # 色を選ぶ回で、選んだ色と FINISH より違う画素の割合がこれ以下になるまで色を増やす（私の推測）
 PALETTE_K = (6, 10, 16, 24, 32, 48, 64)   # 試す色の数（私の推測）
+# 仕上げで試す色の数の続き。64 色で止めると、実寸の仕上げで 7 割の画素が合わずに残り、同じ広さを 3 回塗ったあと、値ごとの
+# 9.8 万色の短い筆でもう一度塗った（832×1216 で 13,661 秒。4,096 色まで増やすと 9,158 秒で、手本との差の平均は 0.60 から 0.48。B-515）
+PALETTE_FINE = (256, 1024, 4096)
+STALL = 0.7          # 仕上げで、色を選ぶ回のあとに残る画素がこの割合を超えたら、同じ色の数では減らないとみて値ごとの色で合わせ切る（私の推測）
 PASSES_MAX = 3       # 色を選ぶ回の数（1 回目と、色を足す 2 回）。残りが無くなるまで回すと、仕上げで 1 画素ずつの点の
                      # ストロークが 3,979 → 10,224 本に増えた（剣士 877×620。細部の差は 4.47 → 4.21 だけ）
 VALUE_SLACK = 1      # 仕上げで、レイヤーに置く値の丸めが重ねた見え方に足す差の見込み（0〜255。私の推測）
@@ -396,6 +400,10 @@ def _paint_value(f: np.ndarray, allow_white: bool) -> tuple:
 
 
 def _assign(x: np.ndarray, centers: np.ndarray) -> np.ndarray:
+    if len(centers) > PALETTE_K[-1]:
+        # 色の数が多いとき（仕上げ）は木で一番近い色を引く。総当たりは 4,096 色・85 万画素で 10 秒掛かり、描き始めが止まって見えた
+        from scipy.spatial import cKDTree
+        return cKDTree(centers).query(x)[1].astype(np.int64)
     out = np.empty(len(x), np.int64)
     cn = (centers * centers).sum(axis=1)
     for i in range(0, len(x), 65536):
@@ -406,6 +414,24 @@ def _assign(x: np.ndarray, centers: np.ndarray) -> np.ndarray:
 
 def _kmeans(x: np.ndarray, k: int, rng, iters: int = 8) -> np.ndarray:
     sample = x if len(x) <= 20000 else x[rng.choice(len(x), 20000, replace=False)]
+    if k > PALETTE_K[-1]:
+        # 色の数が多いとき（仕上げ）は、1 色ずつ選ばず何回かに分けてまとめて選ぶ（遠い画素ほど選ばれやすいのは同じ。1 色ずつだと 4,096 色で
+        # 3 秒掛かり、描き始めが遅れた）
+        from scipy.spatial import cKDTree
+        c = sample[rng.choice(len(sample), 64, replace=False)]
+        while len(c) < k:
+            d = cKDTree(c).query(sample)[0] ** 2
+            more = min(k - len(c), len(c), int((d > 0).sum()))
+            if not more:
+                break
+            c = np.concatenate([c, sample[rng.choice(len(sample), more, replace=False, p=d / d.sum())]])
+        c = np.array(c, np.float32)
+        for _ in range(iters):
+            lab = cKDTree(c).query(sample)[1]
+            n = np.bincount(lab, minlength=len(c))
+            total = np.stack([np.bincount(lab, sample[:, i], len(c)) for i in range(sample.shape[1])], axis=1)
+            c[n > 0] = (total[n > 0] / n[n > 0, None]).astype(np.float32)
+        return c
     # 始めの中心は、遠い画素ほど選ばれやすくする（k-means++）
     centers = [sample[rng.integers(len(sample))]]
     d = ((sample - centers[0]) ** 2).sum(axis=1)
@@ -439,15 +465,15 @@ def _unique_rows(x: np.ndarray):
     return r[first].astype(np.int32), inv.reshape(-1)
 
 
-def _palette(x: np.ndarray, rng, tol: float = FINISH):
+def _palette(x: np.ndarray, rng, tol: float = FINISH, fine: bool = False):
     """x（画素の _features）から選ぶ色と、画素ごとの色の番号。値の種類が少なければ、値ごとに 1 色にする。
-    色の数は、選んだ色と tol より違う画素が PALETTE_ERR 以下になるまで増やす"""
+    色の数は、選んだ色と tol より違う画素が PALETTE_ERR 以下になるまで増やす（fine は仕上げ。PALETTE_FINE まで増やす）"""
     uniq, inv = _unique_rows(x)
     inv = inv.reshape(-1)
     if len(uniq) <= PALETTE_K[0]:
         return uniq.astype(np.float32), inv
     best = None
-    for k in PALETTE_K:
+    for k in PALETTE_K + (PALETTE_FINE if fine else ()):
         if k >= len(uniq):
             return uniq.astype(np.float32), inv
         c = _kmeans(x, k, rng)
