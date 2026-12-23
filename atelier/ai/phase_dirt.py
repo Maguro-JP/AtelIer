@@ -66,6 +66,28 @@ def speck_mask(image):
     return keep[lab] & weak, int(keep.sum())
 
 
+def spots_added(before, after) -> int:
+    """描き直しで増えた、孤立した斑点の数（減っていれば 0）。描き直した所では、指の線・まつ毛・髪の筋の位置が少し動く。
+    前の絵に無かった暗い画素の塊を数える物差し（phase_tools.new_specks）は、その動いた線の切れ端を斑点と数え、本物の模型の
+    直し 11 枚を 18〜251 個で全部捨てた（孤立した斑点はどれも増えていなかった）。形を描き直す直しは、こちらで見る"""
+    return max(0, speck_mask(after)[1] - speck_mask(before)[1])
+
+
+def without_new_spots(before, after):
+    """描き直しで新しく出た孤立した斑点だけを、前の絵の画素に戻した絵。描き直した線の切れ端は戻さない"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    old, new = speck_mask(before)[0], speck_mask(after)[0]
+    a, b = np.asarray(after.convert("RGB")), np.asarray(before.convert("RGB"))
+    back = new & ~ndimage.binary_dilation(old, iterations=2) & (a != b).any(axis=2)
+    if not back.any():
+        return after
+    out = a.copy()
+    out[back] = b[back]
+    return Image.fromarray(out)
+
+
 def dirt(image) -> dict:
     """1 枚の絵の汚れを測る。同じ絵なら同じ値で、線の絵でも色の絵でも測れる。
     specks: 孤立した小さな印の数（斑点、ブツブツ、粒、破線の欠片）
