@@ -15,7 +15,8 @@ from atelier.bench.hires_bench import PROMPT, default_model, fetch_checkers, fet
 
 SIZE = (832, 1216)
 # 渡す言葉（頼みの言葉のまま / 直しの言葉 / 両方）と強さ
-WAYS = {"face": (("prompt", 0.4), ("prompt", 0.3)),
+WAYS = {"whole": (("prompt", 0.3), ("prompt", 0.4), ("prompt", 0.5)),
+        "face": (("prompt", 0.4), ("prompt", 0.3)),
         "hand": (("fix", 0.6), ("both", 0.6), ("fix", 0.75), ("both", 0.75), ("both", 0.9))}
 
 
@@ -43,7 +44,9 @@ def run(out: Path) -> int:
     start = time.time()
     base = painter.paint(prompt, seed, size=SIZE).convert("RGB")
     points = look("base", base, time.time() - start)
-    if part == "face":
+    if part == "whole":
+        spots = [((0, 0, *base.size), "whole")]
+    elif part == "face":
         spots = [(pt.face_box(points), "face")]
     else:   # アタリと同じ、崩れた手の 1 つ目
         from atelier.qc import hand_check
@@ -51,7 +54,8 @@ def run(out: Path) -> int:
     if not spots or spots[0][0] is None:
         print("描き直す所が見つかりません", flush=True)
         return 1
-    mask = phases._mask(base.size, [(tuple(b), k) for b, k in spots])
+    mask = (phases.lift_mask(base.size, phases.Checks.hands(base, prompt)) if part == "whole"
+            else phases._mask(base.size, [(tuple(b), k) for b, k in spots]))
     mask.save(out / "mask.png")
     for words, strength in WAYS[part]:
         start = time.time()

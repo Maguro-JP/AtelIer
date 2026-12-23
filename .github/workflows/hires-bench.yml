@@ -15,13 +15,13 @@ on:
         required: false
         default: "7"
       only:
-        description: "face か hand を入れると、描き切らずに、小さい顔か崩れた手の描き直しだけを比べる（atelier/bench/face_bench.py）"
+        description: "face・hand・whole を入れると、描き切らずに、小さい顔・崩れた手・絵の全部（裏の描き上げ）の描き直しだけを比べる（atelier/bench/face_bench.py）"
         required: false
         default: ""
 permissions:
   contents: read
 concurrency:
-  group: hires-bench-${{ github.ref }}-${{ inputs.only }}
+  group: hires-bench-${{ github.ref }}-${{ inputs.only }}-${{ inputs.seed }}
   cancel-in-progress: false
 jobs:
   # 模型は目録のおすすめ（動作を確かめた模型のうち点の一番高い物。今は cagliostrolab/animagine-xl-4.0、SDXL）。
