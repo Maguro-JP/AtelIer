@@ -21,6 +21,7 @@ WAYS = {"whole": (("prompt", 0.3), ("prompt", 0.4), ("prompt", 0.5)),
 
 
 def run(out: Path) -> int:
+    from atelier.ai import phase_dirt as pd
     from atelier.ai import phase_tools as pt
     from atelier.ai import phases
     from atelier.ai.engine import Painter
@@ -59,9 +60,11 @@ def run(out: Path) -> int:
     mask.save(out / "mask.png")
     for words, strength in WAYS[part]:
         start = time.time()
-        text = {"prompt": prompt, "fix": phases.FIX_WORDS[part], "both": f"{phases.FIX_WORDS[part]}, {prompt}"}[words]
+        text = {"prompt": prompt, "fix": phases.FIX_WORDS.get(part, prompt), "both": f"{phases.FIX_WORDS.get(part, '')}, {prompt}"}[words]
         fixed = phases._inside(painter.redraw(text, seed + 733, base, mask, strength=strength, clean=True), base, mask)
         look(f"{words}-{strength}", fixed, time.time() - start)
+        # アタリの採否と同じ物差し: 孤立した斑点の増えた数と、門が見送る理由
+        print("  採否", pd.spots_added(base, fixed), pd.admit(base, fixed)[1], flush=True)
     return 0
 
 
