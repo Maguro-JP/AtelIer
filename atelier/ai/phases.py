@@ -1818,7 +1818,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tool_atari = prefer_quality
         retry = st.pop("atari_retry", False) and base is not None
         hand_repairs = mend_atari_guide() if tool_atari and not only_draw and not retry else 0
-        base_repairs = settle_limbs() + settle_things() + settle_base() if tool_atari and not only_draw and not retry else 0   # 大きい所（腕・脚、物）から細かい所（手・足・顔）へ
+        base_repairs = settle_background() + settle_limbs() + settle_things() + settle_base() if tool_atari and not only_draw and not retry else 0   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
             say("今のアタリを土台に描き直します")
@@ -4746,6 +4746,51 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 continue
             took += 1
             put_base(fixed)
+
+    def settle_background():
+        """アタリの仕事: 床の線と、壁や天井の線の集まる高さが食い違う背景を、線を引く前に元の絵で直す（vanish_point.contradiction）。
+        人物は 1 画素も変えない。食い違いが消え、手・足・顔が重くならないときだけ採る。返すのは採った直しの数"""
+        import numpy as np
+        from PIL import Image
+        from atelier.ai import object_scale, vanish_point
+        base = st.get("base") or {}
+        raw = base.get("image")
+        if raw is None or not hasattr(painter, "redraw") or not can_fix \
+                or any(word in st["prompt"].lower() for word in vanish_point.SLOPES):
+            return 0
+        person = base.get("kind") == "person"
+        pts = base_points(raw) if person else {}
+        scale = object_scale.metre(pts) if pts else None
+        labels = pt.parts(raw) if person else None
+        if person and (scale is None or labels is None):
+            return 0   # 人物の範囲が読めなければ、背景だけを直せない
+        head = 0.24 * scale if scale else None   # 頭の高さは 24 センチとみる（eye_row と同じ）
+        wrong = vanish_point.contradiction(raw, pts or None, head)
+        if wrong is None:
+            return 0
+        upper, lower = wrong["rows"]
+        behind = np.asarray(labels) == 0 if person else np.ones((raw.height, raw.width), bool)
+        if wrong["side"] == "lower":
+            behind[:min(upper, lower)] = False
+        else:
+            behind[max(upper, lower):] = False
+        mask = Image.fromarray(behind.astype(np.uint8) * 255)
+        where = "床" if wrong["side"] == "lower" else "壁と天井"
+        words, tags = "background, consistent one-point perspective, straight lines, same vanishing point", st.get("base_tags")
+        for tried, strength in enumerate(FIXES, 1):
+            stop()
+            say(f"アタリ: 背景の遠近が合っていません（上の線は {upper} 行目、床の線は {lower} 行目へ集まる）。線を引く前に、元の絵の{where}を裏で描き直しています（強さ {strength}）")
+            tell(words)
+            fixed = _inside(painter.redraw(words, st["seed"] + 733 * tried, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+            stop()
+            if vanish_point.contradiction(fixed, pts or None, head) is None and vanish_point.measure(fixed, pts or None, head) is not None \
+                    and _severity(hands_of(fixed, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
+                    and pt.new_specks(raw, fixed) <= SPECKS_MOST and admit(raw, fixed, "「背景の遠近」の土台の直し") is not raw:
+                put_base(fixed)
+                return 1
+            say("裏で描き直した背景は、遠近がまだ合わないか、ほかの所が崩れたので採りません")
+        say("アタリ: 背景の遠近は、強さを替えても合わなかったので、元の絵のまま進みます")
+        return 0
 
     def eye_row(raw, pts):
         """目の高さの行。奥へ向かう線の消失点か、人物の腰より上の地平線（atari_strokes.perspective と同じ見方）。測れなければ None"""

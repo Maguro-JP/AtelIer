@@ -11,7 +11,10 @@ LINES_LEAST = 5       # 同じ点を指す線の本数の下限（私の推測�
 SHARE_LEAST = 0.55    # 斜めの線の長さの合計のうち、同じ点を指す線の割合の下限（私の推測）
 SIDE_LEAST = 2        # 消失点の左と右のそれぞれに要る本数（私の推測）
 WAYS_LEAST = 4        # 違う向き（6 度より離れた）の線の数の下限。広がったスカートの両脇は 2 つの向きで 1 点を指す（私の推測）
+HALF_WAYS = 3         # 上と下に分けた片方に要る、違う向きの数。片方だけでは、道の両脇と真ん中の 3 つほどしか無い（私の推測）
+APART_LEAST = 0.08    # 上と下の線の集まる高さが、絵の高さのこの倍より離れていれば矛盾とみる。正しい見本の絵では 0.034 まで（私の推測）
 SHOWN_MOST = 6        # アタリに引く線の本数。多く引くと、絵の線と見分けがつかない（私の推測）
+SLOPES = ("stairs", "staircase", "slope", "hill", "ramp", "fisheye", "dutch angle", "isometric", "escalator")   # 線が目の高さへ集まらない頼み
 
 BONES = (("left_shoulder", "right_shoulder"), ("left_hip", "right_hip"), ("left_shoulder", "left_hip"), ("right_shoulder", "right_hip"),
          ("left_shoulder", "left_elbow"), ("left_elbow", "left_wrist"), ("right_shoulder", "right_elbow"), ("right_elbow", "right_wrist"),
@@ -47,10 +50,9 @@ def slanted(base, mask=None):
     return s[((angle > 6) & (angle < 80)) | ((angle > 100) & (angle < 174))]
 
 
-def measure(base, points=None, H=None):
-    """消失点。返すのは {"point": (x, y), "segments": 線ごとの [外の端, 消失点], "count", "share"}。測れなければ None"""
+def _gather(s, size, ways=WAYS_LEAST):
+    """線分 s の過半が指す 1 点。返すのは {"point", "on": 指す線（真偽）, "share", "shown"}。1 点へ集まっていなければ None"""
     import numpy as np
-    s = slanted(base, outside(base.size, points, H) if points and H else None)
     if len(s) < LINES_LEAST:
         return None
     d = s[:, 2:] - s[:, :2]
@@ -83,20 +85,56 @@ def measure(base, points=None, H=None):
     on = aimed(point)
     share = float(length[on].sum() / length.sum())
     left, right = int((middle[on, 0] < point[0]).sum()), int((middle[on, 0] > point[0]).sum())
-    width, height = base.size
+    width, height = size
     if on.sum() < LINES_LEAST or share < SHARE_LEAST or min(left, right) < SIDE_LEAST \
             or not (0 <= point[0] <= width and 0 <= point[1] <= height):   # 絵の外の点は、髪や棚の縁が偶然集まった物を拾った
         return None
     ends = np.where((np.hypot(*(s[:, :2] - point).T) > np.hypot(*(s[:, 2:] - point).T))[:, None], s[:, :2], s[:, 2:])
-    order = [k for k in np.argsort(-length) if on[k]]
     shown = []
-    for k in order:   # 同じ向きの線は 1 本だけ見せる
+    for k in [k for k in np.argsort(-length) if on[k]]:   # 同じ向きの線は 1 本だけ見せる
         a = math.atan2(*(ends[k] - point)[::-1])
         if all(abs(math.remainder(a - b, 2 * math.pi)) > math.radians(6) for b, _e in shown):
             shown.append((a, ends[k]))
         if len(shown) == SHOWN_MOST:
             break
-    if len(shown) < WAYS_LEAST:
+    if len(shown) < ways:
         return None
-    spot = (float(point[0]), float(point[1]))
-    return {"point": spot, "segments": [[(float(e[0]), float(e[1])), spot] for _a, e in shown], "count": int(on.sum()), "share": round(share, 2)}
+    return {"point": (float(point[0]), float(point[1])), "on": on, "share": round(share, 2),
+            "shown": [(float(e[0]), float(e[1])) for _a, e in shown]}
+
+
+def measure(base, points=None, H=None):
+    """消失点。返すのは {"point": (x, y), "segments": 線ごとの [外の端, 消失点], "count", "share"}。測れなければ None"""
+    got = _gather(slanted(base, outside(base.size, points, H) if points and H else None), base.size)
+    if got is None:
+        return None
+    return {"point": got["point"], "segments": [[e, got["point"]] for e in got["shown"]], "count": int(got["on"].sum()), "share": got["share"]}
+
+
+def contradiction(base, points=None, H=None):
+    """床の線の集まる高さと、壁や天井の線の集まる高さが食い違う所。返すのは {"rows": (上の線の集まる行, 下の線の集まる行),
+    "side": 線の少ない方（"upper" か "lower"）, "lines": その側の線分}。食い違わない・どちらかが 1 点へ集まらないときは None。
+
+    平らな床と水平な壁の線は、どれも同じ目の高さへ集まる。分ける高さは絵からは決まらないので、行を順に試し、両方の線がよく集まる行を選ぶ"""
+    import numpy as np
+    s = slanted(base, outside(base.size, points, H) if points and H else None)
+    if len(s) < 2 * LINES_LEAST:
+        return None
+    middle = (s[:, 1] + s[:, 3]) / 2
+    height, best = base.height, None
+    for row in np.arange(0.25, 0.86, 0.05) * height:
+        up, low = s[middle < row], s[middle >= row]
+        a, b = _gather(up, base.size, HALF_WAYS), _gather(low, base.size, HALF_WAYS)
+        if a is None or b is None:
+            continue
+        score = a["share"] * b["share"]
+        if best is None or score > best[0]:
+            best = (score, a, b, up, low)
+    if best is None:
+        return None
+    _score, a, b, up, low = best
+    if abs(a["point"][1] - b["point"][1]) <= APART_LEAST * height:
+        return None
+    few = "upper" if a["on"].sum() < b["on"].sum() else "lower"
+    lines = up[a["on"]] if few == "upper" else low[b["on"]]
+    return {"rows": (round(a["point"][1]), round(b["point"][1])), "side": few, "lines": lines.tolist()}

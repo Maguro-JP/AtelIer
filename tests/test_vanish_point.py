@@ -51,6 +51,25 @@ class VanishPointTest(unittest.TestCase):
             d.line([a, b], fill="black", width=2)
         self.assertIsNone(vanish_point.measure(base))
 
+    def test_a_floor_that_meets_at_another_height_is_found(self):
+        """床の線だけ別の高さへ集まる廊下を見つけ、正しい廊下では見つけない。人物の縁は数えない"""
+        for bad in (None, 60, 300):
+            base = Image.new("RGB", (512, 512), (225, 225, 220))
+            d = ImageDraw.Draw(base)
+            for x, y in ((0, 10), (0, 60), (0, 110), (512, 10), (512, 60), (512, 110)):   # 壁と天井
+                near = 0.55
+                d.line([(x, y), (x + near * (256 - x), y + near * (180 - y))], fill=(70, 70, 80), width=2)
+            row = 180 if bad is None else bad
+            for x in (0, 90, 180, 332, 422, 512):   # 床
+                near = 90 / (512 - row)
+                d.line([(x, 510), (x + near * (256 - x), 510 + near * (row - 510))], fill=(70, 70, 80), width=2)
+            got = vanish_point.contradiction(base)
+            if bad is None:
+                self.assertIsNone(got)
+            else:
+                self.assertIsNotNone(got, bad)
+                self.assertLessEqual(abs(got["rows"][0] - 180) + abs(got["rows"][1] - bad), 20, got)
+
 
 if __name__ == "__main__":
     unittest.main()
