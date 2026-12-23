@@ -15,7 +15,7 @@ from atelier.bench.hires_bench import PROMPT, default_model, fetch_checkers, fet
 
 SIZE = (832, 1216)
 # 渡す言葉（頼みの言葉のまま / 直しの言葉 / 両方）と強さ
-WAYS = {"face": (("prompt", 0.4), ("prompt", 0.5), ("fix", 0.4)),
+WAYS = {"face": (("prompt", 0.4), ("prompt", 0.3)),
         "hand": (("fix", 0.6), ("both", 0.6), ("fix", 0.75), ("both", 0.75), ("both", 0.9))}
 
 
