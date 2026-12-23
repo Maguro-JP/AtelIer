@@ -66,6 +66,41 @@ def speck_mask(image):
     return keep[lab] & weak, int(keep.sum())
 
 
+def dark_spots(image):
+    """それ自体が小さく離れている暗い塊（黒い斑点）の画素と数。どの線・暗い面にもつながらず、すぐ脇にも無い物だけ
+    （線のすぐ脇の欠片は、かすれた線の続き）。返すのは (真偽の配列, 数)"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.ai import phase_tools as pt
+    labels, keep = pt._mark_components(pt.luminance(image) < 80, 2)
+    big = np.bincount(labels.ravel()) > pt.DUST_MAX_PIXELS
+    big[0] = False
+    keep[np.unique(labels[ndimage.binary_dilation(big[labels], iterations=SPECK_NEAR + 1)])] = False
+    return keep[labels], int(keep.sum())
+
+
+def spots_added(before, after) -> int:
+    """描き直しで増えた、孤立した斑点の数（減っていれば 0）。形を描き直す直しの採否は、これで見る。
+    前の絵に無かった暗い画素の塊を数える物差し（phase_tools.new_specks）は、少し動いた指の線・まつ毛・髪の筋の切れ端まで斑点と
+    数え、本物の模型の直し 11 枚を 18〜251 個で全部捨てた。ここでは、絵ごとに数えた斑点の数を比べる"""
+    return max(0, dark_spots(after)[1] - dark_spots(before)[1], speck_mask(after)[1] - speck_mask(before)[1])
+
+
+def without_new_spots(before, after):
+    """描き直しで新しく出た孤立した斑点だけを、前の絵の画素に戻した絵。描き直した線の切れ端は戻さない"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    old = ndimage.binary_dilation(dark_spots(before)[0] | speck_mask(before)[0], iterations=2)
+    a, b = np.asarray(after.convert("RGB")), np.asarray(before.convert("RGB"))
+    back = (dark_spots(after)[0] | speck_mask(after)[0]) & ~old & (a != b).any(axis=2)
+    if not back.any():
+        return after
+    out = a.copy()
+    out[back] = b[back]
+    return Image.fromarray(out)
+
+
 def dirt(image) -> dict:
     """1 枚の絵の汚れを測る。同じ絵なら同じ値で、線の絵でも色の絵でも測れる。
     specks: 孤立した小さな印の数（斑点、ブツブツ、粒、破線の欠片）

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -214,6 +215,8 @@ class Recorder:
     def __init__(self, painter):
         self.__dict__["_p"] = painter
         self.__dict__["first"] = None
+        self.__dict__["keep"] = None    # 裏の描き直しの絵を残す置き場
+        self.__dict__["redraws"] = 0
 
     def __getattr__(self, name):
         return getattr(self._p, name)
@@ -225,6 +228,15 @@ class Recorder:
         im = self._p.paint(prompt, seed, *a, **kw)
         if self.__dict__["first"] is None and kw.get("base") is None and im is not None:
             self.__dict__["first"] = im.convert("RGB").copy()
+        return im
+
+    def redraw(self, prompt, seed, image, mask, *a, **kw):
+        im = self._p.redraw(prompt, seed, image, mask, *a, **kw)
+        if self.keep is not None and im is not None:
+            self.__dict__["redraws"] += 1
+            self.keep.mkdir(parents=True, exist_ok=True)
+            im.save(self.keep / f"{self.redraws:03d}-{kw.get('strength')}.png")
+            print("REDRAW", self.redraws, kw.get("strength"), prompt[:80], flush=True)
         return im
 
 
@@ -351,6 +363,7 @@ def run(out: Path) -> dict:
         fetch_painter(model)
         fetch_checkers()
     painter = Recorder(FakePainter() if fake else Painter(model))
+    painter.__dict__["keep"] = out / "redraws"
     studio = Studio(Words(Path("")), painter, out / "studio")
     w = app.Window(studio)
     w.settings.set("phase_confirm", 0)   # 工程ごとに聞く窓を出さない（見る人がいない）
@@ -370,7 +383,14 @@ def run(out: Path) -> dict:
     said: list = []
     w.say = (lambda say: (lambda text, *a, **k: (said.append(str(text)), print("SAY", text, flush=True), say(text, *a, **k))[-1]))(w.say)
     status = w.activity.status
-    w.activity.status = lambda msg, *a, **k: (said.append(str(msg)), status(msg, *a, **k))[-1]
+
+    def heard(msg, *a, **k):
+        """工程の知らせも記録に残す（歩数の進みは除く）。前は最後の 1 行だけを 5 分ごとに書き、直しが全部捨てられていたことに気づけなかった"""
+        said.append(str(msg))
+        if not re.search(r"（\d+/\d+）", str(msg)) and said[-1] not in said[-6:-1]:
+            print("STEP", msg, flush=True)
+        return status(msg, *a, **k)
+    w.activity.status = heard
 
     patches = []
     if fake:

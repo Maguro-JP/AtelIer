@@ -160,6 +160,28 @@ class DirtMeasureTest(unittest.TestCase):
         why = worse(im, ImageChops.darker(im, ImageChops.offset(im, 4, 0)))
         self.assertTrue(any("二重" in x for x in why), why)
 
+    def test_a_moved_line_is_not_a_spot(self):
+        """描き直した指の線は、前の線の隣に切れ端の塊を作る。それを斑点と数えて、直った手と顔を全部捨てていた（B-508）"""
+        from PIL import Image, ImageDraw
+        from atelier.ai import phase_tools
+
+        def fingers(shift, dots=0):
+            img = Image.new("RGB", (256, 256), (236, 205, 190))
+            d = ImageDraw.Draw(img)
+            for k in range(14):
+                x = 20 + 16 * k
+                d.line([(x + shift * ((y // 20) % 2), y) for y in range(20, 200, 4)], fill=(60, 40, 40), width=2)
+            for k in range(dots):   # 点どうしは 4 画素しか離れていない（つながった 1 つの印と数えると見逃す）
+                d.rectangle((20 + 6 * k, 224, 21 + 6 * k, 225), fill=(10, 10, 10))
+            return img
+        before, moved, dotted = fingers(0), fingers(4), fingers(4, dots=14)
+        self.assertGreater(phase_tools.new_specks(before, moved), 8)   # 前の物差しでは捨てていた絵
+        self.assertEqual(pd.spots_added(before, moved), 0)
+        self.assertEqual(pd.spots_added(before, dotted), 14)
+        cleaned = pd.without_new_spots(before, dotted)
+        self.assertEqual(pd.spots_added(before, cleaned), 0)
+        self.assertEqual(cleaned.crop((0, 0, 256, 210)).tobytes(), moved.crop((0, 0, 256, 210)).tobytes())   # 線は 1 画素も戻さない
+
     def test_small_pictures_are_not_compared(self):
         """短い辺が SIDE_LEAST 未満の絵は比べない（線 1 本が数画素の絵では物差しが絵の中身で揺れる）"""
         small = line_figure((64, 96))

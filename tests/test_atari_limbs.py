@@ -27,6 +27,12 @@ class LimbCheckTest(unittest.TestCase):
         self.assertEqual(limb_check.broken(GOOD), [])
         self.assertEqual([b["name"] for b in limb_check.broken(LONG_FOREARM)], ["左腕"])
 
+    def test_an_arm_bent_toward_the_viewer_is_right(self):
+        """鞄の持ち手を握って手前へ曲げた前腕は短く写る。正しい腕なので描き直さない（前は描き直し、肩とマフラーがにじんだ）"""
+        self.assertEqual(limb_check.broken({**GOOD, "left_wrist": (42, 38)}), [])
+        self.assertEqual(limb_check.broken({**GOOD, "left_elbow": (41, 30)}), [])   # 上腕が手前を向いた腕
+        self.assertEqual(limb_check.broken({**GOOD, "left_knee": (37, 57), "left_ankle": (37, 74)}), [])   # 太ももが手前を向いた脚
+
     def test_the_mended_band_follows_the_limb_and_leaves_the_body(self):
         limb = limb_check.broken(LONG_FOREARM)[0]
         band = limb_check.mask((64, 96), limb)

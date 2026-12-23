@@ -15,11 +15,12 @@ from atelier.bench.hires_bench import PROMPT, default_model, fetch_checkers, fet
 
 SIZE = (832, 1216)
 # 渡す言葉（頼みの言葉のまま / 直しの言葉 / 両方）と強さ
-WAYS = {"face": (("prompt", 0.4), ("prompt", 0.5), ("fix", 0.4)),
+WAYS = {"face": (("prompt", 0.4), ("prompt", 0.3)),
         "hand": (("fix", 0.6), ("both", 0.6), ("fix", 0.75), ("both", 0.75), ("both", 0.9))}
 
 
 def run(out: Path) -> int:
+    from atelier.ai import phase_dirt as pd
     from atelier.ai import phase_tools as pt
     from atelier.ai import phases
     from atelier.ai.engine import Painter
@@ -56,8 +57,11 @@ def run(out: Path) -> int:
     for words, strength in WAYS[part]:
         start = time.time()
         text = {"prompt": prompt, "fix": phases.FIX_WORDS[part], "both": f"{phases.FIX_WORDS[part]}, {prompt}"}[words]
-        fixed = phases._inside(painter.redraw(text, seed + 733, base, mask, strength=strength, clean=True), base, mask)
+        drawn = painter.redraw(text, seed + 733, base, mask, strength=strength, clean=True)
+        fixed = phases._inside(phases.keep_base_color(base, drawn) if part == "face" else drawn, base, mask)
         look(f"{words}-{strength}", fixed, time.time() - start)
+        # アタリの採否と同じ物差し: 孤立した斑点の増えた数と、門が見送る理由
+        print("  採否", pd.spots_added(base, fixed), pd.admit(base, fixed)[1], flush=True)
     return 0
 
 

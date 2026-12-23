@@ -21,7 +21,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: hires-bench-${{ github.ref }}-${{ inputs.only }}
+  group: hires-bench-${{ github.ref }}-${{ inputs.only }}-${{ inputs.seed }}
   cancel-in-progress: false
 jobs:
   # 模型は目録のおすすめ（動作を確かめた模型のうち点の一番高い物。今は cagliostrolab/animagine-xl-4.0、SDXL）。

@@ -82,15 +82,18 @@ class ProPartsInStageTest(unittest.TestCase):
                             for s in said), [s for s in said if ("線画" in s or "清書" in s) and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def blind_line_hand(self, base_bad, stubborn=0):
+    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=()):
         """線の手は読めず、土台の手は読める検品で最後まで描く。stubborn は、手が直るまでに空振りする色の絵の描き直しの数。
+        bad は土台の手の指摘、mended は描き直した手に残る指摘。
         返すのは（線の絵の手の描き直し, 色の絵の手の描き直し, 結果, 知らせ）"""
         state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": []}
         blind = {"readable": True, "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"], "feet": [], "faces": [],
                  "hands": [{"box": [10, 10, 40, 50], "bad": ["手の形が読めない（指がくっついたか、ぼやけている）"], "seen": True,
                             "unreadable": True}]}
-        sound = {**CLEAN_HAND, "hands": [{"box": [12, 12, 38, 46], "bad": [], "seen": True}]}
-        broken = {**sound, "bad": ["手 1: 指が 6 本"], "hands": [{"box": [12, 12, 38, 46], "bad": ["指が 6 本"], "seen": True}]}
+
+        def color_hand(notes):
+            return {**CLEAN_HAND, "bad": [f"手 1: {n}" for n in notes], "hands": [{"box": [12, 12, 38, 46], "bad": list(notes), "seen": True}]}
+        sound, broken = color_hand(mended), color_hand(bad)
 
         class Painter(Rec):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
@@ -134,6 +137,21 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertEqual(1, len(state["lines"]), "線画を引き直した")
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f) or "指" in str(f)], got.get("left"))
 
+    # 本物の模型が同じ手を描き直した絵への、検品の指摘（強さ 0.6 と 0.75。B-507）
+    MISSING = ("指が足りない（親指の外に 3 本。4 本のはず）", "thumb 1.14（0.8〜1.12）", "pinky 0.89（0.55〜0.85）")
+    FIVE = ("thumb 1.16（0.8〜1.12）", "指を数えられない（切った線ごとに数が揺れる（4 本と同じ線が 3 本））")
+    MANGLED = ("指を数えられない（切った線ごとに数が揺れる（7 本と同じ線が 1 本））",)
+
+    def test_a_hand_mended_to_five_fingers_is_taken(self):
+        """指の足りない手が 5 本に直ったら採る。前は指の本数を重さに足して、直った手を「軽くならなかった」と捨てた"""
+        _state, _got, said = self.blind_line_hand(base_bad=True, bad=self.MISSING, mended=self.FIVE)
+        self.assertIn("アタリ: 線を引く前に、元の絵を 1 か所直しました", said, [s for s in said if s.startswith("アタリ: ")])
+
+    def test_a_hand_mangled_by_the_mend_is_not_taken(self):
+        """指の塊になった手は、指摘の数が減っても採らない"""
+        _state, _got, said = self.blind_line_hand(base_bad=True, bad=self.MISSING, mended=self.MANGLED)
+        self.assertFalse([s for s in said if s.startswith("アタリ: 線を引く前に、元の絵を") and "か所直しました" in s])
+
     def test_broken_hand_in_the_source_is_mended_there_during_the_line_stage(self):
         """土台の手の崩れは、線画の工程の中で土台の側を直して線を引き直す（線だけを直すと、塗りの元に崩れが残る）"""
         state, got, said = self.blind_line_hand(base_bad=True, stubborn=len(FIXES))
@@ -145,6 +163,43 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertTrue(any(s.startswith("「線画／確かめ直す 手」") and "崩れは見つかりませんでした" in s for s in said),
                         [s for s in said if "線画" in s and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f) or "指" in str(f)], got.get("left"))
+
+    def two_hands(self, mended_by):
+        """両手が崩れた元の絵で、アタリまで描く。mended_by は、手ごとの、直るまでの描き直しの回数（None は直らない）。返すのは（描き直しの数, 知らせ）"""
+        state = {"calls": 0}
+        boxes = ((4, 30, 18, 46), (46, 30, 60, 46))
+
+        class Painter(Rec):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                state["calls"] += 1
+                return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                hands = [{"box": list(b), "seen": True, "bad": [] if n is not None and state["calls"] >= n else ["指が 6 本"]}
+                         for b, n in zip(boxes, mended_by)]
+                return {**CLEAN_HAND, "readable": True, "hands": hands, "bad": [f"手: {x}" for h in hands for x in h["bad"]]}
+
+        painter, said = Painter(), []
+
+        def say(message):
+            said.append(message)
+            if message.startswith("構図ラフ（種"):
+                painter.stop = True   # 見たいのは、アタリの線を引き始めるまで
+
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+            pro_stop.draw(painter, "1girl, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks, prefer_quality=True, say=say)
+        self.assertTrue([s for s in said if s.startswith("構図ラフ（種")], "アタリの線まで進まなかった")
+        return state["calls"], said
+
+    def test_hands_are_mended_together_and_the_stage_goes_on(self):
+        """崩れた手が何本あっても 1 回にまとめて描き直し、直らない手があってもアタリの線へ進む（1 本ずつ 4 回試すと、アタリから進まなかった）"""
+        self.assertEqual(self.two_hands((1, 1))[0], 1)
+        self.assertEqual(self.two_hands((1, 3))[0], 3)
+        calls, said = self.two_hands((None, None))
+        self.assertEqual(calls, len(FIXES))
+        self.assertTrue([s for s in said if "2 か所残りました" in s], [s for s in said if s.startswith("アタリ")])
 
 
 if __name__ == "__main__":
