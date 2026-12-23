@@ -20,7 +20,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: subject-qc-${{ github.ref }}
+  # 題材ごとに分ける。同じブランチで別の題材を頼んだときに、描いている途中の実行を止めない
+  group: subject-qc-${{ github.ref }}-${{ inputs.subjects }}
   cancel-in-progress: true
 jobs:
   subject:
