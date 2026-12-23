@@ -1,7 +1,8 @@
 {
-  "person": {"repo": "Maguro-JP/CharacterDesigner", "ref": "v0.5.44", "parts": "character_designer/atelier_parts", "tests": "tests/atelier_parts", "reads": ["edit", "facecheck", "feet", "hands", "joints", "legcount", "tagger"]},
+  "person": {"repo": "Maguro-JP/CharacterDesigner", "ref": "v0.5.45", "parts": "character_designer/atelier_parts", "tests": "tests/atelier_parts", "reads": ["edit", "facecheck", "feet", "hands", "joints", "legcount", "tagger"]},
   "garment": {"repo": "Maguro-JP/FashionDesigner", "ref": "cdeed5c9882fea4213e2b315c71adcf81e1f9bfe", "parts": "atelier_extension/fashion_designer/atelier_parts", "tests": "tests/atelier_parts", "package": "fashion_designer", "cores": ["mesh_core.py"]},
   "logo": {"repo": "Maguro-JP/LogoDesigner", "ref": "7cc94d5ae4d0915538b197b5376342f3e2f173ec", "parts": "atelier_extension/logo_designer/atelier_parts", "tests": "tests/atelier_parts", "package": "logo_designer", "cores": ["logo_core.py"]},
+  "machine": {"repo": "Maguro-JP/MechanicalDesigner", "ref": "PENDING", "parts": "mechanical_designer/atelier_parts", "tests": "tests/atelier_parts"},
   "solid": {"repo": "Maguro-JP/3DDesigner", "ref": "9d5ad38efce337a51a0b68c89923d109a9c039db", "parts": "atelier_extension/designer3d/atelier_parts", "tests": "tests/atelier_parts", "package": "designer3d", "cores": ["mesh_core.py"]},
   "emblem": {"repo": "Maguro-JP/EmblemDesigner", "ref": "v1.2.0", "package": "emblem_designer", "cores": ["emblem_core.py"]},
   "stamp": {"repo": "Maguro-JP/StampMaker", "ref": "v1.1.0", "package": "stamp_maker", "cores": ["stamp_core.py"]},

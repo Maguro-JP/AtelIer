@@ -83,12 +83,15 @@ def carry_over(store, say=None) -> list[str]:
     前の版は部品を中に持っていた。上げただけで人物・服・ロゴ・3D が描けなくならないように、起動のときに入れる。
     初めて入れた人には入れない（メニューの「拡張」から選ぶ）。取れなければ次の起動でもう一度試す"""
     from atelier import specialties
-    if store.value("parts_carried", ""):
+    carried = str(store.value("parts_carried", "") or "")
+    # 0.1.512 は、初めに移した 4 つの分野を入れた印として "1" と書いた。あとの版で移した分野は、まだ入れていない
+    settled = {"person", "garment", "logo", "solid"} if carried == "1" else set(filter(None, carried.split(",")))
+    if settled >= set(specialties.FIELDS):
         return []
     done, left = [], False
     if store.value("update_checked", ""):   # 前の版を使っていた印（起動して 5 秒で書かれる）
         for field in specialties.FIELDS:
-            if installed(field):
+            if field in settled or installed(field):
                 continue
             title = specialties.FIELDS[field].title
             try:
@@ -101,5 +104,5 @@ def carry_over(store, say=None) -> list[str]:
                 print(f"[extension_setup] {title} を入れられませんでした: {type(e).__name__}: {e}")
                 break   # ネットに届かないときに、残りの分も待たせない
     if not left:
-        store.setValue("parts_carried", "1")
+        store.setValue("parts_carried", ",".join(specialties.FIELDS))
     return done

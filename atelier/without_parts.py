@@ -37,6 +37,7 @@ def _missing(title: str):
 
 
 CD = "CharacterDesigner"
+MD = "MechanicalDesigner"
 
 
 def _no_body(*_a, **_k):
@@ -54,6 +55,10 @@ def _unread_hands(*_a, **_k):
 
 def _unread_body(*_a, **_k):
     return {"readable": False, "bad": [], "avoid": [], "reason": _why(CD)}
+
+
+def _unread_wheels(*_a, **_k):
+    return {"readable": False, "tires": [], "worst": None, "flaws": [], "reason": _why(MD)}
 
 
 def _hands_line(_res):
@@ -95,4 +100,5 @@ ANSWERS = {
     "sanity": {"ARM_CHAINS": (), "LEG_CHAINS": (), "bone_ratio": _none, "bone_off": _false, "check": _unread_body,
                "summary": _body_line, "find_things": _nothing, "from_tags": _nothing, "legs_cut": _nothing},
     "garment_finish": {"requested": _false, "resolve": lambda *_a, **_k: (None, None), "correct": _same},
+    "wheels": {"tires": _nothing, "check": _unread_wheels, "outline": _nothing},
 }

@@ -1037,21 +1037,18 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         self.assertEqual(mends[0]["mend"], "光を付ける")
         self.assertGreaterEqual(mends[0]["diff"], phases.DIFF_MIN)
 
-    def test_tire_roundness_flagged_then_redrawn(self):
-        """タイヤの丸み: 丸くないタイヤを崩れとし、タイヤの枠を描き直す。直す言葉に丸いタイヤを入れる"""
-        def counting_tire(_im):
-            counting_tire.n = getattr(counting_tire, "n", 0) + 1
-            if counting_tire.n == 1:
-                return {"readable": True,
-                        "tires": [{"area": 300, "cv": 0.2, "box": (10, 40, 30, 60)},
-                                  {"area": 300, "cv": 0.02, "box": (40, 40, 60, 60)}],
-                        "worst": 0.2, "boxes": [(10, 40, 30, 60), (40, 40, 60, 60)]}
-            return {"readable": True,
-                    "tires": [{"area": 300, "cv": 0.02, "box": (10, 40, 30, 60)},
-                              {"area": 300, "cv": 0.02, "box": (40, 40, 60, 60)}],
-                    "worst": 0.02, "boxes": [(10, 40, 30, 60), (40, 40, 60, 60)]}
+    def _tires(self, first):
+        """初めの 1 回だけ崩れを返す車輪の検品（部品は MechanicalDesigner の拡張。ここで見るのは、直しに回る道）"""
+        def check(_light, front=False):
+            check.n = getattr(check, "n", 0) + 1
+            return {"readable": True, "tires": [{}, {}], "worst": 0.5 if check.n == 1 else 1.0, "flaws": [first] if check.n == 1 else []}
+        return check
+
+    def test_flat_tire_flagged_then_redrawn(self):
+        """つぶれたタイヤを崩れとし、タイヤの枠を描き直す。直す言葉に丸いタイヤを入れる"""
+        from atelier.machine import wheels
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-             mock.patch.object(pt, "tire_roundness", counting_tire):
+             mock.patch.object(wheels, "check", self._tires(("タイヤがつぶれている（縁の乗り 0.5）", (10, 40, 30, 60)))):
             got = phases.draw(Painter(), "car", 5, (64, 96), Path(d) / "k", checks=_scene_checks())
         self.assertTrue(got["complete"], got.get("left"))
         mends = self.mends_of(got, "タイヤの丸み")
@@ -1072,13 +1069,9 @@ class LandscapeObjectFlowTest(unittest.TestCase):
 
     def test_tire_pair_flagged_then_redrawn(self):
         """左右のタイヤの大きさ: そろっていないタイヤを崩れとし、小さいタイヤの枠を描き直す"""
-        def counting_sym(_im):
-            counting_sym.n = getattr(counting_sym, "n", 0) + 1
-            if counting_sym.n == 1:
-                return {"readable": True, "iou": 0.9, "tire_ratio": 1.8, "tire_dy": 2.0, "small_box": (40, 40, 60, 60)}
-            return {"readable": True, "iou": 0.9, "tire_ratio": 1.0, "tire_dy": 1.0, "small_box": (40, 40, 60, 60)}
+        from atelier.machine import wheels
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-             mock.patch.object(pt, "symmetry", counting_sym):
+             mock.patch.object(wheels, "check", self._tires(("左右のタイヤの大きさが違う（比 1.8）", (40, 40, 60, 60)))):
             got = phases.draw(Painter(), "car", 5, (64, 96), Path(d) / "k", checks=_scene_checks())
         self.assertTrue(got["complete"], got.get("left"))
         mends = self.mends_of(got, "左右対称")
@@ -1346,33 +1339,13 @@ class ToolsTest(unittest.TestCase):
         self.assertGreater(mean_diff(im, out), phases.DIFF_MIN)
         self.assertGreater(pt.leaf_gloss(out)["spread"], pt.LEAF_GLOSS_LEAST)
 
-    def test_tire_roundness(self):
-        """タイヤの丸み: 丸いタイヤは境界の半径の変動が小さく、平らなタイヤは大きい。楕円（遠近）は丸い方に入る"""
-        from atelier.ai import phase_tools as pt
-        from PIL import Image, ImageDraw
-        good = pt.tire_roundness(car_side_scene((128, 96), flat_tire=False))
-        self.assertTrue(good["readable"])
-        self.assertLess(good["worst"], pt.TIRE_CV_MOST)
-        bad = pt.tire_roundness(car_side_scene((128, 96), flat_tire=True))
-        self.assertTrue(bad["readable"])
-        self.assertGreater(bad["worst"], pt.TIRE_CV_MOST)
-        self.assertEqual(len(bad["boxes"]), 2)   # 2 つのタイヤの枠が返る
-        self.assertFalse(pt.tire_roundness(figure((64, 96)))["readable"])   # タイヤが無ければ読めない
-        # 楕円のタイヤ（横に 1.4 倍の遠近）は、丸い方に入る
-        im = Image.new("RGB", (128, 96), "white")
-        d = ImageDraw.Draw(im)
-        d.rectangle([20, 33, 108, 58], fill=(180, 40, 40))
-        for cx in (38, 90):
-            d.ellipse([cx - 15, 53 - 11, cx + 15, 53 + 11], fill=(20, 20, 20))
-        self.assertLess(pt.tire_roundness(_light_gradient(im))["worst"], pt.TIRE_CV_MOST)
-
     def test_symmetry_mirror_iou(self):
         """左右対称: 対称な車は鏡像との重なりが高く、片側が潰れた車は低い"""
         from PIL import Image
         from atelier.ai import phase_tools as pt
-        self.assertGreater(pt.symmetry(car_front_scene((128, 96), asym=False))["iou"], pt.SYMMETRY_IOU_LEAST)
-        self.assertLess(pt.symmetry(car_front_scene((128, 96), asym=True))["iou"], pt.SYMMETRY_IOU_LEAST)
-        self.assertFalse(pt.symmetry(Image.new("RGB", (64, 96), "white"))["readable"])   # 物が無ければ読めない
+        self.assertGreater(pt.mirror_symmetry(car_front_scene((128, 96), asym=False))["iou"], pt.SYMMETRY_IOU_LEAST)
+        self.assertLess(pt.mirror_symmetry(car_front_scene((128, 96), asym=True))["iou"], pt.SYMMETRY_IOU_LEAST)
+        self.assertFalse(pt.mirror_symmetry(Image.new("RGB", (64, 96), "white"))["readable"])   # 物が無ければ読めない
 
     def test_mirror_fix_restores_symmetry(self):
         """左右対称の直し: 片側が潰れた車を鏡写しで直すと、鏡像との重なりがしきい値を超える。絵が変わる"""
@@ -1381,7 +1354,7 @@ class ToolsTest(unittest.TestCase):
         out, hit = pt.mirror_fix(im)
         self.assertGreater(hit, 0)
         self.assertGreater(mean_diff(im, out), phases.DIFF_MIN)
-        self.assertGreater(pt.symmetry(out)["iou"], pt.SYMMETRY_IOU_LEAST)
+        self.assertGreater(pt.mirror_symmetry(out)["iou"], pt.SYMMETRY_IOU_LEAST)
 
     def test_vanishing_angle(self):
         """遠近の収束: 収束する道は斜めの線の角度の差が大きく、平行な道は角度の差が 0 で収束が無い崩れ、人物の絵は斜めの線が無くて読めない"""

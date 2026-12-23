@@ -3929,19 +3929,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 車・物の検品（タイヤの丸み・左右対称・遠近の収束）。車の言葉があればタイヤと対称、遠近は線があれば見る
             low = st["prompt"].lower()
             if _has_word(low, CAR_WORDS):
-                tr = pt.tire_roundness(img)
-                if tr.get("readable"):
-                    numbers["tire_cv"] = tr["worst"]
-                    for t in tr.get("tires", []):
-                        if t["cv"] > pt.TIRE_CV_MOST:
-                            flaws.append(f"タイヤが丸くない（変動 {t['cv']}）")
-                            regions.append((t["box"], "tire"))
-                sy = pt.symmetry(img)
+                from atelier.machine import wheels
+                tr = wheels.check(pt.luminance(img), front=_has_word(low, FRONT_WORDS))
+                if tr["readable"]:
+                    numbers["tire_round"] = tr["worst"]
+                    flaws += [said for said, _box in tr["flaws"]]
+                    regions += [(box, "tire") for _said, box in tr["flaws"]]
+                sy = pt.mirror_symmetry(img)
                 if sy.get("readable"):
                     numbers["sym_iou"] = sy["iou"]
-                    if sy.get("tire_ratio") is not None and sy["tire_ratio"] > pt.TIRE_PAIR_RATIO_MOST:
-                        flaws.append(f"左右のタイヤの大きさが違う（比 {sy['tire_ratio']}）")
-                        regions.append((sy["small_box"], "tire"))
                     if _has_word(low, FRONT_WORDS) and sy["iou"] < pt.SYMMETRY_IOU_LEAST:
                         flaws.append(f"左右対称でない（鏡像の重なり {sy['iou']}）")
             vn = pt.vanishing(img)

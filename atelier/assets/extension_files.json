@@ -1,7 +1,7 @@
 {
  "person": {
-  "character_designer/atelier_parts/__init__.py": "c4d34d59cc9760f57566ce3289de4884cdcb9b8bb8269e7e4c2d6a16efd7563b",
-  "character_designer/atelier_parts/atari_body.py": "04b766beff0bebada1d6d6afa6a18cbe9e8011a61afaea3b0878c532f0ff635a",
+  "character_designer/atelier_parts/__init__.py": "36f3b3417e10976eeacb4b53a0990d368f7ddd3fdfd887e8240780db32d4e363",
+  "character_designer/atelier_parts/atari_body.py": "5a366b5370cf898f244d69a69ba9344c0100b1de18b78739a4f03398b9bb19bf",
   "character_designer/atelier_parts/bangs_lines.py": "b0d412d4a2297724542eaae5bc6d8c3325299c8b188e4978fd50367e748c2b6a",
   "character_designer/atelier_parts/body_check.py": "1099a462c8339096d54c62a1b6be2ca7ec4241a5349be5c4bbc46bf0f53ddfdd",
   "character_designer/atelier_parts/body_frame.py": "3a044873285fa9f2007154da04c5ad7c50bda0638877eefa871055edc1940625",
@@ -9,7 +9,7 @@
   "character_designer/atelier_parts/eye_strokes.py": "b39e65e0d6c2cff418a54ce42d1d90ca56186e85674778537022289cae995df3",
   "character_designer/atelier_parts/face_features.py": "b6992c5c1563d3212a8db4c60b90f479cd7d4fc9b350dcb35227b8b2203957f3",
   "character_designer/atelier_parts/figure_details.py": "70938140befc85fb2f2643a63b975fc2331c61f956e206393c10f5176a058b07",
-  "character_designer/atelier_parts/figure_guess.py": "325d848dc5d21727bdb49a57603aad30ffa0df2a7bec9db47ceb6533439d5a12",
+  "character_designer/atelier_parts/figure_guess.py": "171fae4fa5137f549fe504d0dfa039fc7b4bccf8737673d0387b9cc88e594fd2",
   "character_designer/atelier_parts/hair_gloss.py": "f62d9ea973178ef0a396c2c5bd3a3a044ea50c41e0e81814856a11cd3d3cbf96",
   "character_designer/atelier_parts/hair_strokes.py": "70e370ae79c6260241c82691dccb2c9a9076f7dc0487d3d1e2665a5fa219fe7e",
   "character_designer/atelier_parts/hand_check.py": "bb64f9d35a7c39b1a7d2a016a1d4962eee3cf9a4933406589f7044bd6ee3f2e3",
@@ -33,6 +33,10 @@
   "atelier_extension/logo_designer/__init__.py": "d9d89598b27e898a5656cdffe5cf300f42af6951eb9abd0da2bad04a70d0b545",
   "atelier_extension/logo_designer/extension.py": "2906a1d0083985d8833e9b7d232fb2efbc197dbef3e07f767fdb52e85090e0ca",
   "logo_core.py": "d9456be2b3fd73406aa7d98077d2dccb11f28fa2566851ca227c8a36ab79fa6c"
+ },
+ "machine": {
+  "mechanical_designer/atelier_parts/__init__.py": "7216a25a9c374a26f0bc112a4483930d8fb6d47a78f66fe7b02f1af6b04d6685",
+  "mechanical_designer/atelier_parts/wheels.py": "d24d498f9d3b4c3d7e0a40e3c90811b9980d4d7c8b11a50ed139c6c69ac8b3a1"
  },
  "solid": {
   "atelier_extension/designer3d/atelier_parts/__init__.py": "f3d164b6b9ff492b6227ff7f5b45a77e2353883a4445ba97a024649f45f584cb",

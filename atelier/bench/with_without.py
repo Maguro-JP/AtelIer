@@ -17,7 +17,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SAMPLES = ("library/samples/people/outfit-white-hoodie.png", "library/samples/people/outfit-plaid-skirt.png", "library/samples/people/age-teen-male.png")
+PEOPLE = ROOT / "library" / "samples" / "people"   # 開発の置き場の手本。道の文字列で書くと、配る一覧に絵が入る
+SAMPLES = tuple(str(PEOPLE / f"{name}.png") for name in ("outfit-white-hoodie", "outfit-plaid-skirt", "age-teen-male"))
 SIDE = 1024      # 利用者の絵と同じくらいの大きさで引く（長い辺）
 NEAR = 2         # 引いた線から何画素の中なら、在る線を引けたとみるか
 
@@ -99,7 +100,7 @@ def sheet(out: Path, path: str) -> None:
 
 def main(out: Path, pictures: list[str]) -> dict:
     from atelier import specialties
-    pictures = pictures or [str(ROOT / p) for p in SAMPLES] + ["thing"]
+    pictures = pictures or [*SAMPLES, "thing"]
     runs = {}
     for way in ("without", "with"):
         (out / way).mkdir(parents=True, exist_ok=True)

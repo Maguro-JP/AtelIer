@@ -50,7 +50,7 @@ class FetchTest(unittest.TestCase):
             os.environ.pop(name, None)
 
     def test_everything_fetched_works_in_a_new_start(self):
-        """7 つとも取って置き、次に起動した AtelIer が、部品を全部そこから読み、メニューの拡張を全部登録する"""
+        """全部を取って置き、次に起動した AtelIer が、部品を全部そこから読み、メニューの拡張を全部登録する"""
         for field in setup.catalog():
             self.assertFalse(setup.installed(field), field)
             setup.fetch(field, opener=repository)
@@ -87,9 +87,13 @@ class FetchTest(unittest.TestCase):
             updated = Store(update_checked="2026-12-23")
             with mock.patch.object(setup, "fetch", side_effect=OSError("offline")):
                 self.assertEqual(setup.carry_over(updated), [])
-            self.assertEqual(len(setup.carry_over(updated)), 4)
+            self.assertEqual(len(setup.carry_over(updated)), len(specialties.FIELDS))
             self.assertEqual(setup.carry_over(updated), [])
-        self.assertEqual(got, ["person", "garment", "logo", "solid"])
+            self.assertEqual(got, list(specialties.FIELDS))
+            # 0.1.512 で 4 つを入れ終えた人（印は "1"）には、そのあとの版で移した分野だけを入れる
+            got.clear()
+            self.assertEqual(setup.carry_over(Store(update_checked="2026-12-24", parts_carried="1")), ["MechanicalDesigner"])
+            self.assertEqual(got, ["machine"])
 
     def test_the_list_matches_the_pinned_versions(self):
         """照合の一覧は、取っておいた版の中身と同じ（ずれると、利用者の所で必ず入らない）"""

@@ -34,6 +34,7 @@ FIELDS = {
         "hair_gloss", "hair_strokes", "hand_check", "hand_tools", "head_fit", "limb_check", "sanity")),
     "garment": Field("fashion_designer", "FashionDesigner", ("garment_finish",)),
     "logo": Field("logo_designer", "LogoDesigner", ("logo_maker",)),
+    "machine": Field("mechanical_designer", "MechanicalDesigner", ("wheels",)),
     "solid": Field("designer3d", "3DDesigner", ("to_3d",)),
 }
 

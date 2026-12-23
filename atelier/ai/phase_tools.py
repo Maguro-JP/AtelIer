@@ -3112,12 +3112,10 @@ def guard(image, ref, mask=None) -> tuple:
     return (ref if left else out), rec
 
 
-# 風景と車・物の検品（水の光・葉のつや・タイヤの丸み・左右対称・遠近の収束）
+# 風景と車・物の検品（水の光・葉のつや・左右対称・遠近の収束）
 WATER_LIGHT_LEAST = 20    # 水の明るさの広がり（95%点-50%点）がこれ未満なら、水に光が無い（光あり 148、光なし 0。私の推測）
 LEAF_GLOSS_LEAST = 20     # 葉の明るさの広がりがこれ未満なら、葉につやが無い（つやあり 123、つやなし 0。私の推測）
-TIRE_CV_MOST = 0.12       # タイヤの境界の半径の変動係数がこれを超えたら、タイヤが丸くない（円 0.02、平ら 0.14、楕円 0.11。私の推測）
 SYMMETRY_IOU_LEAST = 0.6  # シルエットの鏡像との重なりがこれ未満なら、左右対称でない（対称 1.0、非対称 0.43。私の推測）
-TIRE_PAIR_RATIO_MOST = 1.3  # 左右のタイヤの大きさの比がこれを超えたら、タイヤがそろっていない（私の推測）
 VANISH_ANGLE_LEAST = 10.0  # 遠近の線の角度の差がこれ未満なら、線が平行で収束が無い（収束する道 52 度。私の推測）
 
 
@@ -3250,58 +3248,6 @@ def shine_leaf(image):
     return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit.sum())
 
 
-def _dark_blobs(image, lum_max=50):
-    """暗い塊（タイヤの候補）。下の 3 分の 2 だけを見る。穴を埋めてから測る（タイヤは輪で、中のハブが穴になる）。
-    返すのは [{"area", "cv", "box"}]。cv は境界の半径の変動係数（円なら小さく、平ら・ゆがみなら大きい）"""
-    import numpy as np
-    from scipy import ndimage
-    L = luminance(image)
-    h, w = L.shape
-    dark = L < lum_max
-    lower = np.zeros((h, w), bool)
-    lower[h // 3:, :] = True
-    m = dark & lower
-    lab, n = ndimage.label(m)
-    out = []
-    # 塊の枠を 1 画素広げた所だけで測る（blotch_mask と同じ。塊ごとに絵全体の配列を作ると、線の欠片の多い絵で塊の数 x 画素の数になる）。
-    # 広げた縁は塊の外（0）で、絵の端の側は広げないので、穴埋めと削りは絵全体で測るのと同じになる
-    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
-        if sl is None:
-            continue
-        if (sl[0].stop - sl[0].start) * (sl[1].stop - sl[1].start) < 50:
-            continue   # 枠が 50 画素未満なら、穴を埋めても面積は 50 に届かない
-        y0, y1 = max(sl[0].start - 1, 0), min(sl[0].stop + 1, h)
-        x0, x1 = max(sl[1].start - 1, 0), min(sl[1].stop + 1, w)
-        comp = ndimage.binary_fill_holes(lab[y0:y1, x0:x1] == k)
-        area = int(comp.sum())
-        if area < 50 or area > h * w * 0.15:
-            continue
-        ys, xs = np.nonzero(comp)
-        ys, xs = ys + y0, xs + x0
-        cy, cx = ys.mean(), xs.mean()
-        er = ndimage.binary_erosion(comp)
-        by, bx = np.nonzero(comp & ~er)
-        by, bx = by + y0, bx + x0
-        if len(bx) < 8:
-            continue
-        r = np.hypot(bx - cx, by - cy)
-        cv = float(r.std() / max(r.mean(), 1))
-        box = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
-        out.append({"area": area, "cv": round(cv, 3), "box": box})
-    return out
-
-
-def tire_roundness(image) -> dict:
-    """タイヤの丸み: 暗い塊（タイヤ）の境界の半径の変動係数。タイヤが無ければ読めない。
-    返すのは {"readable", "tires", "worst", "boxes"}"""
-    tires = _dark_blobs(image)
-    if not tires:
-        return {"readable": False, "tires": [], "worst": None, "boxes": []}
-    worst = max(t["cv"] for t in tires)
-    return {"readable": True, "tires": tires, "worst": round(worst, 3),
-            "boxes": [t["box"] for t in tires]}
-
-
 def mirror_symmetry(image) -> dict:
     """左右対称: シルエットの鏡像との重なり（IoU）。絵の真ん中を軸に反転し、重なる割合を測る。
     絵の真ん中を軸にするのは、構図は主役を真ん中に置くため。シルエット自身の真ん中を軸にすると、
@@ -3322,28 +3268,6 @@ def mirror_symmetry(image) -> dict:
     union = float((m | mirrored).sum())
     iou = round(inter / union, 3) if union else 0.0
     return {"readable": True, "iou": iou}
-
-
-def symmetry(image) -> dict:
-    """左右対称: シルエットの鏡像との重なりと、左右のタイヤの大きさの比。
-    返すのは {"readable", "iou", "tire_ratio", "tire_dy", "small_box"}。
-    タイヤが 2 つ無ければ tire_ratio は None"""
-    import numpy as np
-    got = mirror_symmetry(image)
-    if not got.get("readable"):
-        return {"readable": False}
-    out = {"readable": True, "iou": got["iou"], "tire_ratio": None, "tire_dy": None, "small_box": None}
-    tires = _dark_blobs(image)
-    if len(tires) >= 2:
-        # 一番大きい 2 つのタイヤで比べる（小さいゴミはタイヤにしない）
-        big = sorted(tires, key=lambda t: t["area"], reverse=True)[:2]
-        a1, a2 = big[0]["area"], big[1]["area"]
-        out["tire_ratio"] = round(max(a1, a2) / max(min(a1, a2), 1), 2)
-        cy1 = (big[0]["box"][1] + big[0]["box"][3]) / 2
-        cy2 = (big[1]["box"][1] + big[1]["box"][3]) / 2
-        out["tire_dy"] = round(abs(cy1 - cy2), 1)
-        out["small_box"] = big[1]["box"] if a1 >= a2 else big[0]["box"]
-    return out
 
 
 def mirror_fix(image):

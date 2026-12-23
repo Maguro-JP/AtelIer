@@ -88,12 +88,12 @@ class SpecialtiesTest(unittest.TestCase):
 
     def test_without_an_extension_every_used_name_still_answers(self):
         """拡張が無いとき、AtelIer が部品から読む名前は全部答えがあり、検品は「していない」と言う（通ったことにしない）"""
-        self.assertEqual(set(without_parts.ANSWERS), {m for f in ("person", "garment") for m in specialties.FIELDS[f].modules})
+        self.assertEqual(set(without_parts.ANSWERS), {m for f in ("person", "garment", "machine") for m in specialties.FIELDS[f].modules})
         code = ("import os; from pathlib import Path; from scripts import extensions as e; from atelier import specialties as s\n"
                 f"print([x for x in e.lost_names([Path({str(ROOT / 'atelier')!r})])])\n"
                 "from atelier.person import hand_check, sanity\n"
                 "print(hand_check.check(None)['readable'], sanity.check(None)['readable'], s.ready('person'))")
-        out = self.run_code(code, **{specialties.dir_env(f): "none" for f in ("person", "garment")})
+        out = self.run_code(code, **{specialties.dir_env(f): "none" for f in ("person", "garment", "machine")})
         self.assertEqual(out[:2], ["[]", "False False False"])
 
     def test_the_old_names_give_the_same_part(self):

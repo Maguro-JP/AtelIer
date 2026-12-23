@@ -98,8 +98,9 @@ def _measure_count(image, tool: str):
     from atelier.qc import subject_check as sc
     if tool == "wheels":
         from atelier.ai import phase_tools as pt
-        r = pt.tire_roundness(image)
-        return (len(r["tires"]), "") if r.get("readable") else (None, "車輪が読めません")
+        from atelier.machine import wheels
+        r = wheels.check(pt.luminance(image))
+        return (len(r["tires"]), "") if r["readable"] else (None, r.get("reason", "車輪が読めません"))
     r = sc.count_blobs(image)
     return (r["count"], "") if r.get("readable") else (None, r.get("reason", "塊が読めません"))
 
