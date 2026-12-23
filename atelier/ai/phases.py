@@ -2112,8 +2112,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base（土台・ラフ）を渡すと、出どころの規則で土台に最初からあった印
         （星・汗マーク・模様）は消さない。消すのは土台になかった新しい塊だけ。
         返すのは (絵, 太らせた画素の数, 消す前のゴミの数。読めなければ None)"""
-        ow = pt.outline_weight(img) if kind == "gpen" else None
-        enough = ow is not None and ow >= pt.LINE_WEIGHT_LEAST
+        enough = kind == "gpen" and pt.outline_strong(img)
         # 線の強弱は、外の輪郭の強弱が足りないときだけ足す。足りている線に掛けると、奇麗な線を太らせて縁を荒らした
         # （本物の線画で、縁の硬さ 0.365 → 0.463、太さ 3.18 → 4.97。docs/knowledge/line-keep.md）
         out, hit = pt.weight_lines(img) if kind == "gpen" and not enough else (img, 0)
@@ -3511,7 +3510,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"外の輪郭が途切れている（{m['gap']}）")
             if m.get("max_gap", 0) > pt.LINE_MAX_GAP_MOST:
                 flaws.append(f"線が途中でずれている（途切れが {m['max_gap']}）")
-            if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST:
+            if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST and not m.get("strong"):
                 flaws.append("線の強弱が無い（外の輪郭が細く薄い）")
         d = pt.dust(img, base=dust_origin(i))   # 出どころの規則: ラフ（清書から後は線画）にあった印はゴミに数えない（清書の消し方と物差しをそろえる）
         if d.get("readable") and d["count"]:

@@ -771,51 +771,57 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
     known = ~todo
     h, w = known.shape
     dirs = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
-    same = None
-    if under is not None:
-        u = np.asarray(under, np.int16)[..., :3]
-        if u.shape[:2] != (h, w):
-            u = None
-    else:
+    u = np.asarray(under, np.int16)[..., :3] if under is not None else None
+    if u is not None and u.shape[:2] != (h, w):
         u = None
-    if u is not None:
-        pu = np.pad(u, ((1, 1), (1, 1), (0, 0)), constant_values=-999)
-        # 向きごとに、隣の下の見え方がこの画素の下の見え方と同じ面の色か
-        same = [np.abs(pu[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] - u).max(axis=2) <= UNDER_SAME for dy, dx in dirs]
-    for _ in range(max(a.shape[:2])):
-        if not todo.any():
-            break
-        # 紙の白の画素の重みは小さくする。外の線の下は人物の側の色で埋める（人の塗り方と同じく、面の色を線の下まで塗る）。
-        # 同じ重みで平均すると、外の線の外寄りの画素が紙の色になり、清書を隠すと人物の縁に白い穴が開いた
-        paper = _paper_like(a)
-        wt = known * np.where(paper, PAPER_WEIGHT, 1.0).astype(np.float32)
-        pk = np.pad(wt, 1)   # 絵の外は線でない画素として数えない
-        pc = np.pad(known & ~paper, 1)
-        pa = np.pad(a * wt[..., None], ((1, 1), (1, 1), (0, 0)))
-        acc = np.zeros_like(a)
-        cnt = np.zeros(a.shape[:2], np.float32)
-        near = np.zeros(a.shape[:2], bool)
-        for i, (dy, dx) in enumerate(dirs):
-            k = pk[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
-            v = pa[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
-            c = pc[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
-            if same is not None:
-                k = k * same[i]
-                v = v * same[i][..., None]
-                c = c & same[i]
-            acc += v
-            cnt += k
-            near |= c
+    # 埋めるのは、埋まっている画素の隣から 1 画素ずつ。計算するのは、前の回に埋めた画素の隣だけにする。前は毎回、絵の全部を
+    # 計算し直した。同じ面の色の隣だけをたどるので、長い線では何百回も回り、画面の処理と取り合うと 100 秒を超えて筆が止まった（B-504）
+    W = w + 2   # 絵の外に 1 画素の余白を付けた、平らな並び。余白は線でない画素として数えない
+    steps = [dy * W + dx for dy, dx in dirs]
+    fa = np.pad(a, ((1, 1), (1, 1), (0, 0))).reshape(-1, 3)
+    fknown, ftodo = np.pad(known, 1).ravel(), np.pad(todo, 1).ravel()
+    paper = _paper_like(fa)
+    fu = np.pad(u, ((1, 1), (1, 1), (0, 0)), constant_values=-999).reshape(-1, 3) if u is not None else None
+    waiting = np.zeros(len(ftodo), bool)   # 紙の側だけに隣がある画素（色のある側から届かないと分かるまで埋めない）
+    at = np.nonzero(ftodo)[0]
+
+    def around(at):
+        """at の画素の、埋まっている隣の色の重み付きの和・重みの和・色のある隣が在るか"""
+        acc, cnt = np.zeros((len(at), 3), np.float32), np.zeros(len(at), np.float32)
+        near = np.zeros(len(at), bool)
+        for step in steps:
+            q = at + step
+            ok = fknown[q]
+            if fu is not None:
+                # 隣の下の見え方が、この画素の下の見え方と同じ面の色か
+                ok = ok & (np.abs(fu[q] - fu[at]).max(axis=1) <= UNDER_SAME)
+            # 紙の白の画素の重みは小さくする。外の線の下は人物の側の色で埋める（人の塗り方と同じく、面の色を線の下まで塗る）。
+            # 同じ重みで平均すると、外の線の外寄りの画素が紙の色になり、清書を隠すと人物の縁に白い穴が開いた
+            wt = ok * np.where(paper[q], PAPER_WEIGHT, 1.0).astype(np.float32)
+            acc += fa[q] * wt[:, None]
+            cnt += wt
+            near |= ok & ~paper[q]
+        return acc, cnt, near
+
+    while True:
         # 色のある隣を持つ画素から埋め、紙の側（紙と境目のぼけ）からは、色のある側から届かない画素だけを埋める。
         # 同じ回に両側から埋めると、外の線の外寄りの半分が紙と境目のぼけの色になり、塗りが外の線の上に白い筋を置いた
-        grow = todo & near
+        acc, cnt, grow = around(at)
+        waiting[at[~grow & (cnt > 0)]] = True
         if not grow.any():
-            grow = todo & (cnt > 0)
-        if not grow.any():
-            break
-        a[grow] = acc[grow] / cnt[grow][:, None]
-        known = known | grow
-        todo = todo & ~grow
+            at = np.nonzero(waiting)[0]
+            acc, cnt, _near = around(at)
+            grow = cnt > 0
+            if not grow.any():
+                break
+        new = at[grow]
+        fa[new] = acc[grow] / cnt[grow][:, None]
+        fknown[new], ftodo[new], waiting[new] = True, False, False
+        paper[new] = _paper_like(fa[new])
+        at = np.unique(np.concatenate([new + step for step in steps]))
+        at = at[ftodo[at]]
+    a = fa.reshape(h + 2, W, 3)[1:-1, 1:-1].copy()
+    todo = ftodo.reshape(h + 2, W)[1:-1, 1:-1]
     if u is not None and todo.any():
         a[todo] = u[todo]   # 同じ面の隣が無い線の芯は、下の見え方のまま（膜を置かない）
     # 埋めるのは、手本がそこで線の色で描かれている画素だけ（手本が線の下も面の色で描いていれば、その色のまま）。
