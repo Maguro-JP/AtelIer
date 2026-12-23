@@ -327,6 +327,9 @@ CLOSER_EYE = (0.42, 0.32)     # 目の囲みの、中心から縁まで（横、
 CLOSER_MOUTH = (0.65, 0.40, 0.25)   # 口の囲みの、目の間の真ん中から下への距離と、中心から縁まで（横、縦。目の間の倍。私の推測）
 CLOSER_BESIDE = 2.5    # 替えない線からこの画素の内を並んで走る、大きくしてなぞった線は、2 本目として引かない（私の推測）
 MOUTH_GAP = 0.2          # 口の線の切れ目としてつなぐ長さの上限（2 つの目の間の倍。私の推測）
+MOUTH_CORNER = 15.0    # 口の端の点とみる、上下の肌との明るさの差（私の推測）
+MOUTH_WIDE = 0.4         # 口の端の点までつなぐ長さの上限（2 つの目の間の倍。口の幅ほど。筋があることは肌と比べて確かめる。私の推測）
+MOUTH_FAINT = 0.8      # 口の端の点へ続く薄い筋とみる、何も無い肌との深さの差の下限（測った絵では筋が 1.3、肌が 0.1。値は私の推測）
 MOUTH_DIP, MOUTH_SIDE = 1.5, 2.5   # 切れ目に線が続いているとみる、両脇（この画素だけ離れた所）との明るさの差の下限（私の推測）
 CLOSER_SNAP = 5.0      # 囲みの縁で切れた線の端どうしをつなぐ距離の上限（画素。私の推測）
 
@@ -440,8 +443,8 @@ def _whole_mouth(reference, inner, box, gap):
     def at(q):
         return ndimage.map_coordinates(lum, [q[:, 1], q[:, 0]], order=1, mode="nearest")
 
-    def seam(p, q):
-        """端 p から端 q までの筋の点。両脇より暗い筋が続いていなければ None"""
+    def follow(p, q):
+        """端 p から端 q まで一番暗い所をたどった点と、点ごとの、両脇より暗い深さ"""
         n = max(3, int(math.dist(p, q)) + 1)
         t = np.linspace(0, 1, n)[:, None]
         way = np.asarray(p) * (1 - t) + np.asarray(q) * t
@@ -452,14 +455,25 @@ def _whole_mouth(reference, inner, box, gap):
         off = ndimage.gaussian_filter1d(steps[rows.argmin(0)], 1.0)
         off[0] = off[-1] = 0.0
         line = way + off[:, None] * side
-        dip = np.minimum(at(line + MOUTH_SIDE * side), at(line - MOUTH_SIDE * side)) - at(line)
-        return [tuple(float(v) for v in z) for z in line] if (dip >= MOUTH_DIP).mean() >= 0.8 else None
+        return line, np.minimum(at(line + MOUTH_SIDE * side), at(line - MOUTH_SIDE * side)) - at(line)
+
+    def seam(p, q, corner):
+        """端 p から端 q までの筋の点。両脇より暗い筋が続いていなければ None。端の点とつなぐ所（corner）は、薄い筋でも、
+        上下の何も無い肌を同じようにたどった深さより確かに深ければ、続いているとみる"""
+        line, dip = follow(p, q)
+        good = (dip >= MOUTH_DIP).mean() >= 0.8
+        if not good and corner and len(dip) > 8:
+            skin = [np.median(follow((p[0], p[1] + k), (q[0], q[1] + k))[1][3:-3]) for k in (-7, -6, -5, 5, 6, 7)]
+            good = np.median(dip[3:-3]) >= max(0.0, *skin) + MOUTH_FAINT and (dip[3:-3] > 0).all()
+        return [tuple(float(v) for v in z) for z in line] if good else None
 
     def inside(p):
         return all(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in (q[:2] for q in p))
 
     whole = [e for e in inner if not (e[1] or e[2]) and e[0][0] != e[0][-1] and inside(e[0])]
     rest = [e for e in inner if not any(e is m for m in whole)]
+    corners = [[type(whole[0][0])(c), False, False] for c in _mouth_corners(lum, [e[0] for e in inner], box)] if whole else []
+    whole += corners   # 線として拾えないほど短い口の端。ほかの線とつながらなければ、最後に外す
     while True:
         best = None
         for i, (a, _, _) in enumerate(whole):
@@ -471,15 +485,43 @@ def _whole_mouth(reference, inner, box, gap):
                 right = b if b[0][0] <= b[-1][0] else type(b)(b[::-1])
                 p, q = tuple(left[-1][:2]), tuple(right[0][:2])
                 far = math.dist(p, q)
-                if not 0 < q[0] - p[0] or far > MOUTH_GAP * gap or abs(q[1] - p[1]) > 0.6 * (q[0] - p[0]):
+                corner = any(a is c[0] or b is c[0] for c in corners)
+                if not 0 < q[0] - p[0] or far > (MOUTH_WIDE if corner else MOUTH_GAP) * gap or abs(q[1] - p[1]) > 0.6 * (q[0] - p[0]):
                     continue
-                if (best is None or far < best[0]) and (line := seam(p, q)) is not None:
+                if (best is None or far < best[0]) and (line := seam(p, q, corner)) is not None:
                     best = (far, i, j, left, line, right)
         if best is None:
-            return rest + whole
+            return rest + [e for e in whole if not any(e is c for c in corners)]
         _, i, j, left, line, right = best
         joined = type(left)(sh.rdp([tuple(q[:2]) for q in left] + line[1:-1] + [tuple(q[:2]) for q in right], 0.3))
         whole = [e for k, e in enumerate(whole) if k not in (i, j)] + [[joined, False, False]]
+
+
+def _mouth_corners(lum, lines, box):
+    """口の囲みの中の、線になっていない濃い点を [左端, 右端] の短い線で返す。小さく写った口は、端の点だけが濃く、真ん中は薄い。
+    点は線として拾うには短く、なぞりから落ちて、口が片側の短い線 1 本になった（B-520）"""
+    import numpy as np
+    from scipy import ndimage
+
+    y0, y1 = max(0, int(box[1])), int(box[3]) + 1
+    x0, x1 = max(0, int(box[0])), int(box[2]) + 1
+    part = lum[y0:y1, x0:x1]
+    # 上下の両方より暗い所（あごの線やマフラーの縁は、片側だけが明るい）
+    up, down = (ndimage.shift(part, (k, 0), order=0, mode="nearest") for k in (3, -3))
+    spots, count = ndimage.label(np.minimum(up, down) - part >= MOUTH_CORNER, np.ones((3, 3)))
+    placed = np.asarray([q for p in lines for q in _dense(p)], np.float64).reshape(-1, 2)
+    out = []
+    for k in range(1, count + 1):
+        ys, xs = np.nonzero(spots == k)
+        a, b = xs.argmin(), xs.argmax()
+        if xs[a] == xs[b] or xs[a] == 0 or xs[b] == part.shape[1] - 1:
+            continue
+        ends = [(float(xs[i] + x0), float(ys[xs == xs[i]].mean() + y0)) for i in (a, b)]
+        mid = np.asarray(ends).mean(0)
+        if len(placed) and np.hypot(*(placed - mid).T).min() <= CLOSER_BESIDE:
+            continue   # もう線がある
+        out.append(ends)
+    return out
 
 
 def _reach(lines, gap):

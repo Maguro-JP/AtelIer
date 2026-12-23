@@ -4,6 +4,7 @@
 まぶたの線が落ちた。形を先に決めて描いた目で、決めた輪郭が線画の道に残るかを測る。"""
 import math
 import unittest
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -62,6 +63,22 @@ class SmallEyesTest(unittest.TestCase):
             lid = ring(x, y + 1, 18, 15, 20, 160)
             self.assertLess(covered(self.before, lid), 0.5, name + " 前のなぞり")
             self.assertGreaterEqual(covered(self.after, lid), 0.9, name + " 下まぶた")
+
+    def test_a_small_mouth_keeps_its_other_corner(self):
+        """小さく写った口は、端の点だけが濃く真ん中が薄い。片側の短い線 1 本で終わらず、もう片方の端まで引く。
+        真ん中に筋の無い絵（肌の色で塗りつぶした絵）では、つながず、点の切れ端も残さない（B-520）"""
+        picture = Image.open(Path(__file__).parent / "fixtures" / "eyes-under-bangs.png").convert("RGB")
+        box, traced = (82, 92, 138, 126), [(117.6, 101.6), (111.8, 105.4)]
+
+        def mouth(image):
+            return [e[0] for e in trace_lines._whole_mouth(image, [[list(traced), False, False]], box, 58.4)]
+        got = mouth(picture)
+        self.assertEqual(len(got), 1, got)
+        self.assertLess(min(x for x, _ in got[0]), 98)      # 左の端は x=96
+        self.assertGreater(max(x for x, _ in got[0]), 116)
+        flat = picture.copy()
+        flat.paste(picture.getpixel((105, 98)), (100, 98, 111, 113))
+        self.assertEqual(mouth(flat), [traced])
 
     def test_lines_that_only_cross_the_mouth_box_are_untouched(self):
         """口の囲みを横切るマフラーの縁は、切れず、細くもならない"""
