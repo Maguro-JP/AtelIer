@@ -171,8 +171,8 @@ class DirtMeasureTest(unittest.TestCase):
             for k in range(14):
                 x = 20 + 16 * k
                 d.line([(x + shift * ((y // 20) % 2), y) for y in range(20, 200, 4)], fill=(60, 40, 40), width=2)
-            for k in range(dots):
-                d.ellipse((20 + 15 * k, 224, 23 + 15 * k, 227), fill=(10, 10, 10))
+            for k in range(dots):   # 点どうしは 4 画素しか離れていない（つながった 1 つの印と数えると見逃す）
+                d.rectangle((20 + 6 * k, 224, 21 + 6 * k, 225), fill=(10, 10, 10))
             return img
         before, moved, dotted = fingers(0), fingers(4), fingers(4, dots=14)
         self.assertGreater(phase_tools.new_specks(before, moved), 8)   # 前の物差しでは捨てていた絵
