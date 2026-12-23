@@ -60,7 +60,11 @@ TRACED_EXTRA_MOST = 0.10
 # 覆う線が下に描けている今の手本の線（動いた線が前の位置と重なる所など）を削ると、なぞり直しても白いまま残った。削っていた間は
 # 清書が 69 画素、線画が 20 画素。覆う線の穂先を下に描けている線に掛けなくしてからは 5 画素と 4 画素（私の推測の値）
 TRACED_GRAY_MOST = 0.02   # ストロークの無い直しの絵の、濃い線（明るさ 60 未満）のうち灰色か白に見える割合の上限（前の描き方は 13%、今は 1% 前後）
-TRACED_NICK_MOST = 12
+# 線画の線が増えて、切れる所と交わる所も増えたので、合計の画素の数ではなく、直した所の手本の暗い画素に対する割合と、いちばん大きい
+# 欠けの塊で見る（ひと続きの白い欠けだけが目に見える。離れた 1 画素は、なぞり直した線の縁の揺れ。覆う線が交わる線を削る欠けは NICK_MOST の試験が見る。
+# 私の推測の値）
+TRACED_NICK_SHARE = 0.004
+TRACED_NICK_BLOB = 4
 # 覆い直す線が横切った今の手本の線で、見えなくてよい暗い画素。引き直す前は 320×240 の見本で 105 画素のうち 15 画素、引き直したあとは 0 画素
 CUT_MOST = 4
 # 描いてあるレイヤーへ足した線の縦の幅が、手本より細くてよい幅（画素）。押して運ぶ線で丸ごと引いた形は、太さ 5 が 0.77、太さ 9 が
@@ -195,14 +199,16 @@ class ProLineMendRealSizeTest(unittest.TestCase):
         extra = int((got & ~want & changed).sum())
         far = ~ndimage.binary_dilation(changed, three, iterations=FAR)
         moved = int((seen2 != seen1).any(axis=2)[far].sum())
-        nick = int((want & (lum_of(seen1.astype(np.float32)) < 128) & ~got & changed).sum())
+        nicked = want & (lum_of(seen1.astype(np.float32)) < 128) & ~got & changed
+        nick = int(nicked.sum())
+        blob = int(np.bincount(ndimage.label(nicked, three)[0].ravel())[1:].max(initial=0))
         solid = (lum_of(np.asarray(b).astype(np.float32)) < 60) & changed
         gray = int((solid & (got_lum >= 60)).sum()) / max(1, int(solid.sum()))
         n_inner, n_want = max(1, int(inner.sum())), max(1, int((want & changed).sum()))
         print(f"\n{stage} {size[0]}×{size[1]} の直し（ストローク{'あり' if strokes else '無し'}）: 直した所 {int(changed.sum())} 画素、"
               f"線の内側 {n_inner} 画素のうち紙 {paper}（{100.0 * paper / n_inner:.1f}%）、手本の暗い画素 {n_want} のうち見えない {missing}"
               f"（{100.0 * missing / n_want:.1f}%）、手本が暗くない所の暗い画素 {extra}（{100.0 * extra / n_want:.1f}%）、"
-              f"覆い残した消えた線 {left} 画素、1 回目に見えていて直しの回が見えなくした画素 {nick}、離れた所で変わった画素 {moved}、濃い線のうち灰色か白 {100.0 * gray:.1f}%", file=sys.stderr)
+              f"覆い残した消えた線 {left} 画素、1 回目に見えていて直しの回が見えなくした画素 {nick}（いちばん大きい塊 {blob}）、離れた所で変わった画素 {moved}、濃い線のうち灰色か白 {100.0 * gray:.1f}%", file=sys.stderr)
         self.assertGreater(n_inner, 300, "直した所に、内側のある太い線が無い（見本が直しを試していない）")
         self.assertLessEqual(paper / n_inner, INNER_MOST, "直した所の線の内側に紙が残った（線が細く切れ切れ）")
         self.assertLessEqual(missing / n_want, MISSING_MOST if strokes else TRACED_MISSING_MOST, "直した所で、手本の線が見えていない")
@@ -210,7 +216,8 @@ class ProLineMendRealSizeTest(unittest.TestCase):
         self.assertLessEqual(left, LEFT_MOST, "手本から消えた線が、覆われずに見えている")
         if not strokes:
             self.assertLessEqual(gray, TRACED_GRAY_MOST, "なぞり直した濃い線に、灰色や白の画素が混じってざらつく")
-            self.assertLessEqual(nick, TRACED_NICK_MOST, "覆う線が、下に描けている今の手本の線を削った（なぞり直しても白いまま残る）")
+            self.assertLessEqual(nick / n_want, TRACED_NICK_SHARE, "覆う線が、下に描けている今の手本の線を削った（なぞり直しても白いまま残る）")
+            self.assertLessEqual(blob, TRACED_NICK_BLOB, "今の手本の線に、ひと続きの白い欠けが残った")
         self.assertEqual(moved, 0, "直した所から離れた所の見え方を変えた")
 
     def test_cleanup_832x1216(self):

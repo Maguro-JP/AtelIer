@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import math
 
+SMALL = 500           # 短い辺がこれ（画素）より小さい絵は、整数倍に大きくしてからなぞる（私の推測）
 EDGE_NEAR = 4         # 描かれた線の芯からこの画素の内の色の境は、同じ線の縁なので引かない
 EDGE_LEAST = 0.03     # 芯の無い所の色の境は、この割合（短い辺）より長い物だけを引く（私の推測）
 CORE_GAP = 0.008      # 描かれた線の切れをつなぐ距離の上限（割合、短い辺。832 画素の絵で 6.7 画素。0.014 では隣の別の線へつながり、鎧の角と足の指が崩れた）
-LAST_GAP, LAST_TURN = 0.02, 0.95   # 最後につなぐ、向かい合う端の距離（割合、短い辺）と向きの揃い（私の推測）
+LAST_GAP, LAST_TURN = 0.021, 0.9   # 最後につなぐ、向かい合う端の距離（割合、短い辺）と向きの揃い。間をほかの線が横切る端はつながない（私の推測）
 CORE_TURN = 0.9      # つなぐ所の向きの揃い（cos）の下限（私の推測）
 CORE_LEAST = 5        # 描かれた線の、これより短い物（画素）は引かない（全身の絵の鼻と口は 6〜12 画素）
 CORE_DOUBLE = 2       # 描かれた線のこの画素の内を並んで走る所だけを 2 本目として切る（指の間や格子の隣の線は切らない）
@@ -92,6 +93,7 @@ WIGGLE_BEND = 12.0    # 同じ向きに続けて曲がった角度の和がこ�
 # 途切れ（2026-12-13、利用者の指摘「線画のクオリティが低すぎる」）。実寸の剣士の絵で、前髪の下の縁・服の縁が 8〜15 画素の切れで
 # 点線になり、清書の G ペンが切れ端ごとに入り抜きを付けて、なおさら点線に見えた。人は 1 本の線で引く。向きのよく揃った端どうしは、
 # 間が人の線の上にあるときだけ、LINK_GAP より遠くてもつなぐ
+CLEAR_END = 3         # つなぐ間にほかの線があるかを見るとき、端からこの画素は見ない（自分の線の端が入る）
 BRIDGE_GAP = 0.03     # つなぐ端どうしの距離の上限（割合、短い辺。私の推測）
 BRIDGE_TURN = 0.9     # 向きの揃い（cos）の下限。LINK_TURN より厳しくし、別の線どうしをつながない（私の推測）
 BRIDGE_ON = 0.6       # つなぐ間の点のこの割合より多くが、人の線から TOLERANCE 画素の内にあること（私の推測）
@@ -227,6 +229,12 @@ def paths(reference, figure=True):
 
     w, h = reference.size
     unit = min(w, h)
+    if unit < SMALL:
+        # 小さい絵は大きくしてからなぞり、道を元の大きさへ戻す（形の間が数画素しか無く、隣の輪郭どうしが 1 本につながった）
+        from PIL import Image
+        k = math.ceil(SMALL / unit)
+        lines, major = paths(reference.convert("RGB").resize((w * k, h * k), Image.BICUBIC), figure)
+        return [type(p)(((q[0] + 0.5) / k - 0.5, (q[1] + 0.5) / k - 0.5) for q in p) for p in lines], major
 
     def pieces(skeleton):
         for pixels in figure_ink._chains(skeleton):
@@ -258,7 +266,8 @@ def paths(reference, figure=True):
     found = _without_scraps(reference, found, STUB * unit)
     found = _without_loose_steps(reference, found, LOOSE * unit, figure)
     # 切れ端を除いたあとに向かい合って残った端をつなぐ
-    joined = _link([p for _, _, p in found], LAST_GAP * unit, LAST_TURN)
+    left = [p for _, _, p in found]
+    joined = _link(left, LAST_GAP * unit, LAST_TURN, accept=_clear_between(left, (w, h)))
     found = [(length >= MAJOR * unit, length, p) for p in joined for length in [sum(math.dist(a, b) for a, b in zip(p, p[1:]))]]
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     out = [p for _, _, p in found]
@@ -681,6 +690,29 @@ def _link(lines, gap, turn=LINK_TURN, accept=None):
     return out
 
 
+def _clear_between(lines, size):
+    """端 a と b の間に、ほかの線が横切っていないかを答える関数。横切る線を跨いでつなぐと、前髪の線がまぶたを越えて瞳の中まで伸びた"""
+    import numpy as np
+
+    w, h = size
+    drawn = np.zeros((h + 2, w + 2), bool)
+    for line in lines:
+        x, y = np.rint(np.asarray(_dense(line))).astype(int).T
+        drawn[y.clip(0, h - 1) + 1, x.clip(0, w - 1) + 1] = True
+    drawn[1:, :] |= drawn[:-1, :].copy()   # 斜めの線の隙間を抜けないよう 1 画素太らせる
+    drawn[:, 1:] |= drawn[:, :-1].copy()
+
+    def clear(a, b):
+        n = int(math.dist(a, b) * 2)
+        t = np.linspace(0.0, 1.0, n + 1)[CLEAR_END * 2:-CLEAR_END * 2]
+        if not len(t):
+            return True
+        x = np.rint(a[0] + (b[0] - a[0]) * t).astype(int).clip(0, w - 1) + 1
+        y = np.rint(a[1] + (b[1] - a[1]) * t).astype(int).clip(0, h - 1) + 1
+        return not drawn[y, x].any()
+    return clear
+
+
 def _bridge(reference, lines):
     """向きのよく揃った端どうしを、間が人の線（drawn_truth）の上にあるときだけ、BRIDGE_GAP まで離れていても 1 本につなぐ。
     影と光の境で切った所は人の線に無いので跨がない"""
@@ -695,7 +727,11 @@ def _bridge(reference, lines):
     sx, sy = tw / w, th / h
     near = distance_transform_edt(~truth) <= TOLERANCE
 
+    clear = _clear_between(lines, (w, h))
+
     def accept(a, b):
+        if not clear(a, b):
+            return False
         n = max(2, int(math.dist(a, b)))
         t = np.linspace(0.0, 1.0, n + 1)[1:-1]
         xs = np.clip(np.rint((a[0] + (b[0] - a[0]) * t) * sx).astype(int), 0, tw - 1)

@@ -113,7 +113,10 @@ class RoughPencilTest(unittest.TestCase):
         tags = {im.info[phases.PHASE_TAG]["phase"]: im.info[phases.PHASE_TAG] for im in shown}
         for phase, tool in (("線画", "pen"), ("清書", "gpen")):
             self.assertTrue(tags[phase]["strokes"])
-            self.assertEqual({line["tool"] for line in tags[phase]["strokes"]}, {tool})
+            # 目のような細部の線は、G ペンの絵でも細いペンで引く（scene_strokes の FINE_TIERS）
+            used = {line["tool"] for line in tags[phase]["strokes"]}
+            self.assertIn(tool, used)
+            self.assertLessEqual(used, {tool, "pen"})
 
     def test_ink_trace_keeps_a_continuous_line_at_a_junction(self):
         import numpy as np
@@ -216,7 +219,9 @@ class RoughPencilTest(unittest.TestCase):
                 for phase, expected in stage_tools.items():
                     self.assertEqual(by_phase[phase]["tool"], expected)
                     self.assertTrue(by_phase[phase]["strokes"])
-                    self.assertEqual({line["tool"] for line in by_phase[phase]["strokes"]}, {expected})
+                    used = {line["tool"] for line in by_phase[phase]["strokes"]}
+                    self.assertIn(expected, used)
+                    self.assertLessEqual(used, {expected, "pen"} if expected == "gpen" else {expected})   # 細部は細いペン
                 self.assertEqual(by_phase["アタリ"]["tool"], "color_pencil")
 
     def test_pro_keeps_the_same_foundation_on_redo_and_records_added_words(self):
