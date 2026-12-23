@@ -162,7 +162,10 @@ class ProFillLooksPaintedTest(unittest.TestCase):
             if new.any():
                 ys, xs = np.nonzero(new)
                 # 色が現れてよいのは、このコマに筆先が通った所の丸の中（細い筆は人の筆の FINE_FLOOR 倍まで進むので、その道のりの分も）
-                far += float(np.sqrt((xs - tip[0]) ** 2 + (ys - tip[1]) ** 2).max()) > max(2.3 * r, ReplayJob.FINE_FLOOR * job.speed + 1.3 * r)
+                # 塗り終えて筆を上げ、同じコマのうちに次の所へ運んだとき（B-513）は、最後に塗った所から測る。細い筆がすぐ近く
+                # （job.near の内）の続きを塗ったコマは、その近さの分も（塗って進む分と合わせる）
+                (ax, ay) = job.dabs[-1][1] if job.dabs else tip[:2]
+                far += float(np.sqrt((xs - ax) ** 2 + (ys - ay) ** 2).max()) > max(2.3 * r, ReplayJob.FINE_FLOOR * job.speed + job.near + 1.3 * r)
             part = job._part
             if job.touching and part is not None and part[0] == job._at:
                 sidx = part[1]
