@@ -64,6 +64,10 @@ SHORTEST = 0.025     # これより短いかけらは線にしない
 SHORTEST_RETRY = 0.035
 SHORTEST_INK = 0.04  # 出来ている線の絵には陰と服のしわの細かい線が多く、2.5% からでは切れ端が線の 2〜3 割になった
 COLOR_EDGE_SIDE = 480  # 色の境目を測る細かさ: 長い辺のこの割合（1/COLOR_EDGE_SIDE）をぼかしの 1 画素とする。線そのものは元の大きさで測る
+EVERY_INK = 190       # 描き上げた線画の、墨とみる明るさ（補足の薄い灰の線も入る。私の推測）
+EVERY_SPUR = 4        # 描き上げた線画の細線化で払う枝の長さ（画素。線の太さほど。私の推測）
+EVERY_SMOOTH = 3      # 描き上げた線画の道をならす幅（画素。私の推測）
+EVERY_JOIN = 4        # 描き上げた線画の道をつなぐ端どうしの離れ（画素。私の推測）
 FAINT_SHARE = 0.5    # 短い線は、点のこの割合より多くが濃い線の上に無ければ捨てる
 
 
@@ -272,6 +276,22 @@ def paths(reference, draft, *, ink_only=False, trim_short=False, folds=True):
         return found
     # 人物の線画（folds=False）だけ、顔と手の小さな形の線を足す。清書や場面の線は前のまま
     return _with_details(found, reference, pt.lines_from(reference.convert("RGB")))
+
+
+def every_line(ink):
+    """描き上げた線画の墨を、1 本も捨てずになぞった道。paths の掃除（並んで走る線・短い線を捨てる）は、絵から線を選ぶための物で、
+    線画の墨に掛けると、袖口のような並んだ線が消えた（B-518）。払うのは、線の太さの中に出る細線化の枝だけ"""
+    import numpy as np
+    from skimage.morphology import skeletonize
+
+    gray = np.asarray(ink.convert("L"))
+    skeleton = _prune_spurs(skeletonize(gray < EVERY_INK), EVERY_SPUR)
+    out = []
+    for pixels in _join([_smooth(c, EVERY_SMOOTH) for c in _chains(skeleton)], EVERY_JOIN):
+        path = sh.rdp([(float(x), float(y)) for y, x in pixels], 0.5)
+        if len(set(path)) >= 2:
+            out.append(path)
+    return out
 
 
 def ink_paths(ink, *, trim_short=False, reference=None):
