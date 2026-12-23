@@ -221,9 +221,14 @@ LEG_CHAINS = (("left_hip", "left_knee", "left_ankle"), ("right_hip", "right_knee
 _DET = None
 
 
-def count_people(im, least: float = 0.5, big: float = 0.3) -> int:
-    """RT-DETR で人の枠を数える"""
-    global _DET
+_FOUND = None   # 最後に見た絵と、その中の物の枠（人数の検品と物の大きさの確かめが、同じ絵を 2 度読まない）
+
+
+def find_things(im, least: float = 0.5) -> list:
+    """RT-DETR で、絵の中の人と物の枠を読む。返すのは（種類の英語の名前, 絵の座標の枠）の並び"""
+    global _DET, _FOUND
+    if _FOUND is not None and _FOUND[0] is im and _FOUND[1] == least:
+        return list(_FOUND[2])
     import torch
     from transformers import AutoImageProcessor, RTDetrForObjectDetection
     from atelier.files.paths import HUB
@@ -236,7 +241,16 @@ def count_people(im, least: float = 0.5, big: float = 0.3) -> int:
     with torch.no_grad():
         out = model(**proc(small, return_tensors="pt"))
     res = proc.post_process_object_detection(out, target_sizes=[small.size[::-1]], threshold=least)[0]
-    boxes = [b for b, lab in zip(res["boxes"].tolist(), res["labels"]) if model.config.id2label[int(lab)] == "person"]
+    sx, sy = im.width / small.width, im.height / small.height
+    found = [(model.config.id2label[int(lab)], (b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy))
+             for b, lab in zip(res["boxes"].tolist(), res["labels"])]
+    _FOUND = (im, least, found)
+    return list(found)
+
+
+def count_people(im, least: float = 0.5, big: float = 0.3) -> int:
+    """RT-DETR で人の枠を数える"""
+    boxes = [b for label, b in find_things(im, least) if label == "person"]
     if not boxes:
         return 0
     # 背景の通行人（遠くの小さな人影）は余分な体ではない。一番大きい人の枠の big 倍より小さい枠は数えない。

@@ -391,6 +391,12 @@ class Checks:
         return {"readable": True, "points": twostage.keypoints(image)}
 
     @staticmethod
+    def things(image):
+        """絵の中の物の種類と枠"""
+        from atelier.qc import sanity
+        return {"readable": True, "things": sanity.find_things(image.convert("RGB") if image.mode != "RGB" else image)}
+
+    @staticmethod
     def finger_points(image):
         """読めた手ごとの関節 21 点（絵の座標）"""
         from atelier.qc import hand_check
@@ -442,7 +448,7 @@ class Checks:
         return handcheck.check(image, asked=prompt, tags=tags)
 
 
-SAME_CHECKS = ("request", "body", "points", "pose", "hands")   # 同じ絵なら結果を使い回す検品（模型を使う重い検品）
+SAME_CHECKS = ("request", "body", "points", "pose", "hands", "things")   # 同じ絵なら結果を使い回す検品（模型を使う重い検品）
 SAME_KEEP = 12   # 使い回すために覚えておく結果の数。絵を持つので、多すぎるとメモリを使う（832x1216 の絵 1 枚で約 3 MB。私の推測の値）
 
 
@@ -1812,7 +1818,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tool_atari = prefer_quality
         retry = st.pop("atari_retry", False) and base is not None
         hand_repairs = mend_atari_guide() if tool_atari and not only_draw and not retry else 0
-        base_repairs = settle_limbs() + settle_base() if tool_atari and not only_draw and not retry else 0   # 大きい所（腕・脚）から細かい所（手・足・顔）へ
+        base_repairs = settle_limbs() + settle_things() + settle_base() if tool_atari and not only_draw and not retry else 0   # 大きい所（腕・脚、物）から細かい所（手・足・顔）へ
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
             say("今のアタリを土台に描き直します")
@@ -4735,6 +4741,59 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if fixed is None:
                 given_up.add(limb["name"])
                 say(f"アタリ: 元の絵の{limb['name']}は、強さを替えても骨の長さが合いませんでした。残った崩れとして数えます")
+                continue
+            took += 1
+            put_base(fixed)
+
+    def eye_row(raw, pts):
+        """地平線の行。人物の腰より下の長い線は床の線なので使わない（atari_strokes.perspective と同じ見方）"""
+        got = pt.horizon(raw)
+        hips = [pts[k][1] for k in ("left_hip", "right_hip") if k in pts]
+        return got["row"] if got.get("readable") and hips and got["row"] < min(hips) else None
+
+    def settle_things():
+        """アタリの仕事: 人物と比べて、物の大きさが本物とあり得ないほど違う所を、線を引く前に元の絵で直す。返すのは採った直しの数。
+        本物の大きさは object_scale の表。直した絵で同じ物が見つかり、大きさが合い、手の崩れが増えないときだけ採る"""
+        from atelier.ai import object_scale
+        base = st.get("base") or {}
+        if base.get("kind") != "person" or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix \
+                or not re.search(r"\b(?:1girl|1boy|1other|solo)\b", st["prompt"]):
+            return 0   # 2 人より多い絵では、体の点がどの人の物か決まらず、奥行きの物差しにならない
+        took, given_up, tried, tags = 0, [], 0, st.get("base_tags")
+
+        def off(img):
+            got = checks.things(img)
+            if not got.get("readable") or "things" not in got:
+                return None, []
+            pts = points(img) if img is not st["base"]["image"] else base_points(img)
+            return got["things"], object_scale.disagreements(got["things"], pts, st["prompt"], eye_row(img, pts))
+
+        while True:
+            stop()
+            raw = st["base"]["image"]
+            _all, wrong = off(raw)
+            thing = next((t for t in wrong if not any(t["label"] == g["label"] and _same_place(t["box"], g["box"]) for g in given_up)), None)
+            if thing is None:
+                return took
+            words, mask = f"normal-sized {thing['label']}, realistic scale", object_scale.mask(raw.size, thing)
+            fixed = None
+            for strength in FIXES if _share(mask) <= GROW_MOST else ():
+                tried += 1
+                say(f"アタリ: {thing['why']}。線を引く前に、元の絵の{thing['name']}を裏で描き直しています（強さ {strength}）")
+                tell(words)
+                new = _inside(painter.redraw(words, st["seed"] + 577 * tried, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+                stop()
+                found, still = off(new)
+                there = [b for label, b in found or [] if label == thing["label"] and _same_place(b, mask.getbbox())]
+                if there and not any(t["label"] == thing["label"] and _same_place(t["box"], mask.getbbox()) for t in still) \
+                        and _severity(hands_of(new, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
+                        and pt.new_specks(raw, new) <= SPECKS_MOST and admit(raw, new, f"「{thing['name']}」の土台の直し") is not raw:
+                    fixed = new
+                    break
+                say(f"裏で描き直した{thing['name']}は、大きさがまだ合わないか、ほかの所が崩れたので採りません")
+            if fixed is None:
+                given_up.append(thing)
+                say(f"アタリ: {thing['why']}。描き直しても合わなかったので、元の絵のまま進みます")
                 continue
             took += 1
             put_base(fixed)
