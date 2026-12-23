@@ -4817,13 +4817,14 @@ class StageStepsTest(unittest.TestCase):
         self.assertTrue(all(s == 20 for s in painter.seen_steps), painter.seen_steps)   # 仕上げの直しはそのままの速さで時間をかける
 
 
-    def test_pro_quality_does_not_call_model_redraw_for_atari_or_finishing(self):
+    def test_pro_quality_redraws_only_flawed_parts_before_finishing(self):
         painter = self.run_with(1, on_step=lambda *_: None, prefer_quality=True)
-        # アタリ・清書・仕上げでは模型で描き直さない。線画と色の工程（下塗りから仕上げの前まで）の手・足・顔の崩れだけは、その工程の
+        # アタリは、線を引く前に、元の絵（画面に出さない土台）の崩れた囲みだけを直す（F181）。清書・仕上げでは模型で描き直さない。線画と色の工程（下塗りから仕上げの前まで）の手・足・顔の崩れだけは、その工程の
         # 中で囲みだけを模型で描き直す（B-456。前はどの工程でも 0 回で、6 本指の手が仕上げまで通った）。形は線画で直しきり、清書は
         # 線の太さと色だけを変える（清書で崩れた囲みは線画の形へ戻すだけ）
         at = getattr(painter, "seen_at", [])
-        self.assertFalse([m for m in at if not re.search(r"「(線画|下塗り|光源|細部|影|明暗|ハイライト)／直す 手」", m)], at)
+        self.assertFalse([m for m in at if not re.search(r"「(線画|下塗り|光源|細部|影|明暗|ハイライト)／直す 手」|「アタリ／描く」", m)], at)
+        self.assertTrue([m for m in at if "「アタリ／描く」" in m], at)
         self.assertTrue([m for m in at if "「線画／直す 手」" in m], at)
 
 
