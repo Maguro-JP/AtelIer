@@ -100,5 +100,6 @@ ANSWERS = {
     "sanity": {"ARM_CHAINS": (), "LEG_CHAINS": (), "bone_ratio": _none, "bone_off": _false, "check": _unread_body,
                "summary": _body_line, "find_things": _nothing, "from_tags": _nothing, "legs_cut": _nothing},
     "garment_finish": {"requested": _false, "resolve": lambda *_a, **_k: (None, None), "correct": _same},
-    "wheels": {"tires": _nothing, "check": _unread_wheels, "outline": _nothing},
+    "wheels": {"tires": _nothing, "check": _unread_wheels, "outline": _nothing,
+               "count": lambda *_a, **_k: {"readable": False, "count": 0, "boxes": [], "missing_part": True, "reason": _why(MD)}},
 }

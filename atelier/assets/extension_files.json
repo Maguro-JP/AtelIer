@@ -36,7 +36,7 @@
  },
  "machine": {
   "mechanical_designer/atelier_parts/__init__.py": "7216a25a9c374a26f0bc112a4483930d8fb6d47a78f66fe7b02f1af6b04d6685",
-  "mechanical_designer/atelier_parts/wheels.py": "d24d498f9d3b4c3d7e0a40e3c90811b9980d4d7c8b11a50ed139c6c69ac8b3a1"
+  "mechanical_designer/atelier_parts/wheels.py": "73ab2f53e8fba5c49b3c963697d49d1b5ae3b1e4bbc3cca35d27b64031c492cf"
  },
  "solid": {
   "atelier_extension/designer3d/atelier_parts/__init__.py": "f3d164b6b9ff492b6227ff7f5b45a77e2353883a4445ba97a024649f45f584cb",

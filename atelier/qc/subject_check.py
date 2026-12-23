@@ -396,11 +396,12 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
     if k == "vehicle":
         want = next((n for w, n in WHEELS.items() if _has(low, w)), None)
         if want is not None:
-            wc = wheel_circles(image)
+            from atelier.ai import phase_tools as pt
+            from atelier.machine import wheels
+            wc = wheels.count(pt.luminance(image), want)
             if need("車輪", wc):
                 numbers["wheels"] = wc["count"]
-                # 足りない車輪だけを崩れにする。多い方は、模型の絵ではサドル・枠の曲がりも円に読めて数えすぎた
-                # （Actions の自転車の絵で 5 個）。増えた車輪は、まだ測れていない崩れとして残す
+                # 足りない車輪だけを崩れにする。多い方は、まだ測れていない崩れとして残す
                 if wc["count"] < want:
                     flaws.append(f"車輪の数が違う（{wc['count']} 個、頼んだ物は {want} 個）")
                     regions += [(b, "tire") for b in wc["boxes"]]
@@ -602,7 +603,7 @@ WHEEL_SHARE_MIN = 1.0   # 車輪と数える円の、投票の割合の下限（
 
 
 def wheel_circles(image, side: int = 192) -> dict:
-    """車輪の数。縁の画素から、勾配の向きに沿って円の中心に投票する（円のハフ変換）。半径は絵の短い辺の 8〜30%。
+    """丸い物の数（乗り物の車輪は MechanicalDesigner の wheels で数える）。縁の画素から、勾配の向きに沿って円の中心に投票する（円のハフ変換）。半径は絵の短い辺の 8〜30%。
     円周の 35% 以上に縁が乗る円を候補にし、重ならないように強い順に残したあと、投票の割合が
     WHEEL_SHARE_MIN 以上の物だけを車輪と数える（フレームの角の幽霊を除く）。phase_tools のタイヤの塊は暗い小さな塊も数え、
     細い輪の自転車の車輪を数えられなかった（Actions の自転車の絵で 8 個）"""

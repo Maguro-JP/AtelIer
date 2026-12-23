@@ -330,6 +330,12 @@ class WheelTest(unittest.TestCase):
         ImageDraw.Draw(one).ellipse([20, 90, 100, 170], outline=(20, 20, 20), width=4)
         self.assertTrue(any("車輪の数" in f for f in sc.check(one, "a red bicycle, side view")["flaws"]))
 
+    def test_unsure_wheels_are_not_called_missing(self):
+        """車輪が 1 つも読めない絵で「0 個」と言うと、薄い車輪の正しい絵を描き直す"""
+        got = sc.check(Image.new("RGB", (300, 200), "white"), "a black motorcycle, side view")
+        self.assertFalse(any("車輪の数" in f for f in got["flaws"]))
+        self.assertNotIn("wheels", got["numbers"])
+
     def test_wheels_with_frame(self):
         """フレームのある自転車。フレームの角に立つ円の幽霊（投票の割合 0.5 以下）が数を膨らませ、
         車輪の欠けた絵を「車輪の数が違う」と言えずに通していた。本物の車輪は割合 1.8 以上だった"""
