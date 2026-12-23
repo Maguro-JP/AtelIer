@@ -2477,6 +2477,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 線画は線の太さと色以外ほぼ完成した絵。切れた線をつなぐのも線画で終え、清書は同じ道の太さと色だけを変える
             trace_kw = {} if subject_kind(st["prompt"]) == "person" else {"figure": False}
             paths, major = trace_lines.paths(raw, **trace_kw)
+            if prefer_quality and not trace_kw:
+                # 小さく写った目と口は、体の点で囲みを決め、その中だけを大きくしてなぞる
+                paths, major = trace_lines.closer(raw, paths, major, trace_lines.closer_boxes(base_points(raw), raw.size))
             if draft.size != raw.size:
                 sx, sy = draft.width / raw.width, draft.height / raw.height
                 # 道の種類（顔の線の印 trace_lines.MarkPath）は大きさを変えても残す（印が落ちると顔の線が補足の灰で引かれた）

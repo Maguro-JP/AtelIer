@@ -307,6 +307,7 @@ def guides(image, paths, masses, ground_count):
 
 
 MINOR_WIDTH = 1.8   # 補足の線の太さの下限（画素。私の推測）
+CLOSE_WIDTH = 1.25  # 目と口の中の線（trace_lines.ClosePath）の太さ（画素。832 画素の絵で。私の推測）
 
 # 清書の G ペン。G ペンは筆圧でペン先が開いて太くなる（docs/knowledge/tech/2026-12-12-gpen-line.md）。前の清書は線画の道を
 # 線画より太い 1 つの太さで引き直すだけで、内側の細い線まで外の輪郭と同じ黒い太線になり、線画のガタつきもそのまま太って
@@ -577,6 +578,8 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         mm = {"outer": GPEN_OUTER_MM, "inner": GPEN_INNER_MM, "hair": GPEN_INNER_MM, "detail": GPEN_DETAIL_MM}[tier]
         floor = GPEN_FLOOR["inner" if tier == "hair" else tier]
         width = round(max(floor, mm * px_mm) * FINE_SCALE.get(tier, 1.0), 2)
+        if getattr(path, "fine", False):
+            width = _close_width(w, h)
         step = max(0.75, width * 0.25)   # 入り抜きの細い所でも太さが点の間で跳ばないよう、細かく並べる
         if accepted_pen_grid:
             step = max(1.8, min(w, h) * 0.003) * (1 if major else 0.68)
@@ -718,6 +721,11 @@ def _hair_of(paths, hair):
     return hair_strokes.hair_paths(paths, hair), hair_strokes.crown(hair)
 
 
+def _close_width(w, h):
+    """目と口の中の線の太さ（画素）。絵の大きさに合わせ、紙の画素より細くしない"""
+    return round(max(CLOSE_WIDTH, CLOSE_WIDTH * min(w, h) / 832), 2)
+
+
 def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None, even=False):
     """Trace the measured silhouettes with the app pen and explicit pressure.
     hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる。
@@ -754,8 +762,9 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
         low, high = (0.7, 0.95) if tool == "pencil" else (0.86, 0.97)
         if getattr(path, "mark", False):
             # 顔の線（目・眉。trace_lines.face_lines）は短くても主の線の濃さで引く。補足の灰では紙の目に消え、顔が白く抜けた
-            strokes.append(sh.stroke(tool, (22, 22, 25), max(thin, width * 0.85), points, "顔", w, h,
-                                     step=width * 0.5, low=0.75, high=1.0))
+            broad = _close_width(w, h) if getattr(path, "fine", False) else max(thin, width * 0.85)
+            strokes.append(sh.stroke(tool, (22, 22, 25), broad, points, "顔", w, h,
+                                     step=broad * 0.5 if getattr(path, "fine", False) else width * 0.5, low=0.75, high=1.0))
             continue
         # 補足の線（顔の中・髪の流れ・服のしわ）は、前の 68 の灰では鉛筆の紙の目に消え、何の絵か読めなかった。細いまま濃くする（私の推測）
         if pencil:

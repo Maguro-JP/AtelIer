@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import math
 
-SMALL = 500           # 短い辺がこれ（画素）より小さい絵は、整数倍に大きくしてからなぞる（私の推測）
+SMALL = 200           # 短い辺がこれ（画素）より小さい絵は、整数倍に大きくしてからなぞる。500 では、384 画素の絵で、大きくした絵では
+#                      離れていた線が元の大きさで重なって二重線 18 になり、240 画素の絵で服の色の境が濃い線になった（200 は私の推測）
 EDGE_NEAR = 4         # 描かれた線の芯からこの画素の内の色の境は、同じ線の縁なので引かない
 EDGE_LEAST = 0.03     # 芯の無い所の色の境は、この割合（短い辺）より長い物だけを引く（私の推測）
 CORE_GAP = 0.008      # 描かれた線の切れをつなぐ距離の上限（割合、短い辺。832 画素の絵で 6.7 画素。0.014 では隣の別の線へつながり、鎧の角と足の指が崩れた）
@@ -276,6 +277,113 @@ def paths(reference, figure=True):
         out += [m for m in face_lines(reference, out, protect_least=0.0)
                 if not (_loop(m, sum(math.dist(a[:2], b[:2]) for a, b in zip(m, m[1:])), unit) and _color_step(reference, m))]
     return out, sum(major for major, _, _ in found)
+
+
+CLOSER_ZOOM = 2        # 目と口の周りを大きくしてなぞる倍率。模型の絵 2 枚と library の絵 8 枚の目の周りで、元絵の縁に線がある割合が 0.53 から 0.86 に、
+#                      線が縁に乗る割合が 0.61 から 0.72 に上がった。3 倍（0.93・0.74）は、瞳と白目の中に細かい切れ端が増えた
+CLOSER_SIDE = 500      # 大きくした切り出しの辺の下限（画素）。短い線を選ぶ長さは絵の辺の割合なので、切り出しが小さいと切れ端が残る（私の推測）
+CLOSER_FACE = 0.2      # 目の間がこの割合（短い辺）より広い顔は、元の大きさで目の形が取れるので、大きくしない（私の推測）
+CLOSER_LEAST = 16      # 目の間がこれ（画素）より狭い顔は、大きくしても形が無い（私の推測）
+CLOSER_EYE = (0.42, 0.32)     # 目の囲みの、中心から縁まで（横、縦。目の間の倍。私の推測）
+CLOSER_MOUTH = (0.65, 0.40, 0.25)   # 口の囲みの、目の間の真ん中から下への距離と、中心から縁まで（横、縦。目の間の倍。私の推測）
+CLOSER_BESIDE = 2.5    # 替えない線からこの画素の内を並んで走る、大きくしてなぞった線は、2 本目として引かない（私の推測）
+CLOSER_SNAP = 5.0      # 囲みの縁で切れた線の端どうしをつなぐ距離の上限（画素。私の推測）
+
+
+def closer_boxes(points, size):
+    """体の点（left_eye、right_eye）から、大きくしてなぞる囲み（目 2 つと口）を返す。点がそろわない絵・大きな顔では空"""
+    a, b = (points or {}).get("left_eye"), (points or {}).get("right_eye")
+    if a is None or b is None:
+        return []
+    a, b = sorted(((float(a[0]), float(a[1])), (float(b[0]), float(b[1]))))
+    gap = math.dist(a, b)
+    if not CLOSER_LEAST <= gap <= CLOSER_FACE * min(size):
+        return []
+    tx, ty = (b[0] - a[0]) / gap, (b[1] - a[1]) / gap
+    down, mw, mh = CLOSER_MOUTH
+    mouth = ((a[0] + b[0]) / 2 - ty * down * gap, (a[1] + b[1]) / 2 + tx * down * gap)
+    out = []
+    for (x, y), (hw, hh) in ((a, CLOSER_EYE), (b, CLOSER_EYE), (mouth, (mw, mh))):
+        box = (max(0.0, x - hw * gap), max(0.0, y - hh * gap), min(size[0] - 1.0, x + hw * gap), min(size[1] - 1.0, y + hh * gap))
+        if box[2] - box[0] >= 4 and box[3] - box[1] >= 4:
+            out.append(box)
+    return out
+
+
+def _split_at(path, boxes, inside):
+    """道を囲みの縁で切り、囲みの内（inside が偽なら外）の所だけを (点の列, 始めが切り口か, 終わりが切り口か) で返す"""
+    import numpy as np
+    dense = _dense(path)
+    keep = [any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in boxes) == inside for x, y in dense]
+    if all(keep):
+        return [(path, False, False)]
+    if not any(keep):
+        return []
+    return [([tuple(q) for q in dense[i:j]], i > 0, j < len(dense)) for i, j in _runs(np.array(keep)) if j - i >= 2]
+
+
+def closer(reference, lines, major, boxes):
+    """目と口の囲みの中だけを、CLOSER_ZOOM 倍に大きくしてなぞった線に替える。小さく写った目と口は、線と線の間が数画素しか無く、
+    元の大きさのなぞりでは瞳が切れ端になり、まぶたの線が落ちた。囲みの外の道は変えず、縁で切れた端どうしだけをつなぐ"""
+    import numpy as np
+    from PIL import Image
+    from scipy.spatial import cKDTree
+
+    from atelier.ai import stroke_shapes as sh
+    if not boxes:
+        return lines, major
+    w, h = reference.size
+    gap = max(b[2] - b[0] for b in boxes)
+    # 囲みの周りも一緒になぞる（縁の線の向きと暗さを、囲みの外まで見て決める）
+    half = CLOSER_SIDE / CLOSER_ZOOM / 2
+    cx, cy = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2, (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
+    hw = max(half, (max(b[2] for b in boxes) - min(b[0] for b in boxes)) / 2 + gap / 2)
+    hh = max(half, (max(b[3] for b in boxes) - min(b[1] for b in boxes)) / 2 + gap / 2)
+    x0, y0, x1, y1 = int(max(0, cx - hw)), int(max(0, cy - hh)), int(min(w, cx + hw)), int(min(h, cy + hh))
+    k = CLOSER_ZOOM
+    part = reference.convert("RGB").crop((x0, y0, x1, y1)).resize(((x1 - x0) * k, (y1 - y0) * k), Image.BICUBIC)
+    fine, _ = paths(part)
+    fine = [type(p)(((q[0] + 0.5) / k - 0.5 + x0, (q[1] + 0.5) / k - 0.5 + y0) for q in p) for p in fine]
+    least = CORE_LEAST / k
+    # 口の囲みの縁を横切る線（あご・マフラーの縁・髪）は口の線ではないので、元のまま残す。目の囲みでは、まぶたや瞳が
+    # 顔や髪の線と 1 本につながってなぞられているので、縁で切って替える
+    mouth, eyes = boxes[-1:], boxes[:-1]
+    passing = set()
+    for i, p in enumerate(lines):
+        in_mouth = [any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in mouth) for x, y in _dense(p)]
+        if any(in_mouth) and not all(in_mouth):
+            passing.add(i)
+    kept = [q for i in passing for run, _, _ in _split_at(lines[i], eyes, False) for q in _dense(run)]
+    kept = cKDTree(np.asarray(kept)) if kept else None
+    inner = []
+    for p in fine:
+        for run, start, end in _split_at(p, boxes, True):
+            if kept is not None and np.mean(kept.query(np.asarray(_dense(run)))[0] <= CLOSER_BESIDE) > 0.5:
+                continue
+            if sum(math.dist(a, b) for a, b in zip(run, run[1:])) >= least:
+                inner.append([type(p)(sh.rdp(run, 0.3)) if (start or end) else p, start, end])
+    if not inner:
+        return lines, major
+    gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
+    first, second = [], []
+    for i, p in enumerate(lines):
+        for run, start, end in _split_at(p, eyes if i in passing else boxes, False):
+            if not (start or end):
+                (first if i < major else second).append(p)
+                continue
+            if sum(math.dist(a, b) for a, b in zip(run, run[1:])) < CORE_LEAST:
+                continue
+            run = sh.rdp(run, 0.4)
+            for cut, at_end in ((start, False), (end, True)):
+                if not cut or not gates:
+                    continue
+                tip = run[-1 if at_end else 0]
+                to = min(gates, key=lambda q: math.dist(q[:2], tip))
+                if math.dist(to[:2], tip) <= CLOSER_SNAP:
+                    run = run + [tuple(to[:2])] if at_end else [tuple(to[:2])] + run
+            (first if i < major else second).append(type(p)(run))
+    # 目と口の線は印を付け、主の線の濃さのまま一番細いペンで引く
+    return first + second + [ClosePath(p) for p, _, _ in inner], len(first)
 
 
 def _reach(lines, gap):
@@ -568,6 +676,12 @@ def _runs(good):
 class MarkPath(list):
     """顔の印の道（点の列）。scene_strokes.ink が見分けて、補足の線の薄い灰でなく主の線の濃さで引く（顔の線が薄く、目が読めなかった）"""
     mark = True
+
+
+class ClosePath(MarkPath):
+    """目と口の囲みの中を大きくしてなぞった道（closer）。線の間が狭いので、scene_strokes.ink が一番細いペンで引く
+    （主の線の太さでは、瞳とまぶたの線の間が埋まって黒く込み合った）"""
+    fine = True
 
 
 def _drop_doubles(found, size):
