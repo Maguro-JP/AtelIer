@@ -1789,13 +1789,12 @@ class RoundSixTest(unittest.TestCase):
         """覚えた部位分けを読む所（parts_known）は、部位分けの部品が無い・絵が読めないときは黙って None、ほかの例外は None にして記録に残す
         （全部を黙って捨てると、覚えの鍵の間違いまで「読んでいない」に見えた）"""
         from unittest import mock
-        from atelier.person import face_features as facefeat
-        from atelier.ai import phase_tools as pt
+        from atelier.ai import part_labels, phase_tools as pt
         im = Image.new("RGB", (8, 8))
         for err in (ImportError("no seg"), OSError("broken"), ValueError("bad")):
-            with mock.patch.object(facefeat, "_key", side_effect=err), self.assertNoLogs("atelier.ai.phase_tools", level="WARNING"):
+            with mock.patch.object(part_labels, "_key", side_effect=err), self.assertNoLogs("atelier.ai.phase_tools", level="WARNING"):
                 self.assertIsNone(pt.parts_known(im))
-        with mock.patch.object(facefeat, "_key", side_effect=KeyError("key")), \
+        with mock.patch.object(part_labels, "_key", side_effect=KeyError("key")), \
                 self.assertLogs("atelier.ai.phase_tools", level="WARNING") as got:
             self.assertIsNone(pt.parts_known(im))
         self.assertIn("KeyError", "\n".join(got.output))
