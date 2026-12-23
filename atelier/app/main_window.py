@@ -870,7 +870,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self._have_images: set[str] | None = None   # 手元にある絵の模型。裏の糸で数え、メニューを開くたびには数えない
         self._fill_ai_menu()
         self.rescan_models()
-        self.logo_menu = QMenu("ロゴ・スタンプ", self)   # ロゴ・マーク、スタンプを作る。atelier/ai/logo_maker.py
+        self.logo_menu = QMenu("ロゴ・スタンプ", self)   # ロゴ・マーク、スタンプを作る。atelier/logo/logo_maker.py
         self.menuBar().addMenu(self.logo_menu)
         self.logo_menu.aboutToShow.connect(self._fill_logo_menu)
         self._fill_logo_menu()
@@ -1220,7 +1220,7 @@ def main():
     dark(app)
     from atelier.ui import window_fit as fit
     fit.install(app)
-    from atelier.ai import logo_maker as logo
+    from atelier.logo import logo_maker as logo
     if logo.icon_png() is not None:   # 選ばれたアイコンがあるときだけ替える。無い間は今のまま
         from PySide6.QtGui import QIcon
         app.setWindowIcon(QIcon(str(logo.icon_png())))

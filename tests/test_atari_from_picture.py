@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 from PIL import Image, ImageDraw  # noqa: E402
 
 from atelier.ai import atari_strokes, body_frame, phases  # noqa: E402
+from atelier.person import atari_body  # noqa: E402
 from tests.test_phase_tools import Clean, Rec  # noqa: E402
 from tests.test_rough_atari_strokes import STAND, doll  # noqa: E402
 
@@ -137,7 +138,7 @@ class FromPictureTest(unittest.TestCase):
         d = ImageDraw.Draw(im)
         d.ellipse((30, 330, 226, 380), outline=(90, 90, 90), width=3)   # 足元の細い輪
         frame = body_frame.measure(im, points={})
-        mf = atari_strokes.mask_frame(im, frame)
+        mf = atari_body.mask_frame(im, frame)
         self.assertIsNotNone(mf)
         self.assertLess(abs(mf["ankles"]["右"][1] - STAND["right_ankle"][1]), 0.3 * mf["head_h"], mf["ankles"])
 

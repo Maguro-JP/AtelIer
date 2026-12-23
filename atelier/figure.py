@@ -9,7 +9,7 @@ AtelIer は道具の本体で、人物（目・口・手・髪・骨組み・検
 `fn(base, *args, **kwargs)` で、base は本体の部品。本体の結果を直して返しても、まるごと置き換えてもよい。
 返す物の形は本体の部品と同じにする。
 
-人物だけの部品（目・手・髪・骨格・検品）は、ファイルごと拡張へ移した（atelier/person）。ここに載せるのは、何でも描く工程の中に
+人物だけの部品（目・手・髪・骨格・検品）は、ファイルごと拡張へ移した（atelier/specialties.py）。ここに載せるのは、何でも描く工程の中に
 残っている、人物と服に関わる関数だけ。
 """
 from __future__ import annotations
@@ -33,8 +33,6 @@ PARTS = {
     "phases.fix_words":          "atelier.ai.phases",         # 手・足・顔を描き直すときに模型へ渡す言葉
     # 服（FashionDesigner の拡張が育てる）
     "phase_tools.wear_mask":     "atelier.ai.phase_tools",    # 服・髪・持ち物を描いてよい範囲
-    "garment_finish.resolve":    "atelier.ai.garment_finish", # 服の色を直してよい範囲
-    "garment_finish.correct":    "atelier.ai.garment_finish", # 服の色の直し方
 }
 
 _given: dict[str, tuple[str, object]] = {}    # 部品の名前 → (拡張の名前, 関数)
@@ -111,9 +109,8 @@ def in_use() -> dict[str, str]:
 def summary() -> str:
     """描き始めに出す知らせ。拡張の部品が無ければ空"""
     used = in_use()
-    from atelier import person
-    if person.from_extension():
-        used = {**used, **{m: "CharacterDesigner" for m in person.MODULES}}
+    from atelier import specialties
+    used = {**used, **{m: who for m, who in specialties.in_use().items() if m in specialties.FIELDS["person"].modules}}
     if not used:
         return ""
     return "人物が写る絵は、" + "・".join(f"{who} の部品 {list(used.values()).count(who)} 個" for who in sorted(set(used.values()))) + "を使って描きます"

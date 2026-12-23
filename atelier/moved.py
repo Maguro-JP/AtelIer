@@ -1,6 +1,6 @@
 """置き場を移した部品を、前の名前でも読めるようにする。
 
-人物の部品は atelier/ai・atelier/qc から atelier/person へ移した。先に入っている拡張は前の名前（atelier.qc.hand_check など）で
+分野ごとの部品は atelier/ai・atelier/qc から atelier/person などへ移した。先に入っている拡張は前の名前（atelier.qc.hand_check など）で
 読むので、同じ物をそのまま返す。写しを作らないので、どちらの名前で読んでも控え（読んだ模型など）は 1 つ。
 """
 from __future__ import annotations
@@ -9,10 +9,10 @@ import importlib
 import sys
 from importlib.machinery import ModuleSpec
 
-QC = ("body_check", "hand_check", "sanity")
-AI = ("bangs_lines", "body_frame", "eye_fit", "eye_strokes", "face_features", "figure_details", "figure_guess",
-      "hair_gloss", "hair_strokes", "hand_tools", "head_fit", "limb_check")
-MOVED = {f"atelier.qc.{m}": f"atelier.person.{m}" for m in QC} | {f"atelier.ai.{m}": f"atelier.person.{m}" for m in AI}
+from atelier.specialties import FIELDS
+
+_QC = ("body_check", "hand_check", "sanity")   # 前の置き場が atelier/qc だった物。ほかは atelier/ai
+MOVED = {f"atelier.{'qc' if m in _QC else 'ai'}.{m}": f"atelier.{field}.{m}" for field, spec in FIELDS.items() for m in spec.modules}
 
 
 class _Moved:

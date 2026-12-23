@@ -84,7 +84,7 @@ def select(prompt, *, line_only=False):
     if "light" in ids and _wants(text,r"chrome|polished metal|(?:glossy|glazed)(?: [\w-]+){0,3} ceramic|光沢のある金属|(?:艶|ツヤ|光沢)のある陶器"):
         ids[ids.index("light")]="specular"
     if not line_only and profile in ("cel","gouache","oil","neutral"):
-        from atelier.ai import garment_finish
+        from atelier.garment import garment_finish
         if garment_finish.requested(prompt):
             ids.insert(0,"garment")
     return profile, tuple(OPS[key] for key in ids)

@@ -82,9 +82,9 @@ def main():
 
 
 def logo_candidates(req: dict, out: Path, painter=None):
-    """ロゴの候補を種ごとに 1 枚ずつ描く（アプリのアイコンの候補など）。アプリの「ロゴ・マークを作る」と同じ atelier/ai/logo_maker.py の経路。
+    """ロゴの候補を種ごとに 1 枚ずつ描く（アプリのアイコンの候補など）。アプリの「ロゴ・マークを作る」と同じ atelier/logo/logo_maker.py の経路。
     頼みの形: {"mode": "logo", "repo": 模型, "name", "mood", "colors", "seeds": [..], "size": [w, h]}"""
-    from atelier.ai import logo_maker as logo
+    from atelier.logo import logo_maker as logo
     if painter is None:
         from huggingface_hub import snapshot_download
         from atelier.ai.engine import Painter

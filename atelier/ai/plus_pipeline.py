@@ -287,7 +287,8 @@ def _improves(before, after, target):
 def garment_repair(image, requested, *, parts=None):
     """One independently measurable color edit, limited to verified fabric."""
     import numpy as np
-    from atelier.ai import garment_finish,phase_tools
+    from atelier.ai import phase_tools
+    from atelier.garment import garment_finish
     if not garment_finish.requested(requested):
         return image,None
     if parts is None:

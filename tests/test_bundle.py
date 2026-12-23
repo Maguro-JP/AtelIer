@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -15,6 +16,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from atelier.specialties import FIELDS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -112,8 +115,8 @@ def bundle_files() -> list[str]:
     return bundle_list.collect()
 
 
-def probe(files: list[str]) -> dict:
-    """files だけを一時の置き場に写し、リポジトリの外から入口を呼んだ結果（fails と notes）"""
+def probe(files: list[str], extensions: bool = True) -> dict:
+    """extensions を False にすると、拡張の無い人の AtelIer として呼ぶ。files だけを一時の置き場に写し、リポジトリの外から入口を呼んだ結果（fails と notes）"""
     local = sorted({Path(f).stem for f in subprocess.run(["git", "ls-files", "tools/gen", "atelier"], cwd=ROOT,
                                                           capture_output=True, text=True).stdout.split()
                     if f.endswith(".py")} | {"atelier", "tools"})
@@ -133,6 +136,8 @@ def probe(files: list[str]) -> dict:
         libs = list(dict.fromkeys(str(b / p) for b in (ROOT, common) for p in (".cache/gen/lib", ".cache/simple/lib")
                                   if (b / p).is_dir()))
         env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+        if not extensions:
+            env.update({k: "none" for k in env if re.fullmatch(r"ATELIER_[A-Z]+_DIR", k) and k.split("_")[1].lower() in FIELDS})
         env["TMPDIR"] = d   # probe の mkdtemp（約 140MB の部品の置き場）を d の中に作り、終わりに一緒に消す。/tmp に残って空きを食い潰した
         r = subprocess.run([sys.executable, "-I", str(script), str(app), json.dumps(local), str(out), *libs],
                            cwd=d, env=env, capture_output=True, text=True, timeout=600)
@@ -145,6 +150,11 @@ class BundleTest(unittest.TestCase):
     def test_bundle_has_what_features_read(self):
         res = probe(bundle_files())
         self.assertEqual(res["fails"], [], "配る中身に無い物を読んでいる:\n" + "\n".join(res["fails"]))
+
+    def test_bundle_works_without_the_extensions(self):
+        """拡張を 1 つも入れていない人の AtelIer でも、同じ入口が全部通る"""
+        res = probe(bundle_files(), extensions=False)
+        self.assertEqual(res["fails"], [], "拡張が無いと動かない:\n" + "\n".join(res["fails"]))
 
     def test_uninstall_removes_every_top_level(self):
         """配る一覧の最上位の名前は、アンインストールで全部消す（README.md が足されて残り、0.1.32 の試験で落ちた）"""

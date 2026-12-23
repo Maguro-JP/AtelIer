@@ -60,7 +60,7 @@ done
 echo "== アプリのアイコン（atelier/ai/icon/app.png があるときだけ。選ばれるまでは今のまま）"
 ICONDEF=""
 if [ -f "$SRC/atelier/ai/icon/app.png" ]; then
-  (cd "$ROOT" && python3 -c "import sys; from atelier.ai.logo_maker import make_ico; make_ico(sys.argv[1], sys.argv[2])" \
+  (cd "$ROOT" && python3 -c "import sys; from atelier.app.app_icon import make_ico; make_ico(sys.argv[1], sys.argv[2])" \
     "$SRC/atelier/ai/icon/app.png" "$SRC/atelier/ai/icon/app.ico")
   ICONDEF="-DICON=$SRC/atelier/ai/icon/app.ico"
 fi

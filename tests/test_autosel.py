@@ -69,7 +69,7 @@ class PickTest(unittest.TestCase):
     def test_color_fallback_picks_clicked_object(self):
         from atelier.ai import auto_select as autosel
         im = blobs()
-        with mock.patch("atelier.ai.face_features.seg_small", lambda image: None):
+        with mock.patch("atelier.ai.part_labels.seg_small", lambda image: None):
             p = autosel.pick(im, point=(45, 55), use_model=False)
         self.assertEqual(p.how, "color")
         self.assertIn("部位分けも使えません", p.why)
@@ -86,7 +86,7 @@ class PickTest(unittest.TestCase):
         lab = Image.new("L", im.size, 0)
         ImageDraw.Draw(lab).rectangle((100, 30, 140, 80), fill=4)   # 上の服（4）とする部位分け
         with mock.patch.dict(os.environ, {"ATELIER_AUTOSEL_OFFLINE": "1"}), mock.patch.object(autosel, "model_dir", lambda: None), \
-                mock.patch("atelier.ai.face_features.seg_small", lambda image: lab):
+                mock.patch("atelier.ai.part_labels.seg_small", lambda image: lab):
             p = autosel.pick(im, point=(120, 50))
         self.assertEqual((p.how, p.label), ("parts", "upper"))
         self.assertIn("取りに行かない", p.why)
@@ -170,7 +170,7 @@ class WindowTest(WindowBase):
         """模型を取れない環境と同じにする（部位分けも無い形で、色の続きの道を通す）"""
         from atelier.ai import auto_select as autosel
         ps = [mock.patch.dict(os.environ, {"ATELIER_AUTOSEL_OFFLINE": "1"}), mock.patch.object(autosel, "model_dir", lambda: None),
-              mock.patch("atelier.ai.face_features.seg_small", lambda image: None)]
+              mock.patch("atelier.ai.part_labels.seg_small", lambda image: None)]
         for p in ps:
             p.start()
             self.addCleanup(p.stop)

@@ -49,7 +49,7 @@ def blur_background(img: Image.Image, subject: Image.Image | None, radius: float
 def subject_mask(img: Image.Image) -> Image.Image | None:
     """四隅から続く地の色を背景として、残りを人物の所にする（切り抜きの模型を使わない、速い近似）。
     地が分からない（全部が背景か、全部が人物に見える）ときは None"""
-    from atelier.ai import logo_maker as logo
+    from atelier.logo import logo_maker as logo
     # 地の色との差は小さく見る（12）。ロゴ向けの 40 では、明るい地の上の肌が地と同じに見え、顔までぼけた
     cut = logo.remove_background(img.convert("RGB"), tol=SUBJECT_TOL)
     alpha = cut.getchannel("A") if cut.mode == "RGBA" else None

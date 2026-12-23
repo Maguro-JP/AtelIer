@@ -13,6 +13,19 @@ _CONFIG = tempfile.mkdtemp(prefix="atelier-test-config-")
 os.environ["XDG_CONFIG_HOME"] = _CONFIG
 atexit.register(shutil.rmtree, _CONFIG, True)
 
+# 分野の部品（人物・服・ロゴ・3D）は AtelIer に無いので、取っておいた拡張（scripts/extensions.py fetch）と合わせて流す。
+# 無いまま流すと、部品を使う試験が「測れない」の答えで通ったり落ちたりして、何を確かめたか分からなくなるので、ここで止める
+import json as _json  # noqa: E402
+from pathlib import Path as _P  # noqa: E402
+_ROOT = _P(__file__).resolve().parents[1]
+for _field, _pin in _json.loads((_ROOT / "packaging" / "extensions.json").read_text(encoding="utf-8")).items():
+    _env = f"ATELIER_{_field.upper()}_DIR"
+    if "parts" in _pin and not os.environ.get(_env):
+        _parts = _ROOT / ".cache" / "extensions" / _field / _pin["parts"]
+        if not _parts.is_dir():
+            raise RuntimeError(f"{_pin['repo']} の部品がありません。先に python3 scripts/extensions.py fetch を流してください")
+        os.environ[_env] = str(_parts)
+
 # 描いた記録（学び）と単語辞書も、試験の間は一時の場所に書く。開発の .cache に溜まった前の回の記録で、
 # 学びが頼みの並びを変え、順番によって試験が落ちた（AskedComesFirst）
 _DATA = tempfile.mkdtemp(prefix="atelier-test-data-")

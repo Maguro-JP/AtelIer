@@ -541,7 +541,7 @@ class HistoryMixin:
         open_player(self, Path(self.settings.get("output_dir")))
 
     def open_3d(self, path: str):
-        from atelier.ai.to_3d import To3DDialog
+        from atelier.solid.to_3d import To3DDialog
         To3DDialog(path, self).show()
 
     def export_movie_keyframes(self, path: str):

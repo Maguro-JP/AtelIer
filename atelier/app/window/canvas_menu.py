@@ -435,7 +435,7 @@ class CanvasMenuMixin:
             except Exception as e:   # noqa: BLE001
                 # 部品が無い（ImportError）だけでなく、模型を読めない・取れないときも、地の色を抜く方法で透過する。
                 # 前は ImportError だけを受け、ほかの失敗は「透過できませんでした」で終わっていた
-                from atelier.ai import logo_maker as logo
+                from atelier.logo import logo_maker as logo
                 cut = logo.remove_background(src)
                 how = "切り抜きの模型が使えないので、四隅から続く地の色を透明にしました（" + str(e).splitlines()[0][:60] + "）"
             finally:

@@ -106,7 +106,7 @@ class FinishMenuTest(unittest.TestCase):
 
     def test_detail_from_menu_is_visible_and_keeps_face(self):
         import numpy as np
-        from atelier.ai import face_features as facefeat
+        from atelier.person import face_features as facefeat
         qapp, w = window(self.d)
         try:
             w.edit_image(str(self.d / "a.png"))
@@ -147,7 +147,7 @@ class FinishMenuTest(unittest.TestCase):
         self.assertGreater(int(inside), 1000)
 
     def test_tidy_from_menu_segments_once(self):
-        from atelier.ai import face_features as facefeat
+        from atelier.ai import part_labels
         edit = finishers._gen("edit")
         calls = []
         real = edit.parts
@@ -155,7 +155,7 @@ class FinishMenuTest(unittest.TestCase):
         def counted(p):
             calls.append(p)
             return real(p)
-        facefeat._SEG.clear()
+        part_labels._SEG.clear()
         finishers._FACES.clear()
         finishers._SEGS.clear()
         finishers._HANDS.clear()
@@ -172,7 +172,7 @@ class FinishMenuTest(unittest.TestCase):
             back = sum(len((q.get("features") or {}).get("back") or []) for q in finishers.LAST_CHAIN)
             print(f"\nまとめて綺麗にする（加工のメニュー）: {sec:.1f} 秒、部位分け {len(calls)} 回、崩れた区画 {broken}、"
                   f"目・髪を戻した所 {back}", file=sys.stderr)
-            if facefeat.ready():
+            if part_labels.ready():
                 self.assertEqual(len(calls), 1)   # 前は工程ごとに 2 回
             self.assertEqual(w.canvas.layers[-1].name, "綺麗にした絵")
             self.assertFalse(any(q.get("rejected") for q in finishers.LAST_CHAIN))

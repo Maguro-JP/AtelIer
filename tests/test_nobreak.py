@@ -12,7 +12,8 @@ from unittest import mock
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 
-from atelier.ai import face_features as facefeat
+from atelier.ai import part_labels
+from atelier.person import face_features as facefeat
 from atelier.ai import finishers
 from atelier.ai import shortcuts
 
@@ -59,7 +60,7 @@ class FakeSeg(unittest.TestCase):
     """部位分けの模型の代わりに、描いた絵の部位をそのまま返す（facefeat の測り方と戻し方を確かめる）"""
 
     def setUp(self):
-        p = mock.patch.object(facefeat, "seg_small", side_effect=lambda im: labels(im.size))
+        p = mock.patch.object(part_labels, "seg_small", side_effect=lambda im: labels(im.size))
         p.start()
         self.addCleanup(p.stop)
 
@@ -102,7 +103,7 @@ class FeatureKeepTest(FakeSeg):
         self.assertIsNone(ImageChops.difference(src, out).getbbox())
 
     def test_no_model_says_not_measured(self):
-        with mock.patch.object(facefeat, "seg_small", return_value=None):
+        with mock.patch.object(part_labels, "seg_small", return_value=None):
             _out, rep = facefeat.keep(figure(), figure())
         self.assertFalse(rep["measured"])
 
@@ -161,7 +162,7 @@ class CleanKeepsThinLinesTest(unittest.TestCase):
             self.assertIn(n, shortcuts.DEFAULT_SHOWN)
 
 
-@unittest.skipUnless(facefeat.ready(), "部位分けの模型が取れていない")
+@unittest.skipUnless(part_labels.ready(), "部位分けの模型が取れていない")
 class RealSampleTest(unittest.TestCase):
     """本物の部位分けで、見本の顔の寄りに整える・まとめて綺麗にするを掛けても、目の色と髪の色が変わらない"""
 
@@ -169,7 +170,7 @@ class RealSampleTest(unittest.TestCase):
         src = Image.open(ROOT / "library/eyes/eyes-blue.jpg").convert("RGB")
         f0 = facefeat.features(src)
         self.assertIn("eye", f0)
-        lab = facefeat.seg(src)
+        lab = part_labels.seg(src)
         for run in (lambda: finishers.run("face", src), lambda: finishers.run_chain(("clean", "retouch"), src)):
             out = run()
             d = facefeat.compare(f0, facefeat.features(out, lab))
