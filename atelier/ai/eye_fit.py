@@ -14,6 +14,9 @@ import math
 HALF_W, UP, DOWN = 46, 46, 40     # 目の点の周りで見る広さ（横の半分、上、下）
 LEAST_GAP = 24                    # 2 つの目の間がこれより狭い（画素）絵は、瞳が 4 画素ほどになり、形を測れない（私の推測）
 SHIFTS = ((0, 0), (0, -0.05), (0, 0.05), (-0.05, 0), (0.05, 0), (-0.05, -0.05), (0.05, 0.05), (0.05, -0.05), (-0.05, 0.05))   # 測り直す点の動かし方（2 つの目の間の倍。私の推測）
+WIDE = tuple(0.03 * k for k in range(-4, 5))      # 上で測れない絵で、点を縦横に動かす量（2 つの目の間に対する割合。私の推測）
+AGREE, AGREE_SIZE = 4.0, 2.0      # 同じ瞳とみる、中心のずれと半径の差（2 つの目の間を 100 とした単位。私の推測）
+APART = 0.12                      # 測った 2 つの瞳の間が、体の点の間とこの割合より違えば、片方が目から外れたとみる（私の推測）
 ANGLES = (-20, 200, 12)           # 瞳の縁を見る向き（度。0 が右、90 が下）。上は、まぶたと前髪に隠れるので見ない
 FAR_MOST = 65.0                   # 肌・白からの遠さの頭打ち。瞳（50 ほど）と、影の落ちた肌（25 ほど）を見分けられる所まで残す（私の推測）
 STEP_LEAST = 9.0                  # 瞳の縁とみる、内と外の色の差（肌・白目からの遠さ、Lab）の下限（私の推測）
@@ -115,9 +118,31 @@ def measure(image, points):
         if found is not None:
             break
     if found is None:
+        found = _agreed(lab, a, b, gap)
+    if found is None:
         return None
     # 見つけた瞳の中心から、もう一度測る（点のずれた向きによらず、同じ形になる）
     return [_eye(rgb, e) for e in _pair(lab, [_place(e, *e["iris"][:2]) for e in found]) or found]
+
+
+def _agreed(lab, a, b, gap):
+    """点を広く動かして測り、2 回以上そろった瞳のうち一番多くそろった物を返す。無ければ None。
+    体の点が数画素ずれただけで、形のはっきりした目でも測れない位置が多く、線画の目が切れ端になった（B-519）。
+    目でない所を読んだ楕円は、動かすたびに場所と大きさが変わるので、1 回だけの物は使わない"""
+    hits = []
+    for dy in WIDE:
+        for dx in WIDE:
+            pair = _pair(lab, [(x + dx * gap, y + dy * gap) for x, y in (a, b)])
+            if pair is not None:
+                at = [(*_place(e, *e["iris"][:2]), *e["iris"][2:]) for e in pair]
+                if abs(math.dist(at[0][:2], at[1][:2]) / gap - 1) <= APART:
+                    hits.append((pair, at))
+
+    def same(p, q):
+        return all(math.dist(m[:2], n[:2]) <= AGREE * gap / 100 and abs(m[2] - n[2]) <= AGREE_SIZE and abs(m[3] - n[3]) <= 1.5 * AGREE_SIZE
+                   for m, n in zip(p, q))
+    votes = [sum(same(p, q) for _, q in hits) for _, p in hits]
+    return hits[votes.index(max(votes))][0] if votes and max(votes) >= 2 else None
 
 
 def _pair(lab, points):
