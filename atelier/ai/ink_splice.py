@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 
 JOIN = 6.0       # 境目でつなぐ、切り口どうしの離れの上限（画素。私の推測）
+SPECK = 5.0      # なぞり直した道のうち、これより短い物は引かない（画素。trace_lines.CORE_LEAST と同じ。太いペンでは点に見える。B-523）
 SHORT = 3.0      # つながらなかった切れ端のうち、これより短い物は引かない（画素。私の推測）
 
 
@@ -47,7 +48,7 @@ def splice(old, old_major, new, new_major, inside):
     whole, parts = [], []   # parts は [点の列, 始まりが切り口か, 終わりが切り口か, 種類, 主の線か]
     for paths, major, want in ((old, old_major, False), (new, new_major, True)):
         for n, path in enumerate(paths):
-            if len(path) < 2:
+            if len(path) < 2 or (want and _length(path) < SPECK):
                 continue
             runs = _runs(_dense(path), inside, want)
             if len(runs) == 1 and not runs[0][1] and not runs[0][2]:

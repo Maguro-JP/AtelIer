@@ -325,6 +325,9 @@ GPEN_FLOOR = {"outer": 2.4, "inner": 1.9, "detail": 1.5}
 FINE_TIERS = ("detail", "hair")   # 細いペンで引く線の段
 FINE_SCALE = {"detail": 1.0, "hair": 0.8}   # 細いペンの線の太さ（細部は G ペンの細部の太さのまま、髪の流れは中の線の 0.8 倍。私の推測）
 FOLD_SHARE = 0.6       # 折り返しの所の線の太さの上限（両側の線の間の倍）。両側の線の間に 4 割の白を残す（私の推測）
+ROOM_SHARE = 0.35      # 外の輪郭が、向かい合う外の輪郭との間に取ってよい太さ（間の倍）。線は間の両側から半分ずつ入るので、間の 6 割 5 分が白く残る（私の推測）
+ROOM_LEAST = 2.0       # それで細くする下限（画素。線画のペンの細さほど。線が合流する所で切れて見えない。私の推測）
+ROOM_COS = 0.5         # 進む向きの差が 60 度より小さい（逆向きも）2 点を、並んで走る線とみる（私の推測）
 FOLD_COS = -0.5        # 向きの差が 120 度より大きい（cos がこれより小さい）2 点を、折り返しの両側とみる。直角の角（90 度）は細くしない（私の推測）
 GPEN_LOW = 0.15        # 入り抜きの一番細い所の筆圧（Gペンの筆の min_size より上。私の推測）
 GPEN_TIP_PX = 0.7      # 入り抜きの先の一番細い太さ（画素）。これより細いと縁の薄い画素だけになり、線が途切れて点に見えた（私の推測）
@@ -561,7 +564,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         from PIL import ImageFilter
         lum = np.asarray(reference.convert("L").resize((w, h)).filter(ImageFilter.GaussianBlur(2)), np.float32)
     is_hair, root = _hair_of(paths, hair)
-    strokes, touches = [], []
+    strokes, touches, silhouettes = [], [], []
     for i, path in enumerate(paths):
         closed = path[0] == path[-1]
         points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
@@ -624,8 +627,11 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
                               for (x, y), s in zip(xy, dist)]
         _thin_folds(mark, width, closed=closed, low=tip)
         strokes.append(mark)
+        if tier == "outer":
+            silhouettes.append((mark, closed))
         touches.extend((i, mark["points"][k][:2]) for k, joined in ((0, j0), (-1, j1)) if joined and mark["points"])
     _swell(strokes, touches)
+    _fit_room(silhouettes)
     if eyes:
         # 目は、なぞった道の代わりに、上まぶた（太い）・まつ毛の束・下まぶた（細い）・瞳を、まぶたの向きに沿って引く（eye_strokes）
         tiers = {"lid": 1.25 * max(GPEN_FLOOR["outer"], GPEN_EYE_MM[0] * px_mm), "lash": max(GPEN_FLOOR["inner"], GPEN_EYE_MM[1] * px_mm),
@@ -668,6 +674,57 @@ def _thin_folds(mark, width, *, closed, low):
     np.minimum.at(gap, j[fold], d[fold])
     cap = np.maximum(low, FOLD_SHARE * gap / width)
     mark["points"] = [(x, y, round(min(p, float(c)), 3)) for (x, y, p), c in zip(pts, cap)]
+
+
+def _fit_room(silhouettes):
+    """細い形（指、袖口の折り返し、細い布）の外の輪郭を、向かい合う輪郭との間の ROOM_SHARE 倍までの太さにする。
+    太さは絵の大きさだけで決まるので、幅 8〜12 画素の指にも 6〜9 画素の線が引かれ、指が線で埋まった（B-522）。
+    1 本の線の折り返しだけでなく、別の線どうしの間も測り、折り返しの先（指先、指の股）にも両脇の細さを続ける。
+    silhouettes は (外の輪郭のストローク, 閉じた輪か) の並び"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter1d, minimum_filter1d
+    from scipy.spatial import cKDTree
+    lines = [(m, c) for m, c in silhouettes if len(m["points"]) >= 4]
+    if not lines:
+        return
+    spots, ways, arcs, owner = [], [], [], []
+    for k, (mark, _closed) in enumerate(lines):
+        xy = np.asarray([p[:2] for p in mark["points"]], float)
+        way = np.gradient(xy, axis=0)
+        spots.append(xy)
+        ways.append(way / np.maximum(np.hypot(*way.T), 1e-9)[:, None])
+        arcs.append(np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]))
+        owner.append(np.full(len(xy), k))
+    totals = np.asarray([a[-1] for a in arcs])
+    rings = np.asarray([c for _, c in lines])
+    widths = np.asarray([m["width"] for m, _ in lines], float)
+    xy, way, arc, own = np.concatenate(spots), np.concatenate(ways), np.concatenate(arcs), np.concatenate(owner)
+    pairs = cKDTree(xy).query_pairs(float(widths.max()) / ROOM_SHARE, output_type="ndarray")
+    if not len(pairs):
+        return
+    i, j = pairs[:, 0], pairs[:, 1]
+    step = xy[j] - xy[i]
+    d = np.hypot(*step.T)
+    along = np.abs(arc[i] - arc[j])
+    along = np.where(rings[own[i]], np.minimum(along, totals[own[i]] - along), along)
+    # 向かい合う: 並んで走り、相手が自分の横にある（前と後ろに続く線は数えない）
+    side = np.maximum(np.abs((step * way[i]).sum(1)), np.abs((step * way[j]).sum(1))) <= 0.5 * d
+    facing = side & (np.abs((way[i] * way[j]).sum(1)) >= ROOM_COS) & ((own[i] != own[j]) | (along > 1.5 * d)) & (d > 1.0)
+    gap = np.full(len(xy), np.inf)
+    np.minimum.at(gap, i[facing], d[facing])
+    np.minimum.at(gap, j[facing], d[facing])
+    start = 0
+    for (mark, closed), width, a in zip(lines, widths, arcs):
+        n = len(a)
+        cap = np.minimum(1.0, ROOM_SHARE * gap[start:start + n] / width)
+        start += n
+        if (cap >= 1.0).all():
+            continue
+        grid = max(float(np.median(np.diff(a))), 1e-3)
+        mode = "wrap" if closed else "nearest"
+        cap = minimum_filter1d(cap, 2 * int(np.ceil(1.2 * width / grid)) + 1, mode=mode)
+        cap = np.maximum(gaussian_filter1d(cap, 0.5 * width / grid, mode=mode), ROOM_LEAST / width)
+        mark["points"] = [(x, y, round(min(p, float(c)), 3)) for (x, y, p), c in zip(mark["points"], cap)]
 
 
 def _taper(mark, path, joints, width, *, closed, low, body, joint, least=0.0, tip_px=GPEN_TIP_PX):

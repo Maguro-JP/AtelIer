@@ -109,6 +109,15 @@ class SpliceTest(unittest.TestCase):
         self.assertEqual({5, 95}, {round(p[0]) for p in (paths[0][0], paths[0][-1])})
         self.assertIs(old[1], paths[1])
 
+    def test_specks_of_the_new_trace_are_not_inked(self):
+        """直した所をなぞった道のうち、太いペンでは点に見える短い切れ端は引かない。短くても線に見える道と、
+        直していない所の短い線は残す（B-523）"""
+        inside = np.zeros((40, 40), bool)
+        inside[:, 20:] = True
+        kept, dot, line = [(5.0, 5.0), (8.0, 5.0)], [(30.0, 10.0), (33.0, 11.0)], [(30.0, 20.0), (36.0, 20.0)]
+        paths, _major = ink_splice.splice([kept], 0, [dot, line], 0, inside)
+        self.assertEqual(sorted(paths), sorted([kept, line]))
+
     def test_no_line_of_the_drawn_art_is_left_out(self):
         art = Image.new("RGB", (400, 400), "white")
         draw = ImageDraw.Draw(art)
