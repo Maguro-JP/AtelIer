@@ -95,6 +95,7 @@
 | （AtelIer で足した） | `paint/tool_queue.py`（Pro モードで届いた工程を、届いた順に 1 つずつ道具で描く順番待ち。窓が 1 つ持つ） |
 | （AtelIer で足した） | `paint/tool_ops.py`（AI が道具で描く操作（道具・1 色・太さ・点と筆圧の列）の形） |
 | （AtelIer で足した） | `paint/line_ops.py`（線の手本を 1 本ずつのストロークに分ける） |
+| （AtelIer で足した） | `ai/valley_lines.py`（絵に描かれた線の芯を、絵を拡大して 1 本ずつたどる。線画の道の元で、trace_lines.py が読む） |
 | （AtelIer で足した） | `paint/line_spine.py`（線の手本を、線の真ん中を通る 1 本のストロークで、手本の太さのままなぞる） |
 | （AtelIer で足した） | `paint/fill_ops.py`（色の手本を 1 色ずつの塗りのストロークに分ける） |
 | （AtelIer で足した） | `paint/fill_plan.py`（Pro の色の工程の筆の通り道を、Plus の塗りと同じ決め方で作る） |

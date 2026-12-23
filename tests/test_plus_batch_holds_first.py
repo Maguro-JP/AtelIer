@@ -4,10 +4,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
-from PySide6.QtTest import QTest
 
 from atelier.ai.plus_pipeline import Inspection
 from atelier.app.settings import PLUS
+from tests import qt_wait
 from tests.test_proposals import Flow, choose
 
 
@@ -33,7 +33,7 @@ class PlusBatch(Flow):
         with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("fixture",))):
             self.start("still life")
             for step in range(90000):
-                QTest.qWait(1)
+                qt_wait.wait(1)
                 player = getattr(w, "_phase_player", None)
                 if player and player.active():
                     for _ in range(14):

@@ -5,21 +5,38 @@
 残った線も 480 画素に縮めた絵から測り、ならしと間引きを掛けてから元の大きさへ戻していたので、元の線から
 数画素ずれた。参照の絵の線（正解）に対して、線画の線が重なる割合（再現率）は 0.44〜0.71 だった（tests/test_trace_lines.py）。
 
-ここでは参照の絵を元の大きさのまま測る。線の元は、色の境目（各色のエッジ検出）と、周りより暗い細い線
-（phase_tools.lines_from）を合わせ、小さな穴を埋めて細線化した物。
-点・短い切れ端・縁の毛羽を落とし、残った線を画素の並びのまま 1 本ずつ道にする（ならしは 1 画素の段を消すだけ）。
+ここでは参照の絵を元の大きさのまま測る。描かれた線は、周りより暗い細い谷の芯を 1 本ずつたどり（valley_lines）、
+線の無い所の色の境（各色のエッジ検出）だけをそこへ足す。線画は線の太さと色以外ほぼ完成した絵なので、目・鼻・口・
+髪の 1 本 1 本・指先まで線画で引き終える。清書は同じ道の太さと色だけを変える。
 ラフ画とアタリの線は参照の絵に無いので、線画に入らない。"""
 from __future__ import annotations
 
 import math
 
+SMALL = 500           # 短い辺がこれ（画素）より小さい絵は、整数倍に大きくしてからなぞる。200 では、256 画素の絵で、塊で描かれた目が棒と弧に
+#                      崩れ、短い切れ端が 16 本出た（私の推測。描く絵は短い辺 512 以上なので、元の大きさのままなぞる）
+EDGE_NEAR = 4         # 描かれた線の芯からこの画素の内の色の境は、同じ線の縁なので引かない
+EDGE_LEAST = 0.03     # 芯の無い所の色の境は、この割合（短い辺）より長い物だけを引く（私の推測）
+CORE_GAP = 0.008      # 描かれた線の切れをつなぐ距離の上限（割合、短い辺。832 画素の絵で 6.7 画素。0.014 では隣の別の線へつながり、鎧の角と足の指が崩れた）
+LAST_GAP, LAST_TURN = 0.021, 0.9   # 最後につなぐ、向かい合う端の距離（割合、短い辺）と向きの揃い。間をほかの線が横切る端はつながない（私の推測）
+CORE_TURN = 0.9      # つなぐ所の向きの揃い（cos）の下限（私の推測）
+CORE_LEAST = 5        # 描かれた線の、これより短い物（画素）は引かない（全身の絵の鼻と口は 6〜12 画素）
+CORE_ALONG = 0.9      # 大きくしてなぞる小さい絵で、2 本目とみる向きの近さ（内積。25 度まで。私の推測）
+CORE_DOUBLE = 2       # 描かれた線のこの画素の内を並んで走る所だけを 2 本目として切る（指の間や格子の隣の線は切らない）
+REACH_TURN = 0.8      # 端を延ばす向きと、端の向きの揃い（cos）の下限（私の推測）
+LOOSE = 0.03          # どの線にも触れない線を、浮いた短い線とみる長さ（割合、短い辺。私の推測）
+LOOSE_FAR = 5.0       # 顔の外の浮いた短い線は、両脇よりこれ以上暗い物だけを引く（髪と布の中の濃淡のむらが、離れた切れ端になった。私の推測）
+LOOSE_DARK = 1.5      # 浮いた短い線は、両脇よりこれ（Lab の L）以上暗い物だけを引く（顔の見本の口 3.9・鼻 5.9。私の推測）
+CORE_BESIDE = 0.45    # 点のこの割合より多くが、置いた線の CORE_SCRAP 画素の内を走る線は 2 本目として引かない（私の推測）
+SHORT_DARK = 15.0     # はっきり描かれた短い線とみる暗さ（両脇との差、Lab の L。私の推測）
+CORE_SHORT = 0.3      # STUB より短い線は、この割合が脇にあれば引かない（触れるだけの短い線は、瞳や指の節の線なので残す。私の推測）
+CORE_SCRAP = 2        # ほかの長い線からこの画素の内にある、STUB より短い線は、線の脇の切れ端なので引かない（離れた鼻と口は残る）
 EDGE_SIGMA = 1.4      # 色の境目を測るぼかしの幅（画素）。jpg のむらを境目にしない（私の推測）
 EDGE_LOW, EDGE_HIGH = 0.07, 0.16   # 色の境目の強さ（0〜1 の色の差）。背景のなだらかな色の移りを境目にしない（私の推測）
 DARK = 100            # 暗い線: lines_from の絵でこれより暗い画素を線とみる（私の推測）
 HOLE = 10             # 線に囲まれたこれ以下の画素の穴は埋める（境目と暗い線が 1〜2 画素ずれて並んだ所の小さな輪を 1 本にする）
 MIN_PIECE = 0.025     # つながった線の長さがこの割合（短い辺）より短い物は点・切れ端として描かない
 SPUR = 0.012          # 分かれ目から出るこれより短い枝は縁の毛羽として払う
-MIN_CHAIN = 7         # 分かれ目どうしを結ぶこれより短い線（画素）は、隣の線と重なるだけなので描かない
 STUB = 0.02          # 片方の端が浮いた（どこにもつながらない）これより短い線（割合、短い辺）は、線から生えた切れ端なので描かない
                       # （0.035 では鎧の継ぎ目・指・髪の束の短い内側の線まで落ちた。2026-12-12）
 SMOOTH = 1            # 画素の並びをならす幅（画素）。1 画素の段を消すだけで、形の曲がりは変えない
@@ -37,12 +54,6 @@ LINK_TURN = 0.6       # つなぐ所の向きの揃い（cos）。これより�
 FIT_RMS = 0.6         # スプラインが画素の並びから離れてよい平均の距離（画素）。画素の段だけを消す（私の推測）
 FIT_KEEP = 1.5        # 合わせた曲線が元の線から離れてよい距離の上限（画素）。形を変えない
 TRIM_MIN = 0.024      # 2 本目の所を切った残りが、この割合（短い辺）より短ければ捨てる（私の推測。0.028 では内側の線が減った）
-# 毛羽: 描いた線（周りより暗い谷）でも色の境（色相の差）でもない、明るさのなだらかな段だけの短い線。人のペン入れでは
-# 引かない線で、線の脇に短いかけらが生えて毛羽立って見えた。長い物（髪の流れ・服の大きな境）は残す
-SOFT_SIDE = 3.0       # 線の両脇を測る距離（画素）
-SOFT_VALLEY, SOFT_HUE, SOFT_STEP = 8.0, 10.0, 40.0   # 谷の深さ・色相の差・明るさの段（Lab）がどれもこれより小さい所を毛羽の点とみる（私の推測）
-SOFT_SHARE = 0.6      # 点のこの割合より多くが毛羽の点なら、毛羽の線
-SOFT_LONG = 0.04      # これより長い（割合、短い辺）毛羽の線は形の線として残す（私の推測。0.06 では服のしわ・髪の流れが減った）
 # 影と光の境: 同じ物（同じ色相・同じ部位）の中の明るさの段だけの境。人の線画は形の輪郭・部位の境・意味のある内側の線
 # （髪の流れ、しわ、目鼻口）だけを引き、影の境は塗りの工程が別のレイヤーに描く。色の境目をそのまま線にすると、髪の影・
 # 服の明暗・瞳の中の段を塊の形に囲んだ線が残った（2026-12-12）。線の両脇の色が「同じ色相で明るさだけ違う」所を影の境とみて、
@@ -53,6 +64,10 @@ LIGHT_HUE = 30.0      # 両脇の色相の差（度）がこれより小さけ�
 LIGHT_GRAY = 6.0      # 彩度（Lab の a・b の長さ）がこれより小さい色は色味の無い色（白・灰・黒。私の推測）
 LIGHT_CHROMA = 0.5    # 色味のある両脇の彩度の比（小÷大）がこれより小さい境は、色の濃さの違う別の物（金髪とくすんだ背景。私の推測）
 LIGHT_TINT = 25.0     # 色味の無い色の影は、彩度がこれより小さい寒色（青・紫・灰）とみる（白い髪・白い服の影。私の推測）
+LIGHT_BLUE = -10.0    # 影とみない寒色は、b がこれより小さいはっきりした青だけ（頬の赤みの縁を線にしない。私の推測）
+BLUSH_LIGHT = 78.0   # 肌の赤みとみる暗い側の明るさ（Lab の L）の下限（私の推測）
+BLUSH_TINT = 25.0     # 肌の赤みとみる両脇の色の差（a・b）の上限（私の推測）
+LIGHT_ONLY = 8.0      # 色味の無い色と寒色の境で、色の差（a・b）が明るさの差よりこれ以上大きければ影とみない（私の推測）
 LIGHT_RATIO = 0.62    # 暗い側と明るい側の明るさの比（L+5 の比）がこれより大きい段だけを影とみる。もっと大きな段は物の境
                        # （茶色の髪と肌の比は 0.5 前後。肌の影は 0.85 前後。私の推測）
 LIGHT_INK = 35.0      # 明るい所（明るい側が LIGHT_LIT より明るい）で、LIGHT_NEAR 画素の内にこれより暗い（Lab の L）画素がある所は、
@@ -76,11 +91,11 @@ HOLE_DARK = 12.0      # 小さな輪の中が、輪のすぐ外よりこれ（�
 LOOP_FLAT = 15.0      # 小さな輪の中の明るさの幅（95 分位 − 5 分位）がこれより小さく、中が外より暗くもない輪は、色の段の塊の縁とみて描かない。
                       # 中に濃い所と明るい所のある輪（目、装飾）と、中が暗い穴（瞳、覗き穴）は形の線なので残す（私の推測）
 WIGGLE_STEP = 0.0075  # 波打ちを数える点の間（割合、短い辺。832 画素の絵で 6 画素）
-CALM_FROM = 0.6       # 長さ 100 画素あたりの曲がりの向きの入れ替わりがこれより多い線だけをならす（描いた線の細かな形は残す。私の推測）
 WIGGLE_BEND = 12.0    # 同じ向きに続けて曲がった角度の和がこれ（度）以上の曲がりだけを数える（画素の段の揺れは数えない）
 # 途切れ（2026-12-13、利用者の指摘「線画のクオリティが低すぎる」）。実寸の剣士の絵で、前髪の下の縁・服の縁が 8〜15 画素の切れで
 # 点線になり、清書の G ペンが切れ端ごとに入り抜きを付けて、なおさら点線に見えた。人は 1 本の線で引く。向きのよく揃った端どうしは、
 # 間が人の線の上にあるときだけ、LINK_GAP より遠くてもつなぐ
+CLEAR_END = 3         # つなぐ間にほかの線があるかを見るとき、端からこの画素は見ない（自分の線の端が入る）
 BRIDGE_GAP = 0.03     # つなぐ端どうしの距離の上限（割合、短い辺。私の推測）
 BRIDGE_TURN = 0.9     # 向きの揃い（cos）の下限。LINK_TURN より厳しくし、別の線どうしをつながない（私の推測）
 BRIDGE_ON = 0.6       # つなぐ間の点のこの割合より多くが、人の線から TOLERANCE 画素の内にあること（私の推測）
@@ -134,6 +149,63 @@ def source(reference):
 
 
 def _source(reference):
+    """描かれた線の芯（valley_lines）と、芯の無い所の色の境を合わせた線"""
+    core, edges, _ = drawn_and_edges(reference)
+    return core | edges
+
+
+_PARTS = {}   # 同じ参照の絵の（描かれた線の芯、芯の無い所の色の境）。持つのは最後の 1 枚だけ
+_MEASURED = {}   # 同じ参照の絵の（描かれた線の道、芯、全部の色の境）。倍率（scale）によらないので、なぞりと正解の線で 1 回だけ測る
+
+
+def _measured(reference):
+    """描かれた線の道・その芯・全部の色の境。小さい絵のなぞりは、同じ絵を倍率だけ替えて 2 回測り、時間の半分を同じ計算に使っていた"""
+    from atelier.ai import valley_lines
+
+    key = _key(reference)
+    got = _MEASURED.get(key)
+    if got is None:
+        rgb, _ = _work(reference)
+        strokes = valley_lines.strokes(rgb)
+        got = strokes, valley_lines.skeleton(rgb, strokes), _color_edges(reference)
+        _MEASURED.clear()
+        _MEASURED[key] = got
+    return [list(p) for p in got[0]], got[1].copy(), got[2].copy()
+
+
+def drawn_and_edges(reference, scale=1):
+    """描かれた線の芯（周りより暗い細い谷）と、芯が無い所だけの色の境（どちらも bool の配列）。
+    前は色の境目と暗い所を合わせて細線化し、描かれた 1 本の線を両脇の 2 本の境目から作っていたので、
+    全身の絵の目・鼻・口が切れ端になり、指の間の線が消えた"""
+    import numpy as np
+    from scipy import ndimage
+
+    from atelier.ai import valley_lines
+
+    key = _key(reference), scale
+    got = _PARTS.get(key)
+    if got is None:
+        rgb, _ = _work(reference)
+        strokes, core, edges = _measured(reference)
+        if core.any():
+            # 短い毛筋のそばを通る長い輪郭まで消さない（髪の外の輪郭が、内側の 10 画素の毛筋のせいで切れた）
+            least = EDGE_LEAST * min(edges.shape)
+            wide = valley_lines.skeleton(rgb, [p for p in strokes if sum(math.dist(a, b) for a, b in zip(p, p[1:])) >= least])
+            if wide.any():
+                edges = edges & (ndimage.distance_transform_edt(~wide) > EDGE_NEAR * scale)
+            edges &= ndimage.distance_transform_edt(~core) > CORE_SCRAP * scale
+        label, n = ndimage.label(edges, structure=np.ones((3, 3), bool))
+        if n:
+            size = np.bincount(label.ravel())
+            size[0] = 0
+            edges = np.isin(label, np.flatnonzero(size >= EDGE_LEAST * min(edges.shape)))
+        got = (core, edges, strokes)
+        _PARTS.clear()
+        _PARTS[key] = got
+    return got[0].copy(), got[1].copy(), [list(p) for p in got[2]]
+
+
+def _color_edges(reference):
     import numpy as np
     from scipy import ndimage
     from skimage.feature import canny
@@ -164,83 +236,300 @@ def _source(reference):
     return np.isin(label, np.flatnonzero(size >= MIN_PIECE * u))
 
 
-def paths(reference, figure=True, *, bridge=True):
-    """参照の絵の線を 1 本ずつなぞる道（元の大きさの (x, y) の点の列）と、主の線の数。主の線（長い線）を先に並べる。
-    figure が偽（人物の写らない絵）のときは、顔の目・眉の線（face_lines）を探さない。主役の上の方の暗い形（文字の頭、
-    動物の目、物の模様）を人の目と眉として別の太さで引かないため。
-    bridge=False は Pro の線画の道: 人の線の上で切れた線を 1 本につなぐ処理（_bridge）を掛けない。つなぎは線を整える清書の役目で、
-    清書は bridge=True の道（つないだ道）をなぞる（利用者の指摘「線画でなぜか清書しようとしてる」）。つなぎは正解の線（drawn_truth）を
-    測るので、線画で掛けると、実寸の人物 1 枚で 3.5〜3.8 秒かかっていた。線の元（source）と正解の線は同じ絵で 1 回だけ測るので、
-    清書が同じ絵で測り直しても、線画で測った分を使い回す"""
-    from atelier.ai import figure_ink
-    from atelier.ai import stroke_shapes as sh
+def _enlarged(reference, k):
+    """絵を k 倍に大きくする。なめらかに大きくすると、色の境の脇に元の絵に無い暗い筋（行き過ぎ）が出て、描かれた線と読まれた
+    （服の色の境が濃い線になり、輪郭が 2 本になった）。周り 3×3 画素の明るさの幅から出ないようにする"""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    im = reference.convert("RGB")
+    size = (im.width * k, im.height * k)
+    low, high = (np.asarray(im.filter(f(3)).resize(size, Image.NEAREST)) for f in (ImageFilter.MinFilter, ImageFilter.MaxFilter))
+    return Image.fromarray(np.clip(np.asarray(im.resize(size, Image.BICUBIC)), low, high))
 
-    skeleton = source(reference)
-    if not skeleton.any():
-        return [], 0
+
+def paths(reference, figure=True, scale=None):
+    """参照の絵の線を 1 本ずつなぞる道（元の大きさの (x, y) の点の列）と、主の線の数。主の線（長い線）を先に並べる。
+    描かれた線（valley_lines）は、目・鼻・口・指先まで全部引き、色の境（描かれた線の無い所の補い）は影と光の境を除いて引く。
+    線画と清書は同じ道をなぞる（形は線画で終え、清書は線の太さと色だけを変える）。
+    figure が偽（人物の写らない絵）のときは、小さな目の補い（face_lines）を足さない。
+    scale は、もう大きくしてある絵の倍率（渡した絵は、小さくても重ねて大きくしない）"""
+    from atelier.ai import figure_ink
+
     w, h = reference.size
-    sh_, sw = skeleton.shape
-    u = min(sw, sh_)
-    sx, sy = (w - 1) / max(1, sw - 1), (h - 1) / max(1, sh_ - 1)
+    unit = min(w, h)
+    if scale is None and unit < SMALL:
+        # 小さい絵は大きくしてからなぞり、道を元の大きさへ戻す（形の間が数画素しか無く、隣の輪郭どうしが 1 本につながった）
+        from PIL import Image
+        k = math.ceil(SMALL / unit)
+        lines, major = paths(_enlarged(reference, k), figure, k)
+        return [type(p)(((q[0] + 0.5) / k - 0.5, (q[1] + 0.5) / k - 0.5) for q in p) for p in lines], major
+
+    scale = scale or 1
+
+    def pieces(skeleton):
+        for pixels in figure_ink._chains(skeleton):
+            if len(pixels) >= 2:
+                yield [(float(x), float(y)) for y, x in figure_ink._smooth(pixels, SMOOTH)]
+
+    _, edges, strokes = drawn_and_edges(reference, scale)
+    # 描かれた線は、画素の段を消すだけでそのまま引く。前は、長さで捨てる・影の境として切る・揺れをならすの 3 つを描かれた線にも掛け、
+    # 鼻と口を捨て、髪の線を切り、指先を角の間の直線にして尖らせていた
+    lines = _link(strokes, CORE_GAP * unit, CORE_TURN)
+    along = CORE_ALONG if scale > 1 else None
+    lines = _link(_trim_doubles(lines, (w, h), near=CORE_DOUBLE * scale, shortest=CORE_LEAST,
+                                along=along), CORE_GAP * unit, CORE_TURN)   # 1 本の線の脇を並んで走る 2 本目を切る
+    lines = _bridge(reference, lines)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
+    drawn = [fit(p) for p in _reach(lines, CORE_GAP * unit)]
+    # 色の境は、描かれた線の無い所の補い。影と光の境は塗りの工程が描くので引かない
+    rest = _cut_light(reference, _link(list(pieces(edges)), LINK_GAP * unit))
+    rest = [fit(p) for p in _link(rest, min(LINK_GAP * unit, LIGHT_RUN - 1))]
+    # 色の境は、続きの向きにある描かれた線の端まで延ばしてつなぐ（1 本の輪郭が、描かれた線と色の境に分かれて切れて見えた）
+    rest = [p for p in rest if sum(math.dist(a, b) for a, b in zip(p, p[1:])) >= EDGE_LEAST * unit]   # 延ばす前の長さで選ぶ（頬の赤みの縁が残った）
+    count = len(drawn)
+    rest = _reach(drawn + rest, LINK_GAP * unit)[count:]
     found = []
-    for pixels in figure_ink._chains(skeleton):
-        if len(pixels) < 2:
-            continue
-        length = sum(math.dist(a, b) for a, b in zip(pixels, pixels[1:]))
-        ends = [len(_around(skeleton, p)) for p in (pixels[0], pixels[-1])]
-        if length < MIN_CHAIN and min(ends) >= 3:
-            continue   # 分かれ目どうしの短いつなぎ（隣の線と重なる 2 本目になる）
-        if length < STUB * u and min(ends) <= 1:
-            continue   # 線から生えた短い切れ端（清書も残さないので、線画にだけ浮く）
-        smooth = figure_ink._smooth(pixels, SMOOTH)
-        points = sh.rdp([(float(x * sx), float(y * sy)) for y, x in smooth], 0.5)
-        if len(set(points)) < 2:
-            continue
-        found.append((length >= MAJOR * u, length, points))
-    found = _drop_doubles(found, (w, h))
-    lines = _link([p for _, _, p in found], LINK_GAP * min(w, h))
-    lines = _trim_doubles(lines, (w, h))
-    lines = _link(lines, LINK_GAP * min(w, h))   # 2 本目の所を切った残りを、続く線とつなぎ直す
-    lines = _cut_light(reference, lines)   # 影と光の境の所を切る
-    lines = _link(lines, min(LINK_GAP * min(w, h), LIGHT_RUN - 1))   # 切った残りと続く線をつなぎ直す（切った所は跨がない）
-    if bridge:
-        lines = _bridge(reference, lines)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
-    soft = _soft_share(reference, lines)
-    found = []
-    for points, share in zip(lines, soft):
-        points = fit(points)
+    for points, least in [(p, CORE_LEAST) for p in drawn] + [(p, EDGE_LEAST * unit) for p in rest]:
         length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
-        if 100.0 * _bends(points, min(w, h)) / max(length, 1.0) > CALM_FROM:
-            points = calm(points, min(w, h))
-            length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
-        if share > SOFT_SHARE and length < SOFT_LONG * min(w, h):
+        if len(set(points)) < 2 or length < least:
             continue
-        if _loop(points, length, min(w, h)) and _color_step(reference, points):
-            continue   # 色の段・照りの縁から生まれた小さな輪・雫
-        found.append((length >= MAJOR * min(w, h), length, points))
+        if _loop(points, length, unit) and _color_step(reference, points):
+            continue   # 照り・色の段の縁から生まれた小さな輪
+        found.append((length >= MAJOR * unit, length, points))
+    found = _without_scraps(reference, found, STUB * unit, along)
+    found = _without_loose_steps(reference, found, LOOSE * unit, figure)
+    # 切れ端を除いたあとに向かい合って残った端をつなぐ
+    left = [p for _, _, p in found]
+    joined = _link(left, LAST_GAP * unit, LAST_TURN, accept=_clear_between(left, (w, h)))
+    found = [(length >= MAJOR * unit, length, p) for p in joined for length in [sum(math.dist(a, b) for a, b in zip(p, p[1:]))]]
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     out = [p for _, _, p in found]
-    try:
-        marks = face_lines(reference, out) if figure else []
-    except Exception:   # noqa: BLE001  顔の線が測れなくても道は前と同じに返す
-        marks = []
-    # 顔の線も、色の段・照りの縁から生まれた小さな輪は引かない。元の大きさで顔の線を探すと、騎士の鎧の肩の照りの縁（長さ 29 画素）を
-    # 顔の線として拾った（縮めて探していたときは輪にならなかった）
-    marks = [m for m in marks if not (_loop(m, sum(math.dist(a[:2], b[:2]) for a, b in zip(m, m[1:])), min(w, h))
-                                      and _color_step(reference, m))]
-    if not marks:
-        return out, sum(major for major, _, _ in found)
-    # 縮めた絵の道のうち目と眉の縁を走る所は、元の大きさの顔の線に任せて切る（同じ縁を 2 本引かない）。主の線の数は数え直す
-    pieces = []
-    for (major, length, _), points in zip(found, out):
-        if length >= MAJOR * min(w, h):   # 長い道（顔と髪の輪郭）は顔の線の側が避けたので切らない
-            pieces.append((major, length, points))
+    if figure:
+        # 小さく写った目は、瞳とまつ毛が 1 つの暗い塊で、線の芯が取れない。芯の線が無い所だけ、塊の縁を目の線として足す
+        out += [m for m in face_lines(reference, out, protect_least=0.0)
+                if not (_loop(m, sum(math.dist(a[:2], b[:2]) for a, b in zip(m, m[1:])), unit) and _color_step(reference, m))]
+    return out, sum(major for major, _, _ in found)
+
+
+CLOSER_ZOOM = 2        # 目と口の周りを大きくしてなぞる倍率。模型の絵 2 枚と library の絵 8 枚の目の周りで、元絵の縁に線がある割合が 0.53 から 0.86 に、
+#                      線が縁に乗る割合が 0.61 から 0.72 に上がった。3 倍（0.93・0.74）は、瞳と白目の中に細かい切れ端が増えた
+CLOSER_SIDE = 500      # 大きくした切り出しの辺の下限（画素）。短い線を選ぶ長さは絵の辺の割合なので、切り出しが小さいと切れ端が残る（私の推測）
+CLOSER_FACE = 0.2      # 目の間がこの割合（短い辺）より広い顔は、元の大きさで目の形が取れるので、大きくしない（私の推測）
+CLOSER_LEAST = 16      # 目の間がこれ（画素）より狭い顔は、大きくしても形が無い（私の推測）
+CLOSER_EYE = (0.42, 0.32)     # 目の囲みの、中心から縁まで（横、縦。目の間の倍。私の推測）
+CLOSER_MOUTH = (0.65, 0.40, 0.25)   # 口の囲みの、目の間の真ん中から下への距離と、中心から縁まで（横、縦。目の間の倍。私の推測）
+CLOSER_BESIDE = 2.5    # 替えない線からこの画素の内を並んで走る、大きくしてなぞった線は、2 本目として引かない（私の推測）
+CLOSER_SNAP = 5.0      # 囲みの縁で切れた線の端どうしをつなぐ距離の上限（画素。私の推測）
+
+
+def closer_boxes(points, size):
+    """体の点（left_eye、right_eye）から、大きくしてなぞる囲み（目 2 つと口）を返す。点がそろわない絵・大きな顔では空"""
+    a, b = (points or {}).get("left_eye"), (points or {}).get("right_eye")
+    if a is None or b is None:
+        return []
+    a, b = sorted(((float(a[0]), float(a[1])), (float(b[0]), float(b[1]))))
+    gap = math.dist(a, b)
+    if not CLOSER_LEAST <= gap <= CLOSER_FACE * min(size):
+        return []
+    tx, ty = (b[0] - a[0]) / gap, (b[1] - a[1]) / gap
+    down, mw, mh = CLOSER_MOUTH
+    mouth = ((a[0] + b[0]) / 2 - ty * down * gap, (a[1] + b[1]) / 2 + tx * down * gap)
+    out = []
+    for (x, y), (hw, hh) in ((a, CLOSER_EYE), (b, CLOSER_EYE), (mouth, (mw, mh))):
+        box = (max(0.0, x - hw * gap), max(0.0, y - hh * gap), min(size[0] - 1.0, x + hw * gap), min(size[1] - 1.0, y + hh * gap))
+        if box[2] - box[0] >= 4 and box[3] - box[1] >= 4:
+            out.append(box)
+    return out
+
+
+def _split_at(path, boxes, inside):
+    """道を囲みの縁で切り、囲みの内（inside が偽なら外）の所だけを (点の列, 始めが切り口か, 終わりが切り口か) で返す"""
+    import numpy as np
+    dense = _dense(path)
+    keep = [any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in boxes) == inside for x, y in dense]
+    if all(keep):
+        return [(path, False, False)]
+    if not any(keep):
+        return []
+    return [([tuple(q) for q in dense[i:j]], i > 0, j < len(dense)) for i, j in _runs(np.array(keep)) if j - i >= 2]
+
+
+def closer(reference, lines, major, boxes):
+    """目と口の囲みの中だけを、CLOSER_ZOOM 倍に大きくしてなぞった線に替える。小さく写った目と口は、線と線の間が数画素しか無く、
+    元の大きさのなぞりでは瞳が切れ端になり、まぶたの線が落ちた。囲みの外の道は変えず、縁で切れた端どうしだけをつなぐ"""
+    import numpy as np
+    from PIL import Image
+    from scipy.spatial import cKDTree
+
+    from atelier.ai import stroke_shapes as sh
+    if not boxes:
+        return lines, major
+    w, h = reference.size
+    gap = max(b[2] - b[0] for b in boxes)
+    # 囲みの周りも一緒になぞる（縁の線の向きと暗さを、囲みの外まで見て決める）
+    half = CLOSER_SIDE / CLOSER_ZOOM / 2
+    cx, cy = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2, (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
+    hw = max(half, (max(b[2] for b in boxes) - min(b[0] for b in boxes)) / 2 + gap / 2)
+    hh = max(half, (max(b[3] for b in boxes) - min(b[1] for b in boxes)) / 2 + gap / 2)
+    x0, y0, x1, y1 = int(max(0, cx - hw)), int(max(0, cy - hh)), int(min(w, cx + hw)), int(min(h, cy + hh))
+    k = CLOSER_ZOOM
+    part = reference.convert("RGB").crop((x0, y0, x1, y1)).resize(((x1 - x0) * k, (y1 - y0) * k), Image.BICUBIC)
+    fine, _ = paths(part, scale=1)   # もう大きくしてあるので、絵の端で小さく切れた囲みも重ねて大きくしない
+    fine = [type(p)(((q[0] + 0.5) / k - 0.5 + x0, (q[1] + 0.5) / k - 0.5 + y0) for q in p) for p in fine]
+    least = CORE_LEAST / k
+    # 口の囲みの縁を横切る線（あご・マフラーの縁・髪）は口の線ではないので、元のまま残す。目の囲みでは、まぶたや瞳が
+    # 顔や髪の線と 1 本につながってなぞられているので、縁で切って替える
+    mouth, eyes = boxes[-1:], boxes[:-1]
+    passing = set()
+    for i, p in enumerate(lines):
+        in_mouth = [any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in mouth) for x, y in _dense(p)]
+        if any(in_mouth) and not all(in_mouth):
+            passing.add(i)
+    kept = [q for i in passing for run, _, _ in _split_at(lines[i], eyes, False) for q in _dense(run)]
+    kept = cKDTree(np.asarray(kept)) if kept else None
+    inner = []
+    for p in fine:
+        for run, start, end in _split_at(p, boxes, True):
+            if kept is not None and np.mean(kept.query(np.asarray(_dense(run)))[0] <= CLOSER_BESIDE) > 0.5:
+                continue
+            if sum(math.dist(a, b) for a, b in zip(run, run[1:])) >= least:
+                inner.append([type(p)(sh.rdp(run, 0.3)) if (start or end) else p, start, end])
+    if not inner:
+        return lines, major
+    gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
+    first, second = [], []
+    for i, p in enumerate(lines):
+        for run, start, end in _split_at(p, eyes if i in passing else boxes, False):
+            if not (start or end):
+                (first if i < major else second).append(p)
+                continue
+            if sum(math.dist(a, b) for a, b in zip(run, run[1:])) < CORE_LEAST:
+                continue
+            run = sh.rdp(run, 0.4)
+            for cut, at_end in ((start, False), (end, True)):
+                if not cut or not gates:
+                    continue
+                tip = run[-1 if at_end else 0]
+                to = min(gates, key=lambda q: math.dist(q[:2], tip))
+                if math.dist(to[:2], tip) <= CLOSER_SNAP:
+                    run = run + [tuple(to[:2])] if at_end else [tuple(to[:2])] + run
+            (first if i < major else second).append(type(p)(run))
+    # 目と口の線は印を付け、主の線の濃さのまま一番細いペンで引く
+    return first + second + [ClosePath(p) for p, _, _ in inner], len(first)
+
+
+def _reach(lines, gap):
+    """線の端を、端の向きの先 gap 画素の内にあるほかの線まで延ばす。描かれた線の芯は分かれ目の手前で抜けやすく、
+    そのままでは、触れているはずの髪の束・服の縁・指の付け根に隙間が空く"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    dense = [np.asarray(_dense(p), np.float64) for p in lines]
+    if len(dense) < 2:
+        return lines
+    spots = np.concatenate(dense)
+    owner = np.repeat(np.arange(len(dense)), [len(d) for d in dense])
+    tree = cKDTree(spots)
+    out = []
+    for i, line in enumerate(lines):
+        line = [tuple(p[:2]) for p in line]
+        if math.dist(line[0], line[-1]) >= 1.0:
+            for at_end in (False, True):
+                end, toward = np.asarray(line[-1 if at_end else 0]), _tangent(line, at_end)
+                near = np.asarray(tree.query_ball_point(end, gap), int)
+                near = near[owner[near] != i]
+                if not len(near):
+                    continue
+                step = spots[near] - end
+                far = np.hypot(*step.T)
+                if far.min() < 1.0:
+                    continue   # もう触れている
+                ahead = (step @ np.asarray(toward)) / far
+                good = ahead >= REACH_TURN
+                if good.any():
+                    k = near[good][np.argmin(far[good] * (2.0 - ahead[good]))]
+                    line.insert(len(line) if at_end else 0, tuple(map(float, spots[k])))
+        out.append(line)
+    return out
+
+
+def _stamp(near, heading, x, y, disk, way):
+    """線の点ごとに disk（ずれの並び）の形を押して near を真にし、way があれば線の向きも書く。重なる所は後の点の向きが残る。
+    ずれ 1 つずつ書くと 1 枚で 20 万回を超え、表が筆を動かしている間は 1 回ごとに画面の側と順番待ちになって裏が止まって見えた"""
+    import numpy as np
+
+    h, w = near.shape
+    dy, dx = np.asarray(disk).T[:, :, None]
+    rows, cols = (y[None] + dy).clip(0, h - 1).ravel(), (x[None] + dx).clip(0, w - 1).ravel()
+    near[rows, cols] = True
+    if way is not None:
+        heading[rows, cols] = np.tile(way, (len(disk), 1))
+
+
+def _without_scraps(reference, found, short, along=None):
+    """(主か, 長さ, 道) の並びから、長い線のすぐ脇の短い切れ端と、置いた線に並んで走る 2 本目を除いた物。
+    どの長い線からも離れた短い線（鼻・口・へそ）は残す。along は _trim_doubles と同じ（向きの内積がそれ以上の所だけを脇とみる）"""
+    import numpy as np
+
+    from atelier.ai import valley_lines
+
+    w, h = reference.size
+    near = np.zeros((h, w), bool)
+    heading = np.zeros((h, w, 2), np.float32) if along is not None else None
+    disk = [(dy, dx) for dy in range(-CORE_SCRAP, CORE_SCRAP + 1) for dx in range(-CORE_SCRAP, CORE_SCRAP + 1)]
+    kept = []
+    for item in sorted(found, key=lambda item: -item[1]):
+        dense = _dense(item[2])
+        x, y = np.rint(np.asarray(dense)).astype(int).T
+        x, y = x.clip(0, w - 1), y.clip(0, h - 1)
+        beside = near[y, x]
+        if along is not None:
+            way = _headings(dense)
+            beside = beside & (np.abs((heading[y, x] * way).sum(1)) >= along)
+        if item[1] < short and beside.mean() >= CORE_SHORT:
+            # 端の数画素はほかの線に触れるのが当たり前。はっきり描かれた短い線は、端を除いて数える（鼻の先の折れた短い線が消えた）
+            inner = beside[CORE_SCRAP + 1:-(CORE_SCRAP + 1)]
+            if not len(inner) or inner.mean() >= CORE_SHORT or valley_lines.darkness(reference, [item[2]])[0] < SHORT_DARK:
+                continue
+        elif beside.mean() >= CORE_BESIDE:
             continue
-        for whole, piece in cut_near([points], marks, (w, h)):
-            length = sum(math.dist(a[:2], b[:2]) for a, b in zip(piece, piece[1:]))
-            pieces.append((major and (whole or length >= MAJOR * min(w, h)), length, piece))
-    pieces.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
-    return [p for _, _, p in pieces] + marks, sum(major for major, _, _ in pieces)
+        kept.append(item)
+        _stamp(near, heading, x, y, disk, way if along is not None else None)
+    return kept
+
+
+def _without_loose_steps(reference, found, short, figure=True):
+    """どの線にも触れない short より短い線のうち、描かれた線ではない物（色の段、照りの縁）を除いた物。鼻・口・へそは描かれた線なので残る"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    from atelier.ai import valley_lines
+
+    little = [k for k, item in enumerate(found) if item[1] < short]
+    if not little or len(found) < 2:
+        return found
+    dense = [np.asarray(_dense(item[2]), np.float64) for item in found]
+    owner = np.repeat(np.arange(len(dense)), [len(d) for d in dense])
+    tree = cKDTree(np.concatenate(dense))
+    dark = valley_lines.darkness(reference.convert("RGB"), [found[k][2] for k in little])
+    zone = _mark_zone(_work(reference)[0]) if figure else None
+    drop = set()
+    for k, depth in zip(little, dark):
+        least = LOOSE_FAR
+        if zone is not None:
+            x, y = np.mean(dense[k], axis=0)
+            if zone[min(int(y * zone.shape[0] / reference.height), zone.shape[0] - 1), min(int(x * zone.shape[1] / reference.width), zone.shape[1] - 1)]:
+                least = LOOSE_DARK
+        around = {int(owner[j]) for near in tree.query_ball_point(dense[k], CORE_SCRAP + 1) for j in near}
+        ring = math.dist(found[k][2][0], found[k][2][-1]) < 4.0   # ボタンや瞳のような閉じた小さな輪は形の線
+        if depth < least and around == {k} and not ring:
+            drop.add(k)
+    return [item for k, item in enumerate(found) if k not in drop]
+
+
+def _dense(points):
+    from atelier.ai import stroke_shapes as sh
+
+    return sh.densify(points, 1.0) + [tuple(points[-1])]
 
 
 def _mark_zone(rgb):
@@ -432,41 +721,15 @@ def _runs(good):
     return list(zip(np.flatnonzero(edge == 1), np.flatnonzero(edge == -1)))
 
 
-def cut_near(paths, marks, size, near=None):
-    """paths（道）のうち、顔の線（marks）の near 画素の内を走る所を切った道。同じ目の縁を、縮めた絵の切れ端と元の大きさの線で 2 本引かない"""
-    import numpy as np
-    from PIL import Image, ImageDraw
-    from scipy import ndimage
-
-    from atelier.ai import stroke_shapes as sh
-
-    near = FACE_NEAR if near is None else near
-    if not marks:
-        return [(True, p) for p in paths]
-    w, h = size
-    sheet = Image.new("L", (w, h), 0)
-    pen = ImageDraw.Draw(sheet)
-    for m in marks:
-        pen.line([tuple(p[:2]) for p in m], fill=255, width=1)
-    close = ndimage.distance_transform_edt(np.asarray(sheet) == 0) <= near
-    out = []
-    for path in paths:
-        dense = sh.densify(path, 1.0)
-        q = np.rint(dense).astype(int)
-        hit = close[q[:, 1].clip(0, h - 1), q[:, 0].clip(0, w - 1)]
-        if not hit.any():
-            out.append((True, path))
-            continue
-        for i, j in _runs(~hit):
-            piece = sh.rdp([tuple(p) for p in dense[i:j]], 0.5)
-            if len(piece) >= 2 and sum(math.dist(a, b) for a, b in zip(piece, piece[1:])) >= FACE_LEAST * min(w, h):
-                out.append((False, piece))
-    return out
-
-
 class MarkPath(list):
     """顔の印の道（点の列）。scene_strokes.ink が見分けて、補足の線の薄い灰でなく主の線の濃さで引く（顔の線が薄く、目が読めなかった）"""
     mark = True
+
+
+class ClosePath(MarkPath):
+    """目と口の囲みの中を大きくしてなぞった道（closer）。線の間が狭いので、scene_strokes.ink が一番細いペンで引く
+    （主の線の太さでは、瞳とまぶたの線の間が埋まって黒く込み合った）"""
+    fine = True
 
 
 def _drop_doubles(found, size):
@@ -512,6 +775,7 @@ def _link(lines, gap, turn=LINK_TURN, accept=None):
     from scipy.spatial import cKDTree
 
     lines = [list(p) for p in lines if len(p) >= 2]
+    long = [sum(math.dist(a[:2], b[:2]) for a, b in zip(p, p[1:])) for p in lines]
     ends, tans, who = [], [], []
     for i, p in enumerate(lines):
         if math.dist(p[0], p[-1]) < 1.0:
@@ -528,6 +792,8 @@ def _link(lines, gap, turn=LINK_TURN, accept=None):
         if who[a][0] == who[b][0]:
             continue
         d = float(np.hypot(*(pts[a] - pts[b])))
+        if d > 1.5 and min(long[who[a][0]], long[who[b][0]]) < min(d, CORE_LEAST):
+            continue   # 数画素の切れ端は向きが当てにならない（ボタンの輪が、隣のボタンの切れ端まで伸びた）
         ta, tb = tans[a], tans[b]
         if d > 1.5:
             v = ((pts[b][0] - pts[a][0]) / d, (pts[b][1] - pts[a][1]) / d)
@@ -586,6 +852,29 @@ def _link(lines, gap, turn=LINK_TURN, accept=None):
     return out
 
 
+def _clear_between(lines, size):
+    """端 a と b の間に、ほかの線が横切っていないかを答える関数。横切る線を跨いでつなぐと、前髪の線がまぶたを越えて瞳の中まで伸びた"""
+    import numpy as np
+
+    w, h = size
+    drawn = np.zeros((h + 2, w + 2), bool)
+    for line in lines:
+        x, y = np.rint(np.asarray(_dense(line))).astype(int).T
+        drawn[y.clip(0, h - 1) + 1, x.clip(0, w - 1) + 1] = True
+    drawn[1:, :] |= drawn[:-1, :].copy()   # 斜めの線の隙間を抜けないよう 1 画素太らせる
+    drawn[:, 1:] |= drawn[:, :-1].copy()
+
+    def clear(a, b):
+        n = int(math.dist(a, b) * 2)
+        t = np.linspace(0.0, 1.0, n + 1)[CLEAR_END * 2:-CLEAR_END * 2]
+        if not len(t):
+            return True
+        x = np.rint(a[0] + (b[0] - a[0]) * t).astype(int).clip(0, w - 1) + 1
+        y = np.rint(a[1] + (b[1] - a[1]) * t).astype(int).clip(0, h - 1) + 1
+        return not drawn[y, x].any()
+    return clear
+
+
 def _bridge(reference, lines):
     """向きのよく揃った端どうしを、間が人の線（drawn_truth）の上にあるときだけ、BRIDGE_GAP まで離れていても 1 本につなぐ。
     影と光の境で切った所は人の線に無いので跨がない"""
@@ -600,7 +889,11 @@ def _bridge(reference, lines):
     sx, sy = tw / w, th / h
     near = distance_transform_edt(~truth) <= TOLERANCE
 
+    clear = _clear_between(lines, (w, h))
+
     def accept(a, b):
+        if not clear(a, b):
+            return False
         n = max(2, int(math.dist(a, b)))
         t = np.linspace(0.0, 1.0, n + 1)[1:-1]
         xs = np.clip(np.rint((a[0] + (b[0] - a[0]) * t) * sx).astype(int), 0, tw - 1)
@@ -609,16 +902,28 @@ def _bridge(reference, lines):
     return _link(lines, BRIDGE_GAP * min(w, h), turn=BRIDGE_TURN, accept=accept)
 
 
-def _trim_doubles(lines, size):
-    """長い線から順に置き、置いた線の DOUBLE 画素の内を並んで走る所だけを切る（並んだ 2 本目の所を消し、残りの線は残す）"""
+def _headings(dense):
+    """1 画素おきの点の列の、点ごとの向き（長さ 1）。前後 3 点の幅で読む（画素の段の向きを読まない）"""
+    import numpy as np
+
+    q = np.asarray(dense, float)
+    at = np.arange(len(q))
+    t = q[np.minimum(at + 3, len(q) - 1)] - q[np.maximum(at - 3, 0)]
+    return t / np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+
+
+def _trim_doubles(lines, size, near=DOUBLE, shortest=None, along=None):
+    """長い線から順に置き、置いた線の DOUBLE 画素の内を並んで走る所だけを切る（並んだ 2 本目の所を消し、残りの線は残す）。
+    along を渡すと、向きの内積がそれ以上の所だけを並んで走るとみる（小さな瞳の丸の下半分が、上半分の 2 本目として消えた）"""
     import numpy as np
 
     from atelier.ai import stroke_shapes as sh
 
     w, h = size
-    near = np.zeros((h, w), bool)
-    disk = [(dy, dx) for dy in range(-DOUBLE, DOUBLE + 1) for dx in range(-DOUBLE, DOUBLE + 1) if dy * dy + dx * dx <= DOUBLE * DOUBLE]
-    shortest = TRIM_MIN * min(w, h)
+    reach, near = near, np.zeros((h, w), bool)
+    heading = np.zeros((h, w, 2), np.float32) if along is not None else None
+    disk = [(dy, dx) for dy in range(-reach, reach + 1) for dx in range(-reach, reach + 1) if dy * dy + dx * dx <= reach * reach]
+    shortest = TRIM_MIN * min(w, h) if shortest is None else shortest
 
     def length(p):
         return sum(math.dist(a, b) for a, b in zip(p, p[1:]))
@@ -628,9 +933,11 @@ def _trim_doubles(lines, size):
         q = np.rint(np.asarray(dense)).astype(int)
         xs, ys = q[:, 0].clip(0, w - 1), q[:, 1].clip(0, h - 1)
         on = near[ys, xs]
+        if along is not None:
+            on = on & (np.abs((heading[ys, xs] * _headings(dense)).sum(1)) >= along)
         # 端の数画素は分かれ目でほかの線に触れるのが当たり前なので、2 本目と数えない
-        on[:DOUBLE + 2] = False
-        on[-(DOUBLE + 2):] = False
+        on[:reach + 2] = False
+        on[-(reach + 2):] = False
         if on.any():
             runs = np.split(np.arange(len(dense)), np.flatnonzero(np.diff(on.astype(int)) != 0) + 1)
             pieces = [[dense[k] for k in r] for r in runs if not on[r[0]]]
@@ -639,55 +946,25 @@ def _trim_doubles(lines, size):
             pieces = [line]
         for piece in pieces:
             kept.append(piece)
-            d = np.rint(np.asarray(sh.densify(piece, 1.0) + [tuple(piece[-1])])).astype(int)
+            laid = sh.densify(piece, 1.0) + [tuple(piece[-1])]
+            d = np.rint(np.asarray(laid)).astype(int)
             px, py = d[:, 0].clip(0, w - 1), d[:, 1].clip(0, h - 1)
-            for dy, dx in disk:
-                near[(py + dy).clip(0, h - 1), (px + dx).clip(0, w - 1)] = True
+            way = _headings(laid) if along is not None else None
+            _stamp(near, heading, px, py, disk, way)
     return kept
 
 
-def _soft_share(reference, lines, inked=None):
-    """線ごとに、毛羽の点（暗い谷でも色の境でもなく、明るさの段も小さい所）の割合。
-    inked に list を渡すと、線ごとの描いた線の点（真ん中が両脇より SOFT_VALLEY 以上暗い谷）の割合を足す"""
-    import numpy as np
-    from scipy.ndimage import gaussian_filter, map_coordinates
-    from skimage.color import rgb2lab
-
-    lab = rgb2lab(np.asarray(reference.convert("RGB"), np.float32) / 255.0)
-    lab = np.stack([gaussian_filter(lab[..., c], 0.8) for c in range(3)], -1)
-    out = []
-    for line in lines:
-        r = np.asarray([p[:2] for p in line], np.float64)
-        if len(r) < 3:
-            out.append(0.0)
-            if inked is not None:
-                inked.append(0.0)
-            continue
-        t = np.gradient(r, axis=0)
-        t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
-        n = np.stack([-t[:, 1], t[:, 0]], 1)
-
-        def at(q):
-            return np.stack([map_coordinates(lab[..., c], [q[:, 1], q[:, 0]], order=1, mode="nearest") for c in range(3)], -1)
-        c, a, b = at(r), at(r + SOFT_SIDE * n), at(r - SOFT_SIDE * n)
-        valley = np.minimum(a[:, 0], b[:, 0]) - c[:, 0]
-        if inked is not None:
-            inked.append(float((valley >= SOFT_VALLEY).mean()))
-        hue = np.hypot(*(a[:, 1:] - b[:, 1:]).T)
-        step = np.abs(a[:, 0] - b[:, 0])
-        out.append(float(((valley < SOFT_VALLEY) & (hue < SOFT_HUE) & (step < SOFT_STEP)).mean()))
-    return out
-
-
-def _light_points(reference, line, lab, body, labels, ink=None):
-    """線の点（1 画素おき）ごとに、影と光の境（同じ物の中の明るさだけの段）かどうか"""
+def _light_points(lines, lab, body, labels, ink=None):
+    """線ごとの、点（1 画素おき。どの線も 3 点以上）が影と光の境（同じ物の中の明るさだけの段）かどうかの並び。
+    色は全部の線の点をまとめて 1 回で読む"""
     import numpy as np
     from scipy.ndimage import map_coordinates
 
-    r = np.asarray(line, np.float64)
-    if len(r) < 3:
-        return np.zeros(len(r), bool)
-    t = np.gradient(r, axis=0)
+    if not lines:
+        return []
+    each = [np.asarray(line, np.float64) for line in lines]
+    r = np.concatenate(each)
+    t = np.concatenate([np.gradient(e, axis=0) for e in each])
     t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
     n = np.stack([-t[:, 1], t[:, 0]], 1)
     h, w = body.shape
@@ -709,7 +986,12 @@ def _light_points(reference, line, lab, body, labels, ink=None):
     gray = np.minimum(ch, cl) < LIGHT_GRAY
     other = np.where(ch < cl, lo[:, 2], hi[:, 2])   # 色味のある側の b（負なら青・紫の寒色）
     tint = (np.maximum(ch, cl) < LIGHT_GRAY) | ((np.maximum(ch, cl) < LIGHT_TINT) & (other < 2.0))
+    # 影は暗くなる分だけ寒色に寄る。明るさがほぼ同じで色だけが違う境（茶色の髪と紺の壁）は物の境
+    tint &= (other > LIGHT_BLUE) | (np.hypot(hi[:, 1] - lo[:, 1], hi[:, 2] - lo[:, 2]) <= hi[:, 0] - lo[:, 0] + LIGHT_ONLY)
     same = np.where(gray, tint, (turn < LIGHT_HUE) & (np.minimum(ch, cl) > LIGHT_CHROMA * np.maximum(ch, cl)))
+    # 肌の赤み（頬、膝、指先）: 両脇とも明るい暖色で、色が少し赤いだけの所は塗りの色の移り
+    same |= ((lo[:, 0] > BLUSH_LIGHT) & (np.minimum(ch, cl) > LIGHT_GRAY) & (np.minimum(hi[:, 1:], lo[:, 1:]).min(axis=1) > -LIGHT_GRAY)
+             & (np.hypot(hi[:, 1] - lo[:, 1], hi[:, 2] - lo[:, 2]) < BLUSH_TINT))
     ya, xa = cell(qa)
     yb, xb = cell(qb)
     same &= body[ya, xa] == body[yb, xb]   # 人物と背景の境は形の輪郭
@@ -718,7 +1000,8 @@ def _light_points(reference, line, lab, body, labels, ink=None):
     if ink is not None:
         yc, xc = cell(r)
         same &= ~(ink[yc, xc] & (hi[:, 0] > LIGHT_LIT))
-    return same & (valley < LIGHT_VALLEY) & (ridge < LIGHT_VALLEY) & (ratio > LIGHT_RATIO)
+    found = same & (valley < LIGHT_VALLEY) & (ridge < LIGHT_VALLEY) & (ratio > LIGHT_RATIO)
+    return np.split(found, np.cumsum([len(e) for e in each])[:-1])
 
 
 def _figure(lab):
@@ -761,12 +1044,13 @@ def _cut_light(reference, lines, shortest=None):
     def length(p):
         return sum(math.dist(a, b) for a, b in zip(p, p[1:]))
     out = []
-    for line in lines:
-        dense = sh.densify(line, 1.0) + [tuple(line[-1])]
+    spots = [sh.densify(line, 1.0) + [tuple(line[-1])] for line in lines]
+    lit = iter(_light_points([[p[:2] for p in dense] for dense in spots if len(dense) >= LIGHT_RUN], lab, body, labels, ink))
+    for line, dense in zip(lines, spots):
         if len(dense) < LIGHT_RUN:
             out.append(line)
             continue
-        light = median_filter(_light_points(reference, [p[:2] for p in dense], lab, body, labels, ink).astype(np.uint8), 5, mode="nearest") > 0
+        light = median_filter(next(lit).astype(np.uint8), 5, mode="nearest") > 0
         runs = np.split(np.arange(len(dense)), np.flatnonzero(np.diff(light.astype(int)) != 0) + 1)
         for r in runs:
             if light[r[0]] and len(r) < LIGHT_RUN:
@@ -988,13 +1272,6 @@ def _loop(points, length, unit):
     return len(points) > 2 and math.dist(points[0][:2], points[-1][:2]) < LOOP_GAP * unit and length < LOOP * unit
 
 
-def _around(mask, point):
-    y, x = point
-    h, w = mask.shape
-    return {(y + dy, x + dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
-            if (dy or dx) and 0 <= y + dy < h and 0 <= x + dx < w and mask[y + dy, x + dx]}
-
-
 _TRUTH = {}   # 同じ参照の絵の正解の線は 1 回だけ測る（清書のつなぎと足す線が同じ絵で 2 回測り、1 回 3〜5 秒かかった）
 
 
@@ -1015,9 +1292,9 @@ def _drawn_truth(reference):
 
     from atelier.ai import figure_ink
 
-    skeleton = source(reference)
+    core, skeleton, _ = drawn_and_edges(reference)   # 描かれた線は、両脇が影と光でも人が引いた線なので、影の境として除かない
     if not skeleton.any():
-        return skeleton
+        return core
     work, _ = _work(reference)
     chains = [[(float(x), float(y)) for y, x in c] for c in figure_ink._chains(skeleton) if len(c) >= 2]
     keep = np.zeros_like(skeleton)
@@ -1025,7 +1302,7 @@ def _drawn_truth(reference):
     for piece in _cut_light(work, chains, shortest=0.0):
         q = np.rint(np.asarray(piece)).astype(int)
         keep[q[:, 1].clip(0, h - 1), q[:, 0].clip(0, w - 1)] = True
-    return keep & skeleton
+    return core | (keep & skeleton)
 
 
 def agreement(line_art, reference) -> dict:
