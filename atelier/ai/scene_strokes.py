@@ -804,11 +804,10 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
     w, h = size
     # Keep standard Pro landscape canvases at full size when identifying
     # paint areas. Downsampling blends narrow markings into the ground.
-    limit = (960 if figure else 1400) if protect_edges else (640 if figure else 1152)
-    if figure and protect_edges and ink_guide is not None:
-        # The last, ink-guided retry must not average thin adjacent
-        # shapes before segmenting standard-sized portrait canvases.
-        limit = 1400
+    # 人物の絵は初めから細い面を残す。640 画素へ縮めて広い面に分けると、指・瞳・髪の束が背景や隣の面と平均され、
+    # 挙げた手の指 3 本の肌の色が背景に消えた（B-494）。描き直しの回（protect_edges）は、縮めずに分ける
+    fine = figure or protect_edges
+    limit = 1400 if protect_edges else (960 if figure else 1152)
     ratio = min(1.0, limit / max(w, h))
     work = reference.convert("RGB").resize((max(2, round(w * ratio)), max(2, round(h * ratio))),
                                            Image.Resampling.BOX)
@@ -818,25 +817,20 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
     min_area = 7 if figure else max(14, round(work.width * work.height * 0.00015))
     # A rejected first attempt has already shown that coarse areas are too
     # destructive. Keep narrow contours by using smaller regions and less blur.
-    regions = felzenszwalb(rgb, scale=(45 if figure else 60) if protect_edges else (80 if figure else 100),
-                           sigma=0.45 if protect_edges else (0.8 if figure else 0.65),
-                           min_size=max(4, min_area // 2) if protect_edges else min_area)
+    regions = felzenszwalb(rgb, scale=(45 if figure else 60) if fine else 100,
+                           sigma=0.45 if fine else 0.65,
+                           min_size=max(4, min_area // 2) if fine else min_area)
     next_id = int(regions.max()) + 1
     claimed = np.zeros(regions.shape, bool)
     for _, area, mask, _ in sorted(_chromatic_regions(rgb), key=lambda item: item[1], reverse=True):
         if (claimed & mask).sum() > 0.3 * area:
             continue
         claimed |= mask
-        if figure and not protect_edges:
-            regions[mask] = next_id
-            next_id += 1
-        else:
-            # The silhouette can separate object and background, but must
-            # not merge separate pigments again on a boundary-preserving retry.
-            inside = regions[mask]
-            _, groups = np.unique(inside, return_inverse=True)
-            regions[mask] = next_id + groups
-            next_id += int(groups.max()) + 1
+        # The silhouette can separate object and background, but must
+        # not merge separate pigments again.
+        _, groups = np.unique(regions[mask], return_inverse=True)
+        regions[mask] = next_id + groups
+        next_id += int(groups.max()) + 1
     if parts is not None:
         # A region may have similar colors on both sides of a part boundary.
         # Give the two sides independent paint actions and pigment samples.
@@ -871,7 +865,8 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
     drawn = 0
     for i, color in colors:
         stop()
-        box = bounds[i]
+        # 元の大きさへ広げると、近い色の隣に全部を譲って消える面がある。一番大きい番号の面が消えると bounds はその分短い（B-496）
+        box = bounds[i] if i < len(bounds) else None
         if box is None:
             continue
         ys, xs = box
@@ -887,7 +882,12 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
     stop()
     layer, touches = _small_touches(layer, full, ids)
     drawn += touches
-    return layer.filter(ImageFilter.GaussianBlur(0.25 if protect_edges else (0.65 if figure else 0.30))), drawn
+    if figure:
+        # なだらかに色の変わる広い所（夜空、肌）は、面の 1 色が端で手本からずれる。広くずれた所だけをもう一度塗る（B-494）
+        stop()
+        layer, touches = _small_touches(layer, full, ids, WIDE_GAP, WIDE_MIN_AREA)
+        drawn += touches
+    return layer.filter(ImageFilter.GaussianBlur(0.65 if figure and not protect_edges else (0.25 if fine else 0.30))), drawn
 
 
 # A pixel is corrected when it differs from the reference by more than this
@@ -898,6 +898,8 @@ TOUCH_GAP = 48
 # with the long side beyond TOUCH_SIDE so a 4K picture does not need several
 # times more strokes for the same marks (私の推測).
 TOUCH_MIN_AREA = 8
+WIDE_GAP = 20          # 広い面のずれとして塗り直す差と、その広さ（画素。私の推測）
+WIDE_MIN_AREA = 60
 TOUCH_SIDE = 1216
 # Width of one pigment step when grouping the pixels of a touch (私の推測).
 TOUCH_STEP = 40
@@ -942,7 +944,7 @@ def _snap_regions(regions, pigments, full, size):
     return out
 
 
-def _small_touches(layer, full, ids):
+def _small_touches(layer, full, ids, off=None, least=None):
     """Correct, at full size, the places where the large areas lost the reference.
     Each connected group of similar reference colours gets one mean pigment."""
     import numpy as np
@@ -952,7 +954,7 @@ def _small_touches(layer, full, ids):
     paint = np.asarray(layer).copy()
     ref = full.astype(np.int32)
     gap = np.sqrt(((paint.astype(np.int32) - ref) ** 2).sum(axis=-1))
-    wrong = gap > TOUCH_GAP
+    wrong = gap > (TOUCH_GAP if off is None else off)
     # Bright marks above the painted area belong to the highlight step, which
     # finds them with the same measure (highlights()). Putting them back here
     # would leave that step nothing to paint.
@@ -968,7 +970,7 @@ def _small_touches(layer, full, ids):
     groups = label(key, background=0, connectivity=2)
     flat = groups.ravel()
     counts = np.bincount(flat)
-    keep = counts >= TOUCH_MIN_AREA * max(1.0, max(ids.shape) / TOUCH_SIDE)
+    keep = counts >= (TOUCH_MIN_AREA if least is None else least) * max(1.0, max(ids.shape) / TOUCH_SIDE)
     keep[0] = False
     if not keep[1:].any():
         return layer, 0

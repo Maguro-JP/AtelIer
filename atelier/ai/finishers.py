@@ -1224,8 +1224,8 @@ def hand_guard(src, out):
             if c.size and (np.isin(c, ARM_LABELS).mean() < 0.03 and np.isin(c, HEAD_LABELS).mean() > NOT_HAND_HEAD):
                 skipped += 1
                 continue
-        m0, bad0, _ = hands.measure(hands.best_crop(src, (x0, y0, x1, y1), float(ang)))
-        m1, bad1, _ = hands.measure(hands.best_crop(out, (x0, y0, x1, y1), float(ang)))
+        m0, bad0 = hands.measure_steady(src, (x0, y0, x1, y1), float(ang))
+        m1, bad1 = hands.measure_steady(out, (x0, y0, x1, y1), float(ang))
         unread = any(str(x).startswith("読めない") for x in list(bad0) + list(bad1))
         c0, c1 = (m0.get("fingers") or {}).get("count"), (m1.get("fingers") or {}).get("count")
         ratio = max((abs((m1.get(k) or 0) - (m0.get(k) or 0)) / max(1e-6, abs(m0.get(k) or 1)) for k in FINGERS), default=0)

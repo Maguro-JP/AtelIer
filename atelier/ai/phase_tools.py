@@ -1300,22 +1300,31 @@ def blotch_mask(image, protect_boxes=(), stop=None, flat=None):
     return Image.fromarray((keep * 255).astype("uint8")), count
 
 
-def new_blotch_mask(image, ref, protect_boxes=()):
+def new_blotch_mask(image, ref, protect_boxes=(), known=None):
     """土台（ref）と比べて、新しくできた斑点だけの囲み（L の絵）と数を返す。
 
     土台が初めから持っている斑点は、下塗りの検品でも崩れに数えない（土台の分は差し引いて
     数える）ので、直しで消すのも新しい分だけにする。土台と重なる斑点を消すと、土台の
     質感まで消して絵を変える。重なりは斑点の半分以上が土台の斑点（数画素のずれは膨らませて
-    見る）と重なるかで決める。ref が無い・大きさが違うときは、絵の斑点を全部返す"""
+    見る）と重なるかで決める。土台の同じ所と色が同じ塊（鎧の光、ベルト）も、土台に描かれている物なので外す（B-495）。
+    known は、もう測ってある土台の斑点の囲み（(囲み,) の組）。ref が無い・大きさが違うときは、絵の斑点を全部返す"""
     mask, n = blotch_mask(image, protect_boxes)
     if mask is None or ref is None or ref.size != image.size:
         return mask, n
-    return _without_known(mask, n, blotch_mask(ref, protect_boxes)[0])
+    return _without_known(mask, n, known[0] if known else blotch_mask(ref, protect_boxes)[0],
+                          None if _colorless_base(image, ref) else (image, ref))
 
 
-def _without_known(mask, n, rmask):
-    """斑点の囲み（mask、n 個）から、土台の斑点の囲み（rmask）と半分以上重なる物を外す（new_blotch_mask の後半）"""
-    if mask is None or rmask is None:
+BLOTCH_LIKE = 30          # 塊の中の色の差（チャンネルの最大の平均）が土台とこれ以内なら、土台に描かれている物とみる。
+#                           斑点は面の色から 36 より離れた塊なので、それより小さくする（私の推測。騎士の絵の鎧の光とベルトは 14〜25）
+
+BLOTCH_OFF = 36           # 土台と違う色とみる差。blotch_mask が面の色との違いを見る境と同じ
+
+
+def _without_known(mask, n, rmask, pair=None):
+    """斑点の囲み（mask、n 個）から、土台の斑点の囲み（rmask）と半分以上重なる物と、土台の同じ所と色が同じ物を外す
+    （new_blotch_mask の後半）。pair は（絵、土台）。土台が色を持たないときは None"""
+    if mask is None or (rmask is None and pair is None):
         return mask, n
     import numpy as np
     from PIL import Image
@@ -1324,7 +1333,11 @@ def _without_known(mask, n, rmask):
     except Exception:   # noqa: BLE001  scipy が無ければ分けられない（全部を返す）
         return mask, n
     m = np.asarray(mask) > 0
-    known = ndimage.binary_dilation(np.asarray(rmask) > 0, iterations=3)   # 描き重ねで数画素ずれた同じ斑点を、同じ物とみる
+    gap = None
+    if pair is not None:
+        a, b = (np.asarray(im.convert("RGB"), np.int16) for im in pair)
+        gap = np.abs(a - b).max(axis=2)
+    known = np.zeros(m.shape, bool) if rmask is None else ndimage.binary_dilation(np.asarray(rmask) > 0, iterations=3)   # 描き重ねで数画素ずれた同じ斑点を、同じ物とみる
     lab, _total = ndimage.label(m)
     keep = np.zeros(m.shape, bool)
     count = 0
@@ -1334,6 +1347,16 @@ def _without_known(mask, n, rmask):
         comp = lab[sl] == k
         if (comp & known[sl]).sum() * 2 >= comp.sum():
             continue   # 半分以上が土台の斑点と重なる。土台からあった物として消さない
+        if gap is not None and gap[sl][comp].mean() <= BLOTCH_LIKE:
+            # 土台に描かれている物を、そのとおりに塗った所。消すと鎧の光やベルトが灰色の塊になる。
+            # その中に土台と違う色の塊があれば、それだけを斑点とする（太さは blotch_mask と同じ物差し）
+            off, cores = ndimage.label(ndimage.binary_fill_holes(comp & (gap[sl] > BLOTCH_OFF)))
+            depth = ndimage.distance_transform_edt(np.pad(off > 0, 1))[1:-1, 1:-1]
+            for c in range(1, cores + 1):
+                if depth[off == c].max() >= 3:
+                    keep[sl] |= off == c
+                    count += 1
+            continue
         keep[sl] |= comp
         count += 1
     if not count:
@@ -1448,36 +1471,43 @@ def mend_blotches(image, ref=None, protect_boxes=(), stop=None):
     """土台には無かった斑点を埋めた絵と、埋めた囲みを返す。新しい斑点が無ければ (image, None)。
 
     本物の絵の下塗りは、1 回埋めても隣の色との組で小さい斑点が残り、次の直しは変わり方が小さくて効かなかった扱いになる。
-    検品と同じ数え方で土台の数以下になるまで、減る間は埋め直す。画素ごとの色で減らなくなったら、斑点ごとの 1 色で埋める。
+    検品と同じ数え方（new_blotch_mask）で新しい斑点が無くなるまで、減る間は埋め直す。画素ごとの色で減らなくなったら
+    斑点ごとの 1 色で埋め、それでも減らない所だけは土台の色をそのまま置く（土台と同じ色の塊は斑点ではない）。
     stop は止める合図を見る関数（実寸では数秒かかるので、数える間も埋める間も見る）"""
-    from PIL import ImageChops
+    from PIL import Image, ImageChops
     flat = _mode_flat(image, stop)
     mask, n = blotch_mask(image, protect_boxes, stop, flat)
     if mask is None:
         return image, None
-    known, allowed = blotch_mask(ref, protect_boxes, stop) if ref is not None else (None, 0)
-    if ref is not None and ref.size != image.size:
-        known = None
-    mask, _n = _without_known(mask, n, known)
+    same = ref is not None and ref.size == image.size
+    known = blotch_mask(ref, protect_boxes, stop)[0] if same else None
+    colored = same and not _colorless_base(image, ref)
+
+    def new(found, have, im):
+        return _without_known(found, have, known, (im, ref) if colored else None)
+
+    mask, left = new(mask, n, image)
     if mask is None:
         return image, None
     area = area_fill(image, mask)   # 埋め直しの回でも、前の埋め方（元の下塗りから取った面の色）より暗い画素を増やさない
-    out, done, single = blotch_fill(image, mask, ref, area=area, stop=stop), mask, False
-    flat = _mode_flat(out, stop, (image, flat))
-    found, have = blotch_mask(out, protect_boxes, stop, flat)
-    while have > allowed:
-        mask, _n = _without_known(found, have, known)
-        if mask is None:
-            break
+    out, done, single = image, None, False
+    while mask is not None:
         tried = blotch_fill(out, mask, ref, single=single, area=area, stop=stop)
         tried_flat = _mode_flat(tried, stop, (out, flat))
-        tried_found, now = blotch_mask(tried, protect_boxes, stop, tried_flat)
-        if now < have:
-            out, flat, found, have, done = tried, tried_flat, tried_found, now, ImageChops.lighter(done, mask)
-        elif single:
-            break
-        else:
+        found, now = new(*blotch_mask(tried, protect_boxes, stop, tried_flat), tried)
+        if done is None or now < left:
+            out, flat, done = tried, tried_flat, mask if done is None else ImageChops.lighter(done, mask)
+            mask, left = found, now
+        elif not single:
             single = True
+        else:
+            break
+    if colored:
+        # 埋めた色が土台から離れたままの所（減らなかった斑点、すぐ外に近い色の無い所）は、土台の色をそのまま置く
+        done = done if mask is None else ImageChops.lighter(done, mask)
+        far = _without_known(done, 0, None, (out, ref))[0]
+        if far is not None:
+            out = Image.composite(ref.convert("RGB"), out.convert("RGB"), far)
     return out, done
 
 
@@ -1553,6 +1583,20 @@ def color_count(image, m=None):
     total = max(float(counts.sum()), 1.0)
     return sum(1 for _c, members in _color_groups(pal, counts, COLOR_SAME)
                if counts[members].sum() / total >= COLOR_KIND_SHARE)
+
+
+def off_base_share(image, ref):
+    """主役のうち、土台（ref）の同じ所と色が違う画素（COLOR_SAME の 2 倍より離れた画素）の割合。比べられなければ None。
+    土台に無い色が増えたのなら、その色は COLOR_KIND_SHARE 以上を占める。それより少なければ、色の数の差は
+    中央値切りの区切りの揺れで、色が散ったのではない（B-494）"""
+    import numpy as np
+    if ref is None or ref.size != image.size:
+        return None
+    m = silhouette(image)
+    if m.sum() < 50:
+        return None
+    a, b = (np.asarray(im.convert("RGB"), np.int16) for im in (image, ref))
+    return float((np.abs(a - b).max(axis=2)[m] > 2 * COLOR_SAME).mean())
 
 
 POSTERIZE_FRAGMENT = 0.0005   # 色を寄せる: 主役の面積のこの割合より小さい欠片だけを寄せる（768 画素の人物で約 30 画素。私の推測）

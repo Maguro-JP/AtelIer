@@ -172,5 +172,58 @@ class FingerCountImageTest(unittest.TestCase):
                     self.assertIn(h["measure"]["fingers"]["count"], allowed)
 
 
+class SteadyRead(unittest.TestCase):
+    """1 回の切り出しで揺れた指摘を、読めた回の過半数で決める（B-497）"""
+
+    def run_reads(self, notes):
+        import hands
+        from unittest.mock import patch
+        from PIL import Image
+        im = Image.new("RGB", (300, 300), "white")
+        reads = iter([({"presence": 0.9, "n": i}, list(bad), None) for i, bad in enumerate(notes)])
+        with patch.object(hands, "best_crop", return_value=(im, (0, 0, 300, 300), 0.0)), \
+                patch.object(hands, "_refit", return_value=im), \
+                patch.object(hands, "measure", side_effect=lambda _c: next(reads)):
+            return hands.measure_steady(im, (0, 0, 300, 300), 0.0)
+
+    def test_a_note_seen_in_a_minority_of_reads_is_dropped(self):
+        m, bad = self.run_reads([["指が多い（親指の外に 6 本。4 本のはず）"], [], ["index 1.02（0.8〜1.0）"], [], []])
+        self.assertEqual(bad, [])
+        self.assertEqual(m["n"], 1)   # 数値も、指摘の無い読みから取る
+
+    def test_a_note_seen_in_most_reads_stays_whatever_its_number(self):
+        _m, bad = self.run_reads([["指が多い（親指の外に 5 本。4 本のはず）"], ["指が多い（親指の外に 6 本。4 本のはず）"], [],
+                                  ["指が多い（親指の外に 5 本。4 本のはず）"], []])
+        self.assertEqual(len(bad), 1)
+        self.assertIn("指が多い", bad[0])
+
+    def test_unreadable_reads_do_not_vote(self):
+        """読めない回が 2 回混ざっても、読めた 3 回のうち 2 回で出た崩れは残る"""
+        _m, bad = self.run_reads([["ring 0.6（0.85〜1.02）"], ["読めない: 手らしさ 0.3"], ["ring 0.7（0.85〜1.02）"],
+                                  ["読めない: 手らしさ 0.2"], []])
+        self.assertEqual([b[:4] for b in bad], ["ring"])
+
+    def test_mostly_unreadable_hand_is_unreadable(self):
+        _m, bad = self.run_reads([[], ["読めない: 手らしさ 0.3"], ["読めない: 手らしさ 0.3"], ["読めない: 手らしさ 0.3"], []])
+        self.assertTrue(bad[0].startswith("読めない"))
+
+
+class GapJoinedToFinger(unittest.TestCase):
+    """指と隣の隙間（肌に近い灰色の背景）が、輪郭の線の薄い所でつながっても、指の側だけを指の筋とする（B-497）"""
+
+    PALM = np.array([250.0, 221.0, 210.0])
+
+    def test_split_at_the_hue_step(self):
+        import hands
+        gap = np.array([222.0, 208.0, 214.0])
+        col = np.vstack([np.tile(gap, (20, 1)), np.tile(self.PALM, (18, 1))])
+        self.assertAlmostEqual(hands._hue_step(col, self.PALM, 5), 20, delta=1)
+
+    def test_a_shaded_finger_is_not_split(self):
+        import hands
+        col = self.PALM * np.linspace(1.0, 0.6, 38)[:, None]   # 影でなだらかに暗くなる指
+        self.assertIsNone(hands._hue_step(col, self.PALM, 5))
+
+
 if __name__ == "__main__":
     unittest.main()

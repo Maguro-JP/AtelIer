@@ -3,7 +3,8 @@
 前は人物の面を長い辺 640 画素まで縮めて分け、番号を NEAREST で元の大きさへ戻していたので、
 縁が縮めた倍率の階段になり、目・口が隣の面に吸われた。手本の顔との違い（どれかの色で差が 30 を
 超える画素）は、正面の切り出しで 9.3%、三面図の正面（1940 画素）で 16.3% あった。
-値の上限は、直した後の値（4.6%、7.7%）に少しゆとりを足したもの（私の推測）。
+人物は初めから細い面で塗る（B-494。広い面では指の肌の色が背景に消えた）ので、違いは 2.5% と 2.2%、筆は 11,112 本と 7,882 本。
+値の上限は、その値に少しゆとりを足したもの（私の推測）。
 """
 import unittest
 from pathlib import Path
@@ -16,9 +17,9 @@ from atelier.ai import scene_strokes
 ROOT = Path(__file__).resolve().parent.parent
 # 絵、顔の囲み、顔の違いの上限、筆の数の上限
 CASES = {
-    "front": (ROOT / "tests/fixtures/swordswoman-front.png", None, (190, 190, 370, 320), 0.06, 4200),
+    "front": (ROOT / "tests/fixtures/swordswoman-front.png", None, (190, 190, 370, 320), 0.035, 12500),
     "sheet": (ROOT / "library/feedback/settei/2026-10-18/swordswoman/swordswoman-1-main.jpg",
-              (200, 220, 780, 2160), (200, 160, 380, 340), 0.10, 3000),
+              (200, 220, 780, 2160), (200, 160, 380, 340), 0.035, 9000),
 }
 
 
@@ -50,6 +51,33 @@ class FlatColorFaceTest(unittest.TestCase):
                 self.assertLess(ratio, 1.3)
                 # 大きく塗ってから小さく直す。筆の数を増やしすぎない
                 self.assertLess(strokes, most_strokes)
+
+    def test_fingers_against_a_similar_background_keep_the_skin_color(self):
+        """背景と明るさの近い、幅 11 画素の指 3 本の色が、最初の下塗りで背景に混ざらない（B-494）"""
+        from PIL import ImageDraw, ImageFilter
+        skin, wall = (246, 214, 200), (222, 208, 212)
+        big = Image.new("RGB", (832 * 2, 1216 * 2), wall)
+        d = ImageDraw.Draw(big)
+        tips = [((620, 700), (520, 560)), ((640, 690), (590, 520)), ((610, 715), (490, 630))]
+        for a, b in tips:
+            for width, color in ((26, (150, 110, 105)), (20, skin)):
+                d.line([a[0] * 2, a[1] * 2, b[0] * 2, b[1] * 2], fill=color, width=width)
+        reference = big.resize((832, 1216), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(0.5))
+        paint, _strokes = scene_strokes.flat_color(reference, reference.size, stop=lambda: None, figure=True)
+        for a, b in tips:
+            for t in (0.3, 0.5, 0.7, 0.9):
+                x, y = round(a[0] + t * (b[0] - a[0])), round(a[1] + t * (b[1] - a[1]))
+                self.assertLess(np.abs(np.array(paint.getpixel((x, y)), int) - np.array(reference.getpixel((x, y)), int)).max(), 8, (x, y))
+
+    def test_a_coat_like_the_reference_is_not_called_scattered(self):
+        """色の数え方は 1〜3 色揺れる。土台のとおりの塗りは散ったとせず、土台に無い色が 2% を超えて混ざれば分かる（B-494）"""
+        from atelier.ai import phase_tools as pt
+        reference = Image.open(CASES["front"][0]).convert("RGB")
+        paint = scene_strokes.flat_color(reference, reference.size, stop=lambda: None, figure=True)[0].convert("RGB")
+        self.assertLess(pt.off_base_share(paint, reference), pt.COLOR_KIND_SHARE)
+        x0, y0, x1, y1 = CASES["front"][2]
+        paint.paste((40, 200, 60), (x0, y1, x1, y1 + 120))
+        self.assertGreater(pt.off_base_share(paint, reference), pt.COLOR_KIND_SHARE)
 
 
 if __name__ == "__main__":

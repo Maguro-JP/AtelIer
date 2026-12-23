@@ -58,44 +58,54 @@ class UndercoatBlotchDarkTest(unittest.TestCase):
         axolotl = lib / "feedback/stylize/2026-10-19/axolotl-real/axolotl-real-pointillism-s1.jpg"
         knight = lib / "feedback/baseline/2026-10-18/knight/knight-stand-s5.jpg"
         yukionna = lib / "daily/2026-10-13/05-yukionna.png"
-        for path, size, near in ((knight, (832, 1216), 1.1), (knight, (1024, 1536), 1.1),
-                                 (yukionna, (1024, 1536), None), (axolotl, (1536, 1024), None)):
+        for path, size in ((knight, (832, 1216)), (knight, (1024, 1536)), (yukionna, (1024, 1536)), (axolotl, (1536, 1024))):
             with self.subTest(path=path.name, size=size):
                 ref = Image.open(path).convert("RGB").resize(size)
                 coat = scene_strokes.flat_color(ref, size, stop=lambda: None, figure=True)[0].convert("RGB")
                 mask = pt.new_blotch_mask(coat, ref)[0]
-                m = np.asarray(mask) > 0
+                out, filled = pt.mend_blotches(coat, ref)
+                self.assertEqual(pt.new_blotch_mask(out, ref)[1], 0)   # 検品の数え方で、新しい斑点が残らない
+                if mask is None:   # 土台のとおりに塗れている（騎士の鎧の光とベルト）。直しは 1 画素も変えない
+                    self.assertIsNone(filled)
+                    self.assertEqual(out.tobytes(), coat.tobytes())
+                    continue
+                m = np.asarray(filled) > 0
 
                 def measure(im):
                     a, r = np.asarray(im.convert("RGB"), float), np.asarray(ref, float)
                     light = (pt.luminance(im).astype(float) - pt.luminance(ref).astype(float))[m]
                     return np.abs(a - r).max(axis=2)[m].mean(), (light < -60).sum(), (light > 60).sum()
-                out = pt.mend_blotches(coat, ref)[0]
                 now, old, before = measure(out), measure(pt.area_fill(coat, mask)), measure(coat)
                 self.assertLess(now[0], old[0] * .6)
+                self.assertLess(now[0], before[0])
                 self.assertLessEqual(now[1], old[1])
-                self.assertLess(now[2], old[2] * .2)
-                if near:
-                    self.assertLess(now[0], before[0] * near)
-                self.assertLessEqual(pt.blotch_mask(out)[1], pt.blotch_mask(ref)[1])   # 検品の境（土台の数）
+                self.assertLessEqual(now[2], old[2] * .2)
 
-    def test_real_painting_does_not_drift_from_the_reference(self):
-        """本物の絵から取った下塗りで、斑点の所が土台から遠ざからず、新しい斑点は減ること（前の埋め方は 22 → 74）"""
-        size = (768, 512)
-        path = ROOT / "library/feedback/kakou/2026-10-31/capybara/capybara-bloom-s1.jpg"
-        ref = Image.open(path).convert("RGB").resize(size)
-        coat = scene_strokes.flat_color(ref, size, stop=lambda: None, figure=True)[0].convert("RGB")
-        mask, n = pt.new_blotch_mask(coat, ref)
-        self.assertGreater(n, 5)
-        m = np.asarray(mask) > 0
-
-        def off(im):
-            return np.abs(np.asarray(im, int) - np.asarray(ref, int)).max(axis=2)[m].mean()
-        out, filled = pt.mend_blotches(coat, ref)
-        self.assertLess(off(out), off(coat) * 1.1)
-        self.assertLessEqual(pt.blotch_mask(out)[1], pt.blotch_mask(ref)[1])   # 検品の境（土台の数）まで 1 回の直しで減る
+    def test_a_spot_inside_a_mark_of_the_reference_is_still_found_and_mended(self):
+        """土台のとおりに塗った鎧の光は残し、その中と、薄い背景に置いた違う色の斑点は見つけて直す（B-495）。
+        囲みの外は変えない"""
+        ref = Image.open(ROOT / "library/feedback/baseline/2026-10-18/knight/knight-stand-s5.jpg").convert("RGB").resize((832, 1216))
+        coat = scene_strokes.flat_color(ref, ref.size, stop=lambda: None, figure=True)[0].convert("RGB")
+        lump, spots = coat.copy(), [(300, 556, 308, 564), (300, 200, 308, 208)]   # 籠手の光の中、背景
+        for box in spots:
+            lump.paste((150, 60, 150), box)
+        self.assertEqual(pt.new_blotch_mask(lump, ref)[1], 2)
+        out, filled = pt.mend_blotches(lump, ref)
+        self.assertEqual(pt.new_blotch_mask(out, ref)[1], 0)
+        for box in spots:
+            gap = [np.abs(np.asarray(im.crop(box), int) - np.asarray(ref.crop(box), int)).mean() for im in (lump, out)]
+            self.assertLess(gap[1], gap[0] * .3, box)
         outside = np.asarray(filled) == 0
-        self.assertTrue((np.asarray(out)[outside] == np.asarray(coat)[outside]).all())   # 囲みの外は変えない
+        self.assertTrue((np.asarray(out)[outside] == np.asarray(lump)[outside]).all())
+
+    def test_a_real_painting_painted_like_the_reference_gets_no_mend(self):
+        """毛の細かい絵でも、土台のとおりに塗れた下塗りを斑点の直しが変えないこと（前の埋め方は斑点を 22 から 74 に増やした）"""
+        size = (768, 512)
+        ref = Image.open(ROOT / "library/feedback/kakou/2026-10-31/capybara/capybara-bloom-s1.jpg").convert("RGB").resize(size)
+        coat = scene_strokes.flat_color(ref, size, stop=lambda: None, figure=True)[0].convert("RGB")
+        out, filled = pt.mend_blotches(coat, ref)
+        self.assertIsNone(filled)
+        self.assertEqual(out.tobytes(), coat.tobytes())
 
     def test_without_colors_in_the_reference_the_area_color_is_used(self):
         """土台が無い・線の絵のときは、土台の紙の白を写さず、周りの面の色で埋める"""
