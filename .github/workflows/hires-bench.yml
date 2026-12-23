@@ -15,7 +15,7 @@ on:
         required: false
         default: "7"
       only:
-        description: "face・hand・whole を入れると、描き切らずに、小さい顔・崩れた手・絵の全部（裏の描き上げ）の描き直しだけを比べる（atelier/bench/face_bench.py）"
+        description: "face か hand を入れると、描き切らずに、小さい顔か崩れた手の描き直しだけを比べる（atelier/bench/face_bench.py）"
         required: false
         default: ""
 permissions:

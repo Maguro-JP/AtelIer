@@ -291,10 +291,12 @@ FIX = 0.55            # 顔・手・足の直し: 崩れた枠の中だけを描
 FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる。同じ強さでは崩れた指の形をなぞって同じ崩れが残った（昔の記録）が、
                       # 一気に強くすると囲みの中を丸ごと描き直す形になり、変化が大きくて崩れる。小さい変化を繰り返すと
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
-LIFT = 0.3            # 裏の描き上げ: 元の絵の全部を、頼みの言葉で描き込む強さ。顔だけの比べ（本物の模型の 2 枚）で、0.3 と 0.4 は同じ顔のまま瞳と
-                      # まぶたが整い、0.5 は顔の向きがずれた。変わりの少ない 0.3 にする
-LIFT_LEAST = 256      # 裏の描き上げ: 短い辺がこれより小さい絵には掛けない（模型の升目が 32 個に満たず、描き込む細部が入らない。私の推測）
-FACE_MOVED = 0.25     # 裏の描き上げ: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
+LIFT = 0.3            # 小さい顔の描き込み: 顔と髪の囲みの中を、頼みの言葉で描き直す強さ。本物の模型の 3 枚で、0.3 は同じ顔のまま瞳とまぶたが整い、
+                      # 0.4 は 1 枚で目と鼻が両目の間の 0.28 動き、0.5 は顔の向きがずれた
+LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
+LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
+TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
+FACE_MOVED = 0.25     # 小さい顔の描き込み: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
 SHINE = 0.35          # 目の光の直し: 目の囲みの中だけを描き直す強さ
 DETAIL_LEAST = 0.03   # ディテール: 主役の内側の質感の密度がこれ未満なら、ディテールが薄い（私の推測）
 SPECKS_MOST = 8       # ディテール: 描き重ねで増えた新しい暗い塊（ゴミの線・点）がこれを超えたら採用しない
@@ -643,26 +645,38 @@ def _mask(size, regions):
     return mask
 
 
-def lift_mask(size, parts):
-    """裏の描き上げで描き込む所。絵の全部から、手（形を直し終えた物。弱い描き直しでも指が崩れる）の囲みを除く"""
-    from PIL import Image, ImageChops
-    hands = [(tuple(h["box"]), "hand") for h in (parts or {}).get("hands") or [] if h.get("box") and h.get("seen", True)]
-    return ImageChops.subtract(Image.new("L", size, 255), _mask(size, hands))
-
-
-def broken_parts(before, after) -> list:
+def broken_parts(before, after, mask=None) -> list:
     """直す前より崩れた手・足・顔の枠と種類（hand / foot / face）。1 つずつ同じ所どうしで比べる。
-    合計の重さで比べると、直った手の陰で、正しかった手が崩れた絵を採る。崩れの無かった所が見つからなくなったときも、崩れたと数える"""
+    合計の重さで比べると、直った手の陰で、正しかった手が崩れた絵を採る。崩れの無かった所が見つからなくなったときも、崩れたと数える。
+    mask は描き直した囲み。枠の中をほとんど描き直していない所は比べない（同じ画素の手でも、周りが変わると検品の読みが揺れ、
+    本物の模型の絵で、触っていない手の指摘が 1 つ増えた）"""
     out = []
     for key, kind in (("hands", "hand"), ("feet", "foot"), ("faces", "face")):
         now = [h for h in after.get(key) or [] if h.get("box")]
         for h in before.get(key) or []:
             if not h.get("box") or not h.get("seen", True):
                 continue
-            same = [n for n in now if _same_place(tuple(h["box"]), tuple(n["box"]))]
+            box = tuple(h["box"])
+            if mask is not None and _share(mask.crop(tuple(int(v) for v in box))) < TOUCHED:
+                continue
+            same = [n for n in now if _same_place(box, tuple(n["box"]))]
             if (same and min(_severity(n.get("bad") or []) for n in same) > _severity(h.get("bad") or [])) or (not same and not h.get("bad")):
-                out.append((tuple(h["box"]), kind))
+                out.append((box, kind))
     return out
+
+
+def keep_base_color(base, drawn):
+    """描き込んだ絵の形を残し、色を元の絵に戻す。弱い描き込みでも、本物の模型は黒髪を赤く、肌を黄色く、茶色の瞳を灰紫に変えた。
+    色みは細かい所まで、明るさは大きなむらだけを合わせる（明るさまで細かく合わせると、動いた髪の束の影が元の所に残った）"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    a, b = (np.asarray(im.convert("RGB"), np.float32) for im in (base, drawn))
+    gap, side = a - b, min(base.size)
+    light = gap @ np.array([0.299, 0.587, 0.114], np.float32)
+    hue = np.stack([ndimage.gaussian_filter(gap[..., c] - light, side / 208) for c in range(3)], axis=2)
+    out = b + hue + ndimage.gaussian_filter(light, side / 35)[..., None]
+    return Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8))
 
 
 def _same_face(before, after) -> bool:
@@ -1873,13 +1887,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base = st["image"]
         s = st.get("seed_pick", st["seed"])
         if _explicit_scene(st["prompt"]):
-            if prefer_quality and not only_draw:
-                settle_lift()
             return draw_scene_atari(base, words)
         tool_atari = prefer_quality
         retry = st.pop("atari_retry", False) and base is not None
         hand_repairs = mend_atari_guide() if tool_atari and not only_draw and not retry else 0
-        base_repairs = settle_background() + settle_limbs() + settle_things() + settle_base() + settle_lift() if tool_atari and not only_draw and not retry else 0   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ進み、最後に絵の全部を描き上げる
+        base_repairs = settle_background() + settle_limbs() + settle_things() + settle_base() + settle_face() if tool_atari and not only_draw and not retry else 0   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ進み、最後に小さい顔を描き込む
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
             say("今のアタリを土台に描き直します")
@@ -4773,10 +4785,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         old, new = hands_of(raw, tags), hands_of(fixed, tags)
         before, after = flaws_at(old), flaws_at(new)
         lighter = after is not None and before is not None and _severity(after) < _severity(before)
-        if not lighter or _severity(new.get("bad", [])) >= _severity(old.get("bad", [])):
+        if not lighter:
             say(f"裏で描き直した{name}は、崩れが軽くならなかったので採りません")
             return None
-        if broken_parts(old, new):
+        if broken_parts(old, new, mask):
             say(f"裏で描き直した{name}は、正しかったほかの所を崩したので採りません")
             return None
         if pd.spots_added(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{name}」の土台の直し") is raw:
@@ -5002,70 +5014,51 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"アタリ: 線を引く前に、元の絵を {took} か所直しました")
         return took
 
-    def settle_lift():
-        """裏の描き上げ: 形の崩れを直し終えた元の絵を、線を引く前に、頼みの言葉で弱く描き込んで元より良い絵にする。返すのは採った数。
-        前の Pro は、一発で描いた絵の崩れた所だけを直し、あとは同じ絵を筆で写したので、うまく写せても一発の絵（Plus）と同じ止まりだった（F183）。
-        絵の全部を広げて描くので、升目に入りきらずに溶けていた瞳・髪の筋・服のしわ・背景の物に、描き直す余裕が出来る。
-        直し終えた手は触らない（lift_mask）。形が同じで、手足・顔・頼んだ物・汚れのどれも悪くならないときだけ採る。
-        絵の全部で採れなければ、顔の囲みの中だけで試す"""
+    def settle_face():
+        """アタリの仕事: 全身の絵のように小さく写った顔の、溶けた瞳・二重のまぶた・途切れた髪を、線を引く前に描き直す。返すのは採った数。
+        小さい顔は模型の升目に目が入りきらず、検品が崩れと読まなくても形が決まっていない。前の Pro はそのまま写したので、うまく写せても
+        一発の絵（Plus）と同じ止まりだった（F183）。絵を広げて顔の囲みの中だけを弱く描き直し、色は元の絵に戻す（keep_base_color）。
+        囲みの外は 1 画素も変えない。体・服・背景まで描き込むと、折り目やしわが 5〜14% 薄くなり、正しかった所が悪くなった"""
         from PIL import ImageChops
         base = st.get("base") or {}
         raw = base.get("image")
-        if raw is None or base.get("lifted") or min(raw.size) < LIFT_LEAST or not hasattr(painter, "redraw") or not can_fix:
+        if base.get("kind") not in ("person", "face") or raw is None or base.get("face_drawn") or not hasattr(painter, "redraw") or not can_fix \
+                or not re.search(r"\b(?:1girl|1boy|1other|solo)\b", st["prompt"]):
+            return 0   # 2 人より多い絵では、体の点がどの人の物か決まらない
+        before = base_points(raw)
+        box = pt.face_box(before)
+        if box is None or not all(k in before for k in ("left_eye", "right_eye")) \
+                or math.dist(before["left_eye"][:2], before["right_eye"][:2]) > LIFT_EYES:
             return 0
-        st["base"] = {**base, "lifted": True}   # 1 枚の元の絵に 1 回だけ（止めて続けたときも重ねて掛けない）
-        body, tags = base.get("kind") in ("person", "face"), st.get("base_tags")
-        old_parts = hands_of(raw, tags) if body else {}
-        before = base_points(raw) if body else {}
-        old_request = checks.request(raw, st["prompt"])
-        areas = [("絵の全部", lift_mask(raw.size, old_parts))]
-        if body and pt.face_box(before) is not None:
-            areas.append(("顔", _mask(raw.size, [(pt.face_box(before), "face")])))
-
-        def worse_than_base(new, request, parts):
-            """元の絵で正しかったのに、描き込んだ絵で悪くなった物の名前"""
+        st["base"] = {**base, "face_drawn": True}   # 1 枚の元の絵に 1 回だけ（止めて続けたときも重ねて掛けない）
+        tags, old_parts, old_request = st.get("base_tags"), hands_of(raw, st.get("base_tags")), checks.request(raw, st["prompt"])
+        hands = [(tuple(h["box"]), "hand") for h in old_parts.get("hands") or [] if h.get("box") and h.get("seen", True)]
+        mask = ImageChops.subtract(_mask(raw.size, [(box, "face")]), _mask(raw.size, hands))   # 顔の脇の手は、形を直し終えた物なので触らない
+        for k in range(LIFT_TRIES):
+            say("アタリ: 線を引く前に、小さく写った顔と髪を裏で描き込んでいます")
+            tell(st["prompt"])
+            drawn = painter.redraw(st["prompt"], st["seed"] + 389 + 101 * k, raw, mask, strength=LIFT, clean=True, on_step=on_step)
+            stop()
+            new = _inside(keep_base_color(raw, drawn.resize(raw.size) if drawn.size != raw.size else drawn), raw, mask)
+            parts, request = hands_of(new, tags), checks.request(new, st["prompt"])
             worse = []
             if not request.get("readable") or set(_missing(request)) - set(_missing(old_request)) \
                     or _severity(_people(request) + _extra(request)) > _severity(_people(old_request) + _extra(old_request)):
                 worse.append("頼んだ物")
-            if body and (not parts.get("readable") or _severity(parts.get("bad", [])) > _severity(old_parts.get("bad", []))
-                         or broken_parts(old_parts, parts)):
+            if not parts.get("readable") or broken_parts(old_parts, parts, mask):
                 worse.append("手・足・顔")
-            if body and not _same_face(before, points(new)):
+            if not _same_face(before, points(new)):
                 worse.append("顔の位置")
-            if base["kind"] == "person" and _severity(checks.body(new, st["prompt"], tags=request.get("read")).get("bad", [])) \
-                    > _severity(checks.body(raw, st["prompt"], tags=tags).get("bad", [])):
-                worse.append("体")
-            if pd.spots_added(raw, new) > SPECKS_MOST or admit(raw, new, f"「{name}」の描き上げ") is raw:
+            if pd.spots_added(raw, new) > SPECKS_MOST or admit(raw, new, "小さい顔の描き込み") is raw:
                 worse.append("汚れ")
-            return worse
-
-        for k, (name, mask) in enumerate(areas):
-            say(f"アタリ: 線を引く前に、{name}を裏で描き込み、元の絵より良くしています")
-            tell(st["prompt"])
-            drawn = painter.redraw(st["prompt"], st["seed"] + 389 + k, raw, mask, strength=LIFT, clean=True, on_step=on_step)
-            stop()
-            new = _inside(drawn, raw, mask)
-            parts = hands_of(new, tags) if body else None
-            kept = []
-            while body and (harmed := [spot for spot in broken_parts(old_parts, parts) if spot not in kept]):
-                # 正しかった足や手を崩した所だけは、元の絵のまま残す。1 回ごとに残す所が増えるので、必ず終わる
-                kept += harmed
-                mask = ImageChops.subtract(mask, _mask(raw.size, harmed))
-                new = _inside(drawn, raw, mask)
-                parts = hands_of(new, tags)
-            if kept:
-                say(f"描き込みで崩れた {len(kept)} か所は、元の絵のまま残しました")
-            request = checks.request(new, st["prompt"])
-            worse = worse_than_base(new, request, parts)
             if worse:
-                say(f"裏で描き込んだ{name}は、{'・'.join(worse)}が元の絵より悪くなったので採りません")
+                say(f"裏で描き込んだ顔は、{'・'.join(worse)}が元の絵より悪くなったので採りません")
                 continue
             put_base(new)
             memo["base_parts"] = (new, st["prompt"], request, parts)
             if on_base is not None:
                 on_base(new.copy())
-            say(f"アタリ: 線を引く前に、{name}を元の絵より良く描き込みました")
+            say("アタリ: 線を引く前に、小さく写った顔と髪を元の絵より良く描き込みました")
             return 1
         return 0
 
