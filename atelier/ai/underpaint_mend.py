@@ -114,6 +114,10 @@ def mend(fill, reference, method):
     for k in range(1, n + 1):
         part = labels == k
         out[part] = np.median(b[part], axis=0).round().astype(np.int16)
+    # 1 つの塊が物と紙、2 つの面にまたがると、1 色では片方の色がもう片方に乗る（輪郭の内側に紙の白、外側に服の色）。
+    # 塗ると手本から遠くなる画素は、前の下塗りのまま残す
+    worse = np.abs(out - b).max(axis=2) > np.abs(a - b).max(axis=2)
+    out[worse] = a[worse]
     if np.array_equal(out, a):
         return None
     return Image.fromarray(out.astype(np.uint8), "RGB")

@@ -2792,6 +2792,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("線の土台が線画らしくないため、色の絵をそのまま使います（線レイヤーは残してあります）")
             out = color
         st["layers"]["下塗り"] = color
+        memo["underpaint_layer"] = color   # 出口の見張りがレイヤーを外したあとも、直しは線を重ねる前の色から始める（recover_phase）
         for lname, limg in st["layers"].items():   # レイヤーはファイルにも残す（表示には出さない。あとで線画が残っているか確かめられる）
             limg.save(keep / f"layer-{4 + 1:02d}-{lname}.png")
         return {"image": out, "words": words, "gate_base": color,
@@ -5405,6 +5406,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             keep_pause(f"「{label}」が検品を通らないため保留", {"st": checkpoint})
         raise pausekeep.Paused(message, pause_key)
 
+    def underpaint_fill(rejected):
+        """下塗りの直しの土台にする、線を重ねる前の色だけの絵。出口の見張りが下塗りを捨てたあとはレイヤーに残っていないので、
+        描いた時に控えた物を使う。前は線を重ねた絵（rejected）を渡し、線の画素が「手本と違う色」に数えられて、
+        線の跡に周りの色（多くは紙の白）が塗られた（線の脇の白い線）"""
+        fill = (st.get("layers") or {}).get("下塗り")
+        kept = memo.get("underpaint_layer")
+        if fill is None and kept is not None and (rejected is None or kept.size == rejected.size):
+            fill = kept
+        return rejected if fill is None else fill
+
     def recover_phase(failed_at, target, row, rejected=None, failures=()):
         """Return to the accepted input of the stage that owns the fix, then recheck.
         清書へ戻るときは、出力（rejected）と崩れ（failures）が前の戻りと同じなら、進みが止まったとみて戻らない（False）。
@@ -5451,8 +5462,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 手本の色を取り直す、筆を替える）。前は塗り分けの直し方 3 つで止まると保留にし、絵が仕上がらなかった。
                 # 崩れの所が無い・絵全体が違う（一部の崩れではない）ときは、その直し方では塗り直せないので飛ばす
                 from atelier.ai import underpaint_mend
-                fill = (st.get("layers") or {}).get("下塗り")
-                fill = rejected if fill is None else fill
+                fill = underpaint_fill(rejected)
                 if how >= 3:
                     # 別の直し方は、崩れの所だけを塗り直す前の下塗り（最後の塗り分け）から始める。前の直し方が芯だけを
                     # 直した絵から始めると、残った縁の間違いの色は手本との差が小さく、崩れの所として拾えない
@@ -5473,8 +5483,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             elif stage == "下塗り" and how >= 3:
                 # 崩れの所だけを塗り直す直し方で崩れが軽くなっている間は、同じ直し方を、今の下塗りを土台に続ける
                 from atelier.ai import underpaint_mend
-                fill = (st.get("layers") or {}).get("下塗り")
-                fill = rejected if fill is None else fill
+                fill = underpaint_fill(rejected)
                 memo["underpaint_mend"] = (underpaint_mend.METHODS[how - 3], fill)
                 mend_next = how - 3
             if no_progress:

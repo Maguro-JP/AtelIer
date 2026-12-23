@@ -36,10 +36,14 @@ class DetachedInsideOutlineTest(unittest.TestCase):
 HAND_GAP = 4.0   # 手の検品の偽物: 手の囲みの中で、土台との色の差の平均がこれより大きいと崩れとみる（私の推測）
 
 
+EAR_OUT = 0.36   # 体の点を片耳だけにするときの耳の横の位置。顔の囲みが左へずれ、線が正しく引けた顔でも反転の差が線（FLIP_MOST）を超える
+
+
 def hand_box(size):
-    """偽の手の検品が見る手の囲み（体の右の脇の下あたり）"""
+    """偽の手の検品が見る手の囲み（体の明るい側の、線から離れた所）。体の中央の線の上に置くと、線の縁のにじみだけが
+    手の色として数えられ、線の位置が 1 画素変わるだけで手が崩れたと読んだ"""
     w, h = size
-    return (int(w * 0.36), int(h * 0.42), int(w * 0.52), int(h * 0.56))
+    return (int(w * 0.54), int(h * 0.42), int(w * 0.62), int(h * 0.56))
 
 
 def box_gap(image, base, box):
@@ -115,6 +119,7 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
                        "left_shoulder": (w * 0.4, h * 0.27), "right_shoulder": (w * 0.6, h * 0.27)}
                 if one_ear:
                     got.pop("right_ear")
+                    got["left_ear"] = (w * EAR_OUT, h * 0.15)
                 return {"readable": True, "points": got}
 
             @staticmethod
