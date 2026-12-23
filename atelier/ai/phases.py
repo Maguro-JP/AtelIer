@@ -4768,12 +4768,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {**hr, "readable": True, "hands": hands, "on_base": on_base,
                 "bad": bad + [f for f in hr.get("bad", []) if not str(f).startswith("手 ")]}
 
-    def redraw_on_base(raw, spots, words, seed, strength, on_step, name):
+    def redraw_on_base(raw, spots, words, seed, strength, on_step, name, drawn=None):
         """土台（元の色の絵）の、同じ種類の囲み spots（枠と hand / foot / face の組）の中だけを裏で描き直す。
         直した所を測り、崩れが軽くなり、ほかの手・足・顔が重くならず、汚れも増えないときだけ返す。だめなら None（元の絵のまま）。
-        アタリの直しと、線画の工程で見つけた手の直しが、同じ基準で採る"""
+        アタリの直しと、線画の工程で見つけた手の直しが、同じ基準で採る。drawn は、ほかの囲みとまとめて描き直し済みの絵"""
         mask = _mask(raw.size, spots)
-        fixed = _inside(painter.redraw(words, seed, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+        if drawn is None:
+            drawn = painter.redraw(words, seed, raw, mask, strength=strength, clean=True, on_step=on_step)
+        fixed = _inside(drawn, raw, mask)
         keys = {"hand": "hands", "foot": "feet", "face": "faces"}
 
         def flaws_at(res):
@@ -4971,41 +4973,39 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """アタリの仕事の 1 つ目: 線を引く前に、元の絵の手・足・顔の崩れを直しきる。返すのは採った直しの数。
         前は崩れを知らせるだけで、アタリは崩れた絵の上に目安の線を引き、線画に入ってから同じ手を直した。線になった手は検品が
         読めず、線の上の描き直しは指のある手を指の無い塊に変えた。色の絵の間なら、測れて、模型も手の形を描ける。
-        1 か所ずつ、弱い描き直しから強い描き直しへ進め、軽くなったら採って、その絵からまた弱い段で続ける。崩れの重さは採るたびに
-        必ず減り、どの段でも軽くならなければその所は終えるので、止まらずに繰り返すことは無い"""
+        同じ種類の崩れ（手、足、顔）は、全部を 1 回の描き直しにまとめ、良くなった所だけを 1 か所ずつ採る。残った所だけを次の強さで描き直す。
+        絵を広げて描く直しは、囲みの大きさに関わらず 1 回で一発の絵の約 2.6 枚分の時間が掛かる。1 か所ずつ 4 段の強さを順に試すと、
+        手と足が 4 か所崩れた絵で 16 回になり、アタリから先へ進まなかった（B-510）。種類ごとに強さの段の数で必ず終わる"""
         from atelier.qc import hand_check as handcheck
 
         base = st.get("base") or {}
         if base.get("kind") not in ("person", "face") or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix:
             return 0
-        took, given_up, tried = 0, [], 0
-        while True:
-            stop()
-            raw = st["base"]["image"]
-            res = hands_of(raw, st.get("base_tags"))
-            if not res.get("readable"):
-                return took
-            spot = next(((tuple(b), k) for b, k in handcheck.bad_regions(res)
-                         if (base["kind"] == "person" or k == "face") and not any(k == g and _same_place(b, o) for o, g in given_up)), None)
-            if spot is None:
-                break
-            name = BASE_PARTS[spot[1]]
-            fixed = None
-            for strength in FIXES:
-                tried += 1
-                words = fix_words([spot], st["prompt"])
-                say(f"アタリ: 線を引く前に、元の絵の{name}を囲みの中だけ裏で描き直しています（強さ {strength}）")
-                tell(words)
-                fixed = redraw_on_base(raw, [spot], words, st["seed"] + 733 * tried, strength, on_step, name)
+        took, tried = 0, 0
+        for kind in ("hand", "foot", "face") if base["kind"] == "person" else ("face",):
+            name = BASE_PARTS[kind]
+            for turn, strength in enumerate((*FIXES, None), 1):
                 stop()
-                if fixed is not None:
+                raw = st["base"]["image"]
+                res = hands_of(raw, st.get("base_tags"))
+                spots = [(tuple(b), k) for b, k in handcheck.bad_regions(res) if k == kind] if res.get("readable") else []
+                if not spots:
                     break
-            if fixed is None:
-                given_up.append(spot)
-                say(f"アタリ: 元の絵の{name}は、強さを替えても軽くなりませんでした。線画の工程で、この{name}の直しを続けます")
-                continue
-            took += 1
-            put_base(fixed)
+                if strength is None:
+                    say(f"アタリ: 元の絵の{name}は、強さを替えて描き直しても {len(spots)} か所残りました。線画の工程で直しを続けます")
+                    break
+                tried += 1
+                words = fix_words(spots, st["prompt"])
+                say(f"アタリ: 線を引く前に、元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{len(FIXES)} 回目、強さ {strength}）")
+                tell(words)
+                seed = st["seed"] + 733 * tried
+                drawn = painter.redraw(words, seed, raw, _mask(raw.size, spots), strength=strength, clean=True, on_step=on_step)
+                stop()
+                for spot in spots:
+                    fixed = redraw_on_base(st["base"]["image"], [spot], words, seed, strength, on_step, name, drawn=drawn)
+                    if fixed is not None:
+                        took += 1
+                        put_base(fixed)
         if took:
             raw = st["base"]["image"]
             request = checks.request(raw, st["prompt"])

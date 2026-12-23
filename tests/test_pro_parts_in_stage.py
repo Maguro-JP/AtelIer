@@ -164,6 +164,43 @@ class ProPartsInStageTest(unittest.TestCase):
                         [s for s in said if "線画" in s and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f) or "指" in str(f)], got.get("left"))
 
+    def two_hands(self, mended_by):
+        """両手が崩れた元の絵で、アタリまで描く。mended_by は、手ごとの、直るまでの描き直しの回数（None は直らない）。返すのは（描き直しの数, 知らせ）"""
+        state = {"calls": 0}
+        boxes = ((4, 30, 18, 46), (46, 30, 60, 46))
+
+        class Painter(Rec):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                state["calls"] += 1
+                return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                hands = [{"box": list(b), "seen": True, "bad": [] if n is not None and state["calls"] >= n else ["指が 6 本"]}
+                         for b, n in zip(boxes, mended_by)]
+                return {**CLEAN_HAND, "readable": True, "hands": hands, "bad": [f"手: {x}" for h in hands for x in h["bad"]]}
+
+        painter, said = Painter(), []
+
+        def say(message):
+            said.append(message)
+            if message.startswith("構図ラフ（種"):
+                painter.stop = True   # 見たいのは、アタリの線を引き始めるまで
+
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+            pro_stop.draw(painter, "1girl, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks, prefer_quality=True, say=say)
+        self.assertTrue([s for s in said if s.startswith("構図ラフ（種")], "アタリの線まで進まなかった")
+        return state["calls"], said
+
+    def test_hands_are_mended_together_and_the_stage_goes_on(self):
+        """崩れた手が何本あっても 1 回にまとめて描き直し、直らない手があってもアタリの線へ進む（1 本ずつ 4 回試すと、アタリから進まなかった）"""
+        self.assertEqual(self.two_hands((1, 1))[0], 1)
+        self.assertEqual(self.two_hands((1, 3))[0], 3)
+        calls, said = self.two_hands((None, None))
+        self.assertEqual(calls, len(FIXES))
+        self.assertTrue([s for s in said if "2 か所残りました" in s], [s for s in said if s.startswith("アタリ")])
+
 
 if __name__ == "__main__":
     unittest.main()
