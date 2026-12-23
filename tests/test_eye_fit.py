@@ -4,6 +4,7 @@
 測れないと返すこと、測った目で引いた線画に瞳の輪が残り、眉と薄い口の線が切れないことを見る。"""
 import math
 import unittest
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -44,6 +45,16 @@ class EyeFitTest(unittest.TestCase):
             self.assertIsNotNone(got, (dx, dy))
             for a, b in zip(got, self.eyes):
                 self.assertLess(math.dist(a["iris"][:2], b["iris"][:2]), 3.0, (dx, dy))
+
+    def test_a_drawn_face_is_measured_wherever_the_points_land_on_the_eyes(self):
+        """描き終わりの絵の目（全身の絵から切り出した顔）も、点が数画素ずれた所で同じ瞳を測る。前は 5 通りのうち 2 通りで測れず、
+        線画の目が切れ端の線になった（B-519）"""
+        picture = Image.open(Path(__file__).parent / "fixtures" / "eyes-under-bangs.png").convert("RGB")
+        for dx, dy in ((0, 0), (-6, -3), (6, 3), (-3, 6), (3, -6)):
+            got = eye_fit.measure(picture, {"left_eye": (134.5 + dx, 57.5 + dy), "right_eye": (66.5 + dx, 72 + dy)})
+            self.assertIsNotNone(got, (dx, dy))
+            for eye, centre in zip(got, ((66.5, 72), (134.5, 57.5))):
+                self.assertLess(math.dist(eye["iris"][:2], centre), 4.0, (dx, dy))
 
     def test_no_eye_under_the_points_gives_none(self):
         """点が目に無い（頬、マフラー、無地）、点が無い、小さすぎる絵では、作り物の目を返さない"""

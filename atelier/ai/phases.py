@@ -575,14 +575,23 @@ def _off_count(text: str):
     return float(abs(int(m[1]) - 4)) if m else 1.0
 
 
+MENDED_INK = 48      # 線画の画素の明るさがこれより変わったら、直した所とみる（紙のわずかな濁りは数えない。私の推測）
+MENDED_AROUND = 4    # 直した所の周りの、道を差し替える広さ（画素。線の太さの半分より広い。私の推測）
+UNREAD_HAND = 20.0   # 形の読めない手の重さ。読めた手に付く指摘の合計（本物の絵で 1〜11）より重くする（私の推測）
+
+
 def _severity(flaws) -> float:
     """崩れの重さ。文の数に、（）の中の数（1 以上）を足したもの。
     「体から離れている物がある（124 個）」「ゴミがある（2349 個）」のように数が文に埋まっている崩れは、
     文の数だけでは増えたことが分からない（いつも 1 本のまま数が増える）。
     1 未満の数（線の鋭さの倍率など）は小さいほど悪いことがあるので数えない。
-    指・足の本数は、数の大きさではなく正しい本数からのずれを足す（_off_count）"""
+    指・足の本数は、数の大きさではなく正しい本数からのずれを足す（_off_count）。
+    形の読めない手は、測れた手のどれよりも重くする。前は「手の形が読めない」の 1 件（重さ 1）で、読めた手は細かい指摘を足して重さ 9〜11 に
+    なったので、手を指の塊に崩した描き直しを「軽くなった」と採り、自然な手に直った描き直しを捨てた（本物の模型の絵。B-517）"""
     total = float(len(flaws))
     for f in flaws:
+        if "手の形が読めない" in str(f):
+            total += UNREAD_HAND
         off = _off_count(str(f))
         if off is not None:
             total += off
@@ -2418,6 +2427,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             (major if float(numpy.median(gray[ys, xs])) <= MAJOR_INK else minor).append(path)
         return major + minor, len(major)
 
+    def mended_layout(draft):
+        """線画を引いたあとに一部だけ直した線画の、清書の道。直していない所は線画の道のまま、直した所だけを絵の墨からなぞる。
+        前は手の囲み 1 つを直しただけでも絵の全部をなぞり直し、直していない顔の目・口・前髪の線が落ちた（B-518）。
+        線画の道が無い・半分より多くが変わった絵は None（全部をなぞる）"""
+        layout = st.get("figure_ink_layout")
+        if layout is None or layout[2].size != draft.size:
+            return None
+        import numpy
+        from PIL import Image as _Image
+        from scipy.ndimage import binary_dilation
+        from atelier.ai import figure_ink, ink_splice
+        now, was = (numpy.asarray(im.convert("L")).astype(numpy.int16) for im in (draft, layout[2]))
+        changed = numpy.abs(now - was) > MENDED_INK
+        around = binary_dilation(changed, iterations=MENDED_AROUND)
+        if around.mean() > 0.5:
+            return None
+        # 影の斜線は輪郭の線ではない。直していない所は、斜線を足す前の線からなぞる
+        plain = (st.get("figure_ink_shadow") or {}).get("contours") or layout[2]
+        hatch = binary_dilation(hatch_at(draft.size), iterations=2)   # 斜線のにじみまで外す（切れ端が点になって残る）
+        taken = around & ~(hatch & ~binary_dilation(changed, iterations=1))
+        source = _Image.composite(draft.convert("L"), plain.convert("L"), _Image.fromarray(taken)).convert("RGB")
+        fresh, major = keep_weights(figure_ink.every_line(source), source)
+        return ink_splice.splice(layout[0], layout[1], fresh, major, around)
+
     def missed_lines(reference, paths, size):
         """足す線: 元絵の人の線のうち、paths（size の大きさの道）から離れた所（trace_lines.missed）を size の大きさにした物
         （兜の格子、鍔、輪郭の切れ目のような短い線）"""
@@ -2509,7 +2542,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = scene_ink_paths(raw, canvas.size)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if retrace_ink(cleanup, ink_retry, traced=cleanup and accepted is not None):
-            paths, major = keep_weights(figure_ink.paths(canvas, canvas, ink_only=True, trim_short=True)[0], canvas)
+            # 検品で戻った回だけ短い線を捨てる（崩れに掛かる線だけが引き直した線に替わる）。ほかは線画の線を 1 本も捨てない（B-518）
+            traced = figure_ink.paths(canvas, canvas, ink_only=True, trim_short=True)[0] if ink_retry else figure_ink.every_line(canvas)
+            paths, major = keep_weights(traced, canvas)
         grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
         if cleanup:
             paths = list(paths) + missed_lines(ink_reference(), paths, canvas.size)   # 線画の道が落とした短い線も清書で引く
@@ -2588,20 +2623,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         elif same_ink:
             paths, major = ink_layout[:2]
         else:
+            paths, major = mended_layout(draft) or (None, 0)
+        # 線画の道が全部残っているか、直した所だけを差し替えた道。どちらも、足りない線の足し直しはしない（線画で終えている）
+        laid = same_ink or (cleanup and paths is not None and ink_layout is not None and not direct)
+        if paths is None:
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if retrace_ink(cleanup, ink_retry, traced=same_ink):
+        if retrace_ink(cleanup, ink_retry, traced=laid):
             # なぞり直す元は、線画の影の斜線を足す前の線（影の斜線を清書の線として拾わない）
             shadow = st.get("figure_ink_shadow") if same_ink else None
             contour_ink = shadow["contours"] if shadow else draft
-            paths, major = keep_weights(figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0], contour_ink)
+            traced = figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0] if ink_retry else figure_ink.every_line(contour_ink)
+            paths, major = keep_weights(traced, contour_ink)
         # 髪の線は根元から毛先へ払い、毛先を尖らせる。髪の形は元絵から測る（部位分けを読んだ絵ならその髪、無ければ色から。
         # 読めなければ None で、前と同じ引き方）
         from atelier.ai import hair_strokes
         figure = subject_kind(st["prompt"]) == "person"   # 髪と目の引き方は人物の部品。人物の写らない絵では呼ばず、輪郭のなぞりだけで引く
         hair = hair_strokes.mask(raw, draft.size, labels=pt.parts_known(raw)) if figure else None
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
-        if prefer_quality and not direct and not (cleanup and same_ink):
+        if prefer_quality and not direct and not (cleanup and laid):
             # 道が落とした短い線も線画で引き終える（清書は同じ道の太さと色だけを変える。線画の後に筆が入った絵だけ、清書でも補う）
             paths = list(paths) + missed_lines(raw, paths, draft.size)
         # 目は元絵から位置と形を測り、上まぶたを太く・まつ毛を束で・下まぶたを細く、まぶたの向きに沿って引く（eye_strokes。
@@ -2612,7 +2652,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 髪の束が目に触れた絵は、目が肌の穴にならず読めない。体の点の目の場所で、瞳の丸とまぶたの弧を測る（B-498）
             from atelier.ai import eye_fit
             eyes = eye_fit.measure(raw, base_points(raw))
-        if figure and prefer_quality and not direct and not (cleanup and same_ink):
+        if figure and prefer_quality and not direct and not (cleanup and laid):
             # 前髪は、額の肌との境を毛先まで 1 続きの線で引く（なぞりは髪の中のむらを短く拾い、毛先の形を落とす。B-500）
             from atelier.ai import bangs_lines
             paths, major = bangs_lines.place(raw, paths, major, base_points(raw), eyes, draft.size)
@@ -5142,6 +5182,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 引き直すと、囲みの外の線も数画素ずれる。外は今の線のまま（ほかの直しも残る）、手の囲みの中だけを引き直した線にする
         tried = _inside(line, cur, line_mask)
         st["line_trace"] = _inside(line, trace, line_mask)
+        before, after = kept.get("figure_ink_layout"), st.get("figure_ink_layout")
+        if before and after and before[2].size == after[2].size == line_mask.size:
+            # 道の組も、絵と同じく手の囲みの中だけを差し替える（前に別の所を直した線画でも、清書が道をそのまま使える。B-518）
+            from atelier.ai import ink_splice
+            import numpy
+            st["figure_ink_layout"] = (*ink_splice.splice(*before[:2], *after[:2], numpy.asarray(line_mask.convert("L")) > 0),
+                                       _inside(after[2], before[2], line_mask))
+            shades = [(got.get("figure_ink_shadow") or {}).get("contours") or got["figure_ink_layout"][2] for got in (kept, st)]
+            if st.get("figure_ink_shadow") or kept.get("figure_ink_shadow"):
+                st["figure_ink_shadow"] = {"contours": _inside(shades[1], shades[0], line_mask)}
         if untouched:
             # 清書が引き直した線の道をそのまま使えるように、道の組の絵を採った線画にそろえる
             if st.get("figure_ink_layout"):
