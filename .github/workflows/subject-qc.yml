@@ -38,6 +38,8 @@ jobs:
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image onnxruntime rapidocr_onnxruntime
+      - name: 分野の部品（各 Designer の拡張。人物・服を、利用者が拡張を入れたときと同じに描く）
+        run: python scripts/extensions.py fetch
       - name: 題材ごとに描いて検品する
         env:
           LLM_HOME: ${{ runner.temp }}/llm

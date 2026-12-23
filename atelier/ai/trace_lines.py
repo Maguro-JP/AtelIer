@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import math
 
+from atelier import figure
+
 SMALL = 500           # 短い辺がこれ（画素）より小さい絵は、整数倍に大きくしてからなぞる。200 では、256 画素の絵で、塊で描かれた目が棒と弧に
 #                      崩れ、短い切れ端が 16 本出た（私の推測。描く絵は短い辺 512 以上なので、元の大きさのままなぞる）
 EDGE_NEAR = 4         # 描かれた線の芯からこの画素の内の色の境は、同じ線の縁なので引かない
@@ -162,7 +164,8 @@ _MEASURED = {}   # 同じ参照の絵の（描かれた線の道、芯、全部�
 
 def _measured(reference):
     """描かれた線の道・その芯・全部の色の境。小さい絵のなぞりは、同じ絵を倍率だけ替えて 2 回測り、時間の半分を同じ計算に使っていた"""
-    from atelier.ai import hair_gloss, valley_lines
+    from atelier.ai import valley_lines
+    from atelier.person import hair_gloss
     from atelier.ai import phase_tools as pt
 
     labels = pt.parts_known(reference)
@@ -366,6 +369,7 @@ def _split_at(path, boxes, inside):
     return [([tuple(q) for q in dense[i:j]], i > 0, j < len(dense)) for i, j in _runs(np.array(keep)) if j - i >= 2]
 
 
+@figure.part("trace_lines.closer")
 def closer(reference, lines, major, boxes):
     """目と口の囲みの中だけを、CLOSER_ZOOM 倍に大きくしてなぞった線に替える。小さく写った目と口は、線と線の間が数画素しか無く、
     元の大きさのなぞりでは瞳が切れ端になり、まぶたの線が落ちた。囲みの外の道は変えず、縁で切れた端どうしだけをつなぐ"""
@@ -408,7 +412,7 @@ def closer(reference, lines, major, boxes):
                 inner.append([type(p)(sh.rdp(run, 0.3)) if (start or end) else p, start, end])
     if not inner:
         return lines, major
-    inner = _whole_mouth(reference, inner, mouth[0], gap)
+    inner = mouth_lines(reference, inner, mouth[0], gap)
     gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
     first, second = [], []
     for i, p in enumerate(lines):
@@ -431,7 +435,8 @@ def closer(reference, lines, major, boxes):
     return first + second + [ClosePath(p) for p, _, _ in inner], len(first)
 
 
-def _whole_mouth(reference, inner, box, gap):
+@figure.part("trace_lines.mouth_lines")
+def mouth_lines(reference, inner, box, gap):
     """口の線の切れ目をつなぐ。閉じた口は真ん中が細く薄く、なぞりが 2 本に切れて口が割れて見えた。
     向かい合う端の間に、両脇より暗い筋が元の絵で続いているときだけ、その筋の上をつなぐ（筋が無い口の隙間は、つながない）"""
     import numpy as np
@@ -661,6 +666,7 @@ def _mark_zone(rgb):
     return zone
 
 
+@figure.part("trace_lines.face_lines")
 def face_lines(reference, paths, protect_least=None) -> list:
     """顔の目・眉の形の線（元の大きさの道。MarkPath）。顔の中の暗い形（まつ毛の塊・眉）の縁と、白目と瞳の境（瞳の輪とハイライトの抜き）を、
     元の画素のまま等高線でなぞる。paths のうち長い線（protect_least より長い。顔と髪の輪郭）の近くは、その線が受け持つので引かない。

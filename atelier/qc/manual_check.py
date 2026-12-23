@@ -12,8 +12,8 @@ def inspect(image, asked: str = "") -> dict:
     """絵（PIL）を検品する。試験はこれを偽の検品に差し替える。
     asked は絵の模型に渡した言葉（分かるときだけ）。渡すと、頼んだ物が描かれたか・頼んでいない物が無いかも見る。
     「検品する」で頼みを見ていなかったため、頼んでいない腕輪や 2 本目の剣を書いた絵が、検品の台で 11 枚とも通っていた"""
-    from atelier.qc import hand_check as handcheck
-    from atelier.qc import sanity
+    from atelier.person import hand_check as handcheck
+    from atelier.person import sanity
     tags, req = _tags(image, asked)
     res = handcheck.check(image, asked=asked, tags=tags)
     if req:

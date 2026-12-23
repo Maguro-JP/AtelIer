@@ -27,6 +27,46 @@ SVG・JSON・OBJ（FashionDesigner の出力）は、まだ開けない。
 2. FashionDesigner: PNG を受け渡す（AtelIer で描いた絵を FashionDesigner で開き、輪郭を取る）。次に、FashionDesigner の SVG の輪郭を AtelIer のレイヤーとして開けるようにする
 3. 3 つで同じ作業ファイルを読めるようにする形（FashionDesigner の `fashiondesigner.project.v1` の案と、AtelIer の `.atelier`）は、それぞれの開発者で合わせて決める
 
+## 分野の部品の口
+
+AtelIer は分野の部品を持たず、各 Designer の拡張の部品を読む。人物は CharacterDesigner、服は FashionDesigner、ロゴ・スタンプは LogoDesigner、立体は 3DDesigner。口は 2 つある。窓の無い試験の台でも同じ口を通る。
+
+### ファイルごと読む口
+
+`atelier/specialties.py` の `FIELDS` に、分野ごとの拡張のパッケージ・部品の名前・口の版（`api`）がある。拡張の `<パッケージ>/atelier_parts/` を `atelier.<分野>` の置き場にする。
+
+- 拡張の `atelier_parts/__init__.py` に `API`（口の版。AtelIer の `api` と同じ数だけを読む）、`REVISION`（中身の版。部品を変えたら上げる）、`NEEDS`（要る AtelIer の版）を書く。AtelIer は動かさずにこの 3 行を読む。使える置き場が 2 つあれば、`REVISION` の大きい方を読む
+- 部品が 1 つでも欠ける、口の版が違う、AtelIer が古いときは、訳を stderr に出して、拡張が無いときと同じに動く
+- 拡張が無いときは `atelier/without_parts.py` の答え（目は読めない、検品していない、など）で工程が続く。ロゴと立体のメニューは、入れる拡張の名前を出す
+- 部品は `atelier.person.<名前>` のように読まれる。前の名前（`atelier.ai.eye_strokes`、`atelier.qc.hand_check` など）でも同じ物が返る（`atelier/moved.py`）
+- 開発と試験では `ATELIER_PERSON_DIR` のように `ATELIER_<分野>_DIR` に置き場を入れる（使えない置き場なら止まる）。`none` を入れると、拡張があっても読まない
+
+### 入れ方と版
+
+- 利用者は「ヘルプ」→「拡張（各 Designer）」から入れる。`atelier/assets/extensions.json` の版のファイルを GitHub から取り、`extension_files.json` の sha256 と照合し、全部そろってから拡張の置き場へ置く（`atelier/app/extension_setup.py`）
+- 0.1.511 までから上げた人には、AtelIer の中にあった 4 つの分野の部品を、初めの起動で 1 回だけ入れる
+- 拡張の版を上げるときは、`extensions.json` の `ref` を直し、`python3 scripts/extensions.py fetch`、`pin`、`check`、`tests` の順に流す
+
+### 関数ごとに替える口（何でも描く工程の中に残っている物）
+
+`atelier/figure.py` の `PARTS`。
+
+| 部品 | 役目 |
+|---|---|
+| `figure_ink.paths` | 人物の線をなぞる |
+| `trace_lines.closer` | 小さい顔と手を拡大してなぞる |
+| `trace_lines.face_lines` | 顔の線 |
+| `rough_strokes.face_marks` | 描き込みラフの目・眉・鼻・口の線 |
+| `trace_lines.mouth_lines` | 口の線 |
+| `phases.fix_words` | 手・足・顔を描き直すときに模型へ渡す言葉 |
+| `phase_tools.wear_mask` | 服・髪・持ち物を描いてよい範囲（FashionDesigner） |
+
+- 拡張は `figure_parts()` で `{部品の名前: fn(base, *args, **kwargs)}` を返す。`base` は本体の部品で、本体の結果を直して返しても、まるごと置き換えてもよい。返す物の形は本体の部品と同じにする
+- 拡張の部品が例外を出したら、訳を stderr に出して本体の部品で続ける。利用者の「止める」はそのまま通す
+- 本体に無い名前の部品は入れずに知らせる（新しい拡張と古い本体の組でも、残りの部品とメニューは動く）
+- 描き始めに「人物が写る絵は、〜の部品 N 個を使って描きます」と知らせる
+- 拡張の有無を比べるときは、手元では `python3 -m atelier.bench.with_without <出力>`（1 分ほど、絵の模型なし）、本物の模型では Actions の hires-bench を同じ種で `extensions` の「あり」と「なし」の 2 回動かす。開発中の CharacterDesigner で描くときは `character_designer` にブランチ名を入れる
+
 ## 服飾の資料の置き場
 
 CharacterDesigner から移した服飾の資料（`casts/fashion*.json`、`casts/fashion-zukan/`、`docs/knowledge/` の服の資料、`library/feedback/fashion/`、`tools/gen/` の服の台本、`tests/test_fashion.py`、`tests/test_zukan.py`）は、FashionDesigner と相談して置き場を決めるまで AtelIer に置いておく。

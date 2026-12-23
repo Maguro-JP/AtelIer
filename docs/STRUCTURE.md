@@ -26,9 +26,14 @@
 | `atelier/qc/` | 検品。手・体・左右・頼んだ物・数字の検品と、人物以外の題材の検品（subject_check）、その場で調べて検品する形（research_check）、絵の面の崩れ（透け・頼んでいない文字・左右の目の色・端の縦の筋、picture_flaws） |
 | `atelier/agent/` | AI が使う。チャット、言葉での操作、予約、音声 |
 | `atelier/dev/` | AtelIer Dev の試験の中身。設定のデバッグと「AtelIer Dev を使う」がオンで、入口（`atelier/app/window/dev_entry.py`。設定のメニューの「描画モデル（Dev）…」）を開いたときだけ読む。描画モデルの置き場を探す（`draw_model_find.py`。共通の置き場の `draw\`）、問い合わせる相手を選んで頼む（`draw_advisor.py`。描画モデル、無ければ言語モデルによる補助）、答えを一筆・保留・助言に読み分ける（`draw_proposal.py`）、見せた絵の状態の識別子（`draw_state.py`）、照らしてから一筆を足す（`stroke_apply.py`）、作画ログ（`draw_log.py`）、窓（`draw_model_dialog.py`）。通常の Pro・Plus・Select・AI はここを読まない |
-| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる |
+| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる。`with_without.py` は拡張の有無で、同じ絵のアタリと線画、秒を並べて比べる |
+| `atelier/person/`、`garment/`、`logo/`、`solid/` | 各 Designer の拡張の部品を読む差し込み口（人物・服・ロゴ・立体）。中身は持たない。部品は拡張の `atelier_parts/` にある |
+| `atelier/specialties.py`、`atelier/without_parts.py` | どの拡張のどの部品を読むかを決める所と、拡張が無いときの答え（測れない・していない）。工程は止めない |
+| `atelier/moved.py` | 置き場を移した部品を、前の名前でも読めるようにする |
+| `atelier/figure.py` | 何でも描く工程の中に残っている、人物と服の関数の口。拡張が渡した物があれば替える |
 | `atelier/extensions.py` | 拡張の登録口。外の部品が、窓にメニュー・モード・欄・ファイルの種類を足す入口 |
-| `atelier/assets/` | ロゴとアイコン（SVG） |
+| `atelier/assets/` | ロゴとアイコン（SVG）。`extensions.json` は確かめた拡張の版、`extension_files.json` はそのファイルの sha256 |
+| `scripts/extensions.py` | 拡張の部品を取り、AtelIer と合わせて確かめる（部品が拡張から読まれているか、写しが戻っていないか、無い名前を読んでいないか、拡張の側の試験） |
 | `tools/gen/`、`tools/engine/` | アプリが読む道具の台本（仕上げ、検品の測り方、3D）。置き場を `sys.path` に足して読む |
 | `styles/`、`casts/`、`config/` | 道具が読む基準と設定 |
 | `android/` | スマホから頼むアプリ（APK）。PC に出た URL を覚えて開く WebView だけを持つ。atelier-e2e の apk の段で組み、Release に付ける。ホーム画面のアイコンは `android/app/src/main/res/mipmap-*/` に置く |
@@ -173,22 +178,22 @@
 | `phases.py` | `ai/phases.py` |
 | `phasetools.py` | `ai/phase_tools.py` |
 | （AtelIer で足した） | `ai/pro_design.py`（Pro モードの工程の設計の表。名前・順番・画材・レイヤー・下敷き・清書から後に残すか。phases.py と pro_layers.py が読む） |
-| （AtelIer で足した） | `ai/body_frame.py`（土台の体の 17 点から、ラフ画とアタリの骨組みの目印を測る。点が無ければ主役の塊の目印） |
-| （AtelIer で足した） | `ai/figure_guess.py`（体の点の模型が使えないとき、顔の肌と主役の形から人物の体の 17 点の見当を測る） |
+| （AtelIer で足した） | `person/body_frame.py`（土台の体の 17 点から、ラフ画とアタリの骨組みの目印を測る。点が無ければ主役の塊の目印） |
+| （AtelIer で足した） | `person/figure_guess.py`（体の点の模型が使えないとき、顔の肌と主役の形から人物の体の 17 点の見当を測る） |
 | （AtelIer で足した） | `ai/rough_strokes.py`（ラフ画を鉛筆のストロークの並びとして作る） |
 | （AtelIer で足した） | `ai/rough_blocks.py`（土台からラフ画に描く大きな塊と背景の一番大きな線を読む） |
 | （AtelIer で足した） | `ai/rough_forms.py`（ラフ画の塊を部位ごとの決まった形にする。髪の弧、上着の台形と袖の筒、マフラーの帯、スカートの台形、凸包の輪と辺） |
 | （AtelIer で足した） | `ai/atari_strokes.py`（アタリを色鉛筆のストロークの並び。骨組みの線とパースの線として作る） |
-| （AtelIer で足した） | `ai/hair_gloss.py`（黒い髪のつやの粒を見つけ、線画の線の元から外す） |
-| （AtelIer で足した） | `ai/head_fit.py`（アタリの頭の丸と十字を、元の絵の髪の外の縁と顔の傾きに合わせる） |
+| （AtelIer で足した） | `person/hair_gloss.py`（黒い髪のつやの粒を見つけ、線画の線の元から外す） |
+| （AtelIer で足した） | `person/head_fit.py`（アタリの頭の丸と十字を、元の絵の髪の外の縁と顔の傾きに合わせる） |
 | （AtelIer で足した） | `ai/vanish_point.py`（背景の奥へ向かう線が集まる消失点を測り、アタリの目の高さと奥へ向かう線、物の奥行きに使う） |
-| （AtelIer で足した） | `ai/limb_check.py`（元の絵の腕と脚の骨の長さの食い違いを見つけ、アタリで描き直す帯と、直ったかの判定を作る） |
+| （AtelIer で足した） | `person/limb_check.py`（元の絵の腕と脚の骨の長さの食い違いを見つけ、アタリで描き直す帯と、直ったかの判定を作る） |
 | （AtelIer で足した） | `ai/object_scale.py`（人物の背と地平線から奥行きの物差しを作り、物の大きさが本物とあり得ないほど違う所を見つけて、アタリで描き直す囲みを作る） |
 | （AtelIer で足した） | `ai/ink_order.py`（線画・清書のストロークを人が描く順に並べ直す。部位ごとに顔・髪・胴・腕・脚、部位の中は今のペン先に近い線から） |
-| （AtelIer で足した） | `ai/hair_strokes.py`（人物の絵の髪の形と根元の見当。線画と清書の髪の線を根元から毛先へ引き、毛先を尖らせるために scene_strokes.ink が読む） |
-| （AtelIer で足した） | `ai/eye_strokes.py`（人物の絵の目の位置と形の見当。線画と清書の目の線（太い上まぶた・まつ毛の束・細い下まぶた・瞳）と、塗りの目の順（白目から瞳、ハイライトは最後）を作る。scene_strokes.ink と plus_reveal.ColorReplay が読む） |
-| （AtelIer で足した） | `ai/eye_fit.py`（髪の束が目に触れて `eye_strokes.find` で目が読めない絵で、体の点の目の場所から、瞳の楕円・上まぶた・下まぶたを測る。確かでなければ None を返し、線画は前のなぞり方のまま引く） |
-| （AtelIer で足した） | `ai/bangs_lines.py`（前髪の毛先の形を、目の上を大きくして額の肌と髪の境から測り、線画の線にする。髪の中の切れ端と置き換える） |
+| （AtelIer で足した） | `person/hair_strokes.py`（人物の絵の髪の形と根元の見当。線画と清書の髪の線を根元から毛先へ引き、毛先を尖らせるために scene_strokes.ink が読む） |
+| （AtelIer で足した） | `person/eye_strokes.py`（人物の絵の目の位置と形の見当。線画と清書の目の線（太い上まぶた・まつ毛の束・細い下まぶた・瞳）と、塗りの目の順（白目から瞳、ハイライトは最後）を作る。scene_strokes.ink と plus_reveal.ColorReplay が読む） |
+| （AtelIer で足した） | `person/eye_fit.py`（髪の束が目に触れて `eye_strokes.find` で目が読めない絵で、体の点の目の場所から、瞳の楕円・上まぶた・下まぶたを測る。確かでなければ None を返し、線画は前のなぞり方のまま引く） |
+| （AtelIer で足した） | `person/bangs_lines.py`（前髪の毛先の形を、目の上を大きくして額の肌と髪の境から測り、線画の線にする。髪の中の切れ端と置き換える） |
 | （AtelIer で足した） | `ai/focus_lines.py`（線ごとに元の絵の縁の幅を測り、ぼけた背景の形にならない線を外す） |
 | （AtelIer で足した） | `ai/process_frames.py`（描く過程の模型が出した途中のコマを、隣のコマの差ごとに線（鉛筆・ペン）と塗り（筆）の工程に分け、tool_player が再生する ToolJob にする） |
 | （AtelIer で足した） | `ai/reference_restore.py`（Pro の仕上げで、前の工程が手本から崩した目・指・縁を手本の色に寄せて戻す。縁の無い広い面は変えない） |
@@ -207,7 +212,7 @@
 | `finishers.py` | `ai/finishers.py` |
 | `edittools.py` | `ai/edit_tools.py` |
 | `autosel.py` | `ai/auto_select.py` |
-| `facefeat.py` | `ai/face_features.py` |
+| `facefeat.py` | `person/face_features.py` |
 | `fixmenu.py` | `ai/fix_menu.py` |
 | `fixrequests.py` | `ai/fix_requests.py` |
 | `shortcuts.py` | `ai/shortcuts.py` |
@@ -230,11 +235,11 @@
 | `chatwords.py` | `words/chat_words.py` |
 | `childsafe.py` | `words/child_safety.py` |
 | `body.py` | `words/body_words.py` |
-| `handcheck.py` | `qc/hand_check.py` |
-| `bodycheck.py` | `qc/body_check.py` |
+| `handcheck.py` | `person/hand_check.py` |
+| `bodycheck.py` | `person/body_check.py` |
 | `mirrorcheck.py` | `qc/mirror_check.py` |
 | `origqc.py` | `qc/original_qc.py` |
-| `sanity.py` | `qc/sanity.py` |
+| `sanity.py` | `person/sanity.py` |
 | `requestcheck.py` | `qc/request_check.py` |
 | `qcmanual.py` | `qc/manual_check.py` |
 | `qcparts.py` | `qc/parts.py` |

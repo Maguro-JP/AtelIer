@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from atelier.figure import part as figure_part
+
 BG_DIFF = 30          # 四隅の色からこれだけ離れた画素を人物（紙でない所）とする（0〜255 の RGB の距離）
 BALANCE_MOST = 0.6    # 重心が足の幅の中心から、足の幅のこの割合より外れたら「立てない」とする
 HEADS = (2.0, 9.5)    # 等身の範囲。外れたら体の比が崩れている
@@ -93,7 +95,7 @@ SHRINK = 8            # 縮めて見る倍率
 SHRINK_CONTRAST = 12  # 縮めた絵で人物と紙の明るさの差がこれより小さければ、主役が目立たない
 FLIP_MOST = 0.32      # 顔を左右に反転して重ねた差（0〜1）がこれを超えたら、顔が片側に歪んでいる
 
-SKIN = {11, 12, 13, 14, 15}            # 部位分け（facefeat.seg）の顔・脚・腕
+SKIN = {11, 12, 13, 14, 15}            # 部位分け（part_labels.seg）の顔・脚・腕
 HAIR = {2}
 WEAR = {1, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17}   # 帽子・眼鏡・服・靴・鞄・マフラー
 
@@ -136,8 +138,8 @@ def subject_mask(image):
 def parts(image):
     """部位分けの番号の配列。部位分けの模型が無いときは None（測れなかったことを測れたことにしない）"""
     try:
-        from atelier.ai import face_features as facefeat
-        return facefeat.seg(image)
+        from atelier.ai import part_labels
+        return part_labels.seg(image)
     except Exception:   # noqa: BLE001
         return None
 
@@ -147,10 +149,10 @@ def parts_known(image):
     部位分けの部品が無い（ImportError）・絵が読めない（OSError、ValueError）ときは黙って None にする。ほかの例外は None にしたうえで
     記録に残す（全部を黙って捨てると、覚えの鍵の作り方を変えたときの間違いまで「読んでいない」に見え、アタリが前の線のまま進む訳が分からなかった）"""
     try:
-        from atelier.ai import face_features as facefeat
-        if facefeat._key(image) not in facefeat._SEG:
+        from atelier.ai import part_labels
+        if part_labels._key(image) not in part_labels._SEG:
             return None
-        return facefeat.seg(image)
+        return part_labels.seg(image)
     except (ImportError, OSError, ValueError):
         return None
     except Exception:   # noqa: BLE001  描く流れは止めない。訳は記録に残す
@@ -2960,6 +2962,7 @@ def face_box(points: dict):
     return (cx - r, cy - r * 1.1, cx + r, cy + r * 1.2)
 
 
+@figure_part("phase_tools.wear_mask")
 def wear_mask(image, protect_boxes=()):
     """服・髪・持ち物の工程で描いてよい所（L の絵）。部位分けがあれば髪・服・持ち物、無ければ人物の全体。顔・手の囲みは除く"""
     import numpy as np

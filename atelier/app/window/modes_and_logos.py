@@ -89,13 +89,17 @@ class ModesAndLogosMixin:
         self.refset_dialog = refs.RefSetDialog(refs.RefSets(), self, on_use=use, target=target, kind=kind)
         self.refset_dialog.exec()
 
-    # ---- ロゴ・スタンプ（atelier/ai/logo_maker.py）。項目は logo.menu_items が返し、メニューバーと右クリックで同じ物を使う ----
+    # ---- ロゴ・スタンプ（atelier/logo/logo_maker.py）。項目は logo.menu_items が返し、メニューバーと右クリックで同じ物を使う ----
 
     def _fill_logo_menu(self, m=None):
-        from atelier.ai import logo_maker as logo
+        from atelier import specialties
         m = m if m is not None else self.logo_menu
         m.clear()
         m.setToolTipsVisible(True)
+        if not specialties.ready("logo"):
+            m.addAction("LogoDesigner を入れる", lambda: self.need_extension("logo")).setToolTip("ロゴ・マーク・スタンプは LogoDesigner の拡張で作ります")
+            return m
+        from atelier.logo import logo_maker as logo
         busy = getattr(self, "thread", None) is not None
         for label, fn, tip in logo.menu_items(self):
             act = m.addAction(label, fn)
@@ -108,7 +112,7 @@ class ModesAndLogosMixin:
 
     def logo_make(self, name=None, mood: str = "", colors: str = ""):
         """頼み（名前、雰囲気、色）からロゴのマークを AI に描かせ、整えた版を書き出す"""
-        from atelier.ai import logo_maker as logo
+        from atelier.logo import logo_maker as logo
         if not isinstance(name, str):
             from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLineEdit
             d = QDialog(self)
@@ -142,7 +146,7 @@ class ModesAndLogosMixin:
         self._run_task(work, lambda out: self._logo_done("ロゴを書き出しました", out))
 
     def logo_from_canvas(self, text=None):
-        from atelier.ai import logo_maker as logo
+        from atelier.logo import logo_maker as logo
         if not isinstance(text, str):
             from PySide6.QtWidgets import QInputDialog
             text, ok = QInputDialog.getText(self, "今の絵をロゴに整える", "横長の版に重ねる文字（空なら文字なし）")
@@ -154,7 +158,7 @@ class ModesAndLogosMixin:
                        lambda out: self._logo_done("ロゴを書き出しました", out))
 
     def _pick_spec(self, spec):
-        from atelier.ai import logo_maker as logo
+        from atelier.logo import logo_maker as logo
         if isinstance(spec, str) and spec in logo.SPECS:
             return spec
         from PySide6.QtWidgets import QInputDialog
@@ -164,7 +168,7 @@ class ModesAndLogosMixin:
         return keys[names.index(got)] if ok else None
 
     def stamp_from_canvas(self, spec=None):
-        from atelier.ai import logo_maker as logo
+        from atelier.logo import logo_maker as logo
         spec = self._pick_spec(spec)
         if spec is None:
             return
@@ -175,7 +179,7 @@ class ModesAndLogosMixin:
 
     def logo_export(self, opts: dict | None = None) -> bool:
         """書き出しの形を選んで、今の絵を書き出す。opts は logo.FORM_DEFAULT の形（試験から渡す。無ければ窓で聞く）"""
-        from atelier.ai import logo_maker as logo
+        from atelier.logo import logo_maker as logo
         if self.busy("書き出し"):
             return False
         if not isinstance(opts, dict):
@@ -220,7 +224,7 @@ class ModesAndLogosMixin:
         return True
 
     def stamp_from_expressions(self, spec=None):
-        from atelier.ai import logo_maker as logo
+        from atelier.logo import logo_maker as logo
         ident, files = "", []
         for source in self.expression_sources:   # 表情差分を持っているのは拡張（本体は置き場を知らない）
             ident, files = source()

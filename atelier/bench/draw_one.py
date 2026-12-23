@@ -46,7 +46,7 @@ def main():
         draw(req["prompt"], req["tags"], seed, req["compose"], req["render"], size=tuple(req.get("size", (832, 1216))),
              say=lambda m: print(m, flush=True), keep=out, composition=comp, variants=req.get("variants"), stage=stage,
              negative=req.get("negative", ""))
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         checks = {}
         for f in sorted(out.glob("1-composition.png")) + sorted(out.glob("3-*.png")):
             res = handcheck.check(f)
@@ -82,9 +82,9 @@ def main():
 
 
 def logo_candidates(req: dict, out: Path, painter=None):
-    """ロゴの候補を種ごとに 1 枚ずつ描く（アプリのアイコンの候補など）。アプリの「ロゴ・マークを作る」と同じ atelier/ai/logo_maker.py の経路。
+    """ロゴの候補を種ごとに 1 枚ずつ描く（アプリのアイコンの候補など）。アプリの「ロゴ・マークを作る」と同じ atelier/logo/logo_maker.py の経路。
     頼みの形: {"mode": "logo", "repo": 模型, "name", "mood", "colors", "seeds": [..], "size": [w, h]}"""
-    from atelier.ai import logo_maker as logo
+    from atelier.logo import logo_maker as logo
     if painter is None:
         from huggingface_hub import snapshot_download
         from atelier.ai.engine import Painter

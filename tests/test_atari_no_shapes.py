@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from atelier.ai import atari_strokes
+from atelier.person import atari_body
 from atelier.ai import stroke_shapes as sh
 
 W, Hh = 200, 260
@@ -110,7 +111,7 @@ class NoShapeFittingTest(unittest.TestCase):
         self.assertIn("頭の形", self.by_what)
         pts = self.by_what["頭の形"][0]["points"]
         self.assertLess(math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]), 3.0)   # 閉じた輪
-        x0, top, x1, chin = atari_strokes.measured_head(self.base, figure_frame())[0]
+        x0, top, x1, chin = atari_body.measured_head(self.base, figure_frame())[0]
         self.assertEqual(top, float(HEAD_POLY[0][1]))   # てっぺんは頭の形の上の端（体の点の見当の枠の 10 ではない）
         for g, w_ in zip(bbox(pts), (x0, top, x1, chin)):
             self.assertAlmostEqual(g, w_, delta=1.5)

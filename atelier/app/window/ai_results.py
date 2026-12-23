@@ -134,7 +134,7 @@ class AiResultsMixin:
             self.say("模型に伝わらなかった言葉: " + "、".join(state["lost"]))
         check = state["check"]
         if check is not None and self.job_kind == "draw":
-            from atelier.qc.hand_check import summary
+            from atelier.person.hand_check import summary
             try:
                 self.say(summary(check))   # 検品の結果は、絵ごとに先に出す（崩れを見落としたまま使わないように）
             except (KeyError, TypeError) as e:

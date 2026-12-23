@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -110,6 +111,10 @@ def collect() -> list[str]:
     files = tracked()
     gen_mods = {Path(f).stem for f in files if f.startswith(GEN + "/") and f.endswith(".py") and f.count("/") == 2}
     start = {f for f in files if f.startswith("atelier/") and not f.startswith(SKIP_PREFIX)}
+    # 拡張の部品が AtelIer から読む模型の読み手（atelier/assets/extensions.json の reads）。拡張は別のリポジトリにあって
+    # 辿れないので、名前で足す。足さないと、配った AtelIer では拡張を入れても足と顔の検品が黙って動かない
+    for pin in json.loads((ROOT / "atelier" / "assets" / "extensions.json").read_text(encoding="utf-8")).values():
+        start |= {f"{GEN}/{name}.py" for name in pin.get("reads", ())}
     seen: set[str] = set()
     todo = sorted(start)
     while todo:

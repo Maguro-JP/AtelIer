@@ -187,7 +187,7 @@ def inspect(image, prompt, *, tags=None, stop=lambda: None):
             unknown.append("指定側の手が上がっているか確認できません")
         # A wrist is pose evidence, not evidence of five digits or an open palm.
         try:
-            from atelier.qc import hand_check
+            from atelier.person import hand_check
             res=hand_check.check(image,fetch=False,asked=prompt)
             hands=res.get("hands") or ()
             for hand in hands:
@@ -287,7 +287,8 @@ def _improves(before, after, target):
 def garment_repair(image, requested, *, parts=None):
     """One independently measurable color edit, limited to verified fabric."""
     import numpy as np
-    from atelier.ai import garment_finish,phase_tools
+    from atelier.ai import phase_tools
+    from atelier.garment import garment_finish
     if not garment_finish.requested(requested):
         return image,None
     if parts is None:
@@ -592,7 +593,7 @@ def figure_seen(reference) -> bool:
     """絵に人物が写っているか。顔の肌の中に目の対が読めたときだけ True（eye_strokes.find。模型は呼ばない）。
     頼みの言葉や題材の決め打ちで人物とみなさない（風景・無機物・動物・空想・文字・記号の絵で、人物の骨組みの線を引かない）"""
     try:
-        from atelier.ai import eye_strokes
+        from atelier.person import eye_strokes
         return eye_strokes.find(reference) is not None
     except Exception:   # noqa: BLE001  読めなければ人物とみなさない
         return False
@@ -636,7 +637,8 @@ def sketch_progress(reference, stop=lambda:None, *, person=None):
     stop()
     atari = []
     try:
-        from atelier.ai import atari_strokes, body_frame
+        from atelier.ai import atari_strokes
+        from atelier.person import body_frame
         if person is None:
             person = figure_seen(reference)
         frame = body_frame.measure(reference, {})
@@ -696,10 +698,10 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
             pass  # No imaginary eyes drawn on an unconfirmed location.
     # 線画と清書には影も陰影の斜線も描かない。影は塗りのあとの「影」の段（light_steps.split）が、影のレイヤーにだけ描く
     # 人物の絵では、髪の線を根元から毛先へ払い、毛先を尖らせる（hair_strokes。読めなければ None で前と同じ引き方）
-    from atelier.ai import hair_strokes
+    from atelier.person import hair_strokes
     hair=hair_strokes.mask(reference) if portrait else None
     # 人物の絵では、目を上まぶた（太い）・まつ毛の束・下まぶた（細い）・瞳の線で引く（eye_strokes。読めなければ None で前と同じ）
-    from atelier.ai import eye_strokes
+    from atelier.person import eye_strokes
     eyes=eye_strokes.find(reference) if portrait else None
     # 線画と清書の線は、人が描く順（部位ごとに顔・髪・胴・腕・脚、部位の中は今のペン先に近い線から。ink_order.order）で渡す。
     # 前は長い順のまま渡し、なぞる再生（InkTraceReplay）が絵の端から端へ飛んで、線があちこちから現れた（B-361）
@@ -870,6 +872,9 @@ def run_processing(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,s
 def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,inspection_prompt,trace,processing):
     size=size or (832,1216)
     keep.mkdir(parents=True,exist_ok=True)
+    from atelier import figure
+    if figure.summary():
+        say(figure.summary())
     import json
     import time
     t_stage=time.perf_counter()
@@ -1018,7 +1023,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
             if not callable(getattr(painter,"redraw",None)):
                 continue
             attempts+=1
-            from atelier.qc.hand_check import FIX_WORDS
+            from atelier.person.hand_check import FIX_WORDS
             try:
                 candidate=_local_candidate(output,painter,d.box,f"{prompt}, {FIX_WORDS.get(d.kind,d.note)}",seed+101*attempts)
             except Exception as e:

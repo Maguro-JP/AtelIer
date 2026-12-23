@@ -1,4 +1,4 @@
-"""自動選択の精度を測る。部位分け（facefeat.seg の SegFormer、.parts.png と同じ模型）を正解として、
+"""自動選択の精度を測る。部位分け（part_labels.seg の SegFormer、.parts.png と同じ模型）を正解として、
 髪・顔・服・手（腕）・背景の 5 つを、押して選んだときの重なり（IoU）で比べる。
 
 押す所は正解の部位の中で、縁から一番遠い画素（人が押す所に近い）。四角で囲む形は正解の外の四角。
@@ -30,7 +30,7 @@ def bench(paths, side: int = 768) -> dict:
     import numpy as np
     from PIL import Image
     from atelier.ai import auto_select as autosel
-    from atelier.ai import face_features as facefeat
+    from atelier.ai import part_labels
     d, why = autosel.fetch()
     if not d:
         raise SystemExit(why)
@@ -40,14 +40,14 @@ def bench(paths, side: int = 768) -> dict:
         im = Image.open(p).convert("RGB")
         f = min(1.0, side / max(im.size))
         im = im.resize((round(im.width * f), round(im.height * f)), Image.LANCZOS)
-        lab = facefeat.seg(im)
+        lab = part_labels.seg(im)
         if lab is None:
             raise SystemExit("部位分けの模型が無い")
         for name, vals in PARTS.items():
             truth = np.isin(lab, vals)
             if truth.sum() < 0.005 * truth.size:
                 continue
-            truth = facefeat._largest(truth) if name != "背景" else truth
+            truth = part_labels._largest(truth) if name != "背景" else truth
             x, y = _inner(truth)
             masks, scores = autosel.sam_masks(im, point=(x, y), d=d, keep=True)
             ys, xs = np.nonzero(truth)

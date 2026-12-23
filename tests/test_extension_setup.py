@@ -1,0 +1,126 @@
+"""拡張を AtelIer から入れる（atelier/app/extension_setup.py）。
+
+前の版は人物・服・ロゴ・3D の部品を中に持っていた。上げただけで使えなくならないこと、違う物や途中までの物を置かないこと、
+拡張が無い窓でも、押せば何を入れればよいか分かることを見る。
+"""
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from atelier import specialties
+from atelier.app import extension_setup as setup
+from scripts import extensions
+from tests.test_editing import app
+
+ROOT = Path(__file__).resolve().parents[1]
+NONE = {specialties.dir_env(f): "none" for f in specialties.FIELDS}
+
+
+class Store(dict):
+    def value(self, key, default=None):
+        return self.get(key, default)
+
+    def setValue(self, key, value):   # noqa: N802  QSettings と同じ名前
+        self[key] = value
+
+
+def repository(req, timeout=0):
+    """GitHub の代わりに、取っておいた拡張（.cache/extensions）の同じファイルを返す"""
+    _host, _owner, repo, _ref, source = req.full_url.split("//", 1)[1].split("/", 4)
+    field = next(f for f, pin in extensions.pins().items() if pin["repo"].endswith("/" + repo))
+    return io.BytesIO((extensions.PLACE / field / source).read_bytes())
+
+
+class FetchTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"ATELIER_HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in NONE:
+            os.environ.pop(name, None)
+
+    def test_everything_fetched_works_in_a_new_start(self):
+        """7 つとも取って置き、次に起動した AtelIer が、部品を全部そこから読み、メニューの拡張を全部登録する"""
+        for field in setup.catalog():
+            self.assertFalse(setup.installed(field), field)
+            setup.fetch(field, opener=repository)
+            self.assertTrue(setup.installed(field), field)
+        code = ("import importlib; from pathlib import Path; from atelier import extensions, specialties as s\n"
+                "from atelier.files.paths import data_home\n"
+                "print(all(data_home() in Path(importlib.import_module(f'atelier.{f}.{m}').__file__).parents for f in s.FIELDS for m in s.FIELDS[f].modules))\n"
+                "print(len(extensions.load_all_dropins(data_home())))")
+        out = subprocess.run([sys.executable, "-c", code], cwd=self.home, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.split(), ["True", "6"], out.stderr)
+
+    def test_wrong_or_broken_files_change_nothing(self):
+        setup.fetch("logo", opener=repository)
+        before = {p: p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
+
+        def swapped(req, timeout=0):
+            return io.BytesIO(b"print('other')") if req.full_url.endswith("logo_core.py") else repository(req)
+
+        def cut(req, timeout=0):
+            if req.full_url.endswith("logo_core.py"):
+                raise OSError("cut")
+            return repository(req)
+        for opener, error in ((swapped, RuntimeError), (cut, OSError)):
+            with self.assertRaises(error):
+                setup.fetch("logo", opener=opener)
+            self.assertEqual({p: p.read_bytes() for p in self.home.rglob("*") if p.is_file()}, before)
+
+    def test_an_update_keeps_what_the_user_had(self):
+        """前の版から上げた人にだけ、1 回だけ入れる。届かなければ次の起動でまた試す"""
+        got = []
+        with mock.patch.object(setup, "fetch", side_effect=lambda f: got.append(f)):
+            fresh = Store()
+            self.assertEqual(setup.carry_over(fresh), [])
+            updated = Store(update_checked="2026-12-23")
+            with mock.patch.object(setup, "fetch", side_effect=OSError("offline")):
+                self.assertEqual(setup.carry_over(updated), [])
+            self.assertEqual(len(setup.carry_over(updated)), 4)
+            self.assertEqual(setup.carry_over(updated), [])
+        self.assertEqual(got, ["person", "garment", "logo", "solid"])
+
+    def test_the_list_matches_the_pinned_versions(self):
+        """照合の一覧は、取っておいた版の中身と同じ（ずれると、利用者の所で必ず入らない）"""
+        for field, pin in setup.catalog().items():
+            self.assertEqual(pin["files"], extensions.files(field), field)
+
+
+class WindowWithoutExtensionsTest(unittest.TestCase):
+    def test_menus_say_what_to_add(self):
+        """拡張の無い窓: ロゴのメニューと 3D は、落ちずに、何を入れればよいかを出す"""
+        code = (
+            "import tempfile; from pathlib import Path; from unittest import mock\n"
+            "from tests.test_editing import app; from atelier.ai.engine import Studio; from atelier.app.main_window import Window\n"
+            "from tests.test_draw import FakePainter, FakeWords\n"
+            "q = app(); d = Path(tempfile.mkdtemp())\n"
+            "w = Window(Studio(FakeWords(), FakePainter(), d)); w.show(); q.processEvents()\n"
+            "print('|'.join(a.text() for a in w.logo_menu.actions()))\n"
+            "print('|'.join(a.text() for a in w.extensions_menu.actions()))\n"
+            "said = []; w.notify = lambda *a, **k: said.append(a[0])\n"
+            "w.open_3d('x.png'); print(said)\n"
+            "w.dirty = False; w.closing_checked = True; w.close()\n")
+        with tempfile.TemporaryDirectory() as home:
+            out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**os.environ, **NONE, "ATELIER_HOME": home, "PYTHONPATH": str(ROOT)},
+                                 capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr[-3000:])
+        lines = out.stdout.strip().split("\n")
+        self.assertEqual(lines[0], "LogoDesigner を入れる")
+        self.assertEqual(len(lines[1].split("|")), len(setup.catalog()))
+        self.assertIn("3DDesigner の拡張が要ります", lines[2])
+
+
+if __name__ == "__main__":
+    app()
+    unittest.main()

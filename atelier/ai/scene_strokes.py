@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import math
 
-from atelier.ai import eye_strokes
-from atelier.ai import hair_strokes
+from atelier.person import eye_strokes
+from atelier.person import hair_strokes
 from atelier.ai import stroke_shapes as sh
 
 

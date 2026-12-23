@@ -71,7 +71,7 @@ class SmallEyesTest(unittest.TestCase):
         box, traced = (82, 92, 138, 126), [(117.6, 101.6), (111.8, 105.4)]
 
         def mouth(image):
-            return [e[0] for e in trace_lines._whole_mouth(image, [[list(traced), False, False]], box, 58.4)]
+            return [e[0] for e in trace_lines.mouth_lines(image, [[list(traced), False, False]], box, 58.4)]
         got = mouth(picture)
         self.assertEqual(len(got), 1, got)
         self.assertLess(min(x for x, _ in got[0]), 98)      # 左の端は x=96

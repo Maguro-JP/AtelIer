@@ -481,7 +481,7 @@ def prompt_args(info, f, prompt: str, avoid: str, steps: int, guidance: float, s
             # その device の乱数を作ると落ちた。CPU の乱数なら、どの置き方でも同じ種で同じ絵になる
             "generator": torch.Generator("cpu").manual_seed(seed), **f.extra, **dict(getattr(info, "call", ()) or ())}
     if f.negative:
-        # 余分な腕・脚・頭・体、顔の外の目、物理的にあり得ない形と、頼んでいない黄色い目は、どの頼みでも打ち消す（atelier/qc/sanity.py）
+        # 余分な腕・脚・頭・体、顔の外の目、物理的にあり得ない形と、頼んでいない黄色い目は、どの頼みでも打ち消す（atelier/person/sanity.py）
         # 打ち消しはユーザーが書いた禁止ワードだけ。崩れ・体・質の打ち消しを勝手に足さない。
         # 空でも渡す（Qwen-Image などは打ち消しが渡らないと頼みの効き true_cfg_scale を使わない）
         args["negative_prompt"] = negative_for(info, avoid)
@@ -2478,7 +2478,7 @@ class Studio:
                 # Pro モードの工程と、利用者が赤ペンで頼む直しの仕事）。直しと検品をここで繰り返すと、
                 # 崩れが消えない頼みで何度も繰り返し、一発の速さが無くなり、完走もしなかった
                 from atelier.qc import request_check as requestcheck
-                from atelier.qc import sanity
+                from atelier.person import sanity
 
                 def check_image(img):
                     """頼んだ物と崩れを検品して、残った崩れを返す。(asked, odd, left)"""
@@ -2510,7 +2510,7 @@ class Studio:
                                        if asked.get("people") and w not in unasked)
                         unasked.extend(b.split("（")[1].rsplit(" ", 1)[0] for b in asked.get("body", []) if "（" in b
                                        and b.split("（")[1].rsplit(" ", 1)[0] not in unasked)
-                    # 余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色。手・足・顔の枠の外の崩れ（atelier/qc/sanity.py）
+                    # 余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色。手・足・顔の枠の外の崩れ（atelier/person/sanity.py）
                     odd = sanity.check(img, asked_prompt, tags=asked.get("read") if asked["readable"] else None)
                     say(sanity.summary(odd))
                     left += odd["bad"]
@@ -3137,7 +3137,7 @@ class Studio:
     def _hand_check(self, image, prompt: str = ""):
         """手・足・顔の検品（hand_check.check）。測った絵と結果を覚え、描き終えたあとの検品（_inspect）が
         同じ絵を測り直さないようにする（前は渡す絵をもう一度測っていた。検品は 1 回に数秒かかる）"""
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         memo = getattr(self, "_hand_memo", None)
         if memo is None:
             memo = self._hand_memo = []
@@ -3147,7 +3147,7 @@ class Studio:
         return res
 
     def _inspect(self, path: Path, say, image=None):
-        """描いた絵の手と指を検品し、結果をアプリのデータの置き場の記録に残す（atelier/qc/hand_check.py。保存先には書かない）。
+        """描いた絵の手と指を検品し、結果をアプリのデータの置き場の記録に残す（atelier/person/hand_check.py。保存先には書かない）。
         image（保存した絵そのもの）を描く流れの中でもう測ってあれば、その結果を使い、同じ絵を 2 度測らない"""
         known = next((res for img, _a, res in (getattr(self, "_hand_memo", None) or []) if image is not None and img is image), None)
         self._hand_memo = []   # 覚えた絵は、この 1 枚を渡したら手放す（次の頼みに古い絵をメモリに残さない）
@@ -3158,7 +3158,7 @@ class Studio:
             return
         say("検品しています（手と指）")
         try:
-            from atelier.qc import hand_check as handcheck
+            from atelier.person import hand_check as handcheck
             res = handcheck.check(path)
         except Exception as e:   # 検品で落ちても、描いた絵は渡す
             res = {"readable": False, "bad": [], "hands": [], "reason": f"検品で止まりました（{e}）"}

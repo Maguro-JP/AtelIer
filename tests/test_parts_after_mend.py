@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(ROOT))
 
-from atelier.ai import face_features as facefeat  # noqa: E402
+from atelier.ai import part_labels  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import phases  # noqa: E402
 
@@ -45,14 +45,14 @@ class FakeEdit:
 
 class PartsAfterFailureTest(unittest.TestCase):
     def setUp(self):
-        facefeat._SEG.clear()
-        self.addCleanup(facefeat._SEG.clear)
+        part_labels._SEG.clear()
+        self.addCleanup(part_labels._SEG.clear)
 
     def test_not_ready_then_ready_reads_the_same_picture(self):
         # 模型がまだ置き場に無い間に測った絵も、模型がそろったら測り直す（None を覚えて返し続けない）
         edit = FakeEdit()
         im = picture()
-        with mock.patch.object(facefeat, "ready", side_effect=[False, True, True]), \
+        with mock.patch.object(part_labels, "ready", side_effect=[False, True, True]), \
                 mock.patch("atelier.ai.finishers._gen", return_value=edit):
             self.assertIsNone(pt.parts(im))
             again = pt.parts(im)
@@ -67,7 +67,7 @@ class PartsAfterFailureTest(unittest.TestCase):
         # 1 度だけ落ちた読み手は、次の呼び出しで読み直す
         edit = FakeEdit(fail_first=1)
         im = picture()
-        with mock.patch.object(facefeat, "ready", return_value=True), \
+        with mock.patch.object(part_labels, "ready", return_value=True), \
                 mock.patch("atelier.ai.finishers._gen", return_value=edit):
             self.assertIsNone(pt.parts(im))
             self.assertIsNotNone(pt.parts(im))
@@ -79,7 +79,7 @@ class PartsAfterFailureTest(unittest.TestCase):
         from atelier.qc import picture_flaws as pf
         edit = FakeEdit(fail_first=1)
         im = picture()
-        with mock.patch.object(facefeat, "ready", return_value=True), \
+        with mock.patch.object(part_labels, "ready", return_value=True), \
                 mock.patch("atelier.ai.finishers._gen", return_value=edit):
             first = pf.see_through(im, pt.parts(im))
             second = pf.see_through(im, pt.parts(im))
@@ -91,9 +91,9 @@ class PartsAfterFailureTest(unittest.TestCase):
         from atelier.ai import finishers
         a, b = picture(), picture()
         b.paste((10, 10, 10), (0, 0, 48, 20))
-        facefeat._SEG[facefeat._key(a)] = None
+        part_labels._SEG[part_labels._key(a)] = None
         finishers._reuse_parts(a, b)
-        self.assertNotIn(facefeat._key(b), facefeat._SEG)
+        self.assertNotIn(part_labels._key(b), part_labels._SEG)
 
 
 class ReadyLooksWhereModelIsTest(unittest.TestCase):
@@ -113,10 +113,10 @@ class ReadyLooksWhereModelIsTest(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if k not in ("HF_HUB_CACHE", "HF_HOME")}
             env["HF_HOME"] = str(other)
             with mock.patch.dict(os.environ, env, clear=True), mock.patch("atelier.files.paths.HUB", hub), \
-                    mock.patch.object(edit.cdhome, "HOME", other / "cd"), mock.patch.object(facefeat, "_READY", False), \
+                    mock.patch.object(edit.cdhome, "HOME", other / "cd"), mock.patch.object(part_labels, "_READY", False), \
                     mock.patch("huggingface_hub.try_to_load_from_cache", return_value=None):
                 self.assertEqual(edit.seg_cache_dir(), str(hub))
-                self.assertTrue(facefeat.ready())
+                self.assertTrue(part_labels.ready())
 
 
 class BlameUnreadTest(unittest.TestCase):

@@ -245,7 +245,7 @@ def fetch_checkers():
     from huggingface_hub import snapshot_download
     from atelier.ai import two_stage as twostage
     from atelier.files.paths import HUB
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.qc import parts as qcparts
     from atelier.qc import request_check as requestcheck
     pose_files = dict(twostage.PARTS)[twostage.POSE]
@@ -365,6 +365,9 @@ def run(out: Path) -> dict:
     painter = Recorder(FakePainter() if fake else Painter(model))
     painter.__dict__["keep"] = out / "redraws"
     studio = Studio(Words(Path("")), painter, out / "studio")
+    from atelier import extensions, figure
+    extensions.load_entry_points()   # 台に拡張を入れたときは、人物をその部品で描く（窓が付ける）
+    print("人物の部品:", figure.in_use() or "本体のまま", flush=True)
     w = app.Window(studio)
     w.settings.set("phase_confirm", 0)   # 工程ごとに聞く窓を出さない（見る人がいない）
     w.tour_first = lambda *a, **k: False

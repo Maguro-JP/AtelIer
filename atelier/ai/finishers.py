@@ -133,7 +133,7 @@ def _eye_highlights(image, L):
     add = np.zeros_like(L)
     try:
         from scipy.ndimage import label, find_objects
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         box = (handcheck._face(image, "") or {}).get("box")
     except Exception:
         return add, 0
@@ -289,7 +289,7 @@ register(Finisher(
     lambda: _upscale_ready(), lambda: _upscale_why(), lambda im: _upscale_apply(im), heavy=True, group="enlarge"))   # 名前で引く（差し替えられるように）
 # 前の「顔を整える」は顔を強さ 0.3 で描き直し、どの絵も同じ顔・同じ目の色になった（元の絵の人物が消えた）。
 # 整えるは模型で描き直さず、線と塗りだけを整える。顔は元の画素のまま残し（soften）、目の色・目の位置・髪の色を前と後で測って、
-# 変わった所は元に戻す（atelier/ai/face_features.py）。低い強さの描き直しでも目の色は守れないので、模型は使わない
+# 変わった所は元に戻す（atelier/person/face_features.py）。低い強さの描き直しでも目の色は守れないので、模型は使わない
 register(Finisher(
     "face", "整える",
     "線の縁のにじみと塗りのざらつきを整えます。顔・目の色・髪の色は元の絵のまま残します。"
@@ -887,7 +887,7 @@ QC_LINE_MIN = 24    # 主線がこれだけ（画素）ある区画だけ線の�
 QC_REJECT = 0.25    # 戻す区画がこの割合を超えたら、加工を採らない
 QC_GROUPS = {"clean", "enlarge", "detail"}   # 模型の描き直し（redraw）は描き替えるのが仕事で、色の変わりで測ると正しい直しも落とすので、まだ入れない
 LAST_QC: dict = {}
-# 前と後で目の色・目の位置・髪の色を測り、変わった所を元に戻す加工の種類（atelier/ai/face_features.py）。
+# 前と後で目の色・目の位置・髪の色を測り、変わった所を元に戻す加工の種類（atelier/person/face_features.py）。
 # 画風を変える加工（style）は色を変えるのが仕事なので入れない
 KEEP_GROUPS = {"clean", "detail", "redraw"}   # 清書（ink）は線画に変えるのが仕事なので入れない
 
@@ -1043,14 +1043,14 @@ def seg_of(image):
 
 
 def _face_keep(image):
-    """部位分けは atelier/ai/face_features.py の物を使い回す（前と後の顔の特徴の検品と同じ絵を 2 度測らない）"""
+    """部位分けは atelier/ai/part_labels.py の物を使い回す（前と後の顔の特徴の検品と同じ絵を 2 度測らない）"""
     try:
         import numpy as np
         from PIL import Image, ImageFilter
         from scipy import ndimage
-        from atelier.ai import face_features as facefeat
+        from atelier.ai import part_labels
         src = image.convert("RGB")
-        small = facefeat.seg_small(src)
+        small = part_labels.seg_small(src)
         if small is None:
             return None   # 部位分けの模型が無い（守るためだけに 180MB を黙って取りには行かない）
         seg = np.asarray(small)
@@ -1205,7 +1205,7 @@ def hand_guard(src, out):
     その枠を元の画素に戻す（綺麗にするのは手の形を直す道具ではないので、読めない手は触らない）。返りは (絵, 数)"""
     import numpy as np
     try:
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         hands = handcheck._hands()
         hands._litert()
         if not handcheck.ensure_models(fetch=False):
@@ -1245,7 +1245,7 @@ def face_box_keep(image):
     枠の内側でだけ元の画素から綺麗にした画素へ移る）。顔が読めなければ None"""
     try:
         from PIL import Image, ImageDraw, ImageFilter
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         box = (handcheck._face(image, "") or {}).get("box")
         if not box:
             return None
@@ -1320,7 +1320,7 @@ def qc_note(q: dict | None = None) -> str:
         note += f"{q['label']}は変わりすぎたので、強さを {v['mix']} に下げて混ぜました。"
     if v and not v.get("face"):
         note += "顔を守る印は、部位分けの模型が無いか顔が見つからないので使っていません。"
-    from atelier.ai import face_features as facefeat
+    from atelier.person import face_features as facefeat
     note += facefeat.note(q.get("features") or {}, q.get("label", "加工"))
     whole = q.get("whole") or {}
     if whole.get("left"):   # 全体の確かめで見つけた崩れは知らせる（直すかどうかは利用者が決める）
@@ -1372,7 +1372,7 @@ def run(name: str, image, mask=None, say=None, face=_NO_FACE):
     if f.group in FACE_HOLD_GROUPS and out.size == src.size:
         out = hold_face(src, out, face)
     if f.group in KEEP_GROUPS and out.size == src.size and not LAST_QC.get("rejected"):
-        from atelier.ai import face_features as facefeat
+        from atelier.person import face_features as facefeat
         out, fr = facefeat.keep(src, out, mask)
         LAST_QC.setdefault("name", name)
         LAST_QC.setdefault("label", f.label)
@@ -1458,16 +1458,16 @@ def _reuse_parts(orig, step):
     測り直し、2 工程の「まとめて綺麗にする」108 秒のうち 80 秒が部位分けだった"""
     import hashlib
     from PIL import Image
-    from atelier.ai import face_features as facefeat
+    from atelier.ai import part_labels
 
     def key(im):
         return hashlib.md5(im.convert("RGB").resize((64, 64), Image.BOX).point(lambda v: v // 16).tobytes()).hexdigest()
     k0, k1 = key(orig), key(step)
     if k0 == k1:
         return
-    fk0, fk1 = facefeat._key(orig), facefeat._key(step)
-    if facefeat._SEG.get(fk0) is not None:   # 読めなかった印は写さない（face_features.seg_small と同じく、次に測り直す）
-        facefeat._SEG[fk1] = facefeat._SEG[fk0]
+    fk0, fk1 = part_labels._key(orig), part_labels._key(step)
+    if part_labels._SEG.get(fk0) is not None:   # 読めなかった印は写さない（part_labels.seg_small と同じく、次に測り直す）
+        part_labels._SEG[fk1] = part_labels._SEG[fk0]
     if k0 in _HANDS:
         _HANDS[k1] = _HANDS[k0]
     if k0 in _FACES:

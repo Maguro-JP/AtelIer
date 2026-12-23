@@ -1,6 +1,6 @@
 """検品の部品（模型）の目録と、取り方・そろったかの見方。
 
-検品（atelier/qc/sanity.py、atelier/qc/hand_check.py、atelier/qc/request_check.py、tools/gen/facecheck.py、tools/gen/edit.py の部位分け）は、
+検品（atelier/person/sanity.py、atelier/person/hand_check.py、atelier/qc/request_check.py、tools/gen/facecheck.py、tools/gen/edit.py の部位分け）は、
 部品が置き場に無いと「読めない」を返すだけで、誰も取りに行かなかった。とくに部位分けは、検品の側が取らない設定
 （HF_HUB_OFFLINE=1）で読むので、置き場に無いと「huggingface.co につながらない」と出て、毎回落ちていた。
 ここに目録を 1 つだけ置き、初回の取得（atelier/models/first_setup.py の Fetcher）と取り直しの両方がここを通る。
@@ -25,7 +25,7 @@ class Part:
 
 # 名前は読む側の定数と同じにする（tests/test_qcparts.py が読む側と比べる）
 SEG = "sayeed99/segformer_b3_clothes"            # tools/gen/edit.py SEG_MODEL
-PERSON = "PekingU/rtdetr_r50vd_coco_o365"        # atelier/qc/sanity.py PERSON_MODEL
+PERSON = "PekingU/rtdetr_r50vd_coco_o365"        # atelier/person/sanity.py PERSON_MODEL
 TAGGER = "SmilingWolf/wd-vit-tagger-v3"          # atelier/qc/request_check.py REPO
 POSE = "usyd-community/vitpose-base-simple"      # atelier/ai/two_stage.py POSE
 
@@ -67,7 +67,7 @@ def ready(p: Part) -> bool:
             return importlib.util.find_spec(p.pip) is not None
         if p.repo:
             return _hf_ready(p)
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         if p.key == "hands":
             return handcheck.ensure_models(fetch=False)
         return handcheck.ensure_feet_model(fetch=False)
@@ -101,7 +101,7 @@ def _fetch(p: Part):
         finally:
             c.HF_HUB_OFFLINE = was
         return
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     if p.key == "hands":
         handcheck.ensure_models(fetch=True)
     else:

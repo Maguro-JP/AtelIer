@@ -1597,7 +1597,7 @@ class RoundFiveTest(unittest.TestCase):
         """道: 体の点が無くて部位分けが読める回は、phases の流れでもアタリに部位の塊から測った骨組み（頭の形・肩の線）が出て、主役の形は出ない。
         部位分けの模型は構図ラフと同じ土台で 1 回だけ（アタリが部位分けを受け取らない版と同じ回数）"""
         from unittest import mock
-        from atelier.ai import face_features as facefeat
+        from atelier.ai import part_labels
         from atelier.ai import finishers
         lab_full = doll_labels(doll(STAND), STAND)
         calls = []
@@ -1619,8 +1619,8 @@ class RoundFiveTest(unittest.TestCase):
             calls.clear()
             real = atari_strokes.strokes
             cut = (lambda base, frame, persp=None, labels=None, person=False, hands=None: real(base, frame, persp)) if strip else real
-            with TemporaryDirectory() as d, mock.patch.dict(facefeat._SEG, clear=True), \
-                    mock.patch.object(facefeat, "ready", lambda: True), \
+            with TemporaryDirectory() as d, mock.patch.dict(part_labels._SEG, clear=True), \
+                    mock.patch.object(part_labels, "ready", lambda: True), \
                     mock.patch.object(finishers, "_gen", lambda _name: Model), \
                     mock.patch.object(atari_strokes, "strokes", cut):
                 got = phases.draw(Doll(), P, 7, (128, 192), Path(d) / "k", say=lambda m: None, checks=Clean, only_draw=True)
@@ -1644,7 +1644,7 @@ class RoundFiveTest(unittest.TestCase):
         前の部位の骨組みの線のまま進み、訳を知らせる（その所を外すと窓のアタリが主役の形に替わる。引き直しで模型を読ませると回数が増える）"""
         import inspect
         from unittest import mock
-        from atelier.ai import face_features as facefeat
+        from atelier.ai import part_labels
         from atelier.ai import finishers
         from atelier.ai import phase_tools as pt
         lab_full = doll_labels(doll(STAND), STAND)
@@ -1682,8 +1682,8 @@ class RoundFiveTest(unittest.TestCase):
                     return {"readable": True, "missing": ["red scarf"] if mend and req["n"] >= 3 else [], "extra": [],
                             "people": [], "body": [], "read": []}
 
-            with TemporaryDirectory() as d, mock.patch.dict(facefeat._SEG, clear=True), \
-                    mock.patch.object(facefeat, "ready", lambda: True), \
+            with TemporaryDirectory() as d, mock.patch.dict(part_labels._SEG, clear=True), \
+                    mock.patch.object(part_labels, "ready", lambda: True), \
                     mock.patch.object(finishers, "_gen", lambda _name: Model), \
                     mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
                 phases.draw(Doll(), "1girl, red scarf", 5, (128, 192), Path(d) / "k", say=said.append, checks=C,
@@ -1789,13 +1789,12 @@ class RoundSixTest(unittest.TestCase):
         """覚えた部位分けを読む所（parts_known）は、部位分けの部品が無い・絵が読めないときは黙って None、ほかの例外は None にして記録に残す
         （全部を黙って捨てると、覚えの鍵の間違いまで「読んでいない」に見えた）"""
         from unittest import mock
-        from atelier.ai import face_features as facefeat
-        from atelier.ai import phase_tools as pt
+        from atelier.ai import part_labels, phase_tools as pt
         im = Image.new("RGB", (8, 8))
         for err in (ImportError("no seg"), OSError("broken"), ValueError("bad")):
-            with mock.patch.object(facefeat, "_key", side_effect=err), self.assertNoLogs("atelier.ai.phase_tools", level="WARNING"):
+            with mock.patch.object(part_labels, "_key", side_effect=err), self.assertNoLogs("atelier.ai.phase_tools", level="WARNING"):
                 self.assertIsNone(pt.parts_known(im))
-        with mock.patch.object(facefeat, "_key", side_effect=KeyError("key")), \
+        with mock.patch.object(part_labels, "_key", side_effect=KeyError("key")), \
                 self.assertLogs("atelier.ai.phase_tools", level="WARNING") as got:
             self.assertIsNone(pt.parts_known(im))
         self.assertIn("KeyError", "\n".join(got.output))

@@ -198,10 +198,10 @@ def _default_check(image, prompt, hands=None):
     """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}。
     hands は手・足・顔の検品の代わり（Studio._hand_check）。測った絵と結果を覚えさせ、描き終えたあとの検品（Studio._inspect）が
     同じ絵の手と指をもう一度測らないようにする"""
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.qc import original_qc as origqc
     from atelier.qc import request_check as requestcheck
-    from atelier.qc import sanity
+    from atelier.person import sanity
     res = hands(image, prompt) if hands is not None else handcheck.check(image, asked=prompt)
     asked = requestcheck.check(image, prompt)
     bad = list(res.get("bad", [])) + [f"描かれていない: {m}" for m in asked.get("missing", [])]
@@ -291,7 +291,7 @@ class Omakase:
                    strength: float = 0.6, stage: str = "直し", attempt: int = 0):
         """落ちた部位を、その部位が得意な模型で囲みの中だけ直す。失敗したら次候補へ進む"""
         from PIL import Image
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         cands = self.plan.fix.get(kind, [])
         cands = [c for c in cands if c[0].repo != avoid_repo] + [c for c in cands if c[0].repo == avoid_repo]
         if not cands:

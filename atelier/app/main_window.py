@@ -115,6 +115,7 @@ from atelier.app.window.ai_results import AiResultsMixin  # noqa: E402
 from atelier.app.window.canvas_menu import CanvasMenuMixin  # noqa: E402
 from atelier.app.window.company import CompanyMixin  # noqa: E402
 from atelier.app.window.chat import ChatMixin  # noqa: E402
+from atelier.app.window.extensions_menu import ExtensionsMixin
 from atelier.app.window.files import FilesMixin  # noqa: E402
 from atelier.app.window.fullscreen import FullscreenMixin  # noqa: E402
 from atelier.app.window.group_window import GroupMixin  # noqa: E402
@@ -136,7 +137,7 @@ from atelier.app.window.tour import TourMixin  # noqa: E402
 __all__ = ['Bridge', 'Job', 'MARK_OK', 'Navigator', 'NoteEdit', 'PANEL', 'PANEL_ORDER', 'PAUSED_HEAD', 'PanelTitle', 'PhaseAsk', 'REDPEN_SHAPES', 'Reference', 'SHAPE_TIPS', 'TOOLS', 'Task', '_BIG_ICON_STYLE', '_big_icon_style', 'crashed_before', 'exec_once', 'fit_size', 'fresh_stop', 'gray_to_pil', 'guarded', 'pid_alive', 'qimage_from_pil', 'qimage_to_pil', 'qimage_to_pil_rgba', 'QFileDialog', 'Window', 'dark', 'main', 'THEME', 'DATA', 'ROOT']
 
 
-class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, StorageMoveMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, QMainWindow):
+class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, StorageMoveMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, ExtensionsMixin, QMainWindow):
     """作画ソフトの並び: 左に頼みの欄、真ん中に絵、右に描いた絵の一覧、下に進み"""
 
     def __init__(self, studio: Studio | None = None):
@@ -870,7 +871,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self._have_images: set[str] | None = None   # 手元にある絵の模型。裏の糸で数え、メニューを開くたびには数えない
         self._fill_ai_menu()
         self.rescan_models()
-        self.logo_menu = QMenu("ロゴ・スタンプ", self)   # ロゴ・マーク、スタンプを作る。atelier/ai/logo_maker.py
+        self.logo_menu = QMenu("ロゴ・スタンプ", self)   # ロゴ・マーク、スタンプを作る。atelier/logo/logo_maker.py
         self.menuBar().addMenu(self.logo_menu)
         self.logo_menu.aboutToShow.connect(self._fill_logo_menu)
         self._fill_logo_menu()
@@ -1109,6 +1110,9 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self._look(themes.current)
         self._show_model()
         help_menu = self.menuBar().addMenu("ヘルプ")
+        self.extensions_menu = help_menu.addMenu("拡張（各 Designer）")
+        self.extensions_menu.aboutToShow.connect(self.fill_extensions_menu)
+        self.fill_extensions_menu()
         help_menu.addAction(S["tour"])
         help_menu.addAction(QAction("操作方法", self, triggered=lambda: self.open_help("manual")))
         help_menu.addAction(QAction("落ちた記録を開く", self, triggered=self.open_crashlog))
@@ -1197,10 +1201,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.watch_focus()   # 欄や帯が隠れてキーの受け手が押し出されたら、キャンバスに渡す
 
 
-
 from atelier.ui.themes import qss as _qss
 THEME = _qss()   # 既定のテーマ（atelier/ui/themes.py）
-
 
 
 def dark(app: QApplication, name: str | None = None):
@@ -1220,16 +1222,20 @@ def main():
     dark(app)
     from atelier.ui import window_fit as fit
     fit.install(app)
-    from atelier.ai import logo_maker as logo
-    if logo.icon_png() is not None:   # 選ばれたアイコンがあるときだけ替える。無い間は今のまま
+    from atelier.app import app_icon
+    if app_icon.icon_png() is not None:   # 選ばれたアイコンがあるときだけ替える。無い間は今のまま
         from PySide6.QtGui import QIcon
-        app.setWindowIcon(QIcon(str(logo.icon_png())))
+        app.setWindowIcon(QIcon(str(app_icon.icon_png())))
+    from atelier.app import extension_setup
+    carried = extension_setup.carry_over(QSettings("AtelIer", "atelier"))   # 部品を読む前に。前の版から上げた人だけ、1 回だけ
     from atelier import extensions
     extensions.load_bundled()        # 同梱の拡張
     extensions.load_all_dropins(DATA)   # ほかのアプリのインストーラーが置いた拡張（docs/knowledge/integration.md、#540）
     extensions.load_entry_points()   # 別のパッケージで入れた拡張。窓を作る前に登録する（窓が作り終わりに付ける）
     w = Window()
     w.show()
+    if carried:
+        w.notify("・".join(carried) + " を入れました", "ok", "前の版で AtelIer の中にあった部品です。今までと同じに使えます")
     from atelier.app import migrate_dialog
     migrate_dialog.offer_on_start(w)   # CharacterDesigner の置き場や、前の版が写した物があるときだけ聞く
     w.ask_models()

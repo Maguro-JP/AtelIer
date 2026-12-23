@@ -47,7 +47,7 @@ def run(out: Path) -> int:
     if part == "face":
         spots = [(pt.face_box(points), "face")]
     else:   # アタリと同じ、崩れた手の 1 つ目
-        from atelier.qc import hand_check
+        from atelier.person import hand_check
         spots = [r for r in hand_check.bad_regions(phases.Checks.hands(base, prompt)) if r[1] == "hand"][:1]
     if not spots or spots[0][0] is None:
         print("描き直す所が見つかりません", flush=True)

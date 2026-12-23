@@ -64,7 +64,7 @@ def main():
         return {"messages": said[-3:]}
 
     def checkers():
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         from atelier.qc import request_check as requestcheck
         handcheck.ensure_models(True)
         requestcheck._tagger(True)
@@ -98,7 +98,7 @@ def main():
         return {"file": str(path), "prompt": prompt, "redraws": finishers.sidecar(path).get("redraws")}
 
     def judge():
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         from atelier.qc import request_check as requestcheck
         hands = handcheck.check(state["path"], asked=state["prompt"])
         asked = requestcheck.check(state["path"], state["prompt"], fetch=True)

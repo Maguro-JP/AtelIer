@@ -1,0 +1,66 @@
+{
+ "person": {
+  "character_designer/atelier_parts/__init__.py": "c4d34d59cc9760f57566ce3289de4884cdcb9b8bb8269e7e4c2d6a16efd7563b",
+  "character_designer/atelier_parts/atari_body.py": "04b766beff0bebada1d6d6afa6a18cbe9e8011a61afaea3b0878c532f0ff635a",
+  "character_designer/atelier_parts/bangs_lines.py": "b0d412d4a2297724542eaae5bc6d8c3325299c8b188e4978fd50367e748c2b6a",
+  "character_designer/atelier_parts/body_check.py": "1099a462c8339096d54c62a1b6be2ca7ec4241a5349be5c4bbc46bf0f53ddfdd",
+  "character_designer/atelier_parts/body_frame.py": "3a044873285fa9f2007154da04c5ad7c50bda0638877eefa871055edc1940625",
+  "character_designer/atelier_parts/eye_fit.py": "052873dc07319c88630880a04fcc0ba499ac2220d5cbd267b414078740780388",
+  "character_designer/atelier_parts/eye_strokes.py": "b39e65e0d6c2cff418a54ce42d1d90ca56186e85674778537022289cae995df3",
+  "character_designer/atelier_parts/face_features.py": "b6992c5c1563d3212a8db4c60b90f479cd7d4fc9b350dcb35227b8b2203957f3",
+  "character_designer/atelier_parts/figure_details.py": "70938140befc85fb2f2643a63b975fc2331c61f956e206393c10f5176a058b07",
+  "character_designer/atelier_parts/figure_guess.py": "325d848dc5d21727bdb49a57603aad30ffa0df2a7bec9db47ceb6533439d5a12",
+  "character_designer/atelier_parts/hair_gloss.py": "f62d9ea973178ef0a396c2c5bd3a3a044ea50c41e0e81814856a11cd3d3cbf96",
+  "character_designer/atelier_parts/hair_strokes.py": "70e370ae79c6260241c82691dccb2c9a9076f7dc0487d3d1e2665a5fa219fe7e",
+  "character_designer/atelier_parts/hand_check.py": "bb64f9d35a7c39b1a7d2a016a1d4962eee3cf9a4933406589f7044bd6ee3f2e3",
+  "character_designer/atelier_parts/hand_tools.py": "079dbe4b12f460c7c94afa0ae59bb8618b8e171644e8c1f7576c900415484f7b",
+  "character_designer/atelier_parts/head_fit.py": "d0b1888fb3462db78b31d95226a388896db9d44547fb381d3ea0f5829c54f9ac",
+  "character_designer/atelier_parts/limb_check.py": "ff52533f83ec0f01faeaa37f99ec502a82e012bf2a4d37ddc213219f5b705b8b",
+  "character_designer/atelier_parts/sanity.py": "1fcf6ddef01d30d4c9e5869bfb439c7f23afcb8515e9935ca5ba20de48603350"
+ },
+ "garment": {
+  "atelier_extension/fashion_designer/atelier_parts/__init__.py": "851a8725b08d9cf2fd45a01b98b6b7840be795b6d70a981632b2452989cc7fc4",
+  "atelier_extension/fashion_designer/atelier_parts/garment_finish.py": "c5f546e6cf993fbfe0409d90aa653564bc5cfc32052ce8dca197064715ce5edb",
+  "atelier_extension/extension.json": "18bb8b6c32aee4a403246fe38de845f0c1103945bc0261da03c244e25d7be961",
+  "atelier_extension/fashion_designer/__init__.py": "a85253bcdedcafc7bf3d826ab8eed5c0fd9574797fbb941ca6bce01ef1f8acba",
+  "atelier_extension/fashion_designer/extension.py": "4052fa3dd9d0af75117dffa7b1ff3d4c9f42115fec8e426339e529704bd33639",
+  "mesh_core.py": "7b899aadb948655f2ac8f35ade835281a2f62d7b8ad9df39be5d614ffab4df83"
+ },
+ "logo": {
+  "atelier_extension/logo_designer/atelier_parts/__init__.py": "67bbec7ed5e94356e0700d2e1a08d73daf764368c72b26c2e94a619d5fba5be1",
+  "atelier_extension/logo_designer/atelier_parts/logo_maker.py": "191be73784906d3c4570b1ebe2dc52874e9b3c6209ba3cc1612b21007789b7c7",
+  "atelier_extension/extension.json": "d68fd8ce574c089a0c74584830bec3d9eb58590c588d60ace2743addf74c90c7",
+  "atelier_extension/logo_designer/__init__.py": "d9d89598b27e898a5656cdffe5cf300f42af6951eb9abd0da2bad04a70d0b545",
+  "atelier_extension/logo_designer/extension.py": "2906a1d0083985d8833e9b7d232fb2efbc197dbef3e07f767fdb52e85090e0ca",
+  "logo_core.py": "d9456be2b3fd73406aa7d98077d2dccb11f28fa2566851ca227c8a36ab79fa6c"
+ },
+ "solid": {
+  "atelier_extension/designer3d/atelier_parts/__init__.py": "f3d164b6b9ff492b6227ff7f5b45a77e2353883a4445ba97a024649f45f584cb",
+  "atelier_extension/designer3d/atelier_parts/to_3d.py": "8d789df1ffc2b6ce8054ff7f2ffe235c45c6bc49af01afa4867c932704458e47",
+  "atelier_extension/extension.json": "e9a903d8ad849ebc648331bb4bf5f2ac4ea240e3e53a750ca8899a89585e9a2e",
+  "atelier_extension/designer3d/__init__.py": "5e790408281d9887132fe620974ad0197f3735f14343a051e2c76123c6dcc8c4",
+  "atelier_extension/designer3d/extension.py": "918cde50bf64360c19825b265b2a5a90aa8741edb17c6eb2015577e8640cda26",
+  "mesh_core.py": "bbea00ed4b947e97c2599e0721d86d6f15fca55a3423aeb8095f6a3270ee2ef0"
+ },
+ "emblem": {
+  "atelier_extension/extension.json": "63afd5800616f9cb93756b651b6466b00ea58ce11ffc0482dd258b962481f3b5",
+  "atelier_extension/emblem_designer/__init__.py": "9ac5b6dee1f63f06ff2416422e356bd4985ef389feed4313f90c5b1860a53c06",
+  "atelier_extension/emblem_designer/extension.py": "31a32c48dd89bd59709813c756edf779730a46a60ea16cf076591826b754278c",
+  "emblem_core.py": "83f92febc3ecb1b32c7dc89b9ff60191d534cc44cea0c8278f22607b802316ea"
+ },
+ "stamp": {
+  "atelier_extension/extension.json": "28a0a266bec9ac6bd2f0900269b4e30235700f03a79644db56e0746af8f9f498",
+  "atelier_extension/stamp_maker/__init__.py": "e1e9caca9c9f48b98991d4d0495b279d22236a3107a0ed3d514247a2f1cfc3cb",
+  "atelier_extension/stamp_maker/extension.py": "6145d8e925a2650fea4831b91fa7ffe17e9ec7c23f8c0f37c567ce0d8ed9c7cc",
+  "stamp_core.py": "21e69f551804162505a4521741a94450e1c0defb6c2855d8533fa1186a03fc9a"
+ },
+ "virtual": {
+  "atelier_extension/extension.json": "de0138af26924055b750d9a073ef10069fcf42b6a7b71b86872648420eea4ead",
+  "atelier_extension/virtual_designer/__init__.py": "f6547ac6853014f98cb5f72812d414caf3e39188d334adc8b64db8aa795ed388",
+  "atelier_extension/virtual_designer/extension.py": "359bed1c21da8130ec01077158fa4029ec09c4753115b25b95042da201671e00",
+  "vd_common.py": "44b401c6a8aaa9bdd4c8a5c2cc821076ed0b7e253b66d44dfc6de9e07a513327",
+  "avatar_core.py": "f7e79bf888efa20a6da04bce7ddd5c894126c81c0465460dfa46760f7b697e81",
+  "item_core.py": "31c6aae4aba506f9c6d33580ee4120205744f1eab4bb6a6d3965dfee50b7f21b",
+  "space_core.py": "1513b0559f33e0bc4de44fddc547aeb5c55d70d126e74f544fa64c7b79c8d8cb"
+ }
+}

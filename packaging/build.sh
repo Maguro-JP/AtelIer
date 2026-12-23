@@ -50,7 +50,7 @@ python3 -m pip install $W --target "$SP" pip "PySide6-Essentials==6.9.3" numpy P
 
 echo "== 同梱物の欠けを見る"
 missing=""
-for f in VERSION python/python.exe python/pythonw.exe atelier/app/main_window.py atelier/qc/hand_check.py atelier/qc/request_check.py tools/gen/hands.py tools/gen/tagger.py tools/gen/cdhome.py atelier/ui/help/install.md atelier/ui/help/manual.md atelier/ui/help_view.py atelier/app/migrate.py atelier/files/paths.py atelier/models/first_setup.py \
+for f in VERSION python/python.exe python/pythonw.exe atelier/app/main_window.py atelier/specialties.py atelier/without_parts.py atelier/assets/extensions.json atelier/assets/extension_files.json atelier/qc/request_check.py tools/gen/hands.py tools/gen/tagger.py tools/gen/cdhome.py atelier/ui/help/install.md atelier/ui/help/manual.md atelier/ui/help_view.py atelier/app/migrate.py atelier/files/paths.py atelier/models/first_setup.py \
          python/Lib/site-packages/PySide6 python/Lib/site-packages/numpy python/Lib/site-packages/PIL \
          python/Lib/site-packages/huggingface_hub python/Lib/site-packages/segno python/Lib/site-packages/pip; do
   [ -e "$SRC/$f" ] || missing="$missing $f"
@@ -60,7 +60,7 @@ done
 echo "== アプリのアイコン（atelier/ai/icon/app.png があるときだけ。選ばれるまでは今のまま）"
 ICONDEF=""
 if [ -f "$SRC/atelier/ai/icon/app.png" ]; then
-  (cd "$ROOT" && python3 -c "import sys; from atelier.ai.logo_maker import make_ico; make_ico(sys.argv[1], sys.argv[2])" \
+  (cd "$ROOT" && python3 -c "import sys; from atelier.app.app_icon import make_ico; make_ico(sys.argv[1], sys.argv[2])" \
     "$SRC/atelier/ai/icon/app.png" "$SRC/atelier/ai/icon/app.ico")
   ICONDEF="-DICON=$SRC/atelier/ai/icon/app.ico"
 fi
