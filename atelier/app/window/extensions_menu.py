@@ -21,17 +21,52 @@ class ExtensionsMixin:
             act.setEnabled(not have)
 
     def add_extension(self, field: str):
-        """拡張を取って入れる。部品は起動のときに読むので、次の起動から使える"""
-        title = extension_setup.catalog()[field]["title"]
-        if getattr(self, "thread", None):
-            self.busy("拡張を入れる")
-            return
-        self.activity.begin(f"{title} を入れる", "拡張")
+        """拡張を取って入れる。描く部品はその場で使え、拡張のメニューは次の起動から出る"""
+        self.add_extensions([field])
 
-        def ready(_where):
-            self.activity.end(f"{title} を入れました", None, record=False)
-            self.notify(f"{title} を入れました", "ok", "AtelIer を閉じて、もう一度開くと使えます")
-        self._run_task(lambda on_step: str(extension_setup.fetch(field, on_step)), ready)
+    def add_extensions(self, fields: list, then=None) -> bool:
+        """拡張をまとめて入れ、終わったら then を呼ぶ（入らなくても呼ぶ）。描いている間なら始めずに False"""
+        from atelier import specialties
+        if self.busy("拡張を入れる"):
+            return False
+        pins = extension_setup.catalog()
+        titles = "・".join(pins[f]["title"] for f in fields)
+        self.activity.begin(f"{titles} を入れる", "拡張")
+
+        def work(_step):
+            failed = {}
+            for f in fields:
+                title = pins[f]["title"]
+                try:
+                    if not extension_setup.installed(f):
+                        extension_setup.fetch(f, lambda i, n, t=title: self.task.status.emit(f"{t} を入れています（{i}/{n}）"))
+                except (OSError, RuntimeError, ValueError) as e:
+                    failed[f] = f"{type(e).__name__}: {e}"
+                    break   # ネットに届かないときに、残りの分も待たせない
+            return failed
+
+        def ready(failed):
+            usable = [f for f in fields if f in specialties.FIELDS and extension_setup.installed(f) and specialties.reopen(f)]
+            missed = [f for f in fields if not extension_setup.installed(f)]
+            self._end("拡張を入れました" if not missed else "入らなかった拡張があります")
+            menus = [f for f in fields if f not in missed and "package" in pins[f]]
+            if len(missed) < len(fields):
+                self.notify("・".join(pins[f]["title"] for f in fields if f not in missed) + " を入れました", "ok",
+                            "　".join(t for t in ("描く部品は、このまま使えます" if usable else "",
+                                                 "足したメニューは、AtelIer を開き直すと出ます" if menus else "") if t))
+            if missed:
+                self.notify("・".join(pins[f]["title"] for f in missed) + " を入れられませんでした", "error",
+                            "　".join(failed.values()) or "ヘルプの「拡張（各 Designer）」から、もう一度入れてください")
+            if then is not None:
+                then()
+        self._run_task(work, ready)
+        return True
+
+    def pro_needs(self) -> list:
+        """Pro の質に要る拡張のうち、まだ使えない物。開発と試験で「読まない」と決めた物は数えない"""
+        import os
+        from atelier import specialties
+        return [f for f in extension_setup.PRO if os.environ.get(specialties.dir_env(f)) != "none" and not specialties.ready(f)]
 
     def need_extension(self, field: str) -> bool:
         """その分野の部品が無ければ、入れられることを知らせて True を返す"""

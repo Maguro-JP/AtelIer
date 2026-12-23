@@ -873,7 +873,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
     size=size or (832,1216)
     keep.mkdir(parents=True,exist_ok=True)
     from atelier import figure
-    if figure.summary():
+    if figure.in_parts():   # Plus は拡張が無くても描けるので、無いことは知らせない
         say(figure.summary())
     import json
     import time

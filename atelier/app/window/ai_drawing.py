@@ -265,6 +265,10 @@ class AiDrawingMixin:
             self.say(f"ほかの作業の途中なので描きませんでした。終わってからもう一度頼んでください: {text}")
             self.statusBar().showMessage("描いている途中です。終わってから頼んでください（止めるときは「止める」）", 6000)
             return
+        if self.studio.way == "phases" and not getattr(self, "_pro_parts_asked", False) and self.pro_needs():
+            self._pro_parts_asked = True   # 入らなくても（ネットに届かないなど）、2 度は待たせずに描く
+            self.add_extensions(self.pro_needs(), then=lambda: self._draw_now(text, proposal_base=proposal_base))
+            return
         if proposal_base is None and self.canvas.redpen.marks and self.mode.currentIndex() != 2:
             self.mode.setCurrentIndex(2)   # 赤ペンの印があるときの頼みは、印の所を直す頼みとして受ける
         if self.mode.currentIndex() == 2 and not self.canvas.redpen.marks and self.canvas.selection_mask() is None:

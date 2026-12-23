@@ -19,6 +19,8 @@ from atelier.files.paths import ROOT, data_home
 
 URL = os.environ.get("ATELIER_EXTENSIONS_URL", "https://raw.githubusercontent.com")
 TIMEOUT = 15.0   # 1 つのファイルを待つ秒
+# Pro の質に要る拡張。Pro で描くときに無ければ、その場で入れる。Plus・Select・AI モードは、無くても描ける
+PRO = ("person", "garment", "machine", "interior")
 AT_ONCE = 8      # 同時に取るファイルの数
 MARK = ".from-atelier.json"   # AtelIer が置いた物の印（版と、置いたファイルの sha256）
 # 印を書く前の版（0.1.512）が置いた拡張の、メニューの本体の sha256。これと同じなら AtelIer が置いた物として新しくする

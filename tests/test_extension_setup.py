@@ -189,6 +189,44 @@ class WindowWithoutExtensionsTest(unittest.TestCase):
         self.assertEqual(len(lines[1].split("|")), len(setup.catalog()))
         self.assertIn("3DDesigner の拡張が要ります", lines[2])
 
+    def test_pro_brings_its_parts_and_goes_on_drawing(self):
+        """拡張の無い窓: Plus は何も入れずに描く。Pro は要る拡張を入れ、開き直さずにその部品で描き始める。取れなくても 1 回だけ試して描く"""
+        code = (
+            "import json, os, tempfile, time; from pathlib import Path; from unittest import mock\n"
+            "import tests\n"
+            "for k in [k for k in os.environ if k.startswith('ATELIER_') and k.endswith('_DIR')]: del os.environ[k]\n"
+            "from tests.test_editing import app; from atelier.ai.engine import Studio; from atelier.app.main_window import Window\n"
+            "from atelier import specialties as s; from atelier.ai import atari_strokes, scene_strokes; from atelier.app import extension_setup as e\n"
+            "from atelier.app.settings import PLUS, PRECISE\n"
+            "from tests.test_draw import FakePainter, FakeWords; from tests.test_extension_setup import repository\n"
+            "q = app(); d = Path(tempfile.mkdtemp()); real = e.fetch; asked = []\n"
+            "def offline(f, *a): asked.append(f); raise OSError('offline')\n"
+            "def draw(w, way, fetch):\n"
+            "    begun = []; w.notify = lambda *a, **k: None; w.check_ai = lambda: {'image': True}; w._keep_original = lambda t: t\n"
+            "    w._start_job = lambda t, **k: (begun.append([w.studio.way, [f for f in e.PRO if s.ready(f)]]), w._end(''))\n"
+            "    w.way_pick.setCurrentIndex(w.way_pick.findData(way))\n"
+            "    with mock.patch.object(e, 'fetch', side_effect=fetch):\n"
+            "        w._draw_now('x'); end = time.time() + 60\n"
+            "        while w.thread is not None and time.time() < end: q.processEvents(); time.sleep(.01)\n"
+            "    print(json.dumps([begun, w.thread is None and w.button.isEnabled()]))\n"
+            "def window(): return Window(Studio(FakeWords(), FakePainter(), d))\n"
+            "w = window(); draw(w, PLUS, offline); draw(w, PRECISE, offline); draw(w, PRECISE, offline)\n"
+            "w = window(); w.way_pick.setCurrentIndex(w.way_pick.findData(PLUS)); draw(w, PRECISE, lambda f, *a: real(f, *a, opener=repository))\n"
+            "print(json.dumps([asked, atari_strokes.atari_body.__file__, scene_strokes.eye_strokes.__file__]))\n"
+            "os._exit(0)\n")
+        with tempfile.TemporaryDirectory() as home:
+            env = {k: v for k, v in os.environ.items() if k not in NONE}
+            out = subprocess.run([sys.executable, "-u", "-c", code], cwd=ROOT, env={**env, "ATELIER_HOME": home, "PYTHONPATH": str(ROOT)},
+                                 capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr[-3000:])
+            plus, cut, again, pro, (asked, *files) = [json.loads(x) for x in out.stdout.strip().split("\n")[-5:]]
+            self.assertEqual(plus, [[["plus", []]], True])
+            self.assertEqual([cut, again], [[[["phases", []]], True]] * 2)
+            self.assertEqual(asked, ["person"])   # 届かないときに、残りの分も次の回も待たせない
+            self.assertEqual(pro, [[["phases", list(setup.PRO)]], True])
+            for name in files:
+                self.assertTrue(name.startswith(str(Path(home).resolve())), name)
+
 
 if __name__ == "__main__":
     app()

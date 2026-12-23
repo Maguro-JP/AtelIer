@@ -137,6 +137,36 @@ def ready(field: str) -> bool:
     return importlib.import_module(f"atelier.{field}").FOLDER is not None
 
 
+def reopen(field: str) -> bool:
+    """起動のあとに拡張を入れた分野を、開き直さずに拡張の部品で動くようにする。描いていない間に呼ぶ。返すのは、使えるようになったか。
+
+    呼ぶ側は部品のモジュールを名前で持っているので、別の物に替えず、同じモジュールの中身を拡張の物に入れ替える。
+    もう拡張の部品で動いている分野は替えない（1 枚の絵で新旧の部品を混ぜない）"""
+    package = importlib.import_module(f"atelier.{field}")
+    if package.FOLDER is not None:
+        return True
+    importlib.invalidate_caches()
+    importlib.reload(package)
+    if package.FOLDER is None:
+        return False
+    left = [m for name in FIELDS[field].modules if (m := sys.modules.get(f"atelier.{field}.{name}")) is not None]
+    for module in left:   # 「測れない」と答える物を先に消す。残すと、部品どうしの読み込みで、古い答えが拡張の部品に入る
+        for name in [n for n in vars(module) if not n.startswith("__")]:
+            del module.__dict__[name]
+    while left:
+        waiting, why = [], None
+        for module in left:
+            try:
+                importlib.reload(module)
+            except ImportError as e:   # まだ読んでいない部品の名前を使う部品は、その部品のあとで読む
+                waiting.append(module)
+                why = e
+        if len(waiting) == len(left):
+            raise why
+        left = waiting
+    return True
+
+
 def in_use() -> dict[str, str]:
     """読んだ分野のうち、拡張の部品で動く物: 部品の名前 → 拡張の名前"""
     out = {}
