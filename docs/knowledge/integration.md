@@ -27,9 +27,9 @@ SVG・JSON・OBJ（FashionDesigner の出力）は、まだ開けない。
 2. FashionDesigner: PNG を受け渡す（AtelIer で描いた絵を FashionDesigner で開き、輪郭を取る）。次に、FashionDesigner の SVG の輪郭を AtelIer のレイヤーとして開けるようにする
 3. 3 つで同じ作業ファイルを読めるようにする形（FashionDesigner の `fashiondesigner.project.v1` の案と、AtelIer の `.atelier`）は、それぞれの開発者で合わせて決める
 
-## 人物を描く部品の口
+## 人物と服を描く部品の口
 
-人物とキャラクターの描き方は CharacterDesigner が育てる。AtelIer は人物の部品ごとに口を持ち（`atelier/figure.py` の `PARTS`）、
+人物とキャラクターの描き方は CharacterDesigner が、服の描き方は FashionDesigner が育てる。AtelIer は人物の部品ごとに口を持ち（`atelier/figure.py` の `PARTS`）、
 拡張が入っていれば拡張の部品で、入っていなければ本体の部品で描く。窓の無い試験の台でも同じ口を通る。
 
 | 部品 | 役目 |
@@ -39,13 +39,25 @@ SVG・JSON・OBJ（FashionDesigner の出力）は、まだ開けない。
 | `atari_strokes.strokes` | アタリの線 |
 | `eye_fit.measure` | 目の形を測る |
 | `eye_strokes.find` | 目の場所と形を見つける |
+| `eye_strokes.strokes` | 目の線の引き方（まぶた・まつ毛・瞳・光の順、太さ、筆圧） |
+| `eye_strokes.lash_paths` | まつ毛の束の形 |
+| `eye_strokes.iris_path` | 瞳の輪郭の形 |
+| `eye_strokes.paint_roles` | 目の塗り分け（白目・瞳・瞳孔・光） |
 | `hair_strokes.mask` | 髪の範囲 |
 | `bangs_lines.place` | 前髪の線 |
 | `figure_ink.paths` | 人物の線をなぞる |
 | `trace_lines.closer` | 小さい顔と手を拡大してなぞる |
 | `trace_lines.face_lines` | 顔の線 |
+| `rough_strokes.face_marks` | 描き込みラフの目・眉・鼻・口の線 |
+| `trace_lines.mouth_lines` | 口の線 |
+| `atari_strokes.finger_lines` | アタリの指の骨の線 |
+| `hand_check.finger_points` | 手の関節の点を測る |
+| `phases.fix_words` | 手・足・顔を描き直すときに模型へ渡す言葉 |
 | `hand_check.check` | 手・足・顔の検品 |
 | `sanity.check` | 体のつじつまの検品 |
+| `phase_tools.wear_mask` | 服・髪・持ち物を描いてよい範囲（FashionDesigner） |
+| `garment_finish.resolve` | 服の色を直してよい範囲（FashionDesigner） |
+| `garment_finish.correct` | 服の色の直し方（FashionDesigner） |
 
 - 拡張は `figure_parts()` で `{部品の名前: fn(base, *args, **kwargs)}` を返す。`base` は本体の部品で、本体の結果を直して返しても、まるごと置き換えてもよい。返す物の形は本体の部品と同じにする
 - 拡張の部品が例外を出したら、訳を stderr に出して本体の部品で続ける。利用者の「止める」はそのまま通す

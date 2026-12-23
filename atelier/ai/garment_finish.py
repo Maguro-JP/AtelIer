@@ -1,6 +1,8 @@
 """Bounded local-color correction; never use a uniform canvas tint."""
 from __future__ import annotations
 
+from atelier.figure import part as figure_part
+
 import re
 
 _WORDS = r"(?<![\w-])(?:navy(?: blue)?|dark blue)\s+(?:wool\s+)?(?:coat|jacket)(?!\w)|(?:紺色|濃紺|ネイビー)の?(?:コート|ジャケット)"
@@ -17,6 +19,7 @@ def requested(prompt):
     return False
 
 
+@figure_part("garment_finish.resolve")
 def resolve(image, source, labels=None, *, allow_scarf_anchor=False):
     import numpy as np
     from PIL import Image
@@ -102,6 +105,7 @@ def resolve(image, source, labels=None, *, allow_scarf_anchor=False):
     return interior, method
 
 
+@figure_part("garment_finish.correct")
 def correct(image, mask):
     import numpy as np
     from PIL import Image

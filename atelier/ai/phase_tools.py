@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from atelier.figure import part as figure_part
+
 BG_DIFF = 30          # 四隅の色からこれだけ離れた画素を人物（紙でない所）とする（0〜255 の RGB の距離）
 BALANCE_MOST = 0.6    # 重心が足の幅の中心から、足の幅のこの割合より外れたら「立てない」とする
 HEADS = (2.0, 9.5)    # 等身の範囲。外れたら体の比が崩れている
@@ -2960,6 +2962,7 @@ def face_box(points: dict):
     return (cx - r, cy - r * 1.1, cx + r, cy + r * 1.2)
 
 
+@figure_part("phase_tools.wear_mask")
 def wear_mask(image, protect_boxes=()):
     """服・髪・持ち物の工程で描いてよい所（L の絵）。部位分けがあれば髪・服・持ち物、無ければ人物の全体。顔・手の囲みは除く"""
     import numpy as np

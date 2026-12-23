@@ -411,7 +411,7 @@ def closer(reference, lines, major, boxes):
                 inner.append([type(p)(sh.rdp(run, 0.3)) if (start or end) else p, start, end])
     if not inner:
         return lines, major
-    inner = _whole_mouth(reference, inner, mouth[0], gap)
+    inner = mouth_lines(reference, inner, mouth[0], gap)
     gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
     first, second = [], []
     for i, p in enumerate(lines):
@@ -434,7 +434,8 @@ def closer(reference, lines, major, boxes):
     return first + second + [ClosePath(p) for p, _, _ in inner], len(first)
 
 
-def _whole_mouth(reference, inner, box, gap):
+@figure.part("trace_lines.mouth_lines")
+def mouth_lines(reference, inner, box, gap):
     """口の線の切れ目をつなぐ。閉じた口は真ん中が細く薄く、なぞりが 2 本に切れて口が割れて見えた。
     向かい合う端の間に、両脇より暗い筋が元の絵で続いているときだけ、その筋の上をつなぐ（筋が無い口の隙間は、つながない）"""
     import numpy as np

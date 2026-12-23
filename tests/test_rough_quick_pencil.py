@@ -156,7 +156,7 @@ class RoughQuickPencilTest(unittest.TestCase):
         name, raw, strokes = [g[:3] for g in self.got if g[0].endswith("anime-ideal-female.png")][0]
         eyes = eye_strokes.find(raw)
         self.assertIsNotNone(eyes, name)
-        marks = rough_strokes._face_marks(raw, 2.0)
+        marks = rough_strokes.face_marks(raw, 2.0)
         self.assertEqual(len(marks), 10)   # 片目ずつ上まぶた・下まぶた・瞳・眉、鼻、口
         self.assertTrue(all(m["what"] == "細部" and m["tool"] == "pencil" for m in marks))
         mid = lambda m: float(np.mean([p[1] for p in m["points"]]))   # noqa: E731

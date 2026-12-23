@@ -611,6 +611,7 @@ def _taper(n, *, rise=0.25, fall=0.15, low=0.3, peak_at=0.7):
     return out
 
 
+@figure.part("eye_strokes.lash_paths")
 def lash_paths(eye):
     """まつ毛の束（2〜3 本）。目尻の側の上まぶたから、外へ・上へ払う。長さは目の幅の割合（私の推測）"""
     up = eye["upper"]
@@ -635,6 +636,7 @@ def lash_paths(eye):
     return out
 
 
+@figure.part("eye_strokes.iris_path")
 def iris_path(eye):
     """瞳の輪郭のうち、上まぶたより下に見える所（下から左右へ回って上まぶたで止まる 1 本）"""
     cx, cy, rx, ry = eye["iris"]
@@ -663,6 +665,7 @@ def iris_path(eye):
     return [(x, y) for x, y, _ in seq] if len(seq) >= 3 else []
 
 
+@figure.part("eye_strokes.strokes")
 def strokes(eyes, size, tool, *, width_of):
     """目の線のストローク。順は目ごとに 上まぶた（目頭から目尻へ）→ まつ毛の束（根元から払う）→ 下まぶた（目尻から目頭へ）→ 瞳。
     width_of(tier) は線の太さの段（"lid", "lash", "lower", "iris"）の太さ（画素）を返す"""
@@ -732,6 +735,7 @@ def replace(paths, strokes_of_paths, eyes, size, tool, *, width_of):
 
 # ---- 塗り ----
 
+@figure.part("eye_strokes.paint_roles")
 def paint_roles(goal_rgb, eyes=None):
     """塗りの手本（RGB の配列）の画素ごとの、目の塗りの役目（SCLERA〜SHINE、目でない所は -1）。目が読めなければ None"""
     import numpy as np

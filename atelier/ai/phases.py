@@ -57,6 +57,7 @@ import sys
 import time
 from pathlib import Path
 
+from atelier.figure import part as figure_part
 from atelier.ai import pro_design as _design   # 工程・順番・画材・レイヤーの設計の表（ここに書き写さない）
 from atelier.ai import phase_items as _items   # 線画で直す形・数の項目（LINE_SHAPE_ITEMS）を決める表
 
@@ -358,6 +359,7 @@ PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "deta
 REPORT_ONLY = {"説明の付かない物": "説明の付かない領域を直す手はまだありません。知らせて残します（誤検出率を測る段階）"}
 
 
+@figure_part("phases.fix_words")
 def fix_words(regions, asked=""):
     """枠の種類（hand/foot/face）から、直す内容の言葉を作る。直す言葉が無い種類は入れない。
     顔の枠だけは、頼みの言葉（asked）をそのまま渡す。「正しい顔」とだけ渡すと、模型は髪も目の色も表情も知らずに別の顔を描き、

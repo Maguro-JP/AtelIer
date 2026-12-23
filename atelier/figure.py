@@ -1,6 +1,7 @@
-"""人物・キャラクターを描く部品の口。拡張が、人物の部品をより正確な物に替えるための入口。
+"""人物・キャラクターと服を描く部品の口。拡張が、人物の部品をより正確な物に替えるための入口。
 
-AtelIer は道具の本体で、人物の描き方を育てるのは CharacterDesigner の拡張の役目。ここに載せた部品（目・髪・手・骨格・
+AtelIer は道具の本体で、人物（目・口・手・髪・骨組み・検品）の描き方を育てるのは CharacterDesigner、服は FashionDesigner の
+拡張の役目。ここに載せた部品（目・髪・手・骨格・
 アタリ・線など）は、拡張が入っていれば拡張の物で、入っていなければ本体の物で動く。本体の部品は、拡張の無い人の絵が
 悪くならないための土台として残す。人物の描き方の改善は、ここではなく拡張の側に足す。
 
@@ -24,13 +25,26 @@ PARTS = {
     "atari_strokes.strokes": "atelier.ai.atari_strokes",   # アタリの線
     "eye_fit.measure": "atelier.ai.eye_fit",               # 目の形を測る
     "eye_strokes.find": "atelier.ai.eye_strokes",          # 目の場所と形を見つける
+    "eye_strokes.strokes":       "atelier.ai.eye_strokes",    # 目の線の引き方（まぶた・まつ毛・瞳・光の順、太さ、筆圧）
+    "eye_strokes.lash_paths":    "atelier.ai.eye_strokes",    # まつ毛の束の形
+    "eye_strokes.iris_path":     "atelier.ai.eye_strokes",    # 瞳の輪郭の形
+    "eye_strokes.paint_roles":   "atelier.ai.eye_strokes",    # 目の塗り分け（白目・瞳・瞳孔・光）
     "hair_strokes.mask": "atelier.ai.hair_strokes",        # 髪の範囲
     "bangs_lines.place": "atelier.ai.bangs_lines",         # 前髪の線
     "figure_ink.paths": "atelier.ai.figure_ink",           # 人物の線をなぞる
     "trace_lines.closer": "atelier.ai.trace_lines",        # 小さい顔と手を拡大してなぞる
     "trace_lines.face_lines": "atelier.ai.trace_lines",    # 顔の線
+    "rough_strokes.face_marks":  "atelier.ai.rough_strokes",  # 描き込みラフの目・眉・鼻・口の線
+    "trace_lines.mouth_lines":   "atelier.ai.trace_lines",    # 口の線
+    "atari_strokes.finger_lines": "atelier.ai.atari_strokes",  # アタリの指の骨の線
+    "hand_check.finger_points":  "atelier.qc.hand_check",     # 手の関節の点を測る
+    "phases.fix_words":          "atelier.ai.phases",         # 手・足・顔を描き直すときに模型へ渡す言葉
     "hand_check.check": "atelier.qc.hand_check",           # 手・足・顔の検品
     "sanity.check": "atelier.qc.sanity",                   # 体のつじつまの検品
+    # 服（FashionDesigner の拡張が育てる）
+    "phase_tools.wear_mask":     "atelier.ai.phase_tools",    # 服・髪・持ち物を描いてよい範囲
+    "garment_finish.resolve":    "atelier.ai.garment_finish", # 服の色を直してよい範囲
+    "garment_finish.correct":    "atelier.ai.garment_finish", # 服の色の直し方
 }
 
 _given: dict[str, tuple[str, object]] = {}    # 部品の名前 → (拡張の名前, 関数)

@@ -100,7 +100,7 @@ class WholeMouthTest(unittest.TestCase):
 
     def joined(self, picture):
         inner = [[trace_lines.MarkPath(p), False, False] for p in (self.LEFT, self.RIGHT)]
-        return trace_lines._whole_mouth(picture, inner, (40, 20, 95, 45), 69)
+        return trace_lines.mouth_lines(picture, inner, (40, 20, 95, 45), 69)
 
     def test_faint_middle_is_joined_along_the_drawn_line(self):
         """真ん中が薄い閉じた口は 1 本になり、薄い線の上を通る"""

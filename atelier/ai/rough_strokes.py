@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import math
 
+from atelier.figure import part as figure_part
 from atelier.ai import rough_forms as rf
 from atelier.ai import stroke_shapes as sh
 
@@ -1475,7 +1476,8 @@ MOUTH_SNAP = 0.15      # 口を寄せる暗い所を探す半径（両目の間�
 MOUTH_WIDE = 0.4       # 口の幅（両目の間の距離の倍。私の推測）
 
 
-def _face_marks(base, lw):
+@figure_part("rough_strokes.face_marks")
+def face_marks(base, lw):
     """顔の中の目・眉・鼻・口の位置に置く、鉛筆の軽い線。目の位置と形は eye_strokes.find（顔の肌の中の対になる目）で測り、
     眉・鼻・口は両目の位置と間の距離から置く（口は、置く所の近くの一番暗い所へ寄せる）。目が読めない絵では何も置かない。
     顔は全身の絵の中では小さく、境目や筋から線を取ると前髪と顔の輪郭の線に飲まれて、目鼻口が描かれず顔の向きが読めなかった"""
@@ -1531,7 +1533,7 @@ def _face_marks(base, lw):
 def _face_lines(base, drawn, lw, *, skip_eyes=False):
     """目と眉の鉛筆の線。清書と同じ顔の線（trace_lines.face_lines）を、元の大きさのまま軽い鉛筆で引く。
     drawn（当たりと大きい形のストローク）の長い線の近くは、その線が受け持つので引かない。
-    前は目が読めないと顔に何も置かず、横顔の目と正面の眉が線にならなかった。skip_eyes のときは、目の印（_face_marks）が
+    前は目が読めないと顔に何も置かず、横顔の目と正面の眉が線にならなかった。skip_eyes のときは、目の印（face_marks）が
     受け持つ目の囲みの中を切って、眉と目の外の線だけを引く（白い肌の剣士で目が読めるようになると、目の印だけになって
     本物の眉の形が消え、顔の線の一致が 0.637 から 0.447 に下がった）"""
     from atelier.ai import eye_strokes, trace_lines
@@ -1573,7 +1575,7 @@ def pencil_plan(base, figure=True, tidy=True):
         subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
     details, back = _detail_lines(base, atari + forms, subject_full, lw, tidy)
     # 目・眉・鼻・口の印は人物の部品。人物の写らない絵（figure が偽）では探さない（主役の上の方の暗い形を人の目にしない）
-    marks = _face_marks(base, lw) if figure else []
+    marks = face_marks(base, lw) if figure else []
     details = marks + (_face_lines(base, atari + forms, lw, skip_eyes=bool(marks)) if figure else []) + details
     tone = _tone_lines(base, subject, k, lw, rng)
     out = atari + forms + sketch + details + back + tone

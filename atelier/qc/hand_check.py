@@ -102,6 +102,7 @@ def find_hands(hands, im, keep: bool = True):
 
 
 
+@figure.part("hand_check.finger_points")
 def finger_points(im) -> list:
     """読めた手ごとの関節 21 点（絵の座標の 21×2 の配列）。手首が 0、親指 1〜4、人差し指 5〜8、中指 9〜12、薬指 13〜16、小指 17〜20。
     手らしさの低い手と、手のひらの点が枠の外に出た手は入れない"""
