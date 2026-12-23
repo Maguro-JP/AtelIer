@@ -14,7 +14,7 @@ def const(path, name):
 class NamesTest(unittest.TestCase):
     def test_names_match_readers(self):
         src = (ROOT / "atelier" / "qc" / "parts.py").read_text(encoding="utf-8")
-        for name, path, var in (("SEG", "tools/gen/edit.py", "SEG_MODEL"), ("PERSON", "atelier/qc/sanity.py", "PERSON_MODEL"),
+        for name, path, var in (("SEG", "tools/gen/edit.py", "SEG_MODEL"), ("PERSON", "atelier/person/sanity.py", "PERSON_MODEL"),
                                 ("TAGGER", "atelier/qc/request_check.py", "REPO"), ("POSE", "atelier/ai/two_stage.py", "POSE")):
             ours = re.search(rf'^{name}\s*=\s*"([^"]+)"', src, re.M).group(1)
             self.assertEqual(ours, const(path, var), f"{name} と {path} の {var}")

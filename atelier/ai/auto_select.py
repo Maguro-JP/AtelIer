@@ -159,7 +159,7 @@ def parts_mask(image, point=None, box=None):
     部位分けが使えなければ (None, "")"""
     import numpy as np
     from PIL import Image
-    from atelier.ai import face_features as facefeat
+    from atelier.person import face_features as facefeat
     small = facefeat.seg_small(image)
     if small is None:
         return None, ""

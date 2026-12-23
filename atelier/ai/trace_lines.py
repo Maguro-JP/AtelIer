@@ -164,7 +164,8 @@ _MEASURED = {}   # 同じ参照の絵の（描かれた線の道、芯、全部�
 
 def _measured(reference):
     """描かれた線の道・その芯・全部の色の境。小さい絵のなぞりは、同じ絵を倍率だけ替えて 2 回測り、時間の半分を同じ計算に使っていた"""
-    from atelier.ai import hair_gloss, valley_lines
+    from atelier.ai import valley_lines
+    from atelier.person import hair_gloss
     from atelier.ai import phase_tools as pt
 
     labels = pt.parts_known(reference)

@@ -9,7 +9,7 @@ numpy と scipy だけで測る（模型は使わない。部位分けは呼ぶ�
 """
 from __future__ import annotations
 
-LEGS = (12, 13)   # 部位分け（tools/gen/edit.py の LABELS）の左脚・右脚。atelier/qc/sanity.py と同じ番号
+LEGS = (12, 13)   # 部位分け（tools/gen/edit.py の LABELS）の左脚・右脚。atelier/person/sanity.py と同じ番号
 BACKGROUND = 0
 
 SEE_THROUGH_LINE = 12      # 脚の縁の暗さ（縁の両側の暗い方 - 縁の一番暗い画素）がこれ未満なら、縁に輪郭線が無い

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 
-from atelier import figure
 
 ZOOM = 4                 # 境を測るときに大きくする倍率（私の推測）
 SIDE, TOP, LOW = 0.75, 1.5, 0.12   # 見る広さ（目の点から、横の外へ・上へ・下へ。2 つの目の間の倍。私の推測）
@@ -171,7 +170,6 @@ def _locks(points, gap):
     return [p for p in out if len(p) >= 2]
 
 
-@figure.part("bangs_lines.place")
 def place(reference, paths, major, points, eyes=None, size=None):
     """前髪の毛先の線を足し、同じ所を引いていた前の線と、髪のむらの切れ端を外した (道, 主の線の数)。
     paths は size（線画の紙）の座標、points と eyes は元の絵の座標。毛先が測れなければ、受け取った道をそのまま返す"""

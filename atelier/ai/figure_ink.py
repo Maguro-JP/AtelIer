@@ -315,7 +315,7 @@ def ink_paths(ink, *, trim_short=False, reference=None):
 def _with_details(found, reference, ink):
     """顔と手の範囲の、短い目・口・指の線を足す（長い線の掃除の基準では切れ端として消える）。
     清書の工程に渡すため、輪郭の線と同じ濃い線（major）として、長い輪郭の線のすぐ後に置く"""
-    from atelier.ai import figure_details
+    from atelier.person import figure_details
 
     lines, major = found
     extra = figure_details.lines(reference, ink, lines)

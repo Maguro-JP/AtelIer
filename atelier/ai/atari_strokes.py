@@ -346,7 +346,7 @@ def strokes(base, frame, persp=None, labels=None, person=False, hands=None):
 def _upper_frame(base, frame):
     """腰の点が無い（上半身の絵の）塊の目印に、読めた体の点（body_frame が残す frame["points"]）から、頭と肩と腕だけの
     人物の目印を作る。肩 2 つと目か鼻が読めなければ None。腰・膝・足首は入れない（絵に無い物の線を引かない）"""
-    from atelier.ai import body_frame as bf
+    from atelier.person import body_frame as bf
     p = bf.clean_points(frame.get("points"))
     sh = {s: p.get(f"{bf._POINT_NAME[s]}_shoulder") for s in bf.SIDES}
     eyes = [q for q in (p.get("left_eye"), p.get("right_eye")) if q is not None]
@@ -499,7 +499,7 @@ def measured_head(base, frame):
                 top = float(r)
                 src["top"] = "mask"
     try:
-        from atelier.ai import figure_guess
+        from atelier.person import figure_guess
         cx0, cy0 = int(max(0, x0 - 0.5 * H)), int(max(0, top - 0.3 * H))
         cx1, cy1 = int(min(w, x1 + 0.5 * H)), int(min(h, chin + 0.6 * H))
         crop = base.crop((cx0, cy0, cx1, cy1))
@@ -539,7 +539,7 @@ def measured_head(base, frame):
 
 def _fit_head(base, frame, chin):
     """背景のある絵（主役の形が紙との差で取れていない絵）で、頭の丸を髪の外の縁へ合わせる。合わせられなければ None"""
-    from atelier.ai import body_frame, head_fit
+    from atelier.person import body_frame, head_fit
     joints, how = frame.get("joints") or {}, frame.get("measured") or {}
     if how.get("points") == "guess" or (how.get("mask") != "local" and body_frame.mask_reliable(frame.get("mask"))) \
             or "left_eye" not in joints or "right_eye" not in joints:
@@ -608,7 +608,7 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
     if fit is None:
         head_cross(add, box, frame["nose_x"], frame["eye_y"])
     else:   # 顔の傾きのまま、丸と十字を引く
-        from atelier.ai.head_fit import turned
+        from atelier.person.head_fit import turned
         box, pivot, tilt = fit["box"], fit["pivot"], fit["tilt"]
         src = {"top": "hair_edge", "width": "hair_edge", "chin": src["chin"], "tilt": round(math.degrees(tilt), 1)}
         nose = (frame.get("joints") or {}).get("nose")
@@ -906,7 +906,7 @@ def _skin_head(base, m, top, bottom, skin=None):
     それが顔の肌の幅の 1.0〜1.6 倍に入らなければ（腕が頭に重なる）顔の肌の幅の 1.3 倍。返すのは (頭の枠, 鼻の列, 目の行)。読めなければ None"""
     import numpy as np
     from scipy import ndimage
-    from atelier.ai import figure_guess as fg
+    from atelier.person import figure_guess as fg
     tall = bottom - top
     lim = int(top + 0.35 * tall)
     sk = ndimage.binary_opening(fg.skin(base) if skin is None else skin, iterations=1) & m
@@ -1243,7 +1243,7 @@ def skin_of(base, m):
     画素の中央値。頭のてっぺんの髪と色相が近ければ（後ろ姿の髪）学ばない。肌は色相が SKIN_HUE 度の内で、彩度と明るさが顔の色の
     SKIN_SAT 倍より上の画素（灰の服、暗い髪、影を入れない）"""
     import numpy as np
-    from atelier.ai import figure_guess as fg
+    from atelier.person import figure_guess as fg
     sk = fg.skin(base)
     m = np.asarray(m, bool)
     rows = np.nonzero(m.any(axis=1))[0]
@@ -1283,7 +1283,7 @@ def _with_skin(base, m, sk=None):
     import numpy as np
     try:
         from scipy import ndimage
-        from atelier.ai import figure_guess as fg
+        from atelier.person import figure_guess as fg
     except Exception:   # noqa: BLE001  scipy が無ければ主役の形のまま
         return m
     sk = fg.skin(base) if sk is None else sk
@@ -1330,7 +1330,7 @@ def _skin_arm(base, m, shoulder, sign, cx, chin, H, bottom, skin=None, hip_y=Non
     import numpy as np
     try:
         from scipy import ndimage
-        from atelier.ai import figure_guess as fg
+        from atelier.person import figure_guess as fg
     except Exception:   # noqa: BLE001
         return None
     h, w = m.shape
@@ -1616,7 +1616,7 @@ def _folded_crotch(base, m, skin, hair, top, H):
     脚の付け根を覆うので、下の端が股、左右の端が股関節の横の位置になる。白い布は背景と同じ色で主役の形から抜けるので、形の穴も埋めて見る"""
     import numpy as np
     from scipy import ndimage
-    from atelier.ai import figure_guess
+    from atelier.person import figure_guess
     h, w = m.shape
     px = np.asarray(base.convert("RGB"), dtype=float)
     filled = ndimage.binary_fill_holes(m)
@@ -1862,7 +1862,7 @@ def mask_frame(base, frame):
     try:
         skin = skin_of(base, m0)
     except Exception:   # noqa: BLE001  scipy が無ければ暖色の肌だけ
-        from atelier.ai import figure_guess as _fg0
+        from atelier.person import figure_guess as _fg0
         skin = _fg0.skin(base)
     m = _with_skin(base, m0, skin)
     h, w = m.shape
@@ -2161,7 +2161,7 @@ def mask_frame(base, frame):
     elbows, wrists = dict(none), dict(none)
     spans = {}   # 腕のたどりで取れた腕の、たどりの縦の長さ（画素）
     try:
-        from atelier.ai import figure_guess
+        from atelier.person import figure_guess
         sh_mid_y = (shoulders["右"][1] + shoulders["左"][1]) / 2
         # 腕をたどる下の端は膝の高さ（立った人の手は膝より下へ下りない）。腰の線は股より上に置くので、腰の頭 0.8 倍下では、
         # 下ろした手が腰布や短パンの横に来る立ち姿で手首の前に切れた
@@ -2185,7 +2185,7 @@ def mask_frame(base, frame):
     hair = _color_at(base, nose_x, t + 0.1 * H, H)
     if hair is not None:   # 頭のてっぺんが肌の色（禿げた頭・肌の色の帽子）なら、髪の色で腕を見分けない（肌の腕を消さない）
         from PIL import Image as _Image
-        from atelier.ai import figure_guess as _fg
+        from atelier.person import figure_guess as _fg
         if _fg.skin(_Image.new("RGB", (1, 1), tuple(int(v) for v in hair)))[0, 0] or skin[int(min(h - 1, t + 0.1 * H)), int(min(w - 1, max(0, nose_x)))]:
             hair = None
     for side, s in (("right", "右"), ("left", "左")):
@@ -2358,7 +2358,7 @@ def _objects(base, person, grid):
             # 人物のいる絵で、行ごとの背景の色と変わらない塊（壁と床の継ぎ目の帯、脚の間に見える床）は物ではなく地。
             # 前は継ぎ目の帯と脚の間の床に物の当たりが付いた（手本の室内の人物 4 枚）。人のいない風景は草地が行の端まで続き、
             # 行ごとの背景と同じ色になるので、この見分けは人物のいる絵だけに使う
-            from atelier.ai import figure_guess
+            from atelier.person import figure_guess
             drawn = np.asarray(Image.fromarray(figure_guess.apart(base).astype(np.uint8) * 255).resize((gw, gh), Image.NEAREST)) > 0
         except Exception:   # noqa: BLE001  部品が無ければ前の見分けのまま
             drawn = None
@@ -2449,7 +2449,7 @@ def _whole_person(base, part):
     import numpy as np
     try:
         from scipy import ndimage
-        from atelier.ai import figure_guess
+        from atelier.person import figure_guess
         solid = np.asarray(figure_guess.solid(base), bool)
     except Exception:   # noqa: BLE001  部品が無ければ前の形のまま
         return part

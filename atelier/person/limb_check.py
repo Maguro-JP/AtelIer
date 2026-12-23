@@ -1,12 +1,12 @@
 """アタリで、元の絵の腕と脚の骨の長さの食い違いを見つけ、直す所の囲みを作る。
 
-体の点（17 点）から、上腕と前腕、太ももとすねの長さの比を出す。比が外れ（atelier/qc/sanity.py の bone_off）、長い方の骨が
+体の点（17 点）から、上腕と前腕、太ももとすねの長さの比を出す。比が外れ（atelier/person/sanity.py の bone_off）、長い方の骨が
 胴と反対側の腕・脚に比べてもあり得ない長さの所は、長すぎるか、別の腕をまたいで描かれている。線になってからでは直せないので、色の絵の間に見つける。
 手前や奥へ向いた骨は、正しい絵でも短く写る。比だけで決めると、鞄の持ち手を握った正しい腕（比 0.19）を描き直し、肩とマフラーがにじんだ。
 """
 import math
 
-from atelier.qc.sanity import ARM_CHAINS, LEG_CHAINS, bone_off, bone_ratio
+from atelier.person.sanity import ARM_CHAINS, LEG_CHAINS, bone_off, bone_ratio
 
 WORDS = {"腕": "one natural arm, correct arm anatomy, elbow, same clothes", "脚": "one natural leg, correct leg anatomy, knee, same clothes"}
 BAND = 0.32   # 描き直す帯の幅の半分（骨 1 本の平均の長さの倍。袖・ズボンの幅を含む。私の推測）

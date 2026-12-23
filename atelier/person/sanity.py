@@ -14,7 +14,6 @@ import os
 import re
 from pathlib import Path
 
-from atelier import figure
 
 # 描く前に必ず打ち消す物。余分な部位、顔の外の目、物の顔、物理的にあり得ない形
 # SDXL の打ち消しは CLIP の 77 語で切れるので、短く、強く効く物だけにする（長くすると後ろの言葉が模型に届かない）
@@ -132,7 +131,7 @@ def count_parts(seg, people: int = 1) -> dict:
 def stray_hands(im, least: float = 0.8) -> list[list[int]]:
     """どちらの手首（VitPose）からも離れた所にある手（手らしさ least 以上）の枠。腕が 3 本の絵では、3 本目の腕の先の手が
     手首から離れた所に描かれる。手の検品（handcheck.keep_hands）はそうした手を足と見て捨てていたので、崩れに数えなかった"""
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     hands = handcheck._hands()
     if not handcheck.ensure_models(False):
         raise RuntimeError("手の模型がありません")
@@ -290,7 +289,6 @@ def eyes_outside(got: dict, prompt: str = "") -> list[str]:
     return out
 
 
-@figure.part("sanity.check")
 def check(image, prompt: str = "", tags: dict | None = None) -> dict:
     """描いた絵（道か PIL）を検品する。bad は崩れの説明、avoid は次に描くときの打ち消しに足す言葉。
     部品が無ければ readable を False にして返す（見ていない絵を、通ったことにしない）"""
@@ -354,7 +352,7 @@ def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
         if isinstance(image, (str, Path)):
             seg = np.asarray(edit.parts(src).resize(im.size, Image.NEAREST))   # 絵の隣の .parts.png を使い回す
         else:
-            from atelier.qc import hand_check as handcheck
+            from atelier.person import hand_check as handcheck
             seg = handcheck.parts_of(im)   # 手の検品が同じ絵で作った部位分けを使い回す
         parts = count_parts(seg, people)
         res["counts"] = parts["counts"]
@@ -365,7 +363,7 @@ def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
         # 描けている所も拾う（誤検出が多い）ので、bad に入れると AI モード・2 段・手動の検品・Pro モードが
         # 正しい絵を崩れとして数え、描き直させて壊す。測り方が直るまでは記録（unexplained）と知らせだけに使う
         try:
-            from atelier.qc import hand_check as handcheck
+            from atelier.person import hand_check as handcheck
             from atelier.qc import unexplained
             kp = {}
             try:
@@ -397,7 +395,7 @@ def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
         res["why"].append(f"人の数: {type(e).__name__}: {e}")
     if people == 1 and seg is not None:
         try:
-            from atelier.qc import hand_check as handcheck
+            from atelier.person import hand_check as handcheck
             kp = handcheck._keypoints(im)
             if not kp:
                 raise RuntimeError("体の点を読めない " + handcheck.KP_ERROR)

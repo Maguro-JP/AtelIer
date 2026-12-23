@@ -13,7 +13,6 @@ import math
 
 import numpy as np
 
-from atelier import figure
 
 # 立った人の縦の比（頭のてっぺん 0、足の裏 1）。アニメの 6〜8 頭身の立ち絵で、関節の点（VitPose の点の位置）の見当。私の推測の値
 HIP_AT = 0.50
@@ -423,12 +422,11 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, 
     return out
 
 
-@figure.part("figure_guess.points")
 def points(image, mask=None) -> dict:
     """体の 17 点の見当 {名前: (x, y)}。頭（顔の肌）が読めなければ {}。腰より下が絵の外に切れていれば、
     腰は絵の下の縁より下の見当になる（膝と足首は置かない）"""
     from atelier.ai import phase_tools as pt
-    from atelier.ai import body_frame as bf
+    from atelier.person import body_frame as bf
     image = image.convert("RGB")
     w, h = image.size
     if mask is None:

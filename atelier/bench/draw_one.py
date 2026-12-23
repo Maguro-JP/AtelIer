@@ -46,7 +46,7 @@ def main():
         draw(req["prompt"], req["tags"], seed, req["compose"], req["render"], size=tuple(req.get("size", (832, 1216))),
              say=lambda m: print(m, flush=True), keep=out, composition=comp, variants=req.get("variants"), stage=stage,
              negative=req.get("negative", ""))
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         checks = {}
         for f in sorted(out.glob("1-composition.png")) + sorted(out.glob("3-*.png")):
             res = handcheck.check(f)

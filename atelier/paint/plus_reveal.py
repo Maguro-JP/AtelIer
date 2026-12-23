@@ -548,7 +548,7 @@ class ColorReplay:
         if getattr(self, "_grouped", None) is not None:   # Pro の塗りの計画（fill_plan）は、まとめたあとに _grouped を置く
             self._grouped["eye_from"] = len(kinds)   # これより大きい番号は目の所の組（決まった順で塗る）
         if order:
-            from atelier.ai import eye_strokes
+            from atelier.person import eye_strokes
             roles = eye_strokes.paint_roles(self._goal)
             key, seeds, order = eye_strokes.reorder_groups(key, seeds, order, roles)
         return key, seeds, order

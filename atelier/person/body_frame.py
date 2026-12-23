@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import math
 
-from atelier import figure
 
 SIDES = ("右", "左")
 _POINT_NAME = {"右": "right", "左": "left"}
@@ -127,7 +126,6 @@ def mass_frame(base, mask=None, unread=None) -> dict:
             "elements": {"subject": {"box": sbox}}, "unread": unread, "measured": {}}
 
 
-@figure.part("body_frame.measure")
 def measure(base, points=None, hands=None, mask=None) -> dict:
     """土台の絵の骨組みの目印。points は土台で読んだ体の 17 点（{名前: (x, y)}）、hands は土台の手・足・顔の検品の結果
     （{"hands": [{"box"}], "feet": [...], "faces": [...]}）、mask は主役の形（無ければ紙との差で取る）。
@@ -148,7 +146,7 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
     if mask is None:
         mask = pt.subject_mask(base)
         try:   # 紙のぼかしや後光を主役に入れない形（figure_guess.solid）が取れれば、そちらを使う
-            from atelier.ai import figure_guess
+            from atelier.person import figure_guess
             tight = figure_guess.solid(base) & mask
             if mask_reliable(tight) and tight.sum() >= 0.5 * mask.sum():
                 mask = tight
@@ -293,7 +291,7 @@ def with_guess(base, frame, hands=None) -> dict:
     （atari_strokes は見当の比の位置に引かず、主役の形で測り直す）"""
     if not isinstance(frame, dict) or frame.get("kind") != "mass":
         return frame
-    from atelier.ai import figure_guess
+    from atelier.person import figure_guess
     try:
         guess = figure_guess.points(base)
     except Exception as e:   # noqa: BLE001  見当が取れなければ塊の目印のまま（訳は残す）

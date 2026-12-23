@@ -17,7 +17,7 @@ from __future__ import annotations
 UNEXPLAINED_LEAST = 0.002   # 画面に対する面積の下限（私の推測。本物の回で誤検出率を測ってから詰める）
 BONE_RADIUS = 0.03          # 骨の線の太さ（絵の短辺に対する割合。私の推測）
 
-# 骨組みのつながり（atelier/qc/sanity.py の ARM_CHAINS / LEG_CHAINS と、胴のつながり。COCO の点の名前）
+# 骨組みのつながり（atelier/person/sanity.py の ARM_CHAINS / LEG_CHAINS と、胴のつながり。COCO の点の名前）
 CHAINS = (("left_shoulder", "left_elbow"), ("left_elbow", "left_wrist"),
           ("right_shoulder", "right_elbow"), ("right_elbow", "right_wrist"),
           ("left_hip", "left_knee"), ("left_knee", "left_ankle"),
@@ -92,12 +92,12 @@ def check(image) -> dict:
             seg = np.asarray(edit.parts(str(image)))
             kp = None
             try:
-                from atelier.qc import hand_check as handcheck
+                from atelier.person import hand_check as handcheck
                 kp = handcheck._keypoints(Image.open(image).convert("RGB"))
             except Exception:   # noqa: BLE001  体の点が無くても、部位分けだけで測る
                 kp = None
         else:
-            from atelier.qc import hand_check as handcheck
+            from atelier.person import hand_check as handcheck
             seg = handcheck.parts_of(image)
             try:
                 kp = handcheck._keypoints(image)

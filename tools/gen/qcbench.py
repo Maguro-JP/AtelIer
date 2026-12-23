@@ -285,7 +285,7 @@ def said(res: dict) -> dict:
         s = str(b)
         if s.startswith("顔") or "目" in s[:4]:
             flag.add("faces")
-    # 体の検品（atelier/qc/sanity.py）の崩れ: 余分な目・口・顔・頭は顔、腕は手、脚は足として数える。
+    # 体の検品（atelier/person/sanity.py）の崩れ: 余分な目・口・顔・頭は顔、腕は手、脚は足として数える。
     # 「目が多い」「腕が多い」は手・足・顔で始まらないので、台で数えられていなかった
     for b in res.get("body_bad", []) or []:
         s = str(b)

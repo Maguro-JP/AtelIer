@@ -151,7 +151,7 @@ def score_one(png: Path, meta: dict, tg) -> dict:
     want = asked(meta["text"])
     measurable = [t for t in want if tg.missing(t, {})]   # 読めない語（タグの一覧に無い・構図の言い方）は数えない
     miss = tg.missing(", ".join(measurable), got)
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     # 人数と手・足・顔の検品には、頼みのタグの形を渡す（tags の無い前の記録は、描く言葉で数える）
     ask = meta.get("tags") or meta["prompt"]

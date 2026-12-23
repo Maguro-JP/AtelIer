@@ -21,7 +21,7 @@ def spots(reference, labels):
     from scipy import ndimage
     from skimage.color import rgb2lab
 
-    from atelier.ai import figure_guess, hair_strokes
+    from atelier.person import figure_guess, hair_strokes
 
     rgb = reference.convert("RGB")
     lab = rgb2lab(np.asarray(rgb, np.float32) / 255.0)

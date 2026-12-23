@@ -30,7 +30,7 @@ def bench(paths, side: int = 768) -> dict:
     import numpy as np
     from PIL import Image
     from atelier.ai import auto_select as autosel
-    from atelier.ai import face_features as facefeat
+    from atelier.person import face_features as facefeat
     d, why = autosel.fetch()
     if not d:
         raise SystemExit(why)

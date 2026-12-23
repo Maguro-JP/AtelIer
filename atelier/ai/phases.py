@@ -396,7 +396,7 @@ class Checks:
 
     @staticmethod
     def body(image, prompt, tags=None):
-        from atelier.qc import sanity
+        from atelier.person import sanity
         return sanity.check(image, prompt, tags=tags)
 
     @staticmethod
@@ -408,13 +408,13 @@ class Checks:
     @staticmethod
     def things(image):
         """絵の中の物の種類と枠"""
-        from atelier.qc import sanity
+        from atelier.person import sanity
         return {"readable": True, "things": sanity.find_things(image.convert("RGB") if image.mode != "RGB" else image)}
 
     @staticmethod
     def finger_points(image):
         """読めた手ごとの関節 21 点（絵の座標）"""
-        from atelier.qc import hand_check
+        from atelier.person import hand_check
         return {"readable": True, "hands": hand_check.finger_points(image.convert("RGB"))}
 
     @staticmethod
@@ -439,7 +439,7 @@ class Checks:
     def pose(image):
         """骨組みを読み、骨の比を測る。map は骨組みを重ねた絵（工程の絵に残す）"""
         try:
-            from atelier.qc import sanity
+            from atelier.person import sanity
             from atelier.ai import two_stage as twostage
             kp = twostage.keypoints(image)
             skel, _n = twostage.pose_map(image)
@@ -459,7 +459,7 @@ class Checks:
 
     @staticmethod
     def hands(image, prompt, tags=None):
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         return handcheck.check(image, asked=prompt, tags=tags)
 
 
@@ -739,7 +739,7 @@ def motion_check(word, points, *, image=None) -> bool | None:
         return True
     if image is not None and word in ("waving", "wave", "waving arm"):
         # 肩より手首が少し低くても、上に開いた手のひらを実測できれば手を振る姿勢。
-        from atelier.qc import hand_check
+        from atelier.person import hand_check
         if hand_check.raised_palm(image, points):
             return True
     return False if len(paired) == 2 else None
@@ -1214,7 +1214,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     （描く工程が絵を壊していないかを、検品と直しの繰り返し無しで速く見る）"""
     from PIL import Image
     from atelier.ai.engine import Stopped, emphasize
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.ai import phase_tools as pt
     from atelier.ai import phase_dirt as pd
     from atelier.ai import phase_items as items
@@ -1581,7 +1581,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         構図ラフの形を見ない道では体の点を 1 度も読まず、本物の模型の回の構図ラフとアタリが必ず主役の塊の目印になった。
         手・足の枠は土台の確かめ（base_parts）が読んだ結果だけを使い、ここでは手の検品を呼ばない（無ければ関節の向きの先に置く）。
         同じ土台では 1 回だけ測る。ただし塊の目印は持ち越さない（あとから体の点か手の枠が読めた土台では測り直す）"""
-        from atelier.ai import body_frame
+        from atelier.person import body_frame
         bp_ = memo.get("base_parts")
         hands = bp_[3] if bp_ is not None and bp_[0] is raw and isinstance(bp_[3], dict) else None
         req_ = bp_[2] if bp_ is not None and bp_[0] is raw and isinstance(bp_[2], dict) and bp_[2].get("readable") else None
@@ -1617,7 +1617,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 体の点の模型も部位分けの模型も無い人物の絵: 顔の肌と主役の形から点の見当を取り、頭の丸・胴・手足の骨組みで描く。
                 # 塊の目印のままだと、ラフ画とアタリが人物の外形の袋 1 つと中心線だけになった。部位分けが読めれば、
                 # ラフ画とアタリは部位の塊から測るので（見当より確か）、見当は使わない。部位分けはこのあとラフ画が同じ土台で読む
-                from atelier.ai import figure_guess
+                from atelier.person import figure_guess
                 try:
                     guess = {**figure_guess.points(raw), **pts}
                 except Exception as e:   # noqa: BLE001  見当が取れなければ塊の目印のまま（訳は残す）
@@ -1868,7 +1868,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def mend_atari_guide():
         """Repair a measured gap before its outlines and colors are traced."""
-        from atelier.ai import hand_tools
+        from atelier.person import hand_tools
 
         base = st.get("base") or {}
         raw = base.get("image")
@@ -2642,7 +2642,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = keep_weights(traced, contour_ink)
         # 髪の線は根元から毛先へ払い、毛先を尖らせる。髪の形は元絵から測る（部位分けを読んだ絵ならその髪、無ければ色から。
         # 読めなければ None で、前と同じ引き方）
-        from atelier.ai import hair_strokes
+        from atelier.person import hair_strokes
         figure = subject_kind(st["prompt"]) == "person"   # 髪と目の引き方は人物の部品。人物の写らない絵では呼ばず、輪郭のなぞりだけで引く
         hair = hair_strokes.mask(raw, draft.size, labels=pt.parts_known(raw)) if figure else None
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
@@ -2651,15 +2651,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths = list(paths) + missed_lines(raw, paths, draft.size)
         # 目は元絵から位置と形を測り、上まぶたを太く・まつ毛を束で・下まぶたを細く、まぶたの向きに沿って引く（eye_strokes。
         # 目が読めなければ None で、前と同じなぞり方）
-        from atelier.ai import eye_strokes
+        from atelier.person import eye_strokes
         eyes = eye_strokes.find(raw, labels=pt.parts_known(raw)) if figure else None
         if eyes is None and figure and prefer_quality:
             # 髪の束が目に触れた絵は、目が肌の穴にならず読めない。体の点の目の場所で、瞳の丸とまぶたの弧を測る（B-498）
-            from atelier.ai import eye_fit
+            from atelier.person import eye_fit
             eyes = eye_fit.measure(raw, base_points(raw))
         if figure and prefer_quality and not direct and not (cleanup and laid):
             # 前髪は、額の肌との境を毛先まで 1 続きの線で引く（なぞりは髪の中のむらを短く拾い、毛先の形を落とす。B-500）
-            from atelier.ai import bangs_lines
+            from atelier.person import bangs_lines
             paths, major = bangs_lines.place(raw, paths, major, base_points(raw), eyes, draft.size)
             # ぼけた背景の色の移り変わりをなぞった、形にならない輪と切れ端は引かない（B-501）
             from atelier.ai import focus_lines
@@ -4071,7 +4071,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 res = m(img)
                 if not _is_person() or img is None:
                     return res
-                from atelier.qc import hand_check as handcheck
+                from atelier.person import hand_check as handcheck
                 hr = without_look_alikes(img, hands_of(img, st.get("base_tags")))
                 if own:
                     hr = hands_through_base(img, hr)
@@ -4316,7 +4316,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         mask（赤ペンの囲み）があれば、囲みに掛かる線だけを引き直し、ほかの線は前のまま残す"""
         if st.get("layers", {}).get("アタリ") is None or img is None:
             return None
-        from atelier.ai import atari_strokes, body_frame
+        from atelier.ai import atari_strokes
+        from atelier.person import body_frame
         i_atari = names.index("アタリ")
         if _explicit_scene(st["prompt"]):
             from atelier.ai import scene_strokes
@@ -4897,7 +4898,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def redraw_limb(raw, limb, words, seed, strength):
         """骨の長さが食い違う腕か脚 limb（limb_check.broken の 1 つ）を、土台の、その骨に沿った帯の中だけ裏で描き直す。
         体の点を読み直し、骨の比が合い、ほかの腕・脚・手が悪くならないときだけ返す"""
-        from atelier.ai import limb_check
+        from atelier.person import limb_check
         mask = limb_check.mask(raw.size, limb)
         if _share(mask) > GROW_MOST:
             return None
@@ -4915,7 +4916,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def settle_limbs():
         """アタリの仕事: 元の絵の腕・脚の骨の長さの食い違い（前腕が上腕の 2 倍より長い、3 本目の腕をまたいだ骨）を、線を引く前に直す。
         前は食い違いを数えるだけで「直す手がありません」と残し、その骨のまま線画へ進んだ。返すのは採った直しの数"""
-        from atelier.ai import limb_check
+        from atelier.person import limb_check
         base = st.get("base") or {}
         if base.get("kind") != "person" or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix \
                 or not re.search(r"\b(?:1girl|1boy|1other|solo)\b", st["prompt"]):
@@ -5072,7 +5073,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         同じ種類の崩れ（手、足、顔）は、全部を 1 回の描き直しにまとめ、良くなった所だけを 1 か所ずつ採る。残った所だけを次の強さで描き直す。
         絵を広げて描く直しは、囲みの大きさに関わらず 1 回で一発の絵の約 2.6 枚分の時間が掛かる。1 か所ずつ 4 段の強さを順に試すと、
         手と足が 4 か所崩れた絵で 16 回になり、アタリから先へ進まなかった（B-510）。種類ごとに強さの段の数で必ず終わる"""
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
 
         base = st.get("base") or {}
         if base.get("kind") not in ("person", "face") or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix:
@@ -6981,7 +6982,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             dd = diff(cur, tried, mask)
                             changed = _hit > 0 and (dd.get("inside") or 0) > 0
                         elif op == "hand_ghost":
-                            from atelier.ai import hand_tools
+                            from atelier.person import hand_tools
                             say("指の間にだけ残った薄い描き跡を、近くの背景色で直しています")
                             (box, _region_tag), = how["regions"]
                             tried, mask = hand_tools.clear_ghost_finger(cur, box, how["angle"])

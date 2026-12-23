@@ -245,7 +245,7 @@ def compose(sentence: str, seed: int, compose_model: str, size, path, tags: str 
     w, h = native_size(size, cm.family)
     # 1 回描いて終わりにしない。描いて検品し、手に崩れがあれば種を変えて描き直す（頼みは 1 回読んだ物を使い回す）。
     # 崩れの無い構図が出たらそこで止め、出なければ崩れの一番少ない構図を使う。どの回も 1-composition-t<回>.png に残す
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     rounds, best = [], None
     from atelier.ai.stall import Stall
@@ -320,7 +320,7 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
     import torch
     from PIL import Image, ImageChops, ImageFilter
     from diffusers import StableDiffusionXLInpaintPipeline
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.ai.engine import FIX_STRENGTHS, flaws as mend_flaws, region_mask
     from atelier.ai.phases import fix_words   # 囲みの中に渡す言葉は、その囲みの直す内容だけ（AI モード本体と同じ決まり）
     inpaint = None
@@ -409,9 +409,9 @@ def finish(tags: str, seed: int, render_model: str, size, composition_path, keep
         out.save(keep / f"3-{v['name']}-s{seed}-refined.png")
         out = fix_hands(pipe, out, prompt, negative, seed + 500, rm.steps, rm.guidance, keep, v["name"] + "-refined")
         out.save(keep / f"3-{v['name']}-s{seed}.png")
-        from atelier.qc import hand_check as handcheck
+        from atelier.person import hand_check as handcheck
         from atelier.qc import request_check as requestcheck
-        from atelier.qc import sanity
+        from atelier.person import sanity
         res = handcheck.check(out, asked=tags)
         asked = requestcheck.check(out, tags, fetch=True)
         odd = sanity.check(out, tags, tags=asked.get("read"))   # 余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色

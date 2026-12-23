@@ -255,7 +255,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
                 image.save(path, compress_level=1)   # 画素は同じ。書く時間を縮める
             full = tg.read(path, threshold=READ_LOW)
             got = {t: p for t, p in full.items() if p >= READ_LEAST}
-            from atelier.qc import body_check as bodycheck
+            from atelier.person import body_check as bodycheck
             # 物の重複の候補は低い所までの読み（full）で決める。下限（tools/gen/tagger.py の MANY_COUNT、dual wielding は 0.2）が
             # 0.35 より低く、0.35 以上だけの読みでは、剣を両手に 1 本ずつ描いた絵の dual wielding（0.25〜0.3）を拾えない
             dup_cands = _dup_candidates(tg, tags, full)

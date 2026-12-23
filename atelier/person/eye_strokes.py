@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import math
 
-from atelier import figure
 
 WORK_SIDE = 900        # 目を探す大きさ（長い辺）。全身の絵でも目が数画素に潰れない大きさ（私の推測）
 FULL_SIDE = 2000       # 900 で目の対が見つからない絵を、前の決まり（_skin）で探し直す大きさ（長い辺）。模型の絵（832×1216）を 900 に縮めると、
@@ -103,7 +102,7 @@ def _pale(rgb, sat, lum):
 
 def _core(rgb):
     """はっきり肌の色の画素（hair_strokes._skin から彩度の強すぎる画素を外した所）と白っぽい肌の画素（_pale）"""
-    from atelier.ai.hair_strokes import _skin as strict
+    from atelier.person.hair_strokes import _skin as strict
     lum, sat = _lum_sat(rgb)
     return (strict(rgb) & (sat <= SKIN_SAT_MOST)) | _pale(rgb, sat, lum)
 
@@ -114,7 +113,7 @@ def _skin(rgb):
     暗く沈むので、明るさまで比べると顔が半分に割れた）"""
     import numpy as np
     from skimage import color
-    from atelier.ai.hair_strokes import _skin as strict
+    from atelier.person.hair_strokes import _skin as strict
     core = strict(rgb)
     if core.sum() < 30:
         return core
@@ -148,7 +147,7 @@ def _pale_face(small, comp, sl, lum, sat):
     """白い肌の読み方で、肌の塊が白い肌の顔らしいか。白っぽい肌の画素（_pale）が PALE_FACE_SHARE より多く、はっきり肌の色の画素
     （影の側の肌）も PALE_STRICT_SHARE より多く、絵の縁に 3 辺より多く触れない（クリーム色の紙・背景は、はっきり肌の色が無く、
     絵の縁に広がる）。前の決まりで読めなかった library の 70 枚の目を見て決めた（白い肌でない顔は、前の決まりのまま読まない）"""
-    from atelier.ai.hair_strokes import _skin as strict
+    from atelier.person.hair_strokes import _skin as strict
     h, w = comp.shape
     c = comp[sl]
     if float(_pale(small[sl], sat[sl], lum[sl])[c].mean()) < PALE_FACE_SHARE:
@@ -159,7 +158,6 @@ def _pale_face(small, comp, sl, lum, sat):
     return touches <= 2
 
 
-@figure.part("eye_strokes.find")
 def find(image, labels=None):
     """元絵（PIL か RGB の配列）から、目の見当の並び（左から。対になる 2 つ）を返す。読めなければ None。
     目は dict: box（x0, y0, x1, y1。元絵の画素）、mask（box の中の目の穴の真偽の配列）、upper（上まぶたの点の列、目頭から目尻へ）、
@@ -266,7 +264,7 @@ def _find(rgb, labels):
     import numpy as np
     from PIL import Image
 
-    from atelier.ai.hair_strokes import _skin as strict_skin
+    from atelier.person.hair_strokes import _skin as strict_skin
     H, W = rgb.shape[:2]
     # 900 で読めなかった絵は、最後に元の大きさに近い FULL_SIDE で、前の決まり（_skin）でも探す。900 で読めた絵は前と同じ読み方のまま
     tries = [(WORK_SIDE, False), (FULL_SIDE, False)] if labels is not None else \
@@ -611,7 +609,6 @@ def _taper(n, *, rise=0.25, fall=0.15, low=0.3, peak_at=0.7):
     return out
 
 
-@figure.part("eye_strokes.lash_paths")
 def lash_paths(eye):
     """まつ毛の束（2〜3 本）。目尻の側の上まぶたから、外へ・上へ払う。長さは目の幅の割合（私の推測）"""
     up = eye["upper"]
@@ -636,7 +633,6 @@ def lash_paths(eye):
     return out
 
 
-@figure.part("eye_strokes.iris_path")
 def iris_path(eye):
     """瞳の輪郭のうち、上まぶたより下に見える所（下から左右へ回って上まぶたで止まる 1 本）"""
     cx, cy, rx, ry = eye["iris"]
@@ -665,7 +661,6 @@ def iris_path(eye):
     return [(x, y) for x, y, _ in seq] if len(seq) >= 3 else []
 
 
-@figure.part("eye_strokes.strokes")
 def strokes(eyes, size, tool, *, width_of):
     """目の線のストローク。順は目ごとに 上まぶた（目頭から目尻へ）→ まつ毛の束（根元から払う）→ 下まぶた（目尻から目頭へ）→ 瞳。
     width_of(tier) は線の太さの段（"lid", "lash", "lower", "iris"）の太さ（画素）を返す"""
@@ -735,7 +730,6 @@ def replace(paths, strokes_of_paths, eyes, size, tool, *, width_of):
 
 # ---- 塗り ----
 
-@figure.part("eye_strokes.paint_roles")
 def paint_roles(goal_rgb, eyes=None):
     """塗りの手本（RGB の配列）の画素ごとの、目の塗りの役目（SCLERA〜SHINE、目でない所は -1）。目が読めなければ None"""
     import numpy as np

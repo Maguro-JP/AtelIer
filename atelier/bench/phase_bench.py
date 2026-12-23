@@ -34,9 +34,9 @@ class Words:
 
 
 def final_check(path: Path, prompt: str) -> dict:
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
-    from atelier.qc import sanity
+    from atelier.person import sanity
     from PIL import Image
     req = requestcheck.check(path, prompt, fetch=True)
     # 手と足の検品に、頼んだ物の検品が読んだタグ（靴を履いているか）を渡す。渡さないと、ローファーの先を足の指と数えて
@@ -218,7 +218,7 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
     from PIL import Image, ImageDraw
     from atelier.ai import phase_tools as pt
     from atelier.ai import phases
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     d = out / "mends"
     d.mkdir(parents=True, exist_ok=True)
     w, h = size
@@ -300,7 +300,7 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
     手の枠も目で見た判定もぶれて、差が直しのせいか絵のせいか分からなかった）。見本の判定（labels.json）を手の枠の
     重なりで引き、崩れを捕まえた・見逃した・正しい手を崩れと読んだ、を数えて表にする。見本が無い種だけ、描いて残す"""
     from PIL import Image
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     d = out / "handqc"
     d.mkdir(parents=True, exist_ok=True)
     hands = handcheck._hands()
@@ -352,7 +352,7 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
         except Exception as e:   # noqa: BLE001
             print(f"KP {seed} 例外 {type(e).__name__}: {e}", flush=True)
         try:   # 体の検品が読めるか、読めない訳は何か（precise-real の仕上げで「検品できませんでした」の原因を見る）
-            from atelier.qc import sanity
+            from atelier.person import sanity
             bd = sanity.check(one, prompt)
             print(f"BODY {seed} " + json.dumps({"readable": bd.get("readable"), "reason": bd.get("reason"), "bad": bd.get("bad")},
                                                 ensure_ascii=False), flush=True)
@@ -376,7 +376,7 @@ HAND_PROMPTS = {   # 手の検品の見本を増やす頼み。手の形が違�
 def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
     """手の検品の固定の見本を増やす。頼み（HAND_PROMPTS の kind）と種ごとに 1 回描きを描き、絵と手の切り出しを残す。
     目で見た判定は、残った切り出しを見て一度だけ付け、library/handqc に足す"""
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     d = out / "handgen"
     d.mkdir(parents=True, exist_ok=True)
     prompt = HAND_PROMPTS[kind]
@@ -421,7 +421,7 @@ def shown_summary(rows: list) -> dict:
 
 def run(out: Path):
     from atelier.ai.engine import Painter, Studio
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     from atelier.qc import parts as qcparts
     out.mkdir(parents=True, exist_ok=True)

@@ -1482,7 +1482,7 @@ def face_marks(base, lw):
     眉・鼻・口は両目の位置と間の距離から置く（口は、置く所の近くの一番暗い所へ寄せる）。目が読めない絵では何も置かない。
     顔は全身の絵の中では小さく、境目や筋から線を取ると前髪と顔の輪郭の線に飲まれて、目鼻口が描かれず顔の向きが読めなかった"""
     import numpy as np
-    from atelier.ai import eye_strokes
+    from atelier.person import eye_strokes
     try:
         eyes = eye_strokes.find(base)
     except Exception:   # noqa: BLE001  目が測れなくても、ほかの線は描く
@@ -1536,7 +1536,8 @@ def _face_lines(base, drawn, lw, *, skip_eyes=False):
     前は目が読めないと顔に何も置かず、横顔の目と正面の眉が線にならなかった。skip_eyes のときは、目の印（face_marks）が
     受け持つ目の囲みの中を切って、眉と目の外の線だけを引く（白い肌の剣士で目が読めるようになると、目の印だけになって
     本物の眉の形が消え、顔の線の一致が 0.637 から 0.447 に下がった）"""
-    from atelier.ai import eye_strokes, trace_lines
+    from atelier.ai import trace_lines
+    from atelier.person import eye_strokes
     w, h = base.size
     try:
         found = trace_lines.face_lines(base, [s["points"] for s in drawn], protect_least=FACE_PROTECT * min(w, h))

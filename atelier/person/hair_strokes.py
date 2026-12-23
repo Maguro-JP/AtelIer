@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 
-from atelier import figure
 
 HAIR_LABEL = 2          # 部位分け（face_features.seg）の髪の番号
 BG_DIFF = 14.0          # 縁の色（背景）からこの差（Lab）より離れた所を人物とみる（rough_strokes.BG_DIFF と同じ値）
@@ -30,7 +29,6 @@ def _skin(rgb):
     return (r > 110) & (r >= g) & (g >= b) & (r - b >= 25) & (r - g >= 10)
 
 
-@figure.part("hair_strokes.mask")
 def mask(image, size=None, labels=None):
     """髪の形（真偽の配列、size の大きさ。size を渡さなければ image の大きさ）。部位分けの番号（labels）があれば髪の番号を使い、
     無ければ人物の上の端の色から続く同じ色の塊を髪とみる。顔の肌が髪の囲みに無い・広さが外れるときは None（読めない）"""

@@ -29,32 +29,31 @@ SVG・JSON・OBJ（FashionDesigner の出力）は、まだ開けない。
 
 ## 人物と服を描く部品の口
 
-人物とキャラクターの描き方は CharacterDesigner が、服の描き方は FashionDesigner が育てる。AtelIer は人物の部品ごとに口を持ち（`atelier/figure.py` の `PARTS`）、
-拡張が入っていれば拡張の部品で、入っていなければ本体の部品で描く。窓の無い試験の台でも同じ口を通る。
+人物とキャラクターの描き方は CharacterDesigner が、服の描き方は FashionDesigner が育てる。口は 2 つある。窓の無い試験の台でも同じ口を通る。
+
+### ファイルごと読み替える口（人物だけの部品）
+
+`atelier/person/__init__.py` の `MODULES`（目・手・髪・骨組み・人物の検品）は、CharacterDesigner の `character_designer/figure/` に使える物があれば、置き場ごとそちらを読む。
+
+- 拡張の `figure/__init__.py` に `API`（口の版。AtelIer と同じ数だけを読む）、`REVISION`（中身の版。部品を変えたら上げる）、`NEEDS`（要る AtelIer の版）を書く。AtelIer は動かさずにこの 3 行を読む
+- `MODULES` が 1 つでも欠ける、口の版が違う、AtelIer が古いときは、訳を stderr に出して AtelIer の基本の物で動く
+- 部品は `atelier.person.<名前>` として読まれる。前の名前（`atelier.ai.eye_strokes`、`atelier.qc.hand_check` など）でも同じ物が返る（`atelier/moved.py`）
+- 開発と試験では `ATELIER_PERSON_DIR` に置き場を入れる（使えない置き場なら止まる）。`base` を入れると、拡張があっても AtelIer の基本の物を読む
+
+### 関数ごとに替える口（何でも描く工程の中に残っている物）
+
+`atelier/figure.py` の `PARTS`。
 
 | 部品 | 役目 |
 |---|---|
-| `body_frame.measure` | 体の骨格を測る |
-| `figure_guess.points` | 体の点の見当 |
 | `atari_strokes.strokes` | アタリの線 |
-| `eye_fit.measure` | 目の形を測る |
-| `eye_strokes.find` | 目の場所と形を見つける |
-| `eye_strokes.strokes` | 目の線の引き方（まぶた・まつ毛・瞳・光の順、太さ、筆圧） |
-| `eye_strokes.lash_paths` | まつ毛の束の形 |
-| `eye_strokes.iris_path` | 瞳の輪郭の形 |
-| `eye_strokes.paint_roles` | 目の塗り分け（白目・瞳・瞳孔・光） |
-| `hair_strokes.mask` | 髪の範囲 |
-| `bangs_lines.place` | 前髪の線 |
 | `figure_ink.paths` | 人物の線をなぞる |
 | `trace_lines.closer` | 小さい顔と手を拡大してなぞる |
 | `trace_lines.face_lines` | 顔の線 |
 | `rough_strokes.face_marks` | 描き込みラフの目・眉・鼻・口の線 |
 | `trace_lines.mouth_lines` | 口の線 |
 | `atari_strokes.finger_lines` | アタリの指の骨の線 |
-| `hand_check.finger_points` | 手の関節の点を測る |
 | `phases.fix_words` | 手・足・顔を描き直すときに模型へ渡す言葉 |
-| `hand_check.check` | 手・足・顔の検品 |
-| `sanity.check` | 体のつじつまの検品 |
 | `phase_tools.wear_mask` | 服・髪・持ち物を描いてよい範囲（FashionDesigner） |
 | `garment_finish.resolve` | 服の色を直してよい範囲（FashionDesigner） |
 | `garment_finish.correct` | 服の色の直し方（FashionDesigner） |

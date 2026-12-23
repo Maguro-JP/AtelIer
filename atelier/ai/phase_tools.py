@@ -138,7 +138,7 @@ def subject_mask(image):
 def parts(image):
     """部位分けの番号の配列。部位分けの模型が無いときは None（測れなかったことを測れたことにしない）"""
     try:
-        from atelier.ai import face_features as facefeat
+        from atelier.person import face_features as facefeat
         return facefeat.seg(image)
     except Exception:   # noqa: BLE001
         return None
@@ -149,7 +149,7 @@ def parts_known(image):
     部位分けの部品が無い（ImportError）・絵が読めない（OSError、ValueError）ときは黙って None にする。ほかの例外は None にしたうえで
     記録に残す（全部を黙って捨てると、覚えの鍵の作り方を変えたときの間違いまで「読んでいない」に見え、アタリが前の線のまま進む訳が分からなかった）"""
     try:
-        from atelier.ai import face_features as facefeat
+        from atelier.person import face_features as facefeat
         if facefeat._key(image) not in facefeat._SEG:
             return None
         return facefeat.seg(image)

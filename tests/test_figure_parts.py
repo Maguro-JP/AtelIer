@@ -38,39 +38,39 @@ class FigurePartsTest(unittest.TestCase):
         self.assertEqual((figure.in_use(), figure.summary()), ({}, ""))
 
     def test_a_part_can_build_on_the_base(self):
-        from atelier.ai import eye_strokes
-        base = eye_strokes.find.__wrapped__
-        self.give({"eye_strokes.find": lambda given, *a, **k: (given is base, a, k)})
-        self.assertEqual(eye_strokes.find("絵", labels=1), (True, ("絵",), {"labels": 1}))
+        from atelier.ai import trace_lines
+        base = trace_lines.face_lines.__wrapped__
+        self.give({"trace_lines.face_lines": lambda given, *a, **k: (given is base, a, k)})
+        self.assertEqual(trace_lines.face_lines("絵", labels=1), (True, ("絵",), {"labels": 1}))
 
     def test_a_broken_part_falls_back_and_says_so_once(self):
-        from atelier.ai import body_frame
+        from atelier.ai import rough_strokes
 
         def broken(base, *a, **k):
             raise ValueError("見本の失敗")
-        self.give({"body_frame.measure": broken})
+        self.give({"rough_strokes.face_marks": broken})
         from PIL import Image
         paper, err = Image.new("RGB", (64, 96), "white"), io.StringIO()
         with redirect_stderr(err):
-            got = [body_frame.measure(paper) for _ in range(2)]
-        self.assertEqual(got[0], body_frame.measure.__wrapped__(paper))
-        self.assertEqual(err.getvalue().count("[figure] 見本 1.0 の body_frame.measure"), 1)
+            got = [rough_strokes.face_marks(paper, 2.0) for _ in range(2)]
+        self.assertEqual(got[0], rough_strokes.face_marks.__wrapped__(paper, 2.0))
+        self.assertEqual(err.getvalue().count("[figure] 見本 1.0 の rough_strokes.face_marks"), 1)
         self.assertIn("見本の失敗", figure.troubles()[-1])
 
     def test_the_stop_of_the_user_is_not_swallowed(self):
-        from atelier.ai import engine, body_frame
+        from atelier.ai import engine, rough_strokes
 
         def stopped(base, *a, **k):
             raise engine.Stopped()
-        self.give({"body_frame.measure": stopped})
+        self.give({"rough_strokes.face_marks": stopped})
         with self.assertRaises(engine.Stopped):
-            body_frame.measure(None)
+            rough_strokes.face_marks(None)
 
     def test_an_unknown_part_does_not_lose_the_others(self):
         err = io.StringIO()
         with redirect_stderr(err):
-            self.give({"tail.wag": lambda base: 1, "eye_strokes.find": lambda base, *a, **k: 2})
-        self.assertEqual(list(figure.in_use()), ["eye_strokes.find"])
+            self.give({"tail.wag": lambda base: 1, "trace_lines.face_lines": lambda base, *a, **k: 2})
+        self.assertEqual(list(figure.in_use()), ["trace_lines.face_lines"])
         self.assertIn("tail.wag", err.getvalue())
 
 

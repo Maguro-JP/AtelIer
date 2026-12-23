@@ -56,7 +56,7 @@ def restore_ghost_gaps(image, crop_size, rect, angle, paths):
 def clear_ghost_finger(image, box, angle):
     """Recheck the gap before attempting a tiny edit; never invent a usable mask."""
     import numpy as np
-    from atelier.qc import hand_check
+    from atelier.person import hand_check
 
     try:
         hands = hand_check._hands()

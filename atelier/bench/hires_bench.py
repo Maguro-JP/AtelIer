@@ -245,7 +245,7 @@ def fetch_checkers():
     from huggingface_hub import snapshot_download
     from atelier.ai import two_stage as twostage
     from atelier.files.paths import HUB
-    from atelier.qc import hand_check as handcheck
+    from atelier.person import hand_check as handcheck
     from atelier.qc import parts as qcparts
     from atelier.qc import request_check as requestcheck
     pose_files = dict(twostage.PARTS)[twostage.POSE]

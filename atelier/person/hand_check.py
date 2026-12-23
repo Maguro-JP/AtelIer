@@ -13,9 +13,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-from atelier import figure
+import atelier
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(atelier.__file__).resolve().parents[1]   # tools/gen は AtelIer の側にある（この部品は拡張の置き場から読まれることもある）
 TASK = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 
 
@@ -97,12 +97,10 @@ def find_hands(hands, im, keep: bool = True):
         _FOUND.clear()
         _FOUND[key] = _find_palms(hands, im)
     found = list(_FOUND[key])
-    # keep=False は (中心 x, 中心 y, 枠) をそのまま返す（手首から離れた手を数える atelier/qc/sanity.py が使う）
+    # keep=False は (中心 x, 中心 y, 枠) をそのまま返す（手首から離れた手を数える atelier/person/sanity.py が使う）
     return keep_hands(im, found) if keep else found
 
 
-
-@figure.part("hand_check.finger_points")
 def finger_points(im) -> list:
     """読めた手ごとの関節 21 点（絵の座標の 21×2 の配列）。手首が 0、親指 1〜4、人差し指 5〜8、中指 9〜12、薬指 13〜16、小指 17〜20。
     手らしさの低い手と、手のひらの点が枠の外に出た手は入れない"""
@@ -377,7 +375,6 @@ def check_feet(im, fetch: bool = True, asked: str = "", tags: dict | None = None
     return found, bad, ""
 
 
-@figure.part("hand_check.check")
 def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) -> dict:
     """絵（PIL か道）の手を全部測る。bad に崩れの説明を並べる。readable が False なら手を読めなかった。
     顔の検品も通し、顔の崩れは bad の後ろに足し、顔の枠を faces に返す（asked は頼んだタグ。閉じた目を頼んだかを見る）"""
