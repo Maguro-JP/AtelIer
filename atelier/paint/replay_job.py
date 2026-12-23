@@ -274,7 +274,7 @@ class ReplayJob:
         # 前はコマごとにストロークの終わりで止めるだけで、次のコマが離れた所で次のストロークを塗り始め、画面には同じコマに
         # 2〜4 か所の塗りが出た（筆が分かれて同時に塗っているように見えた）。画素を置いたあとは、筆を上げる所と、塗らずに運ぶ所で
         # この回を終える（運びと置く画素は捨てない。残りの道のりを捨てて遅れるだけ）
-        put = False   # この回（n コマ）で画素を置いたか
+        put = None    # この回（n コマ）で最初に画素を置いたときの筆先 (x, y)。最後の所から測ると、短い区切りを続けて通った分だけ離れる。置いていなければ None
         for _ in range(max(1, int(n))):
             self._budget = min(self._budget, 0.0) + self.speed
             self.frames += 1
@@ -303,9 +303,11 @@ class ReplayJob:
                         break   # ストロークを終えたコマは、筆を上げた所で止める（塗った所から離れた所に筆を見せない）
                     continue
                 _kind, tip, idx, capsules, color = event
-                if put and not len(idx) and not self._up:
-                    # 画素を置いたあとは、置く画素の無い区切りを速く運ぶ前で止める（置いた所から離れた所に筆を進めない）。
-                    # 前はコマだけを止め、同じ回の次のコマが区切りを運んだ先を塗った
+                if put and not len(idx) and not self._up and math.dist(put, tip[:2]) > tip[2]:
+                    # 画素を置いたあとは、置く画素の無い区切りを通って、置いた所から筆の丸より離れる前で止める（次に塗る所が
+                    # 離れて見え、筆が分かれて 2 か所を塗っているように見える）。前はコマだけを止め、同じ回の次のコマが区切りを運んだ先を
+                    # 塗った。丸の中に収まる短い区切りは 1 本の続きに見えるので、止めずに通る。どんなに短くても止めていたとき、
+                    # 実寸（832×1216）の影は区切りごとに画面の 1 コマを使い、筆の速さでは 18 分の所に 41 分掛かった（B-505）
                     return self._pos
                 if color is not None and self._shown_value is not None and self._rgba(color) != self._shown_value:
                     return self._pos   # 次の色は次の回から（この回は前の色のストロークを終えて筆を上げた所で止める）
@@ -329,7 +331,7 @@ class ReplayJob:
                             if color is not None:
                                 self._take_color(color)
                             self._put_upto(idx, capsules, self._pos)
-                            put = True
+                            put = put or self._pos[:2]
                         break
                     self._budget -= gap / rate
                 self._at += 1
@@ -344,7 +346,7 @@ class ReplayJob:
                 if len(idx):
                     self._put(idx)
                     self.dabs.extend(capsules)
-                    put = True
+                    put = put or tip[:2]
         return self._pos
 
     @staticmethod

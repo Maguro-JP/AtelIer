@@ -46,6 +46,26 @@ class FillUnderFaceTest(unittest.TestCase):
         # 手本で線の色の列（紙と暗い面の境目）は、人物の側の面の色で埋める（線の色のまま残さない・紙の白にしない）
         self.assertTrue((np.abs(got[:, 9] - np.array(DARK)).max(axis=1) <= 8).all(), got[:3, 9].tolist())
 
+    def test_long_line_is_filled_without_reading_the_picture_every_step(self):
+        """同じ面の隣をたどって端から端まで埋める長い線でも、絵の全部を 1 画素進むたびに読み直さない（読み直すと、画面の処理と
+        取り合って筆が 100 秒を超えて止まった。B-504）。埋めた色は端の面の色のまま届く"""
+        from unittest import mock
+        h, w = 60, 900
+        a = np.full((h, w, 3), LIGHT, np.uint8)
+        under = np.full((h, w, 3), LIGHT, np.uint8)
+        ink = np.zeros((h, w), bool)
+        ink[30:32, 10:] = True
+        a[ink] = INK
+        under[30:32] = DARK      # 線の下だけ別の面。その面の色が見えているのは左の端の 10 画素だけ
+        a[30:32, :10] = DARK
+        rgb = np.zeros((h, w, 3), np.int16)
+        rgb[ink] = INK
+        real, seen = pro._paper_like, []
+        with mock.patch.object(pro, "_paper_like", lambda x: (seen.append(np.asarray(x).size // 3), real(x))[1]):
+            got = np.asarray(pro.fill_under_lines(Image.fromarray(a), ink, rgb, under=under))
+        self.assertTrue((got[30:32] == np.array(DARK)).all())
+        self.assertLessEqual(sum(seen), 3 * h * w)   # 前の作りでは、線の長さ（890 画素）の回数だけ絵の全部を読んだ
+
 
 if __name__ == "__main__":
     unittest.main()

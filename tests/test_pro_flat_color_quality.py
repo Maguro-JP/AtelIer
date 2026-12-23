@@ -52,6 +52,18 @@ class FlatColorFaceTest(unittest.TestCase):
                 # 大きく塗ってから小さく直す。筆の数を増やしすぎない
                 self.assertLess(strokes, most_strokes)
 
+    def test_wide_bright_place_is_painted_but_small_light_is_left(self):
+        """暗い面に入った広い明るい所は下塗りで直し、小さな光はハイライトの工程に残す（B-502）。
+        前はどちらも残し、広い所はどの工程も塗らないので、明るい背景に暗い塊が残った"""
+        full = np.full((608, 416, 3), (213, 198, 179), np.uint8)
+        painted = Image.fromarray(full.copy())
+        full[100:125, 200:240] = (252, 245, 237)   # 広い明るい所
+        full[300:306, 100:106] = (252, 245, 237)   # 小さな光
+        out, _touches = scene_strokes._small_touches(painted, full, np.zeros(full.shape[:2], np.int32))
+        out = np.asarray(out)
+        self.assertEqual(tuple(out[112, 220]), (252, 245, 237))
+        self.assertEqual(tuple(out[303, 103]), (213, 198, 179))
+
     def test_fingers_against_a_similar_background_keep_the_skin_color(self):
         """背景と明るさの近い、幅 11 画素の指 3 本の色が、最初の下塗りで背景に混ざらない（B-494）"""
         from PIL import ImageDraw, ImageFilter

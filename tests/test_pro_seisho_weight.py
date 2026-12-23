@@ -26,6 +26,29 @@ class ProSeishoWeightTest(unittest.TestCase):
         self.assertFalse([m for m in log if "「清書」の検品: 残った崩れ" in m])
         self.assertTrue(result.get("complete"), result.get("left"))
 
+    def test_background_lines_do_not_make_a_thick_outline_thin(self):
+        """背景の線がある絵で、太く引いた外の輪郭を「線の強弱が無い」と数えず、細いままの輪郭は無いと数える（B-503）"""
+        from PIL import Image, ImageDraw
+        from atelier.ai import phase_tools as pt
+
+        def scene(width):
+            im = Image.new("RGB", (832, 1216), "white")
+            d = ImageDraw.Draw(im)
+            d.ellipse((300, 80, 520, 330), outline="black", width=width)
+            d.rectangle((320, 330, 500, 1100), outline="black", width=width)
+            for y in range(280, 1180, 110):   # 人物の左右に続く、床と柵の線
+                d.line((0, y, 230, y + 6), fill="black", width=2)
+                d.line((590, y + 40, 831, y + 30), fill="black", width=2)
+            for x in (20, 60, 100, 700, 760):
+                d.line((x, 300, x, 1000), fill="black", width=2)
+            return im
+        thick, thin = scene(5), scene(2)
+        self.assertLess(pt.outline_weight(thick), pt.LINE_WEIGHT_LEAST)   # 割合だけでは、太い輪郭も足りないと出る絵で確かめている
+        self.assertTrue(pt.lines(thick)["strong"])
+        self.assertTrue(pt.outline_strong(thick))
+        self.assertFalse(pt.lines(thin)["strong"])
+        self.assertFalse(pt.outline_strong(thin))
+
 
 if __name__ == "__main__":
     unittest.main()

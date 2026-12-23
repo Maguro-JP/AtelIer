@@ -17,6 +17,8 @@ LINE_GAP_MOST = 0.75  # 人物の外の輪郭のうち、線の無い所の割�
 LINE_CONTRAST_LEAST = 40   # 線の強弱で暗くする画素は、紙（明るさの 90 パーセント点）よりこれ以上暗い物だけ（私の推測）
 LINE_PIECE_LEAST = 12     # 線の強弱で暗くする塊の最小の画素数。これより小さい点は紙の目やハッチングの粒で、太らせると破線になる（私の推測）
 LINE_WEIGHT_LEAST = 0.47   # 外の輪郭の帯のうち線の画素（_line_dark。線画は半分の濃さまで）の割合がこれ未満なら、線の強弱が無い。2 画素の細い線は 0.415〜0.459、weight_lines で太らせると 0.484〜0.529（256×384 と 832×1216 の線の形、黒と薄い線で測った）。前は 20 パーセント点だけで線を数え、太らせても 0.14〜0.30 で 0.45 に届かず、線の強弱の崩れは直せないまま残った
+LINE_THICK_LEAST = 4.0    # 外の縁に触れる線の太さ（画素、75 パーセント点。短い辺 832 画素の絵で）がこれ以上なら、外の輪郭は太く引けている。
+                          # 細い線の絵 5 枚は 3.0、強弱の付いた絵 6 枚は 4.66 以上（256×384 と 832×1216）
 LINE_INK_SPREAD = 24   # 同じ線の墨の濃さのばらつき。一番濃い線（20 パーセント点）からこの明るさまでは同じ線に数える（私の推測。暗い塗りの 70 前後は入れない）
 LINE_MAX_GAP_MOST = 0.25   # 外の輪郭のうち、線の無い所が続く一番長い区間がこれを超えたら、線が途中でずれている（私の推測）
 LINE_GAP_FILL_SHARE = 0.25   # 線の絵で、穴埋めで増えた面積が形の枠のこの割合未満なら、輪郭の長い途切れで穴埋めが漏れた疑い（閉じた絵 0.81・短い途切れ 0.81・辺が丸ごと無い絵 0.13〜0.15 で測った。私の推測）
@@ -380,6 +382,15 @@ def _line_dark(image, lum, m):
     return dark
 
 
+def outline_strong(image) -> bool:
+    """清書の外の輪郭に、線の強弱がもう付いているか（lines の strong と同じ答え）。読めない絵は True（触らない）"""
+    weight = outline_weight(image)
+    if weight is None or weight >= LINE_WEIGHT_LEAST:
+        return True
+    o = _outline(image)
+    return o is not None and _outline_thick(o["lum"], o["edge"] & o["near"])
+
+
 def outline_weight(image):
     """外の輪郭の強さ（lines の weight と同じ値）。読めなければ None。清書で線の強弱が足りているかを決めるのに使う
     （lines を呼ぶと、線の途切れの確かめと同じ物差しを清書の中でもう 1 度数えることになるので、要る値だけを測る）"""
@@ -406,7 +417,24 @@ def lines(image) -> dict:
     band = _dilate(filled, 1) & ~_erode(filled, 2)
     weight = float((band & dark).sum()) / max(int(band.sum()), 1)
     return {"readable": True, "gap": round(gap, 3), "contrast": round(contrast, 1),
-            "weight": round(weight, 3), "max_gap": round(_max_gap_run(edge, near), 3)}
+            "weight": round(weight, 3), "max_gap": round(_max_gap_run(edge, near), 3),
+            "strong": weight >= LINE_WEIGHT_LEAST or _outline_thick(lum, edge & near)}
+
+
+def _outline_thick(lum, at) -> bool:
+    """外の縁に触れる線（at の所）が太く引けているか。weight は、外の縁の帯の全部で割った割合なので、背景の線がある絵では
+    線と線の間を埋めた四角い枠の縁（線の無い所）まで分母に入り、描けている清書を「線の強弱が無い」と 3 回差し戻して、
+    背景の線だけを太らせた（B-503）。線の太さは、線のある所だけで測れる"""
+    import numpy as np
+    from scipy import ndimage
+    if not at.any():
+        return False
+    line = lum < float(np.percentile(lum, 90)) - LINE_CONTRAST_LEAST
+    if not line.any() or line.mean() > 0.5:
+        return False
+    half = ndimage.maximum_filter(ndimage.distance_transform_edt(line), 7)
+    wide = float(np.percentile(2.0 * half[at] - 1.0, 75))
+    return wide >= LINE_THICK_LEAST * max(1.0, min(lum.shape) / 832.0)
 
 
 def _outline(image):

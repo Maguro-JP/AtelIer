@@ -2112,8 +2112,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base（土台・ラフ）を渡すと、出どころの規則で土台に最初からあった印
         （星・汗マーク・模様）は消さない。消すのは土台になかった新しい塊だけ。
         返すのは (絵, 太らせた画素の数, 消す前のゴミの数。読めなければ None)"""
-        ow = pt.outline_weight(img) if kind == "gpen" else None
-        enough = ow is not None and ow >= pt.LINE_WEIGHT_LEAST
+        enough = kind == "gpen" and pt.outline_strong(img)
         # 線の強弱は、外の輪郭の強弱が足りないときだけ足す。足りている線に掛けると、奇麗な線を太らせて縁を荒らした
         # （本物の線画で、縁の硬さ 0.365 → 0.463、太さ 3.18 → 4.97。docs/knowledge/line-keep.md）
         out, hit = pt.weight_lines(img) if kind == "gpen" and not enough else (img, 0)
@@ -2528,11 +2527,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if prefer_quality and not direct and not (cleanup and same_ink):
             # 道が落とした短い線も線画で引き終える（清書は同じ道の太さと色だけを変える。線画の後に筆が入った絵だけ、清書でも補う）
             paths = list(paths) + missed_lines(raw, paths, draft.size)
-        layout = (paths, major)
         # 目は元絵から位置と形を測り、上まぶたを太く・まつ毛を束で・下まぶたを細く、まぶたの向きに沿って引く（eye_strokes。
         # 目が読めなければ None で、前と同じなぞり方）
         from atelier.ai import eye_strokes
-        eyes = eye_strokes.scale(eye_strokes.find(raw, labels=pt.parts_known(raw)), raw.size, draft.size) if figure else None
+        eyes = eye_strokes.find(raw, labels=pt.parts_known(raw)) if figure else None
+        if eyes is None and figure and prefer_quality:
+            # 髪の束が目に触れた絵は、目が肌の穴にならず読めない。体の点の目の場所で、瞳の丸とまぶたの弧を測る（B-498）
+            from atelier.ai import eye_fit
+            eyes = eye_fit.measure(raw, base_points(raw))
+        if figure and prefer_quality and not direct and not (cleanup and same_ink):
+            # 前髪は、額の肌との境を毛先まで 1 続きの線で引く（なぞりは髪の中のむらを短く拾い、毛先の形を落とす。B-500）
+            from atelier.ai import bangs_lines
+            paths, major = bangs_lines.place(raw, paths, major, base_points(raw), eyes, draft.size)
+            # ぼけた背景の色の移り変わりをなぞった、形にならない輪と切れ端は引かない（B-501）
+            from atelier.ai import focus_lines
+            paths, major = focus_lines.sharp(raw, paths, major, draft.size)
+        layout = (paths, major)
+        eyes = eye_strokes.scale(eyes, raw.size, draft.size)
         # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）
         # Pro で清書が後に来る線画は太さのそろった線（強弱は清書）。線画で終わる頼みと Plus は前のまま
         shade = dict(light=pt.light(raw), reference=raw) if cleanup else ({"even": True} if pro_cleanup_follows else {})
@@ -3499,7 +3510,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"外の輪郭が途切れている（{m['gap']}）")
             if m.get("max_gap", 0) > pt.LINE_MAX_GAP_MOST:
                 flaws.append(f"線が途中でずれている（途切れが {m['max_gap']}）")
-            if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST:
+            if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST and not m.get("strong"):
                 flaws.append("線の強弱が無い（外の輪郭が細く薄い）")
         d = pt.dust(img, base=dust_origin(i))   # 出どころの規則: ラフ（清書から後は線画）にあった印はゴミに数えない（清書の消し方と物差しをそろえる）
         if d.get("readable") and d["count"]:
