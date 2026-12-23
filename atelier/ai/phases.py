@@ -2540,6 +2540,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 前髪は、額の肌との境を毛先まで 1 続きの線で引く（なぞりは髪の中のむらを短く拾い、毛先の形を落とす。B-500）
             from atelier.ai import bangs_lines
             paths, major = bangs_lines.place(raw, paths, major, base_points(raw), eyes, draft.size)
+            # ぼけた背景の色の移り変わりをなぞった、形にならない輪と切れ端は引かない（B-501）
+            from atelier.ai import focus_lines
+            paths, major = focus_lines.sharp(raw, paths, major, draft.size)
         layout = (paths, major)
         eyes = eye_strokes.scale(eyes, raw.size, draft.size)
         # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）

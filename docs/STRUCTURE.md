@@ -189,6 +189,7 @@
 | （AtelIer で足した） | `ai/eye_strokes.py`（人物の絵の目の位置と形の見当。線画と清書の目の線（太い上まぶた・まつ毛の束・細い下まぶた・瞳）と、塗りの目の順（白目から瞳、ハイライトは最後）を作る。scene_strokes.ink と plus_reveal.ColorReplay が読む） |
 | （AtelIer で足した） | `ai/eye_fit.py`（髪の束が目に触れて `eye_strokes.find` で目が読めない絵で、体の点の目の場所から、瞳の楕円・上まぶた・下まぶたを測る。確かでなければ None を返し、線画は前のなぞり方のまま引く） |
 | （AtelIer で足した） | `ai/bangs_lines.py`（前髪の毛先の形を、目の上を大きくして額の肌と髪の境から測り、線画の線にする。髪の中の切れ端と置き換える） |
+| （AtelIer で足した） | `ai/focus_lines.py`（線ごとに元の絵の縁の幅を測り、ぼけた背景の形にならない線を外す） |
 | （AtelIer で足した） | `ai/process_frames.py`（描く過程の模型が出した途中のコマを、隣のコマの差ごとに線（鉛筆・ペン）と塗り（筆）の工程に分け、tool_player が再生する ToolJob にする） |
 | （AtelIer で足した） | `ai/reference_restore.py`（Pro の仕上げで、前の工程が手本から崩した目・指・縁を手本の色に寄せて戻す。縁の無い広い面は変えない） |
 | （AtelIer で足した） | `ai/stroke_shapes.py`（ストロークの辞書の形と、楕円・なめらかな曲線・筆圧の部品） |
