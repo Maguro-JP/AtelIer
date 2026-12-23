@@ -5042,6 +5042,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             row["line_shape_back"] = list(new)   # shape_back にしない（清書の直し方の段で描き直す輪に入れない）
             gate_log.append({"where": "「清書」の出口（線画との形の差）", "why": new[:5], "line_shape": True})
             say(f"「清書」で線画と形がずれ、囲みを戻しても消えなかったので（{'、'.join(new[:3])}）、清書の絵を線画の形へ戻しました")
+        # 囲みを線画の形へ戻した絵には、この崩れはもう無い。残った崩れの記録からも外す。外さないと、確かめる工程で直しを門が
+        # 採らなかった回に、消えた崩れを最後の検品まで持ち越し、直しの工程を足し続けた
+        still = parts_of(st["image"])   # 線画にも元からある崩れは、戻しても残るので外さない
+        for f in new:
+            if f in still:
+                continue
+            it = items.item_of(f)
+            for kept, text in ((remaining, f"{names[i]}: {f}"), (phase_left.get(str(i), {}), f)):
+                if text in (kept.get(it) or ()):
+                    kept[it] = [x for x in kept[it] if x != text]
+                    if not kept[it] and kept is remaining:
+                        remaining.pop(it)
         if row.get("image"):
             row["image"] = save_img(st["image"], i, names[i])
 
