@@ -61,10 +61,14 @@ class ReplayJob:
     TRIM_AT = 100_000
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
-                 allow_white: bool = False, under=None, exact: bool = False, light: bool = False, pace_x=None):
+                 allow_white: bool = False, under=None, exact: bool = False, light: bool = False, pace_x=None,
+                 broad: bool = False):
         self.tool = tool
         # 筆の速さ（人の筆の何倍か。tool_motion.stage_speed の工程と回数の表から窓が入れる）。無ければ tool_motion.PRO_SPEED
         self.pace_x = pace_x
+        # 影の工程は、大きな調子で膜を置く（FINISH の内まで合わせる）。なめらかな変化の細かい合わせは次の明暗が受け持つ。前は影でも
+        # SMOOTH_FIT まで合わせ、そのあと明暗が同じ所をもう一度合わせた（832×1216 で影と明暗の合計 7,184 秒が 5,373 秒。B-514）
+        self.broad = bool(broad)
         self.light = light              # 明度の効果だけを置くか（影・明暗。#449）。黒か白の膜の濃さだけで暗く・明るくする
         self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
         self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
@@ -134,7 +138,7 @@ class ReplayJob:
             below = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
                                              under=self.under, values=values, below=below, exact=self.exact,
-                                             cover=self.opaque, smooth=self.exact or self.light, soft=soft):
+                                             cover=self.opaque, smooth=self.exact or (self.light and not self.broad), soft=soft):
                 with self._room:
                     while not self._closed and len(self._events) - self._at >= self.AHEAD_MAX:
                         self._room.wait(1.0)
