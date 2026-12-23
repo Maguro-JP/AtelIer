@@ -6,7 +6,7 @@
 
 確かめること:
 - phases は前の絵に「戻した」の印（back）を付けて窓に渡す
-- 窓は back の絵を受けたら、その工程のレイヤーと直しのレイヤーを外し、キャンバスを工程の入り口の見え方に戻す
+- 窓は back の絵を受けても、描いた所を消さず、レイヤーも外さない。違う所だけを上から塗って、工程の入り口の見え方にする（B-512）
 - 印が無くても（前の版の描く側）、工程を描き終えたあとのキャンバスと手本の確かめ（canvas_confirm）が違う塊を見つけ、
   その工程の中で塗り直す
 """
@@ -80,13 +80,37 @@ class _Window(unittest.TestCase):
 
 
 class RejectedStageWindowTest(_Window):
-    def test_back_picture_drops_the_rejected_layer(self):
+    def test_back_picture_is_painted_over_without_erasing(self):
         target = self.run_rejected(back=True)
-        names = [layer.name for layer in self.w.canvas.layers]
-        self.assertFalse([n for n in names if n.startswith("明暗")], names)   # 捨てた明暗を描いたレイヤーは残さない
+        self.assertIn("明暗", [layer.name for layer in self.w.canvas.layers])   # 描いた明暗は消さずに残る
         self.assertLessEqual(self.scarf_gap(target), CLOSE)
-        said = [e["say"] for e in getattr(self.w, "_pro_confirm", [])]
-        self.assertTrue(any("外し" in s for s in said), said)
+
+    def test_rejected_underpaint_is_never_wiped(self):
+        """下塗りが捨てられても、塗った面を消しゴムで消して回らない。塗り直しの絵が届いたら、違う所（マフラー）だけを上から塗る"""
+        self.begin_run()
+        ink = figure(4, (0, 0, 0))
+        self.send("清書", ink, 1)
+        self.send("下塗り", base(scarf=(120, 70, 60)), 2)
+
+        def painted():
+            a = np.asarray(self.flat().convert("RGB"), np.int16)
+            return int(((255 - a).max(axis=2) > 24).sum())
+        least = [painted()]
+        first = least[0]
+        layer = next(x for x in self.w.canvas.layers if x.name == "塗り")
+        queue = self.w._tool_queue()
+        step = queue.player.step
+
+        def watched(dt):
+            got = step(dt)
+            least[0] = min(least[0], painted())
+            return got
+        queue.player.step = watched
+        self.send("下塗り", ink, 2, {"back": True})
+        self.assertTrue(any(x is layer for x in self.w.canvas.layers))
+        self.send("下塗り", base(), 2)
+        self.assertGreaterEqual(least[0], first * 0.99, "塗った面が消えました")
+        self.assertLessEqual(self.scarf_gap(base()), CLOSE)
 
     def test_canvas_confirm_repaints_a_region_that_differs_from_the_target(self):
         """印の無い前の版の描く側でも、確かめがマフラーの塊を見つけて、その工程の中で手本の色へ塗り直す"""

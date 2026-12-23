@@ -100,7 +100,6 @@
 | （AtelIer で足した） | `paint/fill_ops.py`（色の手本を 1 色ずつの塗りのストロークに分ける） |
 | （AtelIer で足した） | `paint/fill_plan.py`（Pro の色の工程の筆の通り道を、Plus の塗りと同じ決め方で作る） |
 | （AtelIer で足した） | `paint/refine_ops.py`（描いたレイヤーと手本を比べ、近さを数え、描き足し・消しの操作を作る） |
-| （AtelIer で足した） | `paint/erase_job.py`（捨てた工程のレイヤーの画素を、消しゴムでなぞって消す頼み。外す前に 1 筆ずつ消す） |
 | （AtelIer で足した） | `paint/stroke_marks.py`（手本の画素を、消す・線（インクの色の系統ごと）・面（1 色ずつ）の跡に分ける） |
 | （AtelIer で足した） | `paint/stroke_paths.py`（跡ごとの通り道（線をなぞる・面を往復する・点を置く）を決める） |
 | （AtelIer で足した） | `paint/tool_motion.py`（画材ごとの穂先の太さ・入り抜き・速さ） |

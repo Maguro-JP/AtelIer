@@ -21,7 +21,7 @@ from PIL import Image  # noqa: E402
 
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import trace_lines  # noqa: E402
-from atelier.ai.phases import FIXES  # noqa: E402
+from atelier.ai.phases import FIXES, PART_TRIES  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
 from tests.test_phase_tools import Clean, Rec  # noqa: E402
@@ -163,6 +163,13 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertTrue(any(s.startswith("「線画／確かめ直す 手」") and "崩れは見つかりませんでした" in s for s in said),
                         [s for s in said if "線画" in s and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f) or "指" in str(f)], got.get("left"))
+
+    def test_a_hand_that_cannot_be_mended_is_not_redrawn_in_every_stage(self):
+        """元の絵で直しきれなかった手は、色の工程ごとに数え直して描き直さない（下塗りから細部まで 3 回ずつ描き直し、筆が止まったまま進まなかった）。
+        直らなかった手は、残った崩れとして最後に出す"""
+        state, got, said = self.blind_line_hand(base_bad=True, stubborn=999)
+        self.assertLessEqual(state["line"] + state["color"], PART_TRIES, [s for s in said if "描き直し" in s])
+        self.assertTrue([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
     def two_hands(self, mended_by):
         """両手が崩れた元の絵で、アタリまで描く。mended_by は、手ごとの、直るまでの描き直しの回数（None は直らない）。返すのは（描き直しの数, 知らせ）"""
