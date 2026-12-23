@@ -435,6 +435,24 @@ class FixWordsForRegions(unittest.TestCase):
             self.assertIn("correct hand", w)       # 囲みの直す内容の言葉だけ
             self.assertNotIn("red scarf", w)       # 依頼の文は渡さない
 
+    def test_face_redraw_gets_the_request(self):
+        """顔の囲みには頼みの言葉を渡す。「正しい顔」とだけ渡すと、模型は髪も目の色も知らずに別の顔を描いた（B-506）"""
+        seen = {"n": 0}
+
+        def hands(image):
+            seen["n"] += 1
+            bad = ["目の形が崩れている"] if seen["n"] <= 4 else []
+            w, h = image.size
+            return {"readable": True, "bad": [f"顔 1: {x}" for x in bad], "hands": [], "feet": [],
+                    "faces": [{"box": [w // 4, h // 8, w * 3 // 4, h // 2], "bad": bad, "seen": True}]}
+        got, _painter, _said = run_phases(hands, prompt="1girl, red scarf, blue eyes")
+        words = [w for r in got["history"] for m in r.get("mends", []) if m.get("item") == "顔"
+                 for w in m.get("words", [])]
+        self.assertTrue(words)   # 顔の直しは実際に走った
+        for w in words:
+            self.assertIn("blue eyes", w)
+            self.assertNotIn("correct face", w)
+
 
 class PhantomRegionFixTest(unittest.TestCase):
     """工程の直しも、主役の絵に全く重ならない検品の枠は直さない。

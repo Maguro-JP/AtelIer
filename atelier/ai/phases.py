@@ -350,8 +350,13 @@ PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "deta
 REPORT_ONLY = {"説明の付かない物": "説明の付かない領域を直す手はまだありません。知らせて残します（誤検出率を測る段階）"}
 
 
-def fix_words(regions):
-    """枠の種類（hand/foot/face）から、直す内容の言葉を作る。直す言葉が無い種類は入れない"""
+def fix_words(regions, asked=""):
+    """枠の種類（hand/foot/face）から、直す内容の言葉を作る。直す言葉が無い種類は入れない。
+    顔の枠だけは、頼みの言葉（asked）をそのまま渡す。「正しい顔」とだけ渡すと、模型は髪も目の色も表情も知らずに別の顔を描き、
+    茶色の瞳が水色の平らな丸に、口と眉も別の形になった（本物の模型、強さ 0.4。頼みの言葉なら同じ強さで顔が保たれ、
+    瞳の形が整った。B-506）。手と足は、頼みの文を渡すと囲みの中で場面を描こうとするので、今までどおり直す内容だけを渡す"""
+    if asked and regions and all(t == "face" for _b, t in regions):
+        return asked
     seen = []
     for _b, t in regions or []:
         w = FIX_WORDS.get(t)
@@ -4916,7 +4921,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             fixed = None
             for strength in FIXES:
                 tried += 1
-                words = fix_words([spot])
+                words = fix_words([spot], st["prompt"])
                 say(f"アタリ: 線を引く前に、元の絵の{name}を囲みの中だけ裏で描き直しています（強さ {strength}）")
                 tell(words)
                 fixed = redraw_on_base(raw, [spot], words, st["seed"] + 733 * tried, strength, on_step, name)
@@ -7049,8 +7054,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。
                                     # 依頼の文（場面の説明）は渡さない。囲みの外の絵が場面を教える。
                                     # 線の工程では線の言葉だけを足して、線画の調子を保つ。
+                                    # 顔だけは、工程の言葉（頼みの訳を含む）のまま描く（fix_words）
                                     fw = fix_words(how.get("regions"))
-                                    if fw:
+                                    if fw and any(t != "face" for _b, t in how["regions"]):
                                         words = f"{fw}, {line_words(i)}" if i <= LATE_FROM or names[i] == "清書" else fw
                                 # 考える役（atelier/ai/thinker.py）: 思考の模型が、この囲みを直す AI の補完の指示を決める。
                                 # 利用者の指示（頼みの言葉）が主で、補完はこの囲みの描き直しにだけ足す。頼みの言葉と記録の words には混ぜない
