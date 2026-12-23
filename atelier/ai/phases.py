@@ -293,6 +293,7 @@ FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
 LIFT = 0.3            # 小さい顔の描き込み: 顔と髪の囲みの中を、頼みの言葉で描き直す強さ。本物の模型の 3 枚で、0.3 は同じ顔のまま瞳とまぶたが整い、
                       # 0.4 は 1 枚で目と鼻が両目の間の 0.28 動き、0.5 は顔の向きがずれた
+LIFT_LEAST = 256      # 小さい顔の描き込み: 短い辺がこれより小さい絵には掛けない（模型の升目が 32 個に満たず、描き込む細部が入らない。私の推測）
 LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
 TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
@@ -5022,7 +5023,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from PIL import ImageChops
         base = st.get("base") or {}
         raw = base.get("image")
-        if base.get("kind") not in ("person", "face") or raw is None or base.get("face_drawn") or not hasattr(painter, "redraw") or not can_fix \
+        if base.get("kind") not in ("person", "face") or raw is None or base.get("face_drawn") or min(raw.size) < LIFT_LEAST or not hasattr(painter, "redraw") or not can_fix \
                 or not re.search(r"\b(?:1girl|1boy|1other|solo)\b", st["prompt"]):
             return 0   # 2 人より多い絵では、体の点がどの人の物か決まらない
         before = base_points(raw)
