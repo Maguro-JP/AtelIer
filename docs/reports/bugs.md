@@ -1486,18 +1486,18 @@
 - 止める試験: tests/test_pro_tool_layers.py の test_final_after_shades_goes_to_its_own_finish_layer、tests/test_pro_paint_keeps_lines.py の test_second_underpaint_after_check_keeps_the_paint
 ## B-202 Pro の線画と清書に、目と細いペンの足しの線で二重の線と切れ端が出る
 - 重さ: 軽い
-- 状態: 未修正
+- 状態: 直した
 - 見つけた日: 2026-12-13
 - 知った所: 落ちた試験（tests/test_pro_line_layers.py の 2 件）
 - 症状: library/samples の人物を 384 画素で流すと、線画は切れ端 3・点 1・二重線 4（上限 2・0・2）、清書は二重線 8（上限 2）になる。二重の線は、線画は目の上まぶた 2 本と、それに沿う「顔」の線 2 本、清書は上まぶた 2 本と、G ペンの線に沿う細いペンの「形の補足」6 本
 - 原因: git bisect で最初に落ちたのは 0.1.265（目の線 eye_strokes を足した）。eye_strokes.replace は目の囲みに入る道だけを外すので、目に沿う「顔」の線が残る。0.1.302 から清書が足す細いペンの線（missed_lines）は、G ペンの線から 2 画素の内に並ぶ物も足す。試験の上限（利用者の指摘「線画はゴミを描く工程ではない」）は今の設計とも合っているので、直すのはコードの側
 - 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_line_layers
 - 直したコミット:
-- 修正版:
-- 直した日:
+- 修正版: 0.1.500（線画を、元の絵の線を 1 本ずつたどる形にした B-486 の直しで出なくなった）
+- 直した日: 2026-12-23（832×1216 と 1024×1536 で、線画と清書の二重の線が上限の 2 以内、点が 0 と確かめた）
 - 担当:
 - 止める試験: tests/test_trace_lines.py の上の 2 本
-- 止める試験: tests/test_pro_line_layers.py の test_line_art_has_only_shape_lines、test_clean_lines_trace_the_whole_line_art
+- 止める試験: tests/test_pro_line_layers.py の RealSizeLineLayersHaveNoLitter（実寸）、test_line_art_has_only_shape_lines、test_clean_lines_trace_the_whole_line_art
 
 ## B-203 Pro のアタリが絵に合わず、絵に無い物にアタリを引く
 - 重さ: 重い
