@@ -8,6 +8,8 @@
 
 確かめること: 確かめが返した直す先（target）の通りに塗れたキャンバスを、もう一度確かめると、直す所が残らない（直す先が動かない）。
 回数や秒では切らない。直す先どうしが食い違わなければ、塗り直しは進んで終わる。
+
+塗り直す所の形も見る。確かめの窓や囲みを広げる窓は四角なので、窓の形のまま塗ると、直しが四角いブロックで現れる（B-610）。
 """
 import os
 import sys
@@ -74,6 +76,35 @@ class CanvasConfirmConvergesTest(unittest.TestCase):
         t = found["target"][200:240, 100:180].astype(int)
         s = np.asarray(self.stage, int)[200:240, 100:180]
         self.assertLess(np.abs(t - s).max(axis=2)[m].mean(), 12)
+
+
+class RepairShapeTest(unittest.TestCase):
+    """塗り直す所は、違う所そのものの形か丸く広げた形で、四角いブロックにならない（B-610）"""
+
+    def test_confirm_repaints_the_whole_wrong_shape_not_blocks(self):
+        """斜めの縁の違う所（ひし形）を、窓の四角の集まりでなく、角まで同じ形で塗り直す。
+        前は実寸の絵で、ひし形の 4 つの角（181 画素のうち 16 画素）が違う色のまま残り、直した所が四角い段になった"""
+        from atelier.paint import canvas_confirm
+        y, x = np.mgrid[0:832, 0:832]
+        wrong = np.abs(x - 80) + np.abs(y - 80) <= 9
+        stage = np.full((832, 832, 3), (236, 214, 200), np.uint8)
+        canvas = stage.copy()
+        canvas[wrong] = (90, 60, 150)
+        found = canvas_confirm.inspect("ハイライト", Image.fromarray(canvas), None, Image.fromarray(stage))
+        left = (found["target"] != stage).any(axis=2)
+        self.assertLessEqual(int(left.sum()), 0.02 * wrong.sum(), f"違う所の {wrong.sum()} 画素のうち {left.sum()} 画素が、窓の四角の外に残った")
+
+    def test_a_small_mend_is_not_a_square(self):
+        """小さな直し（目のハイライトの点）の囲みは丸く広がる。前は 15×15 画素の四角になった"""
+        from atelier.app.window.pro_tool_draw import ProToolDrawMixin
+        a = np.full((120, 120, 3), 200, np.uint8)
+        b = a.copy()
+        b[60, 60] = 0
+        box = ProToolDrawMixin()._mend_box(Image.fromarray(a), Image.fromarray(b), (120, 120))
+        ys, xs = np.nonzero(box)
+        self.assertTrue(box[60, 60])
+        fill = box.sum() / ((np.ptp(ys) + 1) * (np.ptp(xs) + 1))
+        self.assertLess(fill, 0.9, f"直しの囲みが {np.ptp(xs) + 1}×{np.ptp(ys) + 1} 画素の四角（{fill:.2f}）")
 
 
 if __name__ == "__main__":
