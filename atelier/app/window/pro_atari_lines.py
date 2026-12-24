@@ -8,9 +8,6 @@
 from __future__ import annotations
 
 NEAR = 2          # 線の点からこの画素までに描いた画素があれば、引けているとみる（筆の揺れと、紙の目で抜ける所。私の推測）
-STRANGE = 16      # 線の色からこれを超えて離れた色の画素は、筆が置いた物でないとみる（0〜255。薄い画素は丸めの分を足す。私の推測）
-OVERLAPS = (1.0, 1.5, 2.0, 3.0, 4.0)   # 線の色を何回掛けた濃さまで、線の重なりとみるか（交わる所は 1.7 回ぶんまで濃くなった）
-OWN_PIXELS = 8    # 線の通らない所の画素がこの数を超えたら、利用者も描いたとみる（前の線の縁の残りより多く。私の推測）
 MISS_POINTS = 3   # 1 画素ごとに取った点のうち、引けていない点がこの数までは引けた線とみる（先の細る線の端。私の推測）
 
 
@@ -39,21 +36,6 @@ class ProAtariLinesMixin:
         for layer in layers:
             seen |= np.asarray(qimage_to_pil_rgba(layer_mask.baked(layer)))[..., 3] > 0
         return seen
-
-    def _atari_strange(self, layer, lines):
-        """layer のうち、アタリの筆が置いた色でない画素（利用者が描き足した物。bool の配列）。色を知る線が無ければ、どれも選ばない"""
-        import numpy as np
-        from atelier.app.window.image_convert import qimage_to_pil_rgba
-        got = np.asarray(qimage_to_pil_rgba(layer.image))
-        out = got[..., 3] > 0
-        colors = {tuple(x["color"][:3]) for x in lines if x.get("color")}
-        if not colors:
-            return np.zeros_like(out)
-        ink = got[out].astype(np.int16)   # 描いた画素だけを見る（実寸の絵の全部の画素を比べると、画面が止まる）
-        shades = [255.0 * (np.array(c, np.float64) / 255.0) ** n for c in colors for n in OVERLAPS]
-        off = np.min([np.abs(ink[:, :3] - x.astype(np.int16)).max(axis=1) for x in shades], axis=0)
-        out[out] = off > STRANGE + 512 // ink[:, 3]   # 薄い画素の色は、透明度を掛けて持つ間の丸めで揺れる
-        return out
 
     def _atari_ink(self, img):
         """手本の絵 img の、線の画素（キャンバスの大きさの bool の配列）"""
@@ -200,7 +182,7 @@ class ProAtariLinesMixin:
         import numpy as np
         from PySide6.QtGui import QImage, QPainter
         from atelier.ai import atari_follow
-        from atelier.paint import layer_mask
+        from atelier.paint import hand_ink, layer_mask
         if len(self._tool_queue().failures) != failed:
             return None
         lines = [x for x in tag["strokes"] if x.get("points")]
@@ -221,7 +203,7 @@ class ProAtariLinesMixin:
             if not old:
                 continue
             cover = self._atari_area(old, img.size, 1) & ~self._atari_area(keep if layer.lines else mine, img.size)
-            cover &= ~self._atari_strange(layer, [*layer.lines, *lines, *gone_tag])   # 利用者が描き足した物は隠さない
+            cover &= ~hand_ink.own(layer)   # 利用者が描き足した物は隠さない
             if not (cover & self._atari_seen([layer])).any():
                 continue
             rgba = np.zeros((size[1], size[0], 4), np.uint8)
@@ -239,17 +221,18 @@ class ProAtariLinesMixin:
             if hasattr(self, "_refresh_layers"):
                 self._refresh_layers()
         if not foreign:
-            self._atari_fold(lines, layers, held, img.size, gone_tag)
+            self._atari_fold(lines, layers, held)
         return None
 
-    def _atari_fold(self, lines, layers, held, img_size, gone):
+    def _atari_fold(self, lines, layers, held):
         """見えている直しのレイヤーを「アタリ」にまとめる（筆が置いた画素だけを写し、隠した前の線は落とす）。
         利用者が直しのレイヤーに触った（選んだ・名前や濃さやグループを変えた・ロックした・描いた・並びを変えた）ときは、
         まとめずに残す。利用者の付けたマスクがある回は呼ばれない（焼き込むと、利用者が外して戻せなくなる）。
         元に戻すには手を積まない。筆が引いている間に利用者が描いた線の上に積むと、次の「元に戻す」がその線を消さずにまとめだけを戻し、
         工程のレイヤーの覚えも切れて、次の工程が白い紙を足して利用者の絵を隠した"""
+        from functools import reduce
         from PySide6.QtGui import QPainter
-        from atelier.paint import layer_mask
+        from atelier.paint import hand_ink, layer_mask
         canvas = self.canvas
         base = layers[0] if layers else None
         if base is None or base.name != "アタリ" or base.locked or not base.visible:
@@ -265,8 +248,9 @@ class ProAtariLinesMixin:
         if now is base and canvas.editing_mask() or getattr(canvas, "_hand_down", False):
             return
         steps = self._atari_steps(base, ups)
-        if steps is None or any(self._atari_own_under_mask(x, [*x.lines, *lines, *gone], img_size) for x in layers):
+        if steps is None or any(self._atari_own_under_mask(x) for x in layers):
             return
+        mine = reduce(lambda a, b: a | b, map(hand_ink.own, layers))
         p = QPainter(base.image)
         try:
             hide = layer_mask.active(base)
@@ -278,6 +262,7 @@ class ProAtariLinesMixin:
                 p.drawImage(0, 0, layer_mask.baked(up))
         finally:
             p.end()
+        hand_ink.merged(base, mine)
         base.mask = None
         drawn = [like for _x, _at, like in held]
         left = [x for x in lines if not any(x is y for y, *_ in held) and any(line_key(x) == line_key(y) for at in layers for y in at.lines)]
@@ -314,19 +299,14 @@ class ProAtariLinesMixin:
                     out.append((stack, k, (entry[0], entry[1] - low, *entry[2:])))
         return out
 
-    def _atari_own_under_mask(self, layer, lines, img_size) -> bool:
-        """layer のマスクの下に、利用者が描き足した物があるかもしれないか。まとめるとマスクの下の画素は無くなる。
-        線と違う色の画素が隠れているか、線の通らない所にも描いてあれば、描き足したとみる"""
+    @staticmethod
+    def _atari_own_under_mask(layer) -> bool:
+        """layer のマスクの下に、利用者が描き足した物があるか。まとめるとマスクの下の画素は無くなる"""
         import numpy as np
         from atelier.app.window.image_convert import qimage_to_pil_rgba
-        from atelier.paint import layer_mask
+        from atelier.paint import hand_ink, layer_mask
         mask = layer_mask.active(layer)
         if mask is None:
             return False
-        ink = np.asarray(qimage_to_pil_rgba(layer.image))[..., 3] > 0
         hide = np.asarray(qimage_to_pil_rgba(mask))[..., 3] > 0
-        if not (ink & hide).any():
-            return False
-        if (self._atari_strange(layer, lines) & hide).any():
-            return True
-        return int((ink & ~self._atari_area(lines, img_size, NEAR + 2)).sum()) > OWN_PIXELS
+        return bool((hand_ink.own(layer) & hide).any())

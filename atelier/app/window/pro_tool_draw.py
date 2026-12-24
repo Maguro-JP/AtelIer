@@ -240,6 +240,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
 
     def _tool_layer(self, kind: str, live: dict):
         """kind のレイヤー（無ければ透明で立て、下の工程を薄くする）"""
+        from atelier.paint import hand_ink
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         canvas = self.canvas
@@ -263,6 +264,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         from atelier.paint import pro_guard
         pro_guard.retire_sketches(live, kind)
         layer = Layer(kind, blank(*canvas.size_px()))
+        if kind == "アタリ":
+            hand_ink.start(layer)   # あとの直しで前の線を隠すとき、利用者が描き足した物を隠さないため（pro_atari_lines）
         # 順は pro.rank の 1 か所で決める（上の工程・直し・線の重ねが先にあれば、その下に差し込む）
         pro.insert_layer(canvas, pro.insert_at(canvas.layers, live, kind), layer)
         live[kind] = layer
@@ -334,6 +337,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
 
     def _tool_mend_layer(self, kind: str, live: dict):
         """kind の直しを重ねるレイヤー（「塗り（直し）」「塗り（直し2）」…）。kind のレイヤーと前の直しのレイヤーのすぐ上に立てる"""
+        from atelier.paint import hand_ink
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         canvas = self.canvas
@@ -342,6 +346,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         n = max([pro.mend_no(k) for k in live if k.startswith(f"{kind}（直し")], default=0) + 1
         name = f"{kind}（直し）" if n == 1 else f"{kind}（直し{n}）"
         layer = Layer(name, blank(*canvas.size_px()))
+        if kind == "アタリ":
+            hand_ink.start(layer)
         pro.insert_layer(canvas, pro.insert_at(canvas.layers, live, name), layer)
         live[name] = layer
         return layer

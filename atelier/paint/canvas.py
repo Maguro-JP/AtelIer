@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPath
 
 from atelier.paint import brush as brush_media
 from atelier.paint.brush import PRESETS, Brush, Dabs, apply_tooth, pressure_width, stamp
+from atelier.paint import hand_ink
 from atelier.paint import layer_groups as groups
 from atelier.paint import layer_mask
 from atelier.paint.group_ops import GroupOps
@@ -94,6 +95,7 @@ class Layer:
     # 元に戻す・やり直すで中身を戻した回数。筆で見せ終えたあとに絵を書く所が、見せている間に戻されたかをこれで見分ける
     put_backs: int = field(default=0, compare=False, repr=False)
     lines: tuple = field(default=(), compare=False, repr=False)   # Pro のアタリで、このレイヤーに引くと決めた線（pro_atari_lines）
+    hand: hand_ink.HandInk | None = field(default=None, compare=False, repr=False)   # 利用者が描き足した画素の覚え（Pro のアタリだけ）
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
@@ -107,7 +109,7 @@ class Layer:
                      dict(self.tone) if self.tone else None, self.uid,
                      group=self.group.copy() if self.group else None,
                      mask=QImage(self.mask) if self.mask is not None else None, mask_on=self.mask_on,   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
-                     lines=self.lines)
+                     lines=self.lines, hand=self.hand)
 
     def put_back(self, kept: "Layer"):
         """中身を、同じ番号の控え kept の物に戻す。元に戻すで別の物に入れ替えると、レイヤーを実物で見分けている所（Pro の工程の
@@ -561,7 +563,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         レイヤーに溜まっていった（利用者の指摘、2026-11-27）"""
         if not self.layers:
             return
-        # 一番下に差し込み、前の回の分を抜くと、上のレイヤーの番号がずれる。元に戻すの記録（("one", 番号, 絵)）は番号で持つので、
+        # 一番下に差し込み、前の回の分を抜くと、上のレイヤーの番号がずれる。元に戻すの記録（("one", 番号, 絵, 描き足しの覚え)）は番号で持つので、
         # 記録を積まずにずらすと、元に戻すで並びの外を読んで落ちるか、隠した工程の絵へ前の絵を書き戻していた。
         # 並びを変えるほかの操作と同じく、変える前の並びを積む。積まないのは、番号で今の並びを指す記録が無いとき
         # （いちばん新しい記録が並びの丸ごとで、やり直すも無い。描いた絵や描いている絵を置いた直後がこれに当たる）だけ。
@@ -1017,7 +1019,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if i == self.current:
             self.snapshot()
         else:
-            self._push(("one", i, QImage(img)))
+            self._push(self._one(i))
         self.undo_names[-1] = "色を置き換える"
         self.history_changed.emit()
         rgba[hit, 0], rgba[hit, 1], rgba[hit, 2] = new.red(), new.green(), new.blue()
@@ -1132,7 +1134,13 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if self.editing_mask():
             self.snapshot_mask()
             return
-        self._push(("one", self.current, QImage(self.layers[self.current].image)))
+        self._push(self._one(self.current))
+
+    def _one(self, i: int) -> tuple:
+        """レイヤー i の絵の 1 手。利用者が描き足した画素の覚えも一緒に持つ（絵だけを戻すと、消えた線を描き足しと覚えたままになる）"""
+        layer = self.layers[i]
+        hand_ink.look(layer)
+        return "one", i, QImage(layer.image), layer.hand
 
     def snapshot_all(self, whole: bool = False):
         """並びの丸ごとを積む。絵ごとの作業の置き場の鍵もいつも一緒に積む（_work_back）。
@@ -1142,6 +1150,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if whole:
             self._leave_document()
         self._note_bodies()
+        for layer in self.layers:
+            hand_ink.look(layer)
         entry = ("all", [layer.share() for layer in self.layers], self.current, self._work_tag())
         self._push(entry + (self._whole_state(),) if whole else entry)
 
@@ -1234,6 +1244,9 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                 continue   # 選択範囲と表示の切り替えは画素を持たない
             for img in ([e[2]] if e[0] == "one" else [layer.image for layer in e[1]]):
                 seen[img.cacheKey()] = img.sizeInBytes()
+            for hand in ([e[3]] if e[0] == "one" else [layer.hand for layer in e[1]]):
+                if hand is not None and hand.own is not None:
+                    seen[-id(hand.own)] = hand.own.nbytes   # 描き足しの覚え（同じ物を指す手は 1 回だけ数える）
         return sum(seen.values())
 
     @staticmethod
@@ -1264,9 +1277,9 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                 self.changed.emit()
             return
         if entry[0] == "one":
-            _, i, img = entry
-            other.append(("one", i, QImage(self.layers[i].image)))
-            self.layers[i].image = img
+            _, i, img, hand = entry
+            other.append(self._one(i))
+            self.layers[i].image, self.layers[i].hand = img, hand
             self.current = i
             self.items[i].layer = self.layers[i]
             self.items[i].sync()
@@ -1276,6 +1289,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             if whole:
                 self._leave_document()
             self._note_bodies()
+            for layer in self.layers:
+                hand_ink.look(layer)
             other.append(("all", [layer.share() for layer in self.layers], self.current, self._work_tag(),
                           *([self._whole_state()] if whole else [])))
             # 積んであるレイヤーそのものではなく控えを置く。同じ 1 手を窓が覚えているほかの絵の元に戻すの記録も持つので、
@@ -1581,6 +1596,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         # この口の線は絵に描く（元に戻すも絵の 1 手で積む）。マスクを編集中でも、線がマスクへ入って絵と食い違わないようにする
         self._mask_hold = True
         before = self.layers[layer_index].image.copy()
+        hand_ink.look(self.layers[layer_index])
+        hand = self.layers[layer_index].hand
         try:
             self.tool = "pen"
             self.brush = self.brushes[brush]
@@ -1594,7 +1611,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             self._trail_flush()
             self.end_stroke()
             self.items[layer_index].update()
-            self._push(("one", layer_index, before))
+            self._push(("one", layer_index, before, hand))
             self.stroke_done.emit()
             return len(parsed)
         except Exception:
@@ -1603,7 +1620,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                 self.items[layer_index].buffer = None
                 self.items[layer_index].update()
                 self.buffer = None
-            self.layers[layer_index].image = before
+            self.layers[layer_index].image, self.layers[layer_index].hand = before, hand
             self.items[layer_index].layer = self.layers[layer_index]
             self.items[layer_index].sync()
             raise
@@ -1631,7 +1648,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             raise ValueError(f"レイヤーの番号が範囲の外です: {i}")
         if not self.editable(i):
             raise PermissionError(f"レイヤー「{self.layers[i].name}」は非表示またはロック中です")
-        self._tool_work = (i, QImage(self.layers[i].image), self.layers[i], record)
+        hand_ink.look(self.layers[i])
+        self._tool_work = (i, QImage(self.layers[i].image), self.layers[i], record, self.layers[i].hand)
         self.note_drawing()
 
     def drawing_index(self) -> int:
@@ -1690,11 +1708,11 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         self.note_drawing()
         if work is None:
             return False
-        _i0, before, layer, record = work
+        _i0, before, layer, record, hand = work
         if i < 0 or self.layers[i].image == before:
             return False
         if record:
-            self._push(("one", i, before))
+            self._push(("one", i, before, hand))
         self.stroke_done.emit()
         return True
 
@@ -1734,6 +1752,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if not 0.5 <= float(size) <= 500:
             raise ValueError("ブラシの太さは 0.5〜500 画素にしてください")
         p = self._tool_point(x, y)
+        hand_ink.look(self.layers[i])   # 消しゴムと馴染ませの筆は、下書きを使わずにじかに変える
         self._tool_live = (self.tool, self.brush, QColor(self.color), self.size, self.carry, self.stroke_len,
                            self.color_mode, self.brush_opacity, self.symmetry)
         self.tool = "eraser" if brush == "消しゴム" else "pen"
@@ -1836,6 +1855,15 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         """手を離したら、下書きの線を濃さを掛けてレイヤーへ重ねる"""
         self._stroke_pressure = None
         self._tail = None
+        i = self._paint_index()
+        layer = self.layers[i] if 0 <= i < len(self.layers) else None
+        by_tool = getattr(self, "_tool_live", None) is not None
+        touched = None   # この線で変わった四角（分からなければ None）
+        if self.buffer is not None and layer is not None and layer.hand is not None and not self._mask_target(i):
+            if by_tool:
+                hand_ink.look(layer)   # 筆が線を引いている間に利用者が変えた画素を、筆が重ねる前に覚える
+            elif self._stroke_blend() != "erase":
+                self._note_hand(layer)
         if self.buffer is not None:
             # 線を描いた四角が分かっていれば、そこだけを重ねる（大きな絵で全面を重ねると、離すたびに数十ミリ秒止まった）
             area, self._buffer_rect = self._buffer_rect, None
@@ -1848,6 +1876,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                     pad = math.ceil(radius * 3) + 2
                     area = area.adjusted(-pad, -pad, pad, pad)
             box = None if area is None else area.toAlignedRect().intersected(self.buffer.rect())
+            if not getattr(self, "_smeared", False):
+                touched = box
             if media is not None and media.layer_cap > 0 and blend == "normal":
                 # 硬い鉛筆: 重ねても上限より濃くしない（線を重ねる前に、上限を超える分だけ線を薄める）
                 brush_media.cap_layer(self._paint_target(), self.buffer, box, media.layer_cap,
@@ -1881,6 +1911,23 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             self._media = None
         elif self.selection is not None and self._before_target() is not None:
             self._keep_outside(self._before_target())
+        if layer is not None:
+            if by_tool:
+                hand_ink.brushed(layer, touched)
+            else:
+                hand_ink.drew(layer, touched)
+
+    def _note_hand(self, layer):
+        """利用者の線の下書きが通った画素を、描き足しとして覚える"""
+        area = self._buffer_rect
+        box = self.buffer.rect() if area is None else area.toAlignedRect().intersected(self.buffer.rect())
+        if box.isEmpty():
+            return
+        covered = _rgba(self.buffer.copy(box))[..., 3] > 0
+        sel = self.selection_mask()
+        if sel is not None:
+            covered &= _rgba(sel.copy(box))[..., 0] > 0
+        hand_ink.add(layer, (box.x(), box.y()), covered)
 
     def _keep_outside(self, before: QImage):
         """じかにレイヤーを変えた道具（消しゴム・ぼかし）の、選択範囲の外を元に戻す"""
@@ -2454,13 +2501,13 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if self._tail is not None:
             self._apply_exit()
         if self.qs_shape is not None and self.qs_raw is not None and self.undo_stack and self.undo_stack[-1][0] == "one":
-            before = self.undo_stack[-1][2]
+            before, hand = self.undo_stack[-1][2:4]
             shaped, self.buffer = self.buffer, self.qs_raw
             self.items[self.current].buffer = self.buffer
             self.end_stroke()                    # 1 段目: 整える前の線
             self.snapshot()
             self.undo_names[-1] = "形を整える"
-            self.layers[self.current].image = before.copy()
+            self.layers[self.current].image, self.layers[self.current].hand = before.copy(), hand
             self.items[self.current].sync()
             self.buffer = shaped
             self.items[self.current].buffer = shaped
