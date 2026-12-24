@@ -130,6 +130,45 @@ class SceneRoughTest(unittest.TestCase):
             self.assertIn(main, used)
             self.assertTrue(any(stroke["what"] == "形の補足" for stroke in seen[phase]["strokes"]))
 
+    def test_room_line_art_draws_every_object_in_the_picture(self):
+        """部屋の線画に、引き出し・本・額・同じ木の明るい面と暗い面の角まで、元の絵にある物の輪郭が引かれること（B-543）。
+        大きな色の塊の境目だけをなぞると、物の輪郭のほとんどが線画に無かった。元の絵に縁の無い所には引かない"""
+        from scipy.ndimage import distance_transform_edt
+
+        size = (360, 360)
+        base = Image.new("RGB", size, "#d8c4a4")
+        draw = ImageDraw.Draw(base)
+        edges = Image.new("L", size, 0)
+        mark = ImageDraw.Draw(edges)
+        boxes = [((0, 270, 359, 359), "#8d7458"),                             # 床
+                 ((30, 180, 150, 300), "#a07a50"), ((150, 180, 190, 300), "#7f6140"),   # 棚の正面と、同じ木の暗い側面
+                 ((40, 192, 140, 220), "#ab855a"), ((40, 230, 140, 258), "#ab855a"),    # 引き出し
+                 ((52, 150, 64, 180), "#5a7f9c"), ((64, 144, 74, 180), "#a8483c"),      # 棚の上の本
+                 ((40, 40, 90, 100), "#5b5148"), ((48, 48, 82, 92), "#c9d6d2"),         # 額
+                 ((220, 60, 330, 160), "#efe9dc"), ((228, 68, 272, 152), "#4a5f86"), ((280, 68, 322, 152), "#4a5f86")]   # 窓
+        for box, color in boxes:
+            draw.rectangle(box, fill=color)
+            mark.rectangle(box, outline=255)
+        mark.rectangle((30, 270, 190, 270), fill=0)   # 棚に隠れた床の境
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                return base.copy()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = phases.draw(Painter(), "no humans, room, indoors, 影なし", 41, size, Path(tmp), checks=DrawChecks,
+                                 only_draw=True, prefer_quality=True)
+            pen = next(row for row in result["phases"] if row["phase"] == "線画")
+            ink = np.asarray(Image.open(pen["image"]).convert("L").resize(size)) < 160
+        border = np.zeros(size, bool)
+        border[3:-3, 3:-3] = True   # 絵の端は輪郭ではない
+        true = (np.asarray(edges) > 0) & border
+        self.assertGreater((distance_transform_edt(~ink)[true] <= 2).mean(), 0.9)
+        self.assertLess((distance_transform_edt(~true)[ink & border] > 4).mean(), 0.05)
+
     def test_scene_cleanup_uses_the_edited_pen_layer(self):
         from atelier.ai import figure_ink
 
