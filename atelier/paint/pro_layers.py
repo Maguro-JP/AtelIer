@@ -94,6 +94,15 @@ def insert_at(layers, live, name: str) -> int:
     return min(at) if at else len(layers)
 
 
+def insert_layer(canvas, at: int, layer):
+    """layer を canvas の並びの at に入れる。選んでいるレイヤーより下に入れたら、選択の番号も 1 つ上げて同じレイヤーを選んだままにする。
+    番号をそのままにすると選択が 1 つ下のレイヤーへずれ、見張り（pro_guard）がその回を止めた（B-611）"""
+    held = bool(canvas.layers) and at <= canvas.current
+    canvas.layers.insert(at, layer)
+    if held:
+        canvas.current += 1
+
+
 def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
     """kind のレイヤーを新しく置くときに隠す（消さない）レイヤー。色を置くときは、清書があれば清書の線を残し、
     清書の元になった線画・構図ラフ・アタリ・描き込みラフを隠す（同じ線が 2 重に見えないように）。清書が無ければ線画を残す"""
