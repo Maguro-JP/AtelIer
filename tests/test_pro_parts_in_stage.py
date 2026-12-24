@@ -82,9 +82,9 @@ class ProPartsInStageTest(unittest.TestCase):
                             for s in said), [s for s in said if ("線画" in s or "清書" in s) and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=()):
+    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=(), change=0.0):
         """線の手は読めず、土台の手は読める検品で最後まで描く。stubborn は、手が直るまでに空振りする色の絵の描き直しの数。
-        bad は土台の手の指摘、mended は描き直した手に残る指摘。
+        bad は土台の手の指摘、mended は描き直した手に残る指摘。change は元の手と見比べた判定の答え。
         返すのは（線の絵の手の描き直し, 色の絵の手の描き直し, 結果, 知らせ）"""
         state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": []}
         blind = {"readable": True, "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"], "feet": [], "faces": [],
@@ -107,6 +107,10 @@ class ProPartsInStageTest(unittest.TestCase):
             @staticmethod
             def hands(image, prompt):
                 return dict(blind if pt.line_like(image) else sound if state["fixed"] else broken)
+
+            @staticmethod
+            def hand_change(before, after, boxes):
+                return {"readable": True, "gains": [change] * len(boxes)}
 
         real_paths = trace_lines.paths
 
@@ -180,6 +184,15 @@ class ProPartsInStageTest(unittest.TestCase):
     def test_a_hand_mangled_by_the_mend_is_not_taken(self):
         """指の塊になった手は、指摘の数が減っても採らない"""
         _state, _got, said = self.blind_line_hand(base_bad=True, bad=self.MISSING, mended=self.MANGLED)
+        self.assertFalse([s for s in said if s.startswith("アタリ: 線を引く前に、元の絵を") and "か所直しました" in s])
+
+    def test_hand_that_looks_better_than_the_source_is_taken_even_if_its_points_read_worse(self):
+        """指の点は、自然な手に直った描き直しを元の崩れた手より重く読むことがある。見比べた判定がはっきり良ければ採る"""
+        _state, _got, said = self.blind_line_hand(base_bad=True, bad=("palm 1.4（0.85〜1.35）",), mended=("指が 6 本", "palm 1.5（0.85〜1.35）"), change=1.5)
+        self.assertTrue([s for s in said if s.startswith("アタリ: 線を引く前に、元の絵を") and "か所直しました" in s])
+
+    def test_hand_that_looks_worse_than_the_source_is_not_taken_even_if_its_points_read_better(self):
+        _state, _got, said = self.blind_line_hand(base_bad=True, change=-1.5)
         self.assertFalse([s for s in said if s.startswith("アタリ: 線を引く前に、元の絵を") and "か所直しました" in s])
 
     # 本物の模型が同じ下ろした手を描き直した絵への、検品の指摘（B-517）。元の手、指の塊になった手（強さ 0.45）、指の分かれた手（強さ 0.5）

@@ -36,6 +36,7 @@ PARTS = [
     Part("pose", "体の点", 344, "Apache-2.0", POSE, ("*.json", "*.safetensors")),
     Part("hands", "手", 8, "Apache-2.0"),
     Part("feet", "足", 134, "Apache-2.0"),
+    Part("hand_judge", "手の見比べ", 89, "Apache-2.0"),
     # 文字とロゴの絵で、頼んだ文字が読めるかを見る（atelier/qc/subject_check.py）。描く部品と一緒に入れるが、
     # 前に描く部品を入れた人には入っていないので、ここで足りない部品として入れ直す
     Part("ocr", "文字の読み", 60, "Apache-2.0", pip="rapidocr_onnxruntime"),
@@ -57,6 +58,15 @@ def _hf_ready(p: Part) -> bool:
     return all(any(folder.glob(f)) for f in p.files)
 
 
+def _hand_judge():
+    """描き直した手を元の手と見比べる部品。拡張に無ければ None（取る物も無い）"""
+    import importlib
+    try:
+        return importlib.import_module("atelier.person.hand_judge")
+    except ImportError:
+        return None
+
+
 def ready(p: Part) -> bool:
     """置き場にそろっているか。部品（huggingface_hub など）がまだ入っていないときも、そろっていない扱いにする"""
     try:
@@ -70,6 +80,9 @@ def ready(p: Part) -> bool:
         from atelier.person import hand_check as handcheck
         if p.key == "hands":
             return handcheck.ensure_models(fetch=False)
+        if p.key == "hand_judge":
+            judge = _hand_judge()
+            return judge is None or judge.ensure_model(fetch=False)
         return handcheck.ensure_feet_model(fetch=False)
     except Exception:
         return False
@@ -104,6 +117,10 @@ def _fetch(p: Part):
     from atelier.person import hand_check as handcheck
     if p.key == "hands":
         handcheck.ensure_models(fetch=True)
+    elif p.key == "hand_judge":
+        judge = _hand_judge()
+        if judge is not None:
+            judge.ensure_model(fetch=True)
     else:
         handcheck.ensure_feet_model(fetch=True)
 
