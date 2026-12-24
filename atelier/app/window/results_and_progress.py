@@ -18,7 +18,7 @@ def _stage_layer_content(kind, fitted, below, fill, exact):
     """色の工程の絵から、その種類のレイヤーに置く中身を求める（重い。832×1216 で 3 秒ほど）。
     画面のスレッドの外でも呼べるように、レイヤーや窓には触らない（PIL と numpy だけ）"""
     from atelier.paint import pro_layers as pro
-    wanted = pro.layer_target(kind, fitted, below, fill)
+    wanted = pro.layer_target(kind, fitted, below, fill, by_edges=not exact)
     # 影・明暗は明度の効果だけ（黒か白の膜）。工程の絵の色相の違いは仕上げの側が持つ（#449）
     return (pro.light_layer(wanted, below) if kind in pro.LIGHT_KINDS
             else pro.paint_layer(wanted, below, exact=exact))
@@ -449,11 +449,24 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             elif (mandatory and getattr(drawn, "expected_local_paint", None) is not None
                   and (installed_layer is None or installed_layer.image != drawn.expected_local_paint)):
                 failed("確定する塗りの画素が、最後まで描かれていません")
+            elif not mandatory and getattr(drawn, "plus_receipt", {}).get("again"):
+                # 描いている間に利用者がレイヤーを変えた（隠す・足す・描き足すなど）。絵全体を止めず、変わったあとのキャンバスから
+                # この工程を描き直す（B-600）。利用者が線を引いている間は、引き終わるまで待つ
+                if self.canvas.buffer is None:
+                    drawn.plus_receipt.clear()
+                    try:
+                        self.show_phase_work(img, tag)
+                    except Exception as e:  # noqa: BLE001
+                        failed(f"{type(e).__name__}: {e}")
+                        return
+                QTimer.singleShot(self.PLUS_AGAIN_MS, self, wait_until_drawn)
             else:
                 if mandatory and len(job.seeds) == 1:
                     job.pro_final_canvas = self._pro_final_canvas_stamp()
                 release()
         wait_until_drawn()
+
+    PLUS_AGAIN_MS = 30   # Plus の工程を描き直すかを見る間（ミリ秒。私の推測）
 
     def _pro_final_canvas_stamp(self):
         """State accepted by the just-finished native stage, not by final PNG."""
@@ -717,11 +730,16 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         # 置く（確定は、置いた見え方が筆の見せた絵と画素まで同じときだけ採る。plus_finish）
         computed = {}
 
+        def may_again():
+            # 変わったのがレイヤーだけなら、同じ作品・同じ仕事の続きとして描き直せる（別の作品に替わった、仕事が終わったときは描き直さない）
+            return job is self._worker and self.thread is not None and canvas.document_epoch == epoch
+
         def compute():
             got = self._plus_stage_content(image, kind, tag, job, epoch, player) if kind in pro.COLOR_KINDS else {}
             if got is None:
                 if not receipt.get("reason"):
                     receipt["reason"] = "作品かレイヤーが変更されました"
+                receipt["again"] = may_again()
                 return False
             computed.clear()
             computed.update(got)
@@ -867,10 +885,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             return props
 
         def stamp():
-            return (canvas.current,
-                    tuple((id(item), item.image.cacheKey(), *shown_as(item), item.locked,
-                           item.name, item.path) for item in canvas.layers if item is not brushed),
-                    tuple(tuple(map(id, stack)) for stack in (canvas.undo_stack, canvas.redo_stack)))
+            # 絵の見え方が変わる物だけを比べる。選んでいるレイヤー・名前・ロック・履歴まで比べると、描いている間にレイヤーを
+            # 選んだだけで「変更された」と数え、Plus の絵全体が途中で終わった（B-600）
+            return tuple((id(item), item.image.cacheKey(), *shown_as(item)) for item in canvas.layers if item is not brushed)
 
         expected = stamp()
 
@@ -883,7 +900,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                   else InkTraceReplay(before, after, tag.get("strokes", ()), image.size))
         from atelier.paint.tool_motion import plus_pace_px_s, plus_travel_px_s
         # 工程と直しの回数の速さの表（tool_motion.stage_speed）。補修となぞり直しが直しの回
-        n = self._plus_round(kind, bool(tag.get("plus_local_repair")) or str(tag.get("phase", "")).startswith("修正後なぞり・"))
+        if "_plus_n" not in tag:   # 同じ工程を描き直す回（again）は、直しの回数に数えない（数えると筆が速くなる）
+            tag["_plus_n"] = self._plus_round(kind, bool(tag.get("plus_local_repair"))
+                                              or str(tag.get("phase", "")).startswith("修正後なぞり・"))
+        n = tag["_plus_n"]
         replay.pace_px_s = plus_pace_px_s(tool, after.size, kind, n)
         replay.travel_px_s = plus_travel_px_s(after.size, kind, n)
         outer = self
@@ -918,6 +938,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 unbrush()
                 if not owned():
                     receipt["reason"] = "作品かレイヤーが変更されました"
+                    receipt["again"] = may_again()
                     return
                 player.placing = True
                 try:

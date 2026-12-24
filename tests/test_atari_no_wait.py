@@ -240,11 +240,12 @@ class WindowTest(unittest.TestCase):
         now, ack = self.give(old[:3] + new[3:], go_on=True, line_mend={"gone": old[3:], "new": new[3:]})
         self.assertTrue(ack.event.is_set())
         T.drain(w)
-        self.assertTrue((before == self.pixels("アタリ")).all(), "描いた線のレイヤーを書き換えた")
         self.assertTrue((rough_before == self.pixels("構図ラフ")).all())
-        mend = self.pixels("アタリ（直し）")
-        self.assertIsNotNone(mend, "直した線が 2 重になった")
-        ys, xs = np.nonzero(mend[..., 3])
+        after = self.pixels("アタリ")
+        self.assertEqual(["アタリ"], self.atari_names(), "手を直すたびにレイヤーが増える")
+        self.assertGreater(self.shows(new[3], beside=old), 0.95)
+        self.assertEqual(0, self.shows(old[3], beside=old[:3] + new[3:]), "直した線が 2 重になった")
+        ys, xs = np.nonzero((before != after).any(axis=2))
         self.assertGreaterEqual(ys.min(), 190, "直していない線の所まで触った")
         self.assertGreaterEqual(xs.min(), 180)
         self.assertFalse(w._pro_tool_queue.failures)
@@ -263,6 +264,9 @@ class WindowTest(unittest.TestCase):
         ys, xs = ys[alone], xs[alone]
         self.assertGreater(len(ys), 5)
         return float(seen[ys, xs].mean())
+
+    def atari_names(self):
+        return [x.name for x in self.w.canvas.layers if x.name.startswith("アタリ")]
 
     def start_with(self, lines):
         self.begin_run()
@@ -294,7 +298,7 @@ class WindowTest(unittest.TestCase):
                 for one in want:
                     self.assertGreater(self.shows(one), 0.95, one["what"])
                 self.assertEqual(0, self.shows(old[3], beside=want), "引き終えたあとも前の線が残った")
-                self.assertEqual(1, sum(x.name.startswith("アタリ（直し") for x in self.w.canvas.layers), "直しのレイヤーが増えた")
+                self.assertEqual(["アタリ"], self.atari_names(), "直しのレイヤーが残った")
                 self.assertFalse(queue.failures)
         self.assertIn(True, cut, "引いている途中で切れていない")
 
@@ -309,10 +313,10 @@ class WindowTest(unittest.TestCase):
                 self.start_with(old)
                 self.give(new, go_on=True)
                 T.drain(self.w)
-                mend = next((x for x in self.w.canvas.layers if x.name == "アタリ（直し）"), None)
-                self.assertIsNotNone(mend, "新しい指の線を引いていない")
+                from atelier.paint.stroke_marks import dilate
                 ys, xs = self.w._atari_points(new[3], SIZE)
-                self.assertTrue(self.w._atari_seen([mend])[ys, xs].mean() > 0.9)
+                seen = self.w._atari_seen([x for x in self.w.canvas.layers if x.name.startswith("アタリ")])
+                self.assertGreater(dilate(seen, 1)[ys, xs].mean(), 0.95, "新しい指の線を引いていない")
 
     def test_a_redraw_without_the_mend_mark_leaves_one_set_of_lines(self):
         """手の線を替えたあとに、替わった線の印の無い引き直し（確かめのあとの直し）が来ても、今の線だけが見える"""
@@ -331,6 +335,85 @@ class WindowTest(unittest.TestCase):
         self.give(old, go_on=True)
         T.drain(w)
         self.assertEqual(before, ([(x.name, x.image) for x in w.canvas.layers], len(w.canvas.undo_stack)))
+
+
+    def cut_mend(self, old, new, steps=44):
+        """直しの線を引いている途中で筆を切り、直しのレイヤーが残った所で止める"""
+        self.start_with(old)
+        queue = self.w._pro_tool_queue
+        queue.rate = 1
+        self.give(old[:3] + new[3:], go_on=True, line_mend={"gone": old[3:], "new": new[3:]})
+        for _ in range(steps):
+            queue.step(T.DT)
+        queue.finish()
+        self.assertEqual(["アタリ", "アタリ（直し）"], self.atari_names())
+
+    def test_the_mend_layer_hides_with_the_sketches_at_the_clean_stage(self):
+        """途中で切って残った直しのレイヤーも、清書に入るときに「アタリ」と一緒に隠す"""
+        self.cut_mend(figure_lines(12), figure_lines(30))
+        ink = [dict(x, tool="pen", color=(20, 20, 20)) for x in figure_lines(12)[:3]]
+        self.give(ink, layer="清書", tool="pen")
+        T.drain(self.w)
+        self.assertFalse(self.w._pro_tool_queue.failures)
+        self.assertEqual([], [x.name for x in self.w.canvas.layers if x.name.startswith("アタリ") and x.visible])
+
+    def test_lines_the_user_hid_do_not_count_as_shown(self):
+        """直しのあと、利用者がアタリのレイヤーを全部隠してから再開すると、手の線も含めて全部を引き直す"""
+        for steps in (0, 44):   # 直しを引き終えた回と、途中で切れた回
+            with self.subTest(steps=steps):
+                if steps:
+                    self._close()
+                    self.setUp()
+                old, new = figure_lines(12), figure_lines(30)
+                want = old[:3] + new[3:]
+                self.cut_mend(old, new)
+                self.w.canvas.select(next(i for i, x in enumerate(self.w.canvas.layers) if x.name == "アタリ（直し）"))
+                if not steps:
+                    self.give(want, go_on=True)   # 利用者が選んでいる直しのレイヤーは、まとめずに残す
+                    T.drain(self.w)
+                    self.assertEqual(["アタリ", "アタリ（直し）"], self.atari_names())
+                    self.w.canvas.select(0)
+                chosen = self.w.canvas.layers[self.w.canvas.current]
+                hid = [x for x in self.w.canvas.layers if x.name.startswith("アタリ")]
+                for x in hid:
+                    x.visible = False
+                self.give(want, go_on=True)
+                T.drain(self.w)
+                self.assertFalse(any(x.visible for x in hid), "利用者が隠したレイヤーを出した")
+                fresh = [x for x in self.w.canvas.layers if x.name.startswith("アタリ") and x.visible]
+                self.assertEqual(["アタリ"], [x.name for x in fresh])
+                self.assertIs(chosen, self.w.canvas.layers[self.w.canvas.current], "利用者の選んだレイヤーが動いた")
+                from atelier.paint.stroke_marks import dilate
+                seen = dilate(self.w._atari_seen(fresh), 2)
+                for one in want:
+                    ys, xs = self.w._atari_points(one, SIZE)
+                    self.assertGreater(seen[ys, xs].mean(), 0.95, one["what"])
+
+    def test_undo_after_the_mend_brings_back_the_lines_before_it(self):
+        """直しのレイヤーをまとめても、元に戻すで、直す前の線と利用者が別のレイヤーに描いた線がそのまま戻る"""
+        from PySide6.QtGui import QColor
+        from atelier.paint.canvas import Layer, blank
+        old, new = figure_lines(12), figure_lines(30)
+        self.start_with(old)
+        canvas = self.w.canvas
+        canvas.layers.append(Layer("自分の線", blank(*SIZE)))
+        canvas.select(len(canvas.layers) - 1)
+        before, steps = self.pixels("アタリ"), len(canvas.undo_stack)
+        queue = self.w._pro_tool_queue
+        queue.rate = 1
+        self.give(old[:3] + new[3:], go_on=True, line_mend={"gone": old[3:], "new": new[3:]})
+        for _ in range(44):
+            queue.step(T.DT)
+        canvas.snapshot()   # 筆が直している間に、利用者が自分のレイヤーに描く
+        canvas.layers[canvas.current].image.fill(QColor("red"))
+        T.drain(self.w)
+        self.assertEqual(["アタリ"], self.atari_names())
+        self.assertEqual("自分の線", canvas.layers[canvas.current].name, "利用者の選んだレイヤーが動いた")
+        while len(canvas.undo_stack) > steps:
+            canvas.undo()
+        self.assertIsNone(next(x for x in canvas.layers if x.name == "アタリ").mask)
+        self.assertTrue((self.pixels("アタリ") == before).all())
+        self.assertFalse(self.pixels("自分の線")[..., 3].any(), "別のレイヤーの絵を戻した")
 
 
 class MergeTest(unittest.TestCase):

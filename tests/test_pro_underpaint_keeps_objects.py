@@ -127,21 +127,17 @@ class UnderpaintKeepsObjectsTest(unittest.TestCase):
 
     def test_a_pale_face_is_not_a_shine_on_the_scarf(self):
         """赤い面とまとまった、明るく淡い塊のうち、分けないのは小さな光だけ。顔の大きさの塊は、その色に分ける（B-541）"""
-        from skimage.color import rgb2lab
         from atelier.ai import light_steps
         red, pale = (200, 60, 66), (240, 200, 188)
         im = Image.new("RGB", (200, 200), red)
         d = ImageDraw.Draw(im)
         d.ellipse((60, 60, 140, 140), fill=pale)
         d.ellipse((10, 10, 20, 20), fill=pale)
-        a = np.asarray(im, np.float32)
-        face = np.ones((200, 200), bool)
-        flat = np.zeros((200, 200, 3), np.uint8)
-        flat[:] = red
-        _lab, got = light_steps._split_apart(a, rgb2lab(a / 255.0), a @ np.array([0.299, 0.587, 0.114], np.float32), face,
-                                             face.astype(np.int64), flat, 24, light_steps.HIGH_AREA * face.size)
+        ink = np.zeros((200, 200), bool)
+        ink[190, 100:104] = True
+        got = np.asarray(light_steps.base_colors(im, ink=ink))
         self.assertLessEqual(int(np.abs(got[100, 100].astype(int) - pale).max()), 4, "顔の大きさの塊が、赤いまま残った")
-        self.assertEqual(tuple(got[15, 15]), red, "小さな光を、別の物として分けた")
+        self.assertLessEqual(int(np.abs(got[15, 15].astype(int) - red).max()), 4, "小さな光を、別の物として分けた")
 
 
 class DarkHairTest(unittest.TestCase):

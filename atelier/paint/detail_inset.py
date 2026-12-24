@@ -63,29 +63,35 @@ class DetailInset:
         d = 2.0 * self.tip[2] * s
         if d > THICK_SCREEN_D:
             return False
-        ext = self.extent() * s
         if d <= DETAIL_SCREEN_D:
-            return ext <= WIDE_AREA_PX
+            # 細い筆は、1 本ずつの長さで決める（長い線の間は出さない）。直近の全部の範囲で決めると、細い筆の短いストロークを離れた所へ
+            # 次々と置く間（ハイライトや影の細かい所）が「広い所」に数えられ、枠と小窓が出なかった（B-591）
+            return self.stroke_extent() * s <= WIDE_AREA_PX
         if len(self.trail) < 2 or self.trail[-1][0] - self.trail[0][0] < AREA_SECONDS:
             return False
-        return ext <= SMALL_AREA_PX
+        return self.extent() * s <= SMALL_AREA_PX
 
     def extent(self) -> float:
         """直近の筆の動いた範囲の長い辺（絵の画素。筆の太さを含む。紙から上げて移った道は数えない）"""
         if not self.trail:
             return 2.0 * self.tip[2] if self.tip is not None else 0.0
-        xs = [p[1] for p in self.trail]
-        ys = [p[2] for p in self.trail]
-        r = max(p[3] for p in self.trail)
-        return max(max(xs) - min(xs), max(ys) - min(ys)) + 2.0 * r
+        return _spread(self.trail)
+
+    def stroke_extent(self) -> float:
+        """直近に引いたストロークを 1 本ずつ測った範囲の、一番長い辺（絵の画素）。ストロークの間の離れは数えない"""
+        strokes: dict = {}
+        for p in self.trail:
+            strokes.setdefault(p[4], []).append(p)
+        return max((_spread(v) for v in strokes.values()), default=self.extent())
 
     # ---- 動かす ----
-    def feed(self, x: float, y: float, r: float, drawing: bool = True, ring: bool = True, color=None):
+    def feed(self, x: float, y: float, r: float, drawing: bool = True, ring: bool = True, color=None, stroke=None):
         """drawing は筆が紙に付いているか。上げて移る間は円だけを動かし、動いた範囲には数えない
         （細かい所から次の細かい所へ移るたびに、範囲が広いと見て消さないように）。
         ring は、細かくない所（太い筆・広い塗り・長い線）でも描いている間は筆の大きさの円だけを出すか（既定で出す。Pro・Plus とも。
         枠と小窓は細かい所だけ）。False は円も細かい所だけにする前の形（B-362 で既定から外した）。
-        color は今のストロークの色 (r, g, b)。円の輪と筆の中央の点をこの色で描く（F143）。None（消しゴム）は前と同じ見え方"""
+        color は今のストロークの色 (r, g, b)。円の輪と筆の中央の点をこの色で描く（F143）。None（消しゴム）は前と同じ見え方。
+        stroke はストロークの番号。細い筆の細かさを 1 本ずつ測るのに使う（stroke_extent）。渡さなければ、全部を続きの 1 本とみる"""
         now = self.clock()
         new = None if color is None else tuple(max(0, min(255, int(v))) for v in tuple(color)[:3])
         if new != self.color:
@@ -94,7 +100,7 @@ class DetailInset:
                 self.widget.update()
         self.tip = (float(x), float(y), max(0.0, float(r)))
         if drawing:
-            self.trail.append((now, *self.tip))
+            self.trail.append((now, *self.tip, stroke))
         while self.trail and now - self.trail[0][0] > TRAIL_SECONDS:
             self.trail.popleft()
         if self.is_detail():
@@ -140,7 +146,7 @@ class DetailInset:
         """枠は筆が中にある間は動かさない（毎コマ動くと見づらい）。筆が枠の縁に近づいたら、筆を真ん中にして置き直す"""
         s = self.scale()
         x, y, r = self.tip
-        want = max(FRAME_IMAGE, self.extent() + 16.0 / s)
+        want = max(FRAME_IMAGE, (self.stroke_extent() if 2.0 * r * s <= DETAIL_SCREEN_D else self.extent()) + 16.0 / s)
         want = min(FRAME_SCREEN_MAX, max(FRAME_SCREEN_MIN, want * s)) / s
         w, h = self.canvas.size_px()
         want = max(4.0, min(want, float(max(w, h))))
@@ -223,6 +229,12 @@ class DetailInset:
         if self.widget is None:
             self.widget = _InsetView(self)
         return self.widget
+
+
+def _spread(points) -> float:
+    """点 (時刻, x, y, 半径, ストローク) の並びを囲む四角の長い辺（筆の太さを含む）"""
+    xs, ys = [p[1] for p in points], [p[2] for p in points]
+    return max(max(xs) - min(xs), max(ys) - min(ys)) + 2.0 * max(p[3] for p in points)
 
 
 def edge_rgb(color):

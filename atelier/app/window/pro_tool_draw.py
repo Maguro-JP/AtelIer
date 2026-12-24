@@ -238,6 +238,14 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             live[pro.PAPER] = Layer(pro.PAPER, blank(w, h, QColor("white")))
             canvas.layers.append(live[pro.PAPER])
 
+    def _insert_layer(self, at: int, layer):
+        """layer を at の位置に差し込む。利用者が選んでいるレイヤーより下に入るときは番号を合わせ、選んだレイヤーを動かさない
+        （番号だけが残ると、選択が 1 つ下のレイヤーへ移り、見張りに止められて、あとの工程の用意が進まなかった）"""
+        canvas = self.canvas
+        keep = canvas.current + 1 if at <= canvas.current < len(canvas.layers) else canvas.current
+        canvas.layers.insert(at, layer)
+        canvas.current = keep
+
     def _tool_layer(self, kind: str, live: dict):
         """kind のレイヤー（無ければ透明で立て、下の工程を薄くする）"""
         from atelier.paint import pro_layers as pro
@@ -264,7 +272,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         pro_guard.retire_sketches(live, kind)
         layer = Layer(kind, blank(*canvas.size_px()))
         # 順は pro.rank の 1 か所で決める（上の工程・直し・線の重ねが先にあれば、その下に差し込む）
-        canvas.layers.insert(pro.insert_at(canvas.layers, live, kind), layer)
+        self._insert_layer(pro.insert_at(canvas.layers, live, kind), layer)
         live[kind] = layer
         return layer
 
@@ -287,11 +295,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             layer.mask = hide
 
     MEND_DIFF = 12   # _mend_box: 直しの絵と前の絵の、ならした色の差がこれを超える所を直した所とみる（0〜255。模型の粒より大きく。私の推測）
-    MEND_GROW = 3    # _mend_box: 直した所を広げる幅（画素。直した所の縁のにじみ。私の推測）
+    MEND_GROW = 3    # _mend_box: 直した所を広げる幅（画素。この 2 倍まで丸く広げる。直した所の縁のにじみ。私の推測）
 
     def _mend_box(self, previous, now, size):
         """確かめのあとの直しの絵 now が、同じ工程の前の絵 previous と違う所（bool の配列）。前の絵が無ければ None（囲めない）"""
         import numpy as np
+        from atelier.paint import canvas_confirm
         from atelier.paint import pro_layers as pro
         from atelier.paint.human_paint import _blur
         if previous is None:
@@ -301,7 +310,9 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         if a.shape != b.shape:
             return None
         box = np.abs(_blur(a, 1) - _blur(b, 1)).max(axis=2) > self.MEND_DIFF
-        return _blur(box.astype(np.float32), self.MEND_GROW) > 0
+        # 前はならし（一辺 2×MEND_GROW+1 の四角い窓を 2 回）が届く所まで広げ、小さな直し（目のハイライトの点）の囲みが、そのまま
+        # 四角になった（832×1216 で 15×15 画素。B-610）。届く幅は同じ 2 回ぶんのまま、丸く広げる
+        return canvas_confirm._near(box, 2 * self.MEND_GROW)
 
     LINE_MEND_GROW = 3   # _line_mend_area: 線の違う所を広げる幅（画素。線の縁の揺れ。私の推測）
 
@@ -339,7 +350,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         n = max([pro.mend_no(k) for k in live if k.startswith(f"{kind}（直し")], default=0) + 1
         name = f"{kind}（直し）" if n == 1 else f"{kind}（直し{n}）"
         layer = Layer(name, blank(*canvas.size_px()))
-        canvas.layers.insert(pro.insert_at(canvas.layers, live, name), layer)
+        self._insert_layer(pro.insert_at(canvas.layers, live, name), layer)
         live[name] = layer
         return layer
 

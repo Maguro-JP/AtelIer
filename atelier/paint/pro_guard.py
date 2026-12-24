@@ -198,11 +198,12 @@ def retire_sketches(live: dict, kind: str) -> list:
     工程の移り目に 1 回だけ隠し、出し直さない。見張りが通すのはこの口の、設計の表で清書から後に残さない工程（SKETCHES）を
     隠すことだけ（確かめる間に隠して出す往復は、今までどおり例外）"""
     from atelier.ai import pro_design as design
+    from atelier.paint import pro_layers
     got, clean = design.phase(kind), design.phase(design.CLEAN)
     if got is None or got.order < clean.order:
         return []
     hidden = []
-    for name in design.SKETCHES:
+    for name in pro_layers.with_mends(design.SKETCHES, live):
         layer = live.get(name)
         if layer is None or not layer.visible:
             continue

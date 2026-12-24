@@ -20,13 +20,13 @@
 | `atelier/panels/` | 欄。カラー、ブラシの見本、レイヤー、AI、チャット、ライブラリー、進みと履歴 |
 | `atelier/ui/` | 見た目と操作の土台。テーマ、アイコン、ロゴ、言語、欄の配置、メニューの編集、知らせ、ツアー、ヘルプ |
 | `atelier/files/` | 置き場とファイル。作業ファイル、ごみ箱、ライブラリー、描いた絵の保存先（`storage.py`。保存・一覧・引っ越しの 1 か所）、取得、一時停止の記録 |
-| `atelier/ai/` | AI を使う。絵のモデルで描く・直す・加工する・拡大する・画風を替える・自動選択。`phase_dirt.py` は Pro モードの汚れの物差しと、前より汚い絵を次へ渡さない門 |
+| `atelier/ai/` | AI を使う。絵のモデルで描く・直す・加工する・拡大する・画風を替える・自動選択。`phase_dirt.py` は Pro モードの汚れの物差しと、前より汚い絵を次へ渡さない門。`flat_shapes.py` は Pro の下塗りの面を元の絵の縁のとおりに分けて塗る |
 | `atelier/models/` | モデルの一覧と管理。目録、初回の取得、お気に入り、評価 |
 | `atelier/words/` | 頼みの言葉。日本語の語の表、単語辞書、学び |
 | `atelier/qc/` | 検品。手・体・左右・頼んだ物・数字の検品と、人物以外の題材の検品（subject_check）、その場で調べて検品する形（research_check）、絵の面の崩れ（透け・頼んでいない文字・左右の目の色・端の縦の筋、picture_flaws） |
 | `atelier/agent/` | AI が使う。チャット、言葉での操作、予約、音声 |
 | `atelier/dev/` | AtelIer Dev の試験の中身。設定のデバッグと「AtelIer Dev を使う」がオンで、入口（`atelier/app/window/dev_entry.py`。設定のメニューの「描画モデル（Dev）…」）を開いたときだけ読む。描画モデルの置き場を探す（`draw_model_find.py`。共通の置き場の `draw\`）、問い合わせる相手を選んで頼む（`draw_advisor.py`。描画モデル、無ければ言語モデルによる補助）、答えを一筆・保留・助言に読み分ける（`draw_proposal.py`）、見せた絵の状態の識別子（`draw_state.py`）、照らしてから一筆を足す（`stroke_apply.py`）、作画ログ（`draw_log.py`）、窓（`draw_model_dialog.py`）。通常の Pro・Plus・Select・AI はここを読まない |
-| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`continued.py` は 1 ジョブで描き終わらない回を、途中を残して止め、次のジョブで続ける。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる。`with_without.py` は拡張の有無で、同じ絵のアタリと線画、秒を並べて比べる |
+| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`undercoat_bench.py` は下塗りの縁のずれ・髪の色の抜け・元に無い境目を、モデルを使わずに数える。`continued.py` は 1 ジョブで描き終わらない回を、途中を残して止め、次のジョブで続ける。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる。`with_without.py` は拡張の有無で、同じ絵のアタリと線画、秒を並べて比べる |
 | `atelier/person/`、`garment/`、`logo/`、`solid/`、`machine/`、`interior/` | 各 Designer の拡張の部品を読む差し込み口（人物・服・ロゴ・立体・機械と乗り物・室内）。中身は持たない。部品は拡張の `atelier_parts/` にある |
 | `atelier/specialties.py`、`atelier/without_parts.py` | どの拡張のどの部品を読むかを決める所と、拡張が無いときの答え（測れない・していない）。工程は止めない |
 | `atelier/moved.py` | 置き場を移した部品を、前の名前でも読めるようにする |
@@ -186,7 +186,7 @@
 | （AtelIer で足した） | `ai/rough_forms.py`（ラフ画の塊を部位ごとの決まった形にする。髪の弧、上着の台形と袖の筒、マフラーの帯、スカートの台形、凸包の輪と辺） |
 | （AtelIer で足した） | `ai/atari_strokes.py`（アタリを色鉛筆のストロークの並び。骨組みの線とパースの線として作る） |
 | （AtelIer で足した） | `ai/atari_follow.py`（先に引いたアタリの線を、裏で直した元の絵に合わせて、変わった所の線だけ新しくする） |
-| （AtelIer で足した） | `app/window/pro_atari_lines.py`（アタリの線を、レイヤーに見えている画素で数え、足りない線だけを引き、引き終えてから要らない線を隠す） |
+| （AtelIer で足した） | `app/window/pro_atari_lines.py`（アタリの線を、レイヤーに見えている画素で数え、足りない線だけを引き、引き終えてから要らない線を隠して、直しのレイヤーを「アタリ」にまとめる） |
 | （AtelIer で足した） | `person/hair_gloss.py`（黒い髪のつやの粒を見つけ、線画の線の元から外す） |
 | （AtelIer で足した） | `person/head_fit.py`（アタリの頭の丸と十字を、元の絵の髪の外の縁と顔の傾きに合わせる） |
 | （AtelIer で足した） | `ai/vanish_point.py`（背景の奥へ向かう線が集まる消失点を測り、アタリの目の高さと奥へ向かう線、物の奥行きに使う） |
