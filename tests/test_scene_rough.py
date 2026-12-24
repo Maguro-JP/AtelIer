@@ -169,6 +169,42 @@ class SceneRoughTest(unittest.TestCase):
         self.assertGreater((distance_transform_edt(~ink)[true] <= 2).mean(), 0.9)
         self.assertLess((distance_transform_edt(~true)[ink & border] > 4).mean(), 0.05)
 
+    def test_room_line_art_closes_a_dim_corner_and_leaves_sunlight_out(self):
+        """寝台の台の下の角のように、縁が角の近くで弱くなる所でも線画と清書の輪郭がつながり、布の上の日だまりの縁は線にならないこと（B-550）。
+        色の境のしきい値は絵全体で 1 つなので、弱い所で輪郭が途切れ、日だまりの丸い坂は物の縁と同じ強さに読まれた"""
+        from scipy.ndimage import distance_transform_edt
+
+        size = (512, 512)
+        yy, xx = np.mgrid[0:512, 0:512].astype(np.float32)
+        picture = np.full((512, 512, 3), (150, 126, 116), np.float32)      # 床
+        # 台: 左の辺（x=120）と下の辺（y=400）が出会う角へ近づくほど、床との色の差が小さくなる
+        fade = np.clip(np.hypot(xx - 120, yy - 400) / 110, 0.13, 1.0)[..., None]
+        base = (xx >= 120) & (xx < 420) & (yy >= 90) & (yy < 400)
+        picture[base] += (np.array((-60, -58, -50), np.float32) * fade)[base]
+        cloth = (xx >= 150) & (xx < 390) & (yy >= 110) & (yy < 340)
+        picture[cloth] = (176, 138, 120)
+        glow = np.exp(-(((xx - 270) / 32) ** 2 + ((yy - 220) / 20) ** 2) ** 3)[..., None]
+        picture += np.array((65, 71, 66), np.float32) * glow               # 布の上の日だまり
+        base_image = Image.fromarray(picture.clip(0, 255).astype(np.uint8))
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base_image.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                return base_image.copy()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = phases.draw(Painter(), "no humans, room, indoors, 影なし", 41, size, Path(tmp), checks=DrawChecks,
+                                 only_draw=True, prefer_quality=True)
+            for phase in ("線画", "清書"):
+                row = next(row for row in result["phases"] if row["phase"] == phase)
+                ink = np.asarray(Image.open(row["image"]).convert("L").resize(size)) < 160
+                near = distance_transform_edt(~ink) <= 4
+                with self.subTest(phase=phase):
+                    self.assertGreater(np.r_[near[300:397, 120], near[400, 123:240]].mean(), 0.97)   # 角の両側の辺
+                    self.assertEqual(int(ink[185:255, 215:325].sum()), 0)                            # 日だまりの周り
+
     def test_scene_cleanup_uses_the_edited_pen_layer(self):
         from atelier.ai import figure_ink
 
