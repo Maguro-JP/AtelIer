@@ -1,0 +1,199 @@
+# 本物の模型で 1 枚を描く台（hires-bench、precise-real）の、1 ジョブ分。CPU では 1 枚が 1 ジョブ（360 分）に収まらないので、
+# 時間の上限の前で途中を残して止め、次のジョブが控え（artifact）から続ける（atelier/bench/continued.py）。
+# 描く中身・検品・回数・大きさは減らさない。描き終わったかと検品の結果は、呼ぶ側の最後のジョブが判定する。
+name: draw-part
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: "artifact の名前の頭"
+        type: string
+        required: true
+      part:
+        description: "何本目のジョブか。2 本目からは、前のジョブの控えから続ける"
+        type: number
+        required: true
+      script:
+        description: "atelier/bench/ の台の名前"
+        type: string
+        required: true
+      env:
+        description: "台に渡す環境変数（JSON）"
+        type: string
+        default: "{}"
+      extensions:
+        type: string
+        default: "あり"
+      character_designer:
+        type: string
+        default: ""
+    outputs:
+      state:
+        description: "paused（次のジョブが続きを描く）か done"
+        value: ${{ jobs.draw.outputs.state }}
+permissions:
+  contents: read
+jobs:
+  # 台は裏で動かし、45 分ごとに途中の絵（工程ごとの絵 stages/、midway）を artifact に上げ直す。機械がメモリを使い切って落ちると
+  # （165 分で shutdown signal）、if: always() の後の段も動かず、絵が 1 枚も残らなかった
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      state: ${{ steps.end.outputs.state }}
+    env:
+      ARTIFACT: ${{ inputs.name }}-${{ inputs.part }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 置き場を空ける
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g; nproc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6 pyyaml psutil segno
+      - name: 分野の部品（各 Designer の拡張）
+        env:
+          USE: ${{ inputs.extensions }}
+          PERSON: ${{ inputs.character_designer }}
+        run: |
+          if [ "$USE" = "なし" ]; then python scripts/extensions.py without
+          elif [ -n "$PERSON" ]; then python scripts/extensions.py fetch --ref "person=$PERSON"
+          else python scripts/extensions.py fetch; fi
+      - name: 前のジョブの控えを受け取る
+        if: inputs.part > 1
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.name }}-${{ fromJSON('["", "", "1", "2", "3", "4", "5", "6", "7", "8"]')[inputs.part] }}
+          path: bench-out
+      - name: 台を裏で動かす（255 分を過ぎたら次の描き直しの前で、325 分を過ぎたら描いている途中でも、途中を残して止まる）
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LLM_HOME: ${{ runner.temp }}/llm
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          ATELIER_FETCH: "1"
+          BENCH_PAUSE_MINUTES: "255"
+          BENCH_CUT_MINUTES: "325"
+          BENCH_SCRIPT: ${{ inputs.script }}
+          BENCH_ENV: ${{ inputs.env }}
+        run: |
+          mkdir -p bench-out
+          nohup python -u -m atelier.bench.continued run "$BENCH_SCRIPT" bench-out > /dev/null 2>&1 &
+      - name: 待つ（1 回目、45 分まで）
+        id: wait1
+        if: always()
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait bench-out 45
+      - name: 途中の絵を上げる（1 回目）
+        if: always() && steps.wait1.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: bench-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（2 回目、45 分まで）
+        id: wait2
+        if: always() && steps.wait1.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait bench-out 45
+      - name: 途中の絵を上げる（2 回目）
+        if: always() && steps.wait2.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: bench-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（3 回目、45 分まで）
+        id: wait3
+        if: always() && steps.wait2.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait bench-out 45
+      - name: 途中の絵を上げる（3 回目）
+        if: always() && steps.wait3.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: bench-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（4 回目、45 分まで）
+        id: wait4
+        if: always() && steps.wait3.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait bench-out 45
+      - name: 途中の絵を上げる（4 回目）
+        if: always() && steps.wait4.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: bench-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（5 回目、45 分まで）
+        id: wait5
+        if: always() && steps.wait4.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait bench-out 45
+      - name: 途中の絵を上げる（5 回目）
+        if: always() && steps.wait5.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: bench-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（6 回目、45 分まで）
+        id: wait6
+        if: always() && steps.wait5.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait bench-out 45
+      - name: 途中の絵を上げる（6 回目）
+        if: always() && steps.wait6.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: bench-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（7 回目、45 分まで）
+        id: wait7
+        if: always() && steps.wait6.outputs.more == 'true'
+        timeout-minutes: 50
+        run: python -u -m atelier.bench.hires_bench --wait bench-out 45
+      - name: 途中の絵を上げる（7 回目）
+        if: always() && steps.wait7.outputs.more == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: bench-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 待つ（8 回目、20 分まで）
+        id: wait8
+        if: always() && steps.wait7.outputs.more == 'true'
+        timeout-minutes: 25
+        run: python -u -m atelier.bench.hires_bench --wait bench-out 20
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: bench-out
+          overwrite: true
+          include-hidden-files: true
+          retention-days: 14
+      - name: 台の終わり方を見る（途中で止めたか、描き終わったか、落ちたか）
+        id: end
+        if: always()
+        run: python -m atelier.bench.continued state bench-out
