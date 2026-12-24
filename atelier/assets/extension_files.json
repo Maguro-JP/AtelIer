@@ -96,11 +96,14 @@
   "tools/gen/upscale.py": "60c309aa3a531245ca3ea8946736741fee4c74b08afd65160b3270536377dff7"
  },
  "garment": {
-  "atelier_extension/fashion_designer/atelier_parts/__init__.py": "851a8725b08d9cf2fd45a01b98b6b7840be795b6d70a981632b2452989cc7fc4",
+  "atelier_extension/fashion_designer/atelier_parts/__init__.py": "7acaf7497c9f1dd07fd66e7ec354ace840c796abf12a53ba7df2a039298688c1",
   "atelier_extension/fashion_designer/atelier_parts/garment_finish.py": "c5f546e6cf993fbfe0409d90aa653564bc5cfc32052ce8dca197064715ce5edb",
+  "atelier_extension/fashion_designer/atelier_parts/garment_lines.py": "b38507dbb769403394acaf7894bca146ebff26f4e6fad950163773f18e991cc0",
   "atelier_extension/extension.json": "18bb8b6c32aee4a403246fe38de845f0c1103945bc0261da03c244e25d7be961",
   "atelier_extension/fashion_designer/__init__.py": "a85253bcdedcafc7bf3d826ab8eed5c0fd9574797fbb941ca6bce01ef1f8acba",
-  "atelier_extension/fashion_designer/extension.py": "4052fa3dd9d0af75117dffa7b1ff3d4c9f42115fec8e426339e529704bd33639",
+  "atelier_extension/fashion_designer/extension.py": "f4223c1bd8c17c560e9c09552e13532e46f4b74e36aa799e92dafb08e877ec80",
+  "atelier_extension/fashion_designer/flat_core.py": "505ded210704a497d021bd8667727e7b2869aa696598cbb71d1da3c847d6bf03",
+  "atelier_extension/fashion_designer/flat_dialog.py": "ec25ff92324ef8b5271370cd95da535a4fbe4bfe232362ca4bbb0eafa581784f",
   "mesh_core.py": "7b899aadb948655f2ac8f35ade835281a2f62d7b8ad9df39be5d614ffab4df83"
  },
  "logo": {
@@ -120,17 +123,17 @@
   "interior_designer/atelier_parts/rooms.py": "c2222f2864dbd71e005075248f312d6886727b273586f8a6cf72afddee796cd3"
  },
  "solid": {
-  "atelier_extension/designer3d/atelier_parts/__init__.py": "f3d164b6b9ff492b6227ff7f5b45a77e2353883a4445ba97a024649f45f584cb",
-  "atelier_extension/designer3d/atelier_parts/to_3d.py": "8d789df1ffc2b6ce8054ff7f2ffe235c45c6bc49af01afa4867c932704458e47",
+  "atelier_extension/designer3d/atelier_parts/__init__.py": "49ee7a21473e636fae49a49120850fb5bd9b647650434f97a9b170b6d0a6f4e6",
+  "atelier_extension/designer3d/atelier_parts/to_3d.py": "7a7491e6311e7b83e53399383ad18b11fd4b162ce93c4aa4219d967e010b1603",
   "atelier_extension/extension.json": "e9a903d8ad849ebc648331bb4bf5f2ac4ea240e3e53a750ca8899a89585e9a2e",
   "atelier_extension/designer3d/__init__.py": "5e790408281d9887132fe620974ad0197f3735f14343a051e2c76123c6dcc8c4",
-  "atelier_extension/designer3d/extension.py": "918cde50bf64360c19825b265b2a5a90aa8741edb17c6eb2015577e8640cda26",
-  "mesh_core.py": "bbea00ed4b947e97c2599e0721d86d6f15fca55a3423aeb8095f6a3270ee2ef0"
+  "atelier_extension/designer3d/extension.py": "84ccaa785a738dab1801008f9ebcfb1a68a8069625081918326519d63e8e58c7",
+  "mesh_core.py": "f00806aa5666ee88dfaa53fda51b113aa852f04b7a90ff922e70ae85703bbfe0"
  },
  "emblem": {
   "atelier_extension/extension.json": "63afd5800616f9cb93756b651b6466b00ea58ce11ffc0482dd258b962481f3b5",
   "atelier_extension/emblem_designer/__init__.py": "9ac5b6dee1f63f06ff2416422e356bd4985ef389feed4313f90c5b1860a53c06",
-  "atelier_extension/emblem_designer/extension.py": "c0013065d4ca705e1b2b664f5068067d0be7b8a8f997d28fdca9d7856e1ea7fc",
+  "atelier_extension/emblem_designer/extension.py": "cb6c59a8f518b8287d555b8468e8060d6a26092a54bb02af03d8b20412e86440",
   "emblem_core.py": "83f92febc3ecb1b32c7dc89b9ff60191d534cc44cea0c8278f22607b802316ea"
  },
  "stamp": {
@@ -140,12 +143,12 @@
   "stamp_core.py": "21e69f551804162505a4521741a94450e1c0defb6c2855d8533fa1186a03fc9a"
  },
  "virtual": {
-  "atelier_extension/extension.json": "af4e2173bf283ab50efe3a45af8ed72d31ca2bf4529cb4113df08ef1f15af66f",
+  "atelier_extension/extension.json": "f58ecba3ab51646ebb48d2e59319006ebb418c6f6e85bb18a68ca04c2d766cfd",
   "atelier_extension/virtual_designer/__init__.py": "f6547ac6853014f98cb5f72812d414caf3e39188d334adc8b64db8aa795ed388",
-  "atelier_extension/virtual_designer/extension.py": "837fc0e715ad7837b08277b5dae3a448b741d4341930f61867f1aa106d66f6c3",
-  "vd_common.py": "44b401c6a8aaa9bdd4c8a5c2cc821076ed0b7e253b66d44dfc6de9e07a513327",
-  "avatar_core.py": "f7e79bf888efa20a6da04bce7ddd5c894126c81c0465460dfa46760f7b697e81",
-  "item_core.py": "31c6aae4aba506f9c6d33580ee4120205744f1eab4bb6a6d3965dfee50b7f21b",
-  "space_core.py": "1513b0559f33e0bc4de44fddc547aeb5c55d70d126e74f544fa64c7b79c8d8cb"
+  "atelier_extension/virtual_designer/extension.py": "96c3f854feee5d7e8270fac18cd6b1bdae74a46a9e772853b1e0efef009dbb95",
+  "vd_common.py": "da8abdb77c7d4a87eab2554f825854d7f89a4bc620044eb9de037c48c5ac1fec",
+  "avatar_core.py": "fc9801a8b0a78e7ee63a760d11eb435f92586cf98602b5f23d11e198ad6c3e59",
+  "item_core.py": "5f6eb7b987815c3cfe87e24351c12b0682204d2e87fb07cf895ddd8fd681a76c",
+  "space_core.py": "486ccfb48fab3201e6ca8d9ac3a7924f05dca9361af275ebf1806cfbac4ed2c7"
  }
 }
