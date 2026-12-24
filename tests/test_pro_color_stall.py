@@ -27,7 +27,7 @@ SAMPLE = ROOT / "tests" / "fixtures" / "swordswoman-front.png"   # 模型が描�
 class ProColorStallTest(unittest.TestCase):
     def test_lifted_travel_does_not_crawl_by_brush_radius(self):
         """塗りの工程を最後まで流し、筆を上げて運ぶだけのコマ（画素を置かない）の割合を数える。
-        塗ったコマとの合計に対して、前（筆の半径で刻む運び）は頭から胸までの絵で 73%（7,091 コマ）、今は 44%（2,096 コマ）。塗ったコマの数はほぼ同じ（2,668 と 2,671）"""
+        塗ったコマとの合計に対して、前（筆の半径で刻む運び）は頭から胸までの絵で 73%（7,091 コマ）、B-374 で 44%（2,096 コマ）。離れるたびに残りの時間を捨てるのをやめて（B-513）30%"""
         from atelier.paint.replay_job import ReplayJob
         with Image.open(SAMPLE) as im:
             pic = im.convert("RGB").crop((0, 0, 285, 350))
@@ -50,7 +50,7 @@ class ProColorStallTest(unittest.TestCase):
             elif tip is None or not job.touching:
                 lifted += 1
             if tip is not None and prev_tip is not None and (prev_up or not job.touching):
-                # 上げて運ぶ 1 回は LIFT_FRAMES コマまで（B-513）。筆の印は出ないので、画面では跳んで見えない。続けて止まらない
+                # 上げて運ぶ速さは TRAVEL_X 倍まで（B-590）。画面の変わらないコマが続く長さを数える
                 still = 0 if painted_now else still + 1
                 longest = max(longest, still)
             prev_tip, prev_up = tip, tip is not None and not job.touching
