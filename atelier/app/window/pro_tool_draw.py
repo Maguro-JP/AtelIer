@@ -135,8 +135,6 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         """工程の絵を手本にして、工程の道具で描く順番待ちに入れる。レイヤーを立てるのは描き始めるとき"""
         from atelier.paint import pro_layers as pro
         kind, tool = pro.kind_of(tag), pro.tool_of(tag)
-        if pro.known_kind(tag) is None:
-            self._tell_unknown_phase((tag or {}).get("phase") or (tag or {}).get("layer") or "名前の無い工程", kind)
         live = self._pro_live()
         self._pro_layers = live
         src = getattr(self, "_pro_src", None)
@@ -170,6 +168,11 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             rounds = self._pro_rounds = {}
         n = rounds.get(kind, 0)
         rounds[kind] = n + 1
+        drawn = getattr(self, "_pro_drawn", None)
+        if drawn is None:
+            drawn = self._pro_drawn = set()
+        own = kind in drawn   # この絵でもう描いた工程か（rounds は止めて再開した回と途中の絵を置いた回に 0 へ戻るので使えない）
+        drawn.add(kind)
         src[kind] = img.copy()
         self._pro_last_target = (kind, src[kind])   # 一番新しい工程の手本（hires-bench がキャンバスと塊ごとに比べる）
         if kind == "塗り":
@@ -189,8 +192,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
 
         def draw():
             if atari:   # 引き終えていない線だけを引く（pro_atari_lines）
-                return self._atari_draw(sample, tool, tag, previous=previous, rounds=n)
-            return self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last, previous=previous, rounds=n)
+                return self._atari_draw(sample, tool, tag, previous=previous, rounds=n, own=own)
+            return self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last, previous=previous, rounds=n, own=own)
         from atelier.paint import tool_motion
         over = self._take_left(kind, tag, sample)
         # 捨てた工程の上を塗るのは、その工程の直し。速さは、その工程の直しの回数で決める（後の工程の初回の速さにしない）
@@ -343,7 +346,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         canvas = self.canvas
         # 番号は、残っている直しのうち一番大きい番号の次。枚数で決めると、途中の 1 枚が外れたあと（利用者が消した、下のレイヤーが
         # 無い）に今ある直しと同じ名前になり、覚えが上書きされて、前の直しのレイヤーが追跡から外れた
-        n = max([pro.mend_no(k) for k in live if k.startswith(f"{kind}（直し")], default=0) + 1
+        # キャンバスにある同じ名前の物も数える（覚えに無い直しのレイヤーがあっても、名前を重ねない。#704 の 20）
+        n = max([pro.mend_no(k) for k in [*live, *(x.name for x in canvas.layers)] if k.startswith(f"{kind}（直し")], default=0) + 1
         name = f"{kind}（直し）" if n == 1 else f"{kind}（直し{n}）"
         layer = Layer(name, blank(*canvas.size_px()))
         if kind == "アタリ":
@@ -382,12 +386,13 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         return live
 
     def _tool_prepare(self, img, kind: str, tool: str, live: dict | None = None, parts_tag: dict | None = None,
-                      last: bool = False, previous=None, rounds=None):
+                      last: bool = False, previous=None, rounds=None, own: bool = True):
         """ToolQueue の prepare。レイヤーを立て、手本から道具の頼み（ToolJob）を作る。返りは (レイヤーの番号, ToolJob)。
         previous は同じ工程の前の絵（確かめのあとの直しの絵が来たとき、直した囲みを前の絵との違いで決める）。
         rounds はこの絵で同じ工程を描いた回数（0 が初回、1 が直しの 1 回目、2 から直しの n 回目）。描く様子の速さを工程と回数の表
         （tool_motion.stage_speed）から決める。順番待ちに入れたときでなく描き始める今読むので、描いている途中で高速モードを
-        切り替えても次の工程から効く。None（描き終わりの絵をそろえる回）は前と同じ PRO_SPEED"""
+        切り替えても次の工程から効く。None（描き終わりの絵をそろえる回）は前と同じ PRO_SPEED。
+        own は、この絵でもう描いた工程か（隠した工程のレイヤーを、この絵の物として追跡に残すか）"""
         from atelier.paint import tool_motion
         pace_x = None if rounds is None else tool_motion.stage_speed(kind, rounds)
         if live is None:
@@ -418,7 +423,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             while (name := f"{kind}（前）" if n == 1 else f"{kind}（前{n}）") in taken:
                 n += 1
             hidden.name = name
-            if rounds != 0:
+            if own:
                 live[name] = hidden
         fresh = kind not in live
         layer = self._tool_layer(kind, live)
