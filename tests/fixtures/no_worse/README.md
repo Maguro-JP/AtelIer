@@ -10,9 +10,10 @@
 | swordswoman-fill | 赤い帯の隣の灰の布 | 上の絵を以前の版で流して出来た下塗り（`swordswoman-fill.png`）と清書（`swordswoman-ink.png`）。下塗りの筆の手本だけを作る。今の版の下塗りからは出ない取り違えがあるので、入力ごと固定する |
 | knight | 鎧の人物の全身 | `library/feedback/baseline/2026-10-18/knight/` |
 | bartender | 背景のある人物、布 | `library/feedback/finish/2026-11-07/nobreak-scene/` |
-| bedroom、kitchen、study | 部屋 | 室内の測り（`atelier/bench/`）のために AtelIer で描いた絵（種 7、study は種 8） |
+| bedroom | 部屋 | 室内の測り（`atelier/bench/`）のために AtelIer で描いた絵（種 7） |
+| study、library-room | 壁の絵の地平線と、戸棚の板の下の辺が淡い部屋 | `tests/fixtures/room-lines/` の bedroom.jpg と library.jpg |
 | hall | 石の広間（建物） | CharacterDesigner の `bible/worlds/citadel/loc-hall.jpg` |
-| capybara | 動物 | `library/feedback/kakou/2026-10-31/capybara/` |
+| capybara | 動物 | `library/feedback/stylize/2026-10-19/capybara/` |
 | car | 乗り物と街 | 乗り物の測り（`atelier/bench/`）のために AtelIer で描いた絵（種 7） |
 
 ## わざと変えた所を認める

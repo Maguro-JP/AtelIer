@@ -60,13 +60,25 @@ class CompareTest(unittest.TestCase):
         x0, y0, x1, y1 = found[0]["場所"]
         self.assertTrue(x0 < 80 and x1 > 320 and 105 < y0 <= y1 < 116, found[0]["場所"])
 
+    def test_lost_line_on_a_faint_edge_is_found(self):
+        """本物の書斎の絵の、戸棚の板の下の辺。上の板と色が近く縁が弱いので、縁の下限を上げると見逃す"""
+        source = Image.open(ROOT / "tests/fixtures/room-lines/library.jpg").convert("RGB")
+        shelf, other = (594, 184, 640, 196), (100, 100, 100, 200)
+        old, new = (Image.new("RGB", source.size, "white") for _ in range(2))
+        for im, lines in ((old, (shelf, other)), (new, (other,))):
+            for line in lines:
+                ImageDraw.Draw(im).line(line, fill=(20, 20, 20), width=2)
+        found = nw.compare(source, old, new, "清書")[1]
+        self.assertEqual([b["種類"] for b in found], ["線が消えた"])
+        self.assertTrue(590 < found[0]["場所"][0] < 605 and found[0]["場所"][2] > 630, found[0]["場所"])
+
     def test_moving_a_line_a_little_is_not_a_loss(self):
         self.assertEqual(kinds(room(), ink(UNDER), ink((60, 111, 340, 111)), "線画"), [])
 
     def test_dropping_a_line_with_no_edge_under_it_is_not_a_loss_and_adding_one_is_found(self):
         stray = (80, 180, 320, 180)
-        self.assertEqual(kinds(room(), ink(TOP, stray), ink(TOP), "線画"), [])
-        self.assertEqual(kinds(room(), ink(TOP), ink(TOP, stray), "線画"), ["元の絵に無い線が増えた"])
+        self.assertEqual(kinds(room(), ink(TOP, stray), ink(TOP), "清書"), [])
+        self.assertEqual(kinds(room(), ink(TOP), ink(TOP, stray), "清書"), ["元の絵に無い線が増えた"])
 
     def test_many_short_losses_in_one_place_are_found(self):
         """どれも短くて 1 本ずつは見逃す切れ目でも、狭い所に集まっていれば止める"""
