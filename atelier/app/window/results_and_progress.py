@@ -173,6 +173,56 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 # 止める前の初めの 1 手（描く前の並び）を戻す。描き終わりの置き換えをこの 1 手にまとめ、元に戻す 1 回で描く前に戻す。
                 # 前の版の覚え（2 つ組）には無いので None のまま（そのときは置き換えを別の 1 手で積む前の動き）
                 self._pro_undo = got[2] if len(got) > 2 else None
+            gone = [name for name, x in got[0].items() if not any(x is y for y in self.canvas.layers)]
+            if gone:
+                # 止めている間に利用者が消した・結合したレイヤー。戻すと、結合した絵が 2 重に重なるので戻さず、欠けていることを知らせる。
+                # 描き終わりの置き換えを描く前の 1 手にまとめると、消した・結合した 1 手まで履歴から消えるので、まとめない
+                self._pro_undo = None
+                self.notify(f"「{'」「'.join(gone)}」のレイヤーは無いまま続けます", "warn",
+                            "止めている間に消したか、結合したレイヤーです。戻すときは、描き終えたあとに「元に戻す」で、消す・結合する前まで戻れます")
+
+    @staticmethod
+    def _pro_color_stages(saved, checkpoint) -> dict:
+        """途中保存から、色の工程ごとの描き終えた絵（レイヤーの種類 → 絵。下から順）を取り出す。工程の絵は、次の工程の入り口の控え
+        （entry）が持つ。今の工程（checkpoint）より先の控えは、前に進んだ回の古い絵なので使わない。取り出せなければ空"""
+        from PIL import Image
+        from atelier.ai.phases import layer_of, phase_name
+        from atelier.paint import pro_layers as pro
+
+        entry = {int(i): e for i, e in (saved.get("entry") or {}).items() if isinstance(e, dict)}
+        names = {int(i): phase_name(row.get("phase", "")) for i, row in (saved.get("final") or {}).items()}
+        plan = saved.get("plan") or {}
+        steps, pos = plan.get("steps") or [], int(plan.get("pos", 0))
+        drawn = False
+        if checkpoint is saved.get("st") and steps:
+            step = steps[min(pos, len(steps) - 1)]
+            now = int(step["phase"])
+            # 描く工程の途中なら、絵は前の工程を描き終えた物。確かめ・直し・出口（exit_pending）なら、今の工程を描き終えた物
+            drawn = pos >= len(steps) or step.get("kind") != "draw" or bool(step.get("exit_pending"))
+        else:
+            now = next((i for i, e in entry.items() if e is checkpoint), None)
+        if now is None or not isinstance(checkpoint.get("image"), Image.Image):
+            return {}
+        done = sorted(i for i in names if i < now or (i == now and drawn))
+        out, kind, last = {}, None, None
+        for i in done:
+            own = layer_of(names[i])
+            if names[i] in pro.KINDS or names[i] == "下塗り":   # 光源のように絵を描かない工程は、前の工程の絵のまま
+                kind = own if own in pro.COLOR_KINDS else None
+            if kind is None:
+                continue
+            later = [k for k in entry if i < k <= now]
+            image = checkpoint["image"] if i == done[-1] else entry[min(later)].get("image") if later else None
+            if not isinstance(image, Image.Image):
+                continue
+            pixels = (image.size, image.convert("RGB").tobytes())
+            if kind in out or pixels != last:   # 何も描き足さなかった工程のレイヤーは立てない
+                out[kind], last = image, pixels
+        for kind, (moved, under) in (checkpoint.get("splits") or {}).items():
+            image = out.get(kind)
+            if image is not None and moved.shape == (image.height, image.width):   # 落ち影とトーンは、描いた回と同じく別のレイヤーに分ける
+                out[kind], out[pro.SPLITS[kind]] = pro.split_off(image, moved, under), image
+        return {kind: out[kind] for kind in pro.COLOR_KINDS if kind in out}
 
     @staticmethod
     def _pro_resume_checkpoint(saved, answer=None):
@@ -197,8 +247,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 return {**current,"image":layers[name]}
         return None
 
-    def _pro_restore_snapshot(self, checkpoint):
-        """Rebuild the editable phase layers if the old window no longer holds them."""
+    def _pro_restore_snapshot(self, checkpoint, stages=None):
+        """Rebuild the editable phase layers if the old window no longer holds them.
+        stages は色の工程ごとの絵（_pro_color_stages）。無ければ、止めたときの絵を「塗り」1 枚に置く"""
         from PIL import Image
         from PySide6.QtGui import QColor
         from atelier.app.window.image_convert import qimage_to_pil
@@ -212,8 +263,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live={pro.PAPER:Layer(pro.PAPER,blank(*size,QColor("white")))}
         for name in pro.LINE_KINDS:
             image=payload.get("ラフ" if name=="構図ラフ" else name)
-            if not isinstance(image,Image.Image) or image.size!=size:
+            if not isinstance(image,Image.Image):
                 continue
+            if image.size!=size:   # 途中で絵を大きくした回の、前の大きさの線。飛ばすと、その工程のレイヤーが知らせずに消えた
+                white=Image.new("RGBA",size,"white")
+                white.alpha_composite(pro.fit(image,size))
+                image=white.convert("RGB")
             sources[name]=image.copy()
             layer=Layer(name,blank(*size))
             self._set_layer_image(layer,pro.line_layer(image,mono=name in pro.PENCIL_KINDS))
@@ -235,11 +290,15 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         canvas._reset(list(live.values()),len(live)-1,keep_undo=had)
         if not same_line:
             below=qimage_to_pil(canvas.flatten())
-            layer=Layer("塗り",blank(*size))
-            self._set_layer_image(layer,pro.paint_layer(picture,below,exact=True))
-            canvas.layers.append(layer)
-            live["塗り"]=layer
-            sources["塗り"]=picture.copy()
+            # どの工程のレイヤーも、下の見え方と違う画素だけを持つ。重ねると、その工程を描き終えた絵と画素まで同じになる
+            for name,image in (stages or {"塗り":picture}).items():
+                image=image.convert("RGB") if image.size==size else image.convert("RGB").resize(size,Image.LANCZOS)
+                layer=Layer(name,blank(*size))
+                self._set_layer_image(layer,pro.paint_layer(image,below,exact=True))
+                canvas.layers.append(layer)
+                live[name]=layer
+                sources[name]=image.copy()
+                below=image
             canvas.current=len(canvas.layers)-1
             canvas.rebuild()
         self._pro_layers,self._pro_src=live,sources
