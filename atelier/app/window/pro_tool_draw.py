@@ -203,6 +203,7 @@ class ProToolDrawMixin:
                 for mend in [k for k in live if k.startswith(f"{name}（直し")]:   # 線の直しのレイヤーも下の線と一緒に薄くする
                     if live[mend].opacity == previous:
                         live[mend].opacity = value
+                self._hold_mended(name, live)
         # ラフ画とアタリは線画までの物。清書から後の工程に移るときに 1 回だけ隠す（消さない。確かめる間に隠して出すことはしない）
         from atelier.paint import pro_guard
         pro_guard.retire_sketches(live, kind)
@@ -211,6 +212,24 @@ class ProToolDrawMixin:
         canvas.layers.insert(pro.insert_at(canvas.layers, live, kind), layer)
         live[kind] = layer
         return layer
+
+    @staticmethod
+    def _hold_mended(name: str, live: dict):
+        """線の工程 name を薄くするとき、直しのレイヤーが隠していた下の線を、薄くしたあとも隠したままにする（レイヤーマスク。線の画素は
+        残り、マスクを外せば戻る）。直しのレイヤーの紙の色の覆いも一緒に薄くなるので、マスクが無いと、直して覆った間違いの線が
+        覆いの下から透けて、清書の上にもう一度見えた（B-531）"""
+        from PySide6.QtGui import QPainter
+        from atelier.paint import layer_mask
+        from atelier.paint import pro_layers as pro
+        stack = sorted((k for k in live if k == name or k.startswith(f"{name}（直し")), key=pro.rank)
+        for i, low in enumerate(stack[:-1]):
+            layer = live[low]
+            hide = layer.mask.copy() if layer.mask is not None else layer_mask.reveal_all(layer.image.width(), layer.image.height())
+            p = QPainter(hide)
+            for up in stack[i + 1:]:
+                p.drawImage(0, 0, live[up].image)   # マスクが見るのは透明度だけ（隠していた濃さと同じだけ隠す）
+            p.end()
+            layer.mask = hide
 
     MEND_DIFF = 12   # _mend_box: 直しの絵と前の絵の、ならした色の差がこれを超える所を直した所とみる（0〜255。模型の粒より大きく。私の推測）
     MEND_GROW = 3    # _mend_box: 直した所を広げる幅（画素。直した所の縁のにじみ。私の推測）
@@ -478,13 +497,20 @@ class ProToolDrawMixin:
 
     UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）
 
+    def _seen_under(self, index: int):
+        """index のレイヤーから上を除いた見え方（RGB の絵）。確かめと前の絵への塗り直しは、直しのレイヤーを、同じ工程から分けた
+        レイヤー（影の上の落ち影、仕上げの上のトーン）や後の工程のレイヤーの下に差し込む。上のレイヤーを含む見え方を工程の手本と
+        比べると、描き終えた落ち影が「手本に無い暗い所」に見え、その下を明るく塗って落ち影を薄くした（B-530）"""
+        from atelier.app.window.image_convert import qimage_to_pil
+        return qimage_to_pil(self.canvas.flatten(without=self.canvas.layers[index:])).convert("RGB")
+
     def _tool_back_paint(self, kind: str, picture):
         """ToolQueue の prepare。見張りが捨てた工程 kind を描いたキャンバスを、届いた前の絵（工程の入り口の絵）の見え方へ
         塗り直す筆の頼みを返す。描いたレイヤーは消さずに残し、すぐ上の直しのレイヤーに、前の絵と今の見え方の違う所だけを
         塗る（ReplayJob は同じ所に筆を出さない）。この工程をまだ描いていなければ何もしない"""
         import numpy as np
         from PIL import Image
-        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint import pro_layers as pro
         from atelier.paint.replay_job import ReplayJob
         live = self._run_layers()
@@ -492,7 +518,6 @@ class ProToolDrawMixin:
             return None
         canvas = self.canvas
         size = canvas.size_px()
-        flat = qimage_to_pil(canvas.flatten()).convert("RGB")
 
         def target():
             placed = pro.fit(picture, size)
@@ -502,6 +527,7 @@ class ProToolDrawMixin:
         canvas.snapshot_all()
         layer = self._tool_mend_layer(kind, live)
         index = next(i for i, x in enumerate(canvas.layers) if x is layer)
+        flat = self._seen_under(index)
         canvas.rebuild()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
@@ -531,7 +557,7 @@ class ProToolDrawMixin:
         回数や秒では切らない。塗り直しても違う画素が減らなくなったら（進みが止まったら）、残った所を知らせて次の工程へ進む"""
         import numpy as np
         from PIL import Image
-        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint import canvas_confirm
         from atelier.paint import pro_layers as pro
         from atelier.paint.replay_job import ReplayJob
@@ -549,7 +575,6 @@ class ProToolDrawMixin:
             aimed = getattr(job, "after", None)
             if aimed is not None and aimed.size != tuple(size):
                 aimed = None
-        flat = qimage_to_pil(canvas.flatten()).convert("RGB")
         holder = {}
 
         def target():
@@ -560,6 +585,7 @@ class ProToolDrawMixin:
         # 元に戻すには積まない。確かめと塗り直しは工程の一部で、元に戻すは工程 1 つぶんが 1 手（工程の用意で積んだ 1 手で戻る）
         layer = self._tool_mend_layer(kind, live)
         index = next(i for i, x in enumerate(canvas.layers) if x is layer)
+        flat = self._seen_under(index)
         canvas.rebuild()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
