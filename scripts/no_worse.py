@@ -33,6 +33,7 @@ LINES = ("線画", "清書")
 FILLS = ("下塗り", "細部", "影", "明暗", "ハイライト", "仕上げ")
 LAYERS = {"下塗り": "塗り"}      # 工程の名前と、窓のレイヤーの名前が違う物
 BRUSH = "の筆の手本"             # 窓の筆が目指す絵（pro_layers.layer_target）。工程の絵が正しくても、こちらだけが崩れることがある
+FLAT = ("下塗り" + BRUSH, "細部" + BRUSH)   # 物ごとの固有色だけの絵（陰影は後の工程が足す）
 
 # しきい値（どれも私の推測。わざと悪くした版が落ち、同じ版どうしが 0 件になる所に置いた）。長さと広さは、短い辺が SIDE の絵での値
 SIDE = 768
@@ -47,6 +48,8 @@ CROWD = 64           # まばらな変化を数える枡の辺（画素）
 CROWD_LINE = 45      # 枡の中で、短く切れて消えた線の合計（画素）
 OFF = 10.0           # 元の絵との色の差（ΔE）が、前の版よりこれだけ大きくなった画素を悪くなったとみる
 OFF_LEAST = 14.0     # 新しい版の色の差がこれより小さい画素は、見て分からないので数えない
+SHADE = 0.5          # 固有色だけの絵で、明るさの差に掛ける重み。2 つの明るさで描かれた 1 つの布をどちらの明るさの 1 色で塗るかは
+                     # 工程の決まりで変わり、片方に合わせると必ずもう片方から離れる。明るさは影と明暗の工程が合わせる
 PATCH = 170          # 色が離れた塊の広さ（画素）
 DOT_AREA = 9         # 離れた点とみる広さの上限（画素）
 DOT_OFF = 22.0       # 離れた点とみる、周りとの色の差（ΔE）
@@ -235,6 +238,8 @@ def compare(source, old, new, stage: str) -> tuple[dict, list]:
         numbers["消えた線の画素"], numbers["元の絵に無い線の画素"] = int(lost.sum()), int(stray.sum())
     else:
         labs = [_lab(p, size) for p in pics]
+        if stage in FLAT:
+            truth, *labs = (x * (SHADE, 1, 1) for x in (truth, *labs))
         off = [np.sqrt(((x - truth) ** 2).sum(2)) for x in labs]
         numbers["元の絵との色の差の平均"] = [round(float(o.mean()), 3) for o in off]
         worse = (off[1] - off[0] > OFF) & (off[1] > OFF_LEAST)
