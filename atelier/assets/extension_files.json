@@ -1,7 +1,7 @@
 {
  "person": {
   "LICENSE": "6ed468e232e17d2a0e89dabdd31e34fd3b3139ccb0c4a8bad76ba1aed063b6a9",
-  "VERSION": "947675ab1813feac504f67a311afffda9ebd485853b128e2ff5cfd05c3fd2c27",
+  "VERSION": "85538ce20b3984a532d79c39b97ae885ae73d2bb2cdfeb18d9ef19243c2fb51a",
   "casts/body-plans.json": "5b47abd1955a13703b946cefac3fac290f6c8fe1161081f08e7c77eaa1146340",
   "casts/body-types.json": "8ca236a56bf853a4c02f077d8ce2d71002c8b330fa4abcfa898056c948ddb180",
   "casts/brushes.json": "43915409a57cd1be07be41bd83f9370f8e0ff682d1eb2860272e49c24317b35c",
@@ -12,8 +12,8 @@
   "casts/poses.json": "626c27347808465cae1cdc98a12b673b56ed8996dd99e2f7063f7e1ad05b0787",
   "casts/rom.json": "ee358c5107895b56ff80730fc6013d1d8acf6bb016cd6a02be219faa55af977d",
   "character_designer/__init__.py": "b223ce03400a0c26862f74076210cf1f67774a0adb969bc1868b0846ae734dbd",
-  "character_designer/atelier_parts/__init__.py": "36f3b3417e10976eeacb4b53a0990d368f7ddd3fdfd887e8240780db32d4e363",
-  "character_designer/atelier_parts/atari_body.py": "5a366b5370cf898f244d69a69ba9344c0100b1de18b78739a4f03398b9bb19bf",
+  "character_designer/atelier_parts/__init__.py": "43b144c8bd05076f5b673effc89fa17441398ae1fa3e041b4211ac6c0d917ca5",
+  "character_designer/atelier_parts/atari_body.py": "106e48c1983ef43484c9e06ea627e3715b8686cab18095957761191c956184b7",
   "character_designer/atelier_parts/bangs_lines.py": "b0d412d4a2297724542eaae5bc6d8c3325299c8b188e4978fd50367e748c2b6a",
   "character_designer/atelier_parts/body_check.py": "1099a462c8339096d54c62a1b6be2ca7ec4241a5349be5c4bbc46bf0f53ddfdd",
   "character_designer/atelier_parts/body_frame.py": "3a044873285fa9f2007154da04c5ad7c50bda0638877eefa871055edc1940625",
@@ -29,12 +29,12 @@
   "character_designer/atelier_parts/head_fit.py": "d0b1888fb3462db78b31d95226a388896db9d44547fb381d3ea0f5829c54f9ac",
   "character_designer/atelier_parts/limb_check.py": "ff52533f83ec0f01faeaa37f99ec502a82e012bf2a4d37ddc213219f5b705b8b",
   "character_designer/atelier_parts/sanity.py": "1fcf6ddef01d30d4c9e5869bfb439c7f23afcb8515e9935ca5ba20de48603350",
-  "character_designer/chara_batch.py": "c750bc8b318612834f9079b9dd82b60d12e17946a32e7aba5ec78aba5ac9ec4c",
-  "character_designer/chara_design.py": "e63926dbc352f480823db6c7502660e2b6d7b4b4243a6706f33117302d419ea9",
-  "character_designer/chara_file.py": "b58f75ed3d053b4f566ef312914dd2a35222062772c8bef7263970b9a172a62b",
+  "character_designer/chara_batch.py": "0ab672104118630ce2a4070e8420f744b0e6ad7785c6b6b48e45e1e9e5a38f79",
+  "character_designer/chara_design.py": "c70d993a7f7b6176def40db37f8ccfa8a112e7ac168d20a2797a4b1f3b96d66f",
+  "character_designer/chara_file.py": "b3e0b9ee079fbb33b6ecafc1c162f2610d18b9d78a57dd1a6d694409b3c4f8b4",
   "character_designer/extension.py": "a3df1fe37876436442cb1958fcd31670ec1a2c0ff0098c4c02fc7f6055bfbab6",
   "character_designer/icon/title.png": "e9a84a47acf96077dcd4adfb860d3af477f812e0953bf81b28ff24d1b7f4d81e",
-  "character_designer/window_part.py": "abc1b191a8c953a9e94a93fd11b2169f0ee8379f4af5e44bc31bbd0e4a0cbf1e",
+  "character_designer/window_part.py": "6d0058fb12f24e8a95cca4cc6da41cdea84ee73cf1630b0c1b70fa614428bd56",
   "styles/anime-norms.json": "e3eac75386841901d17179f5b439248a28eb04ce0f6deca96062ec892ef6c018",
   "styles/baseline.json": "ff8db7e9481f2e320bc1674578f98d13b2233e7e680755e05ccc0fbe1eb2c1b1",
   "styles/draw-bias.json": "c9dba5a2241dd78af35dec2a305f7302f61fe0cc350a695e5954792db3aae2e8",
@@ -115,8 +115,8 @@
   "logo_core.py": "d9456be2b3fd73406aa7d98077d2dccb11f28fa2566851ca227c8a36ab79fa6c"
  },
  "machine": {
-  "mechanical_designer/atelier_parts/__init__.py": "7216a25a9c374a26f0bc112a4483930d8fb6d47a78f66fe7b02f1af6b04d6685",
-  "mechanical_designer/atelier_parts/wheels.py": "73ab2f53e8fba5c49b3c963697d49d1b5ae3b1e4bbc3cca35d27b64031c492cf"
+  "mechanical_designer/atelier_parts/__init__.py": "f2fa0f2070058cc8aa49c51a9ac3bab70e97dd96196b0871a021989b508a0803",
+  "mechanical_designer/atelier_parts/wheels.py": "3214a91bd65b444a4b33c8c5fee0d33db0d51c65d679e3a4a81d00aa1c4e8c69"
  },
  "interior": {
   "interior_designer/atelier_parts/__init__.py": "751802b6c930c7a58263e19c7468aac840de6a224ee8616230785095c9da4481",
