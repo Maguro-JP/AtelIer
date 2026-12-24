@@ -2402,7 +2402,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前は構図ラフと同じ、256 画素に縮めた絵の大きな色の塊の境目（scene_strokes.composition。多くて 24 本）をなぞったので、
         家具の輪郭が数画素ずれて角が落ち、引き出し・枕・布のひだ・小物は 1 本も引かれなかった（B-543）。
         人物の線画と同じに、元の大きさの絵の線を 1 本ずつなぞる（trace_lines）"""
-        from atelier.ai import scene_strokes, trace_lines
+        from atelier.ai import scene_joins, scene_strokes, trace_lines
         precise = still_forms(raw)
         if precise:
             paths, major = precise[3], len(precise[0])
@@ -2416,6 +2416,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # かすんだ遠い山のような薄い境目は、大きな色の塊の境目に沿う所だけを足す（元の絵の画素の上でなぞる）
                 faint = scene_strokes.faint_borders(raw, paths, scene_strokes.composition(raw, detail=True)[0])
                 paths, major = faint + paths, len(faint) + major
+                # 縁の弱い所で切れた角と輪郭を元の絵の縁に沿ってつなぎ、日だまりの縁は引かない（B-550）
+                paths, major = scene_joins.finish(raw, paths, major)
                 if paths:
                     paths, major = scene_strokes.main_first(paths, major, structure, raw.size)
                 else:   # 線の無いぼけた絵は、色の塊の境目だけが元の絵の形を伝える
@@ -2546,6 +2548,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         found = trace_lines.missed(reference, [[(p[0] * sx, p[1] * sy) for p in path] for path in paths])
         return [[(p[0] / sx, p[1] / sy) for p in path] for path in found]
 
+    def without_light(reference, paths, size):
+        """場面の足す線（paths、size の大きさ）から、線画が引かないと決めた日だまりの縁を外した物（清書で戻って来ないようにする）"""
+        from atelier.ai import scene_joins
+        if not paths:
+            return paths
+        sx, sy = reference.width / size[0], reference.height / size[1]
+        kept = scene_joins.without_light(reference, [[(p[0] * sx, p[1] * sy) for p in path] for path in paths])
+        return [[(p[0] / sx, p[1] / sy) for p in path] for path in kept]
+
     def reference_lines_at(reference, size):
         """元絵の線（ink_source.reference_lines）を size の大きさにそろえた物"""
         import numpy
@@ -2634,7 +2645,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = keep_weights(traced, canvas)
         grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
         if cleanup:
-            paths = list(paths) + missed_lines(ink_reference(), paths, canvas.size)   # 線画の道が落とした短い線も清書で引く
+            added = missed_lines(ink_reference(), paths, canvas.size)   # 線画の道が落とした短い線も清書で引く
+            paths = list(paths) + without_light(ink_reference(), added, canvas.size)
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
             scene_strokes.ink(canvas, paths, tool, major_count=major)
         strokes = in_medium(strokes)
