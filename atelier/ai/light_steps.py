@@ -119,6 +119,7 @@ REF_SPECK_SHARE = 2e-5    # from_reference: 同じく、絵の画素の数に対
 # 塗った色を 15% 残し、手本に「寄せる」だけにする（値は私の推測）
 REF_PULL_MOST = 0.85
 REF_OVERLAP = 6.0   # from_reference: 明暗が取る差の幅を、影・ハイライトの境より広げる分（境の画素の取り残しを無くす。私の推測）
+LIGHT_MARK = (188, 38)   # from_reference: 光の印とみる手本の明るさと、今の絵より明るい差（scene_strokes の下塗りが残す光と同じ）
 REF_SOFT = 1.0   # from_reference: 写す所の縁をなだらかにするぼかし（画素。手本の粒の揺れで、写す所が点の集まりにならないように。私の推測）
 
 
@@ -177,6 +178,18 @@ def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = Tr
     take = ~_drop_small(~take, least)
     # 縁だけをなだらかにする（写す所の中は REF_PULL_MOST まで手本の色へ寄せる。外へは広げない）
     alpha = np.clip(ndimage.gaussian_filter(take.astype(np.float32), REF_SOFT) * 2.0, 0.0, REF_PULL_MOST) * take * way
+    if kind == "影":
+        # 差の小さい所ほど弱く寄せる。境を超えた所を同じ強さで寄せると、なだらかな面の中の境ちょうどの所に、手本に無い段が
+        # 等高線のように出て、壁や布がまだらの島に見えた（B-540）。残した差は、次の明暗の工程が取る幅の中に入る
+        much = np.maximum(np.abs(d), np.abs(raw))
+        alpha *= np.clip((much - REF_OVERLAP) / SPLIT_SHADE, 0.0, 1.0)
+    # 小さな光の印（瞳の光、金具の点）は、下塗りが残した物（scene_strokes._light_marks と同じ物差し）。ならした差では周りに
+    # 埋もれて明暗の工程が取り、ハイライトの工程に描く物が無くなったので、明暗では取らず、ハイライトで置く（B-540）
+    marks = (lr >= LIGHT_MARK[0]) & (raw >= LIGHT_MARK[1])
+    if kind == "ハイライト":
+        alpha = np.where(marks & way, REF_PULL_MOST, alpha)
+    elif kind == "明暗":
+        alpha = np.where(marks, 0.0, alpha)
     if hold is not None:
         hm = np.asarray(hold, bool)
         if hm.shape == alpha.shape:

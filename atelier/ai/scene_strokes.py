@@ -856,8 +856,6 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
     from skimage.measure import label
     from skimage.segmentation import felzenszwalb
 
-    from atelier.ai.draw_tools import fill_region
-
     w, h = size
     # Keep standard Pro landscape canvases at full size when identifying
     # paint areas. Downsampling blends narrow markings into the ground.
@@ -900,6 +898,9 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
         ink = np.asarray(ink_guide.convert("L").resize(work.size, Image.Resampling.BOX)) < 155
         regions = regions.astype(np.int64) * 2 + ink.astype(np.int64)
     regions = label(regions + 1, connectivity=1)
+    # A smooth change of colour has no border of its own. Where the areas were
+    # cut there, the cut followed the grain of the picture and left islands.
+    regions = _join_smooth(regions, rgb, None if ink_guide is None else ink)
     counts = np.bincount(regions.ravel())
     sample_bounds = find_objects(regions + 1)
     colors = []
@@ -917,34 +918,24 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
     # reduction ratio. Each full-size pixel takes the neighbouring area whose
     # pigment is closest to the reference, so edges follow the original picture.
     ids = _snap_regions(regions, pigments, full, size)
-    bounds = find_objects(ids + 1)
-    layer = Image.new("RGB", size, "white")
-    drawn = 0
-    for i, color in colors:
-        stop()
-        # 元の大きさへ広げると、近い色の隣に全部を譲って消える面がある。一番大きい番号の面が消えると bounds はその分短い（B-496）
-        box = bounds[i] if i < len(bounds) else None
-        if box is None:
-            continue
-        ys, xs = box
-        rect = (xs.start, ys.start, xs.stop, ys.stop)
-        mask = Image.fromarray((ids[box] == i).astype(np.uint8) * 255)
-        layer.paste(fill_region(layer.crop(rect), mask, color), rect)
-        drawn += 1
-    if ink_guide is not None:
-        return layer, drawn
+    layer = Image.fromarray(_even_tones(ids, full, stop))
+    drawn = len(np.unique(ids))
     # Paint large first, then correct small. One pigment per large area erased
     # eyes, mouths, fingers and shoe marks; small full-size touches put back
     # only the places that still differ clearly from the reference.
+    if ink_guide is None:
+        for off, least in ((None, None), (WIDE_GAP, WIDE_MIN_AREA)) if figure else ((None, None),):
+            stop()
+            layer, touches = _small_touches(layer, full, ids, off, least)
+            drawn += touches
     stop()
-    layer, touches = _small_touches(layer, full, ids)
-    drawn += touches
-    if figure:
-        # なだらかに色の変わる広い所（夜空、肌）は、面の 1 色が端で手本からずれる。広くずれた所だけをもう一度塗る（B-494）
-        stop()
-        layer, touches = _small_touches(layer, full, ids, WIDE_GAP, WIDE_MIN_AREA)
-        drawn += touches
-    return layer.filter(ImageFilter.GaussianBlur(0.65 if figure and not protect_edges else (0.25 if fine else 0.30))), drawn
+    # The last soft touch is a brush edge, not a repair of steps (those are drawn above). On a
+    # picture of flat colours the paint would otherwise equal the reference to the pixel, and the
+    # reference itself must never be shown (tests/test_design_lock, rule 4).
+    done = Image.fromarray(_edges_like(np.asarray(layer), ids, full))
+    if ink_guide is not None:   # a one-pixel ink line keeps its exact colour
+        return done, drawn
+    return done.filter(ImageFilter.GaussianBlur(0.25 if protect_edges else 0.30)), drawn
 
 
 # A pixel is corrected when it differs from the reference by more than this
@@ -1003,9 +994,151 @@ def _snap_regions(regions, pigments, full, size):
     return out
 
 
+# Two neighbouring areas are one surface when the reference changes by less than
+# this per pixel (work size, after light smoothing) along their border (私の推測).
+JOIN_STEP = 1.4
+# Width of the smoothing of the pigment inside one surface, as a share of the
+# short side (私の推測).
+EVEN_SHARE = 0.05
+
+
+def _join_smooth(regions, rgb, ink=None):
+    """Join neighbouring areas whose common border is not an edge in the reference.
+    The weakest borders go first and the border is measured again after each round,
+    so one weak spot does not let a surface leak through a real outline."""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter
+
+    s = gaussian_filter(rgb.astype(np.float32), (1.0, 1.0, 0))
+    pairs, steps = [], []
+    for axis in (0, 1):
+        n = regions.shape[axis]
+        p, q = np.take(regions, range(n - 1), axis), np.take(regions, range(1, n), axis)
+        d = np.abs(np.diff(s, axis=axis)).max(axis=2)
+        cut = p != q
+        if ink is not None:
+            cut &= np.take(ink, range(n - 1), axis) == np.take(ink, range(1, n), axis)
+        pairs.append(np.stack([p[cut], q[cut]], axis=1))
+        steps.append(d[cut])
+    pairs, steps = np.concatenate(pairs).astype(np.int64), np.concatenate(steps).astype(np.float64)
+    count = int(regions.max()) + 1
+    name = np.arange(count)
+    length = np.ones(len(steps))
+    for limit in np.linspace(JOIN_STEP / 6, JOIN_STEP, 6):
+        while len(pairs):
+            lo, hi = pairs.min(axis=1), pairs.max(axis=1)
+            key, inverse = np.unique(lo * count + hi, return_inverse=True)
+            total = np.bincount(inverse, weights=steps)
+            length = np.bincount(inverse, weights=length)
+            pairs, steps = np.stack([key // count, key % count], axis=1), total
+            mean = total / length
+            # each area joins the neighbour across its weakest border
+            best = np.full(count, np.inf)
+            np.minimum.at(best, pairs[:, 0], mean)
+            np.minimum.at(best, pairs[:, 1], mean)
+            go = (mean <= limit) & (mean <= best[pairs[:, 0]]) & (mean <= best[pairs[:, 1]])
+            if not go.any():
+                break
+            into = np.arange(count)
+            into[pairs[go, 1]] = pairs[go, 0]
+            while True:
+                nxt = into[into]
+                if (nxt == into).all():
+                    break
+                into = nxt
+            name = into[name]
+            pairs = into[pairs]
+            left = pairs[:, 0] != pairs[:, 1]
+            pairs, steps, length = pairs[left], steps[left], length[left]
+    _, out = np.unique(name[regions], return_inverse=True)
+    return out.reshape(regions.shape).astype(np.int64)
+
+
+def _even_tones(ids, full, stop):
+    """The pigment of each surface. A small one is a single colour; a wide one follows
+    the slow change of the reference inside the surface only, so nothing leaks over a border."""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import find_objects, gaussian_filter
+
+    sigma = max(2.0, EVEN_SHARE * min(ids.shape))
+    f = max(1, int(sigma / 3))   # wide smoothing needs no full-size pixels; a 4K picture took 15 s without this
+
+    def spread(a):
+        h, w = a.shape
+        a = np.pad(a.astype(np.float32), ((0, -h % f), (0, -w % f)))
+        small = gaussian_filter(a.reshape(a.shape[0] // f, f, a.shape[1] // f, f).mean(axis=(1, 3)), sigma / f)
+        return np.asarray(Image.fromarray(small).resize(a.shape[::-1], Image.Resampling.BILINEAR))[:h, :w] if f > 1 else small
+
+    paint = np.empty(full.shape, np.uint8)
+    for i, box in enumerate(find_objects(ids + 1)):
+        if box is None:   # an area may give all its pixels to its neighbours (B-496)
+            continue
+        stop()
+        mask = ids[box] == i
+        color = full[box]
+        flat = np.median(color[mask], axis=0)
+        h, w = mask.shape
+        if max(h, w) <= 2 * sigma:
+            paint[box][mask] = flat.round().astype(np.uint8)
+            continue
+        weight = spread(mask)
+        for c in range(3):
+            tone = spread(np.where(mask, color[..., c] - flat[c], 0))
+            paint[box][..., c][mask] = np.clip(tone[mask] / np.maximum(weight[mask], 1e-6) + flat[c], 0, 255).round().astype(np.uint8)
+    return paint
+
+
+def _edges_like(paint, ids, full):
+    """Give each border the coverage it has in the reference. A pixel on a border is a mix
+    of the two surfaces it touches; the share is read from the reference colour. Without it a
+    border could only step by whole pixels, and blurring the picture only softened the steps."""
+    import numpy as np
+
+    h, w = ids.shape
+    src, ref = paint.astype(np.float32), full.astype(np.float32)
+    best = ((src - ref) ** 2).sum(axis=2)
+    out = src.copy()
+    lights = _light_marks(paint, full)
+    for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+        a = np.s_[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)]
+        b = np.s_[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)]
+        yy, xx = np.nonzero(ids[a] != ids[b])
+        if not len(yy):
+            continue
+        yy, xx = yy + a[0].start, xx + a[1].start
+        own, other, want = src[yy, xx], src[yy + dy, xx + dx], ref[yy, xx]
+        way = other - own
+        share = np.clip(((want - own) * way).sum(axis=1) / np.maximum((way ** 2).sum(axis=1), 1e-6), 0, 1)
+        mixed = own + share[:, None] * way
+        off = ((mixed - want) ** 2).sum(axis=1)
+        # A small light stays for the highlight step, as in _small_touches.
+        better = (off < best[yy, xx]) & ~lights[yy, xx]
+        yy, xx = yy[better], xx[better]
+        best[yy, xx], out[yy, xx] = off[better], mixed[better]
+    return np.clip(out.round(), 0, 255).astype(np.uint8)
+
+
+def _light_marks(paint, full):
+    """Bright marks above the painted area belong to the highlight step, which finds
+    them with the same measure (highlights()). Putting them in the undercoat would leave
+    that step nothing to paint. Only marks of highlight size wait for it: a wide bright
+    area is a paint area of its own, and left out here, nothing ever painted it (B-502)."""
+    import numpy as np
+    from PIL import Image
+    from skimage.measure import label
+
+    lit = np.asarray(Image.fromarray(full).convert("L"), np.int16)
+    painted = np.asarray(Image.fromarray(paint).convert("L"), np.int16)
+    bright = (lit >= 188) & (lit - painted >= 38)
+    spots = label(bright, background=0, connectivity=2)
+    return bright & (np.bincount(spots.ravel())[spots] <= LIGHT_MOST * bright.size)
+
+
 def _small_touches(layer, full, ids, off=None, least=None):
     """Correct, at full size, the places where the large areas lost the reference.
-    Each connected group of similar reference colours gets one mean pigment."""
+    Each connected group of similar reference colours gets one mean pigment.
+    Its pixels take a new area number in ids, so its border is drawn like any other."""
     import numpy as np
     from PIL import Image
     from skimage.measure import label
@@ -1014,16 +1147,7 @@ def _small_touches(layer, full, ids, off=None, least=None):
     ref = full.astype(np.int32)
     gap = np.sqrt(((paint.astype(np.int32) - ref) ** 2).sum(axis=-1))
     wrong = gap > (TOUCH_GAP if off is None else off)
-    # Bright marks above the painted area belong to the highlight step, which
-    # finds them with the same measure (highlights()). Putting them back here
-    # would leave that step nothing to paint.
-    lit = np.asarray(Image.fromarray(full).convert("L"), np.int16)
-    painted = np.asarray(layer.convert("L"), np.int16)
-    bright = (lit >= 188) & (lit - painted >= 38)
-    # Only marks of highlight size wait for that step. A wide bright area is a
-    # paint area of its own; left out here, nothing ever painted it (B-502).
-    spots = label(bright, background=0, connectivity=2)
-    wrong &= ~(bright & (np.bincount(spots.ravel())[spots] <= LIGHT_MOST * bright.size))
+    wrong &= ~_light_marks(paint, full)
     if not wrong.any():
         return layer, 0
     q = (ref // TOUCH_STEP).astype(np.int64)
@@ -1041,6 +1165,7 @@ def _small_touches(layer, full, ids, off=None, least=None):
     mean = (sums / np.maximum(counts, 1)[:, None]).round().astype(np.uint8)
     chosen = keep[groups]
     paint[chosen] = mean[groups[chosen]]
+    ids[chosen] = groups[chosen] + int(ids.max()) + 1
     return Image.fromarray(paint), int(keep.sum())
 
 
