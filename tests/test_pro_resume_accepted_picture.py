@@ -57,33 +57,71 @@ class ProResumeAcceptedPictureTest(Flow):
             self.assertTrue(self.w.resume_paused(key))
         self.w.thread=None   # 裏の糸は始めていない
 
-    def test_live_resume_puts_back_a_missing_stage_layer(self):
-        """B-resume-2: 止めている間に工程のレイヤーが 1 枚だけ消えていても、済んだ工程を欠けたまま続けない"""
+    def _paused_turn(self,kinds,act):
+        """工程のレイヤーを kinds まで置いて止め、act（止めている間の利用者の操作）のあとに再開する。返すのは知らせの文"""
         w=self.w
         choose(w,PRECISE)
         w.settings.set("result_place","キャンバスに置く")
         w.pin_action.setChecked(False)
         w._pro_reset()
-        for n,name in enumerate(("構図ラフ","線画","清書","塗り")):
+        told=[]
+        for n,name in enumerate(kinds):
             picture=Image.new("RGB",(64,80),"white")
-            ImageDraw.Draw(picture).line((5,10+10*n,60,10+10*n),fill="black",width=2)
+            if name in ("塗り","影"):
+                ImageDraw.Draw(picture).rectangle((5,20,55,70),fill=(230,180,160))
+            if name=="影":
+                ImageDraw.Draw(picture).rectangle((5,45,55,70),fill=(150,110,100))
+            ImageDraw.Draw(picture).line((5,4+3*n,60,4+3*n),fill="black",width=2)
             w._pro_put(picture,name)
-        order=[l.name for l in w.canvas.layers]
-        line=w._pro_layers["線画"]
-        pixels=bytes(line.image.constBits())
         with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)):
             pause_keep.save("held","phases","試験",{"text":"still life","seeds":[7],"size":[64,80]},{"st":{},"plan":{}})
             w._pro_keep_paused("held")
-            w.canvas.current=next(i for i,l in enumerate(w.canvas.layers) if l is line)
+            act()
+            with patch.object(w,"notify",side_effect=lambda text,*_a,**_k: told.append(text)):
+                self._resume("held")
+        return told
+
+    def _pick(self,name):
+        self.w.canvas.current=next(i for i,l in enumerate(self.w.canvas.layers) if l.name==name)
+
+    def _names(self):
+        return [l.name for l in self.w.canvas.layers]
+
+    def test_live_resume_tells_a_deleted_stage_layer_and_leaves_it_out(self):
+        """B-resume-2: 止めている間に消した工程のレイヤーは勝手に戻さず、欠けていることを知らせる"""
+        w=self.w
+        before=[]
+        def delete():
+            before.extend(self._names())
+            self._pick("線画")
             w.canvas.delete_layer()
-            self.assertNotIn("線画",[l.name for l in w.canvas.layers])
-            self._resume("held")
-        self.assertEqual([l.name for l in w.canvas.layers],order)
-        self.assertEqual(set(w._pro_live()),set(w._pro_layers))
-        self.assertIn("線画",w._pro_layers)
-        self.assertEqual(bytes(w._pro_layers["線画"].image.constBits()),pixels)
-        w.canvas.undo()   # 戻した 1 手だけを取り消せる
-        self.assertNotIn("線画",[l.name for l in w.canvas.layers])
+        told=self._paused_turn(("構図ラフ","線画","清書","塗り"),delete)
+        self.assertEqual(self._names(),[n for n in before if n!="線画"])
+        self.assertTrue(any("線画" in t for t in told),told)
+        self.assertNotIn("線画",w._pro_live())
+        # 描き終わりの置き換えのあとも、消した 1 手が履歴に残り、元に戻すで消す前の並びに戻せる
+        with TemporaryDirectory() as d:
+            path=Path(d)/"final.png"
+            Image.new("RGB",(64,80),"#afdff0").save(path)
+            self.assertTrue(w._put_pro_final(str(path),replace=True,reveal=False))
+            w._reveal_end()
+        for _ in range(2):
+            w.canvas.undo()
+        self.assertEqual(self._names(),before)
+
+    def test_live_resume_does_not_double_a_merged_stage_layer(self):
+        """B-resume-6: 止めている間に下のレイヤーに結合した工程のレイヤーを戻すと、同じ絵が 2 重に重なる"""
+        seen=[]
+        def merge():
+            self._pick("影")
+            self.assertTrue(self.w.canvas.merge_down())
+            seen.extend((self._names(),self._seen().tobytes()))
+        told=self._paused_turn(("線画","清書","塗り","影"),merge)
+        self.assertEqual([self._names(),self._seen().tobytes()],seen)
+        self.assertTrue(any("影" in t for t in told),told)
+
+    def test_live_resume_with_all_layers_says_nothing(self):
+        self.assertEqual(self._paused_turn(("線画","清書","塗り"),lambda: None),[])
 
     def _stages(self,size=(64,80)):
         """工程が進むごとに 1 か所ずつ描き足した絵。工程の番号 → その工程を描き終えた絵"""

@@ -165,7 +165,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         """一時停止した回を再開するとき、その回の Pro のレイヤーがまだキャンバスにあれば、覚えを戻して続きをそこに描く"""
         got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)
         if got:
-            self._pro_put_back(got[0])
             self._pro_layers, self._pro_src = dict(got[0]), dict(got[1])
             self._pro_left = dict(got[3]) if len(got) > 3 else {}
             from atelier.paint import pro_guard
@@ -174,32 +173,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 # 止める前の初めの 1 手（描く前の並び）を戻す。描き終わりの置き換えをこの 1 手にまとめ、元に戻す 1 回で描く前に戻す。
                 # 前の版の覚え（2 つ組）には無いので None のまま（そのときは置き換えを別の 1 手で積む前の動き）
                 self._pro_undo = got[2] if len(got) > 2 else None
-
-    def _pro_put_back(self, held: dict):
-        """止めている間に消えた工程のレイヤーを、止めたときの中身のまま元の順の所に戻す。済んだ工程は描き直されないので、
-        1 枚だけ消えていると、続きがその工程の欠けたレイヤーの上に進んだ。戻すのは元に戻すの 1 手にする"""
-        from atelier.paint import pro_layers as pro
-        canvas = self.canvas
-        live = {k: v for k, v in held.items() if any(v is x for x in canvas.layers)}
-        missing = [k for k in held if k not in live]
-        if not live or not missing:
-            return
-        canvas.snapshot_all()
-        chosen = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
-        size = canvas.size_px()
-        for name in missing:
-            layer = held[name]
-            if (layer.image.width(), layer.image.height()) != tuple(size):   # 止めている間に絵の大きさを変えていた
-                layer.image = layer.image.scaled(*size)
-            at = (min(i for i, x in enumerate(canvas.layers) if any(x is v for v in live.values())) if name == pro.PAPER
-                  else pro.insert_at(canvas.layers, live, name))
-            canvas.layers.insert(at, layer)
-            live[name] = layer
-        canvas.current = next((i for i, x in enumerate(canvas.layers) if x is chosen), len(canvas.layers) - 1)
-        canvas.rebuild()
-        if hasattr(self, "_refresh_layers"):
-            self._refresh_layers()
-        self.say(f"消えていた工程のレイヤー（{'、'.join(missing)}）を戻して続けます")
+            gone = [name for name, x in got[0].items() if not any(x is y for y in self.canvas.layers)]
+            if gone:
+                # 止めている間に利用者が消した・結合したレイヤー。戻すと、結合した絵が 2 重に重なるので戻さず、欠けていることを知らせる。
+                # 描き終わりの置き換えを描く前の 1 手にまとめると、消した・結合した 1 手まで履歴から消えるので、まとめない
+                self._pro_undo = None
+                self.notify(f"「{'」「'.join(gone)}」のレイヤーは無いまま続けます", "warn",
+                            "止めている間に消したか、結合したレイヤーです。戻すときは、描き終えたあとに「元に戻す」で、消す・結合する前まで戻れます")
 
     @staticmethod
     def _pro_color_stages(saved, checkpoint) -> dict:

@@ -429,13 +429,27 @@ class ImageEditingMixin:
         n = batch.total(jobs)
         self.activity.begin(f"一括生成（{n} 枚）", "一括生成")
 
+        held = [(prior or {}).get("held")]   # 一時停止した枚の、描きかけの記録の鍵。再開して初めに描く枚だけが使う
+
+        def one(text, seed):
+            from atelier.files import pause_keep as pausekeep
+            say, k = self.task.status.emit, held.pop() if held else None
+            if not k or (pausekeep.info(k) or {}).get("kind") != "phases":
+                return studio.draw(text, seed, on_status=say)[1]
+            saved = pausekeep.state(k)
+            if isinstance(saved, dict) and "plan" in saved:
+                return studio.resume_phases(k, on_status=say)[1]   # 描き終えると、描きかけの記録もここで消える
+            path = studio.draw(text, seed, on_status=say)[1]
+            pausekeep.clear(k)   # 読めない記録からは続けられない。始めから描き終えたので、「続きから」に残さない
+            return path
+
         def draw(text, seed, negative):
             p = studio.painter
             old = getattr(p, "avoid", None)
             if negative and old is not None:
                 p.avoid = ", ".join(x for x in (old, negative) if x)
             try:
-                return studio.draw(text, seed, on_status=self.task.status.emit)[1]
+                return one(text, seed)
             finally:
                 if negative and old is not None:
                     p.avoid = old
