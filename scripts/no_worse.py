@@ -491,26 +491,31 @@ def main() -> int:
     rows = read_accepted(SET / "accepted.json")
     base, new = _git("rev-parse", args.base + "^{commit}"), args.new and _git("rev-parse", args.new + "^{commit}")
     print(f"前の版 {base[:10]} と {new[:10] if new else '手元のファイル'} を、{'・'.join(names)} で比べます", flush=True)
-    numbers, blobs, failed, seconds = {}, [], [], {}
+    numbers, blobs, failed, fixed, seconds = {}, [], [], [], {}
     args.report.mkdir(parents=True, exist_ok=True)
     for name in names:
         try:
             old, s0 = stages_of(tree_of(base), name, items[name], OUT / "stages" / f"{base}-{name}-{way(items[name])}", True)
-        except RuntimeError as e:   # 前の版で流せない絵は比べられない。通ったことにしない
-            failed.append(f"前の版: {e}")
-            continue
+        except RuntimeError as e:
+            old, s0, broken = None, None, e
         try:
             now, s1 = stages_of(tree_of(new) if new else ROOT, name, items[name],
                                 OUT / "stages" / (f"{new}-{name}-{way(items[name])}" if new else f"here-{name}"), bool(new))
         except RuntimeError as e:
             failed.append(f"新しい版: {e}")
             continue
+        if old is None:   # 前の版で落ちる絵が今の版で最後まで通るなら、落ちる不具合の直しなので止めない
+            fixed.append(f"前の版では流せず、今の版では流せました。{broken}")
+            continue
         numbers[name], found = check(name, items[name], old, now, args.report)
         blobs += found
+        if all("前の版に無い工程" in row for row in numbers[name].values()):   # 工程の名前が変わるなどで 1 つも見ていない絵を、悪化 0 件と数えない
+            failed.append(f"{name}: 比べた工程がありません")
         seconds[name] = [s0, s1]
         print(f"{name}: 前の版 {s0} 秒、新しい版 {s1} 秒、塊 {len(found)} 件", flush=True)
     bad, good, idle = judge(blobs, rows)
     text = tell(numbers, bad, good, idle, failed, names)
+    text = "\n".join([*fixed, text])
     print(text)
     (args.report / "report.json").write_text(json.dumps({"numbers": numbers, "bad": bad, "accepted": good, "failed": failed, "seconds": seconds},
                                                         ensure_ascii=False, indent=1), encoding="utf-8")

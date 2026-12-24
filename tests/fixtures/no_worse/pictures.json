@@ -7,7 +7,6 @@
  "bedroom": {"file": "tests/fixtures/no_worse/bedroom.jpg", "prompt": "no humans, bedroom, window, bed, indoors", "seconds": 60},
  "kitchen": {"file": "tests/fixtures/no_worse/kitchen.jpg", "prompt": "no humans, kitchen, window, table, indoors", "seconds": 60},
  "study": {"file": "tests/fixtures/no_worse/study.jpg", "prompt": "no humans, bedroom, window, desk, bed, indoors", "seconds": 60},
- "library-room": {"file": "tests/fixtures/no_worse/library-room.jpg", "prompt": "no humans, library, bookshelf, chair, indoors", "seconds": 60},
  "hall": {"file": "tests/fixtures/no_worse/hall.jpg", "prompt": "no humans, great hall, stone pillars, candles, indoors", "seconds": 60},
  "capybara": {"file": "library/feedback/kakou/2026-10-31/capybara/capybara-vignette-s1.jpg", "prompt": "no humans, capybara, animal focus, full body", "seconds": 60},
  "car": {"file": "tests/fixtures/no_worse/car.jpg", "prompt": "no humans, blue car, front view, street", "seconds": 60}

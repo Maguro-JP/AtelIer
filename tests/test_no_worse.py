@@ -5,8 +5,11 @@
 import json
 import sys
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from PIL import Image, ImageDraw
 
@@ -126,6 +129,33 @@ class AcceptTest(unittest.TestCase):
                     nw.read_accepted(path)
             path.write_text(json.dumps([self.row]), encoding="utf-8")
             self.assertEqual(nw.read_accepted(path), [self.row])
+
+
+class RunTest(unittest.TestCase):
+    """流せなかった絵を、悪化 0 件と数えない"""
+
+    def run_main(self, old, new):
+        """前の版と今の版の、工程の絵（None なら途中で落ちる）を渡して、終了コードを返す"""
+        with TemporaryDirectory() as d:
+            sides = []
+            for i, pictures in enumerate((old, new)):
+                place = Path(d) / str(i)
+                place.mkdir()
+                for stage, im in (pictures or {}).items():
+                    im.save(place / f"{stage}.png")
+                sides.append(RuntimeError("途中で落ちた") if pictures is None else (place, 1.0))
+            with mock.patch.object(nw, "stages_of", side_effect=sides), mock.patch.object(nw, "tree_of"), \
+                    mock.patch.object(nw, "_git", return_value="0" * 40), mock.patch.object(nw, "source_of", return_value=room()), \
+                    mock.patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(StringIO()), \
+                    mock.patch.object(sys, "argv", ["no_worse.py", "--pictures", "hall", "--report", str(Path(d) / "report")]):
+                return nw.main()
+
+    def test_only_a_finished_and_unharmed_picture_passes(self):
+        good, bad = {"線画": ink(UNDER)}, {"線画": ink(TOP)}
+        for old, new, code in ((good, good, 0), (good, bad, 1), (good, {}, 1), (good, None, 1), ({}, {}, 1), (None, None, 1),
+                               (None, good, 0)):   # 最後の 1 つは、落ちる不具合を直した変更
+            with self.subTest(old=old, new=new):
+                self.assertEqual(self.run_main(old, new), code)
 
 
 class PictureSetTest(unittest.TestCase):
