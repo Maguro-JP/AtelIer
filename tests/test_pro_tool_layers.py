@@ -392,6 +392,121 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), final), 12.0)
 
 
+    def _lit(self):
+        """影とハイライトの工程の絵（下塗りの絵に、暗い面と明るい点を足した物）"""
+        shadow = painted()
+        ImageDraw.Draw(shadow).rectangle([35, 100, 60, 180], fill=(40, 45, 120))
+        light = shadow.copy()
+        ImageDraw.Draw(light).ellipse([80, 40, 92, 52], fill=(255, 250, 240))
+        return shadow, light
+
+    def _hide(self, name):
+        layer = self.layer(name)
+        layer.visible = False
+        self.w.canvas.rebuild()
+        return layer
+
+    def test_mend_layer_name_does_not_collide_after_one_was_deleted(self):
+        """直しのレイヤーを 1 枚消したあとの直しは、残っている直しのレイヤーと同じ名前にならず、残りの物も追跡に残る。
+        前は枚数で番号を決めたので、「直し」を消すと次の直しが今ある「直し2」と同じ名前で立ち、覚えが上書きされた（B-570）"""
+        w = self.w
+        self._run(SEQ)
+        first = w._tool_mend_layer("塗り", w._run_layers())
+        second = w._tool_mend_layer("塗り", w._run_layers())
+        for gone, kept in ((first, [second]), (self.layer("塗り"), [second])):
+            w.canvas.layers[:] = [x for x in w.canvas.layers if x is not gone]   # 利用者がレイヤーの欄で消した
+            made = w._tool_mend_layer("塗り", w._run_layers())
+            live = w._run_layers()
+            for x in kept + [made]:
+                self.assertTrue(any(x is v for v in live.values()), f"{x.name} が追跡から外れた")
+            names = [x.name for x in w.canvas.layers]
+            self.assertEqual(len(names), len(set(names)), names)
+            self.assertGreater(names.index(made.name), names.index(second.name))   # 新しい直しは前の直しの上
+
+    def test_hidden_phase_layer_stays_tracked_under_its_own_name(self):
+        """利用者が隠した工程のレイヤーに同じ工程の絵がもう一度届いたら、隠したレイヤーは隠したまま、新しいレイヤーに描く。
+        2 枚は別の名前で、どちらも追跡に残り、描き終わりの置き換えで隠したレイヤーを捨てない（B-571）"""
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        w = self.w
+        self._run(SEQ)
+        old = self._hide("塗り")
+        before = np.asarray(qimage_to_pil_rgba(old.image)).copy()
+        again = painted()
+        again.paste((250, 120, 120), (40, 110, 80, 160))
+        self.send("下塗り", again, 6)
+        names = [x.name for x in w.canvas.layers]
+        self.assertEqual(len(names), len(set(names)), names)
+        self.assertTrue(any(old is v for v in w._run_layers().values()), "隠したレイヤーが追跡から外れた")
+        self.assertIsNot(self.layer("塗り"), old)
+        w._tool_replace()
+        self.assertTrue(any(old is x for x in w.canvas.layers), "隠したレイヤーが描き終わりの置き換えで消えた")
+        self.assertFalse(old.visible)
+        self.assertTrue(np.array_equal(np.asarray(qimage_to_pil_rgba(old.image)), before))
+
+    def test_final_equal_to_the_canvas_leaves_no_empty_finish_layer(self):
+        """仕上げの工程が届かない回で、描き終わりの絵がキャンバスの見え方と同じなら、何も描いていない「仕上げ」を残さない（B-572）"""
+        shadow, light = self._lit()
+        self._run(SEQ)
+        self.send("影", shadow, 6, {"layer": "影", "tool": "brush"})
+        self.send("ハイライト", light, 7, {"layer": "ハイライト", "tool": "brush"})
+        self._place_final(self.flat().convert("RGB"))
+        self.assertNotIn("仕上げ", [x.name for x in self.w.canvas.layers])
+
+    def test_mend_that_paints_nothing_leaves_no_empty_layer(self):
+        """直しの絵が前の絵と見て分かるほど違わず、筆が何も置かなかった回は、空の直しのレイヤーを残さない（B-573）"""
+        self._run(SEQ)
+        self.send("下塗り", painted(), 6)
+        empty = [x.name for x in self.w.canvas.layers if "（直し" in x.name and not self.w._painted(x)]
+        self.assertEqual(empty, [])
+
+    def test_mends_of_the_check_and_of_a_resent_picture_are_all_tracked(self):
+        """確かめが塗り直したあとに同じ工程の絵がもう一度届いても、直しのレイヤーは全部が別の名前で追跡に残る（B-570）"""
+        w = self.w
+        shadow, light = self._lit()
+        self._run(SEQ)
+        self.send("影", shadow, 6, {"layer": "影", "tool": "brush"})
+        self.send("ハイライト", light, 7, {"layer": "ハイライト", "tool": "brush"})
+        self.assertIsNotNone(self.layer("ハイライト（直し）"), "確かめが塗り直していない（この試験の前提）")
+        again = light.copy()
+        ImageDraw.Draw(again).ellipse([40, 40, 60, 60], fill=(255, 250, 240))
+        self.send("ハイライト", again, 8, {"layer": "ハイライト", "tool": "brush"})
+        names = [x.name for x in w.canvas.layers]
+        self.assertIn("ハイライト（直し2）", names)
+        self.assertEqual(len(names), len(set(names)), names)
+        live = list(w._run_layers().values())
+        for x in w.canvas.layers:
+            if "（直し" in x.name:
+                self.assertTrue(any(x is v for v in live), f"{x.name} が追跡から外れた")
+
+    def test_stop_during_the_check_leaves_no_empty_mend_layer(self):
+        """確かめが立てた直しのレイヤーに筆が何も置かないうちに止めた回も、空のレイヤーを残さない（B-573）"""
+        w = self.w
+        self._run(SEQ[:4])
+        img = painted()
+        img.info[phases.PHASE_TAG] = {"phase": "下塗り", "no": 5, "need": 5, "total": 5, "layer": "塗り", "tool": "brush"}
+        w.show_preview(img)
+        q = w._pro_tool_queue
+        q.rate = 50.0
+        for _ in range(200000):
+            if q.current == "塗りの確かめ" or not q.active():
+                break
+            q.step(1 / 30)
+        self.assertEqual(q.current, "塗りの確かめ")
+        q.finish()
+        self.assertEqual([x.name for x in w.canvas.layers if "（直し" in x.name and not w._painted(x)], [])
+
+    def test_unknown_phase_is_told_not_silently_put_on_the_base_layer(self):
+        """レイヤーの種類の引けない印の絵は、捨てずに「塗り」に置くが、黙って置かずに知らせる（B-574）"""
+        w = self.w
+        said = []
+        with mock.patch.object(w, "say", side_effect=lambda text, *a, **k: said.append(text)):
+            self.send("下塗り", painted(), 1)
+            self.assertEqual(said, [])
+            self.send("知らない工程", painted(), 2)
+            self.send("知らない工程", painted(), 3)
+        self.assertEqual(len([t for t in said if "知らない工程" in t]), 1, said)
+
+
 def _run_base():
     from tests import test_reveal_pro_only as RP
     return RP.Base
@@ -466,8 +581,19 @@ class ProRunReachesLayersTest(_run_base()):
         # 窓には届いた工程のレイヤーが、設計の表の順に下から 1 枚ずつ立っている（清書も表の順で、色のレイヤーの下。
         # decisions.md 2026-12-05。線を強調する画風の線は、一番上の線の重ねが受け持つ）
         # 崩れが残って終わった回は、見えている一番上のレイヤーの名前に「（検品を通っていない）」が付くので、印の前の種類で数える
-        names = [l.name.split("（")[0] for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
+        # 確かめが塗り直した回の「（直し）」は工程のレイヤーと別に数える（前は「（」で切り、「明暗（直し）」を 2 枚目の「明暗」と数えた）。
+        # 直しのレイヤーは、名前が重ならず、空でなく、直した工程のレイヤーより上で、次の工程のレイヤーより下にある
+        phase_layers = [l for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
+        names = [l.name.split("（")[0] for l in phase_layers if "（直し" not in l.name]
         self.assertEqual(names, list(want))
+        every = [l.name for l in phase_layers]
+        self.assertEqual(len(every), len(set(every)), every)
+        order = [pro.KINDS.index(l.name.split("（")[0]) for l in phase_layers]
+        self.assertEqual(order, sorted(order), every)
+        for i, l in enumerate(phase_layers):
+            if "（直し" in l.name:
+                self.assertTrue(i > 0 and order[i - 1] == order[i], every)
+                self.assertTrue(w._painted(l), f"{l.name} が空のまま残った")
         if self.studio.last_passed is False:
             results = [layer for layer in w.canvas.layers if layer.name.split("（")[0] in pro.KINDS]
             self.assertIn("検品を通っていない", results[-1].name)
