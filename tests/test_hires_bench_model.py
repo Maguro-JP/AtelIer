@@ -71,10 +71,16 @@ class EndingTest(unittest.TestCase):
         self.assertIn("「animagine」", said)
         self.assertNotIn("時間内に", said)
 
-    def test_a_run_that_never_ended_is_not_called_a_crash(self):
+    def test_no_record_of_the_end_is_not_called_a_timeout(self):
+        """始まる前に落ちた回と、起動役ごと強制終了された回も、終わりの記録が無い。時間切れと決めつけない"""
         with TemporaryDirectory() as d:
+            said = self.said(Path(d))
+            self.assertIn("台は始まっていません", said)
+            self.assertNotIn("時間内に", said)
             (Path(d) / "run.log").write_text("描いています\n", encoding="utf-8")
-            self.assertIn("終わりませんでした", self.said(Path(d)))
+            said = self.said(Path(d))
+        for words in ("終わりの記録がありません", "時間切れか", "強制終了", "描いています"):
+            self.assertIn(words, said)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess  # nosec B404  利用者が置いた描画モデルを、決めた命令の並びで動かす（シェルは通さない）
 import tempfile
 import threading
@@ -32,6 +34,20 @@ from atelier.dev.draw_state import Target
 # 描画モデルが何も書かず、AtelIer のほかの描く作業も進まない間が、この秒だけ続いたら止める。考えた長さの全体では切らない。
 # 本体の言葉の模型の見張り（180 秒）は模型の中の進みを見るが、外の処理は中が見えないので、黙って考える物を切らないよう長くする（私の推測の値）
 STALL_SECONDS = 600.0
+
+
+def end_all(proc) -> None:
+    """描画モデルの処理を、その中で始まった処理ごと止める。command が sh や bat の包みだと、直接の子だけ止めても本物のモデルが動き続ける"""
+    try:
+        if os.name == "nt":
+            taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
+            subprocess.run([str(taskkill), "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,  # nosec B603
+                           stderr=subprocess.DEVNULL, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)   # start_new_session で始めたので、組の番号は処理の番号と同じ
+    except (OSError, subprocess.TimeoutExpired):   # もう 1 つも残っていないか、まとめて止められない。下で直接の子だけは必ず止める
+        pass
+    proc.kill()   # 終わった処理には何もしない
 
 
 @dataclass
@@ -59,8 +75,8 @@ class DrawModelAdvisor:
     def stop(self):
         self._stopped = True
         proc = self._proc
-        if proc is not None and proc.poll() is None:
-            proc.kill()
+        if proc is not None:
+            end_all(proc)
 
     def propose(self, req: Request) -> Proposal:
         with tempfile.TemporaryDirectory(prefix="atelier-dev-") as tmp:
@@ -73,11 +89,15 @@ class DrawModelAdvisor:
                        "canvas_size": list(req.canvas_size), "tools": req.tools, "canvas": str(canvas_png),
                        "layer_image": str(layer_png), "reference": req.reference or None}
             self._proc = subprocess.Popen(list(self.model.command), cwd=str(self.model.folder), stdin=subprocess.PIPE,  # nosec B603
-                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          start_new_session=os.name != "nt")   # end_all が、中で始まった処理まで届くように
+            finished = False
             try:
                 out, err = self._talk(self._proc, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                finished = not self._stopped
             finally:
-                self._proc.kill()   # 固まった・止めた処理を残さない（終わった処理には何もしない）
+                if not finished:
+                    end_all(self._proc)   # 固まった・止めた処理を残さない
                 self._proc.wait()   # 渡した絵を消す前に、読んでいる処理が終わるのを待つ
                 code, self._proc = self._proc.returncode, None
         if self._stopped:

@@ -312,7 +312,7 @@ class DrawModelProcessTest(unittest.TestCase):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         self.draw = model_home(self.folder)
 
-    def ask(self, script: str, stall: float, stopped: bool = False):
+    def ask(self, script: str, stall: float, stopped: bool = False, stop_after: float = 0):
         """script のモデルに、stall 秒の見張りで頼む。終わらなければ、試験の側で落とす"""
         from PySide6.QtGui import QImage
         from atelier.dev import draw_advisor, draw_model_find
@@ -329,6 +329,9 @@ class DrawModelProcessTest(unittest.TestCase):
         with mock.patch.object(draw_advisor, "STALL_SECONDS", stall, create=True):
             worker = draw_advisor.Worker(advisor, request, lambda proposal, why: got.append((proposal, why)))
             worker.start()
+            if stop_after:   # 動いている間に「止める」が押された
+                time.sleep(stop_after)
+                advisor.stop()
             worker.join(40)
         self.assertTrue(got, "問い合わせが終わりませんでした")
         return got[0]
@@ -355,6 +358,31 @@ class DrawModelProcessTest(unittest.TestCase):
                 self.assertIn("進みませんでした", why)
         time.sleep(7)
         self.assertFalse(mark.exists(), "固まったモデルの処理が残っています")
+
+    def test_stopping_reaches_the_model_inside_a_wrapper(self):
+        """model.json の command が sh や bat の包みでも、中で動く本物の処理を残さない（固まったときも「止める」も、包みが先に終わったときも）"""
+        mark = self.folder / "alive"
+        inner = self.draw / "fake" / "inner.py"
+        inner.write_text(f"import time\ntime.sleep(8)\nopen({str(mark)!r}, 'w').close()\ntime.sleep(600)\n", encoding="utf-8")
+        manifest = self.draw / "fake" / "model.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        if os.name == "nt":
+            wrappers = {"run.bat": f'@echo off\r\n"{sys.executable}" inner.py\r\necho end\r\n'}
+        else:
+            wrappers = {"run.sh": f'#!/bin/sh\n"{sys.executable}" inner.py\necho end\n',
+                        "leave.sh": f'#!/bin/sh\n"{sys.executable}" inner.py &\n'}
+        for name, text in wrappers.items():
+            for press in (False, True):
+                with self.subTest(name, press=press):
+                    wrapper = self.draw / "fake" / name
+                    wrapper.write_text(text, encoding="utf-8", newline="")
+                    wrapper.chmod(0o755)
+                    manifest.write_text(json.dumps({**data, "command": [name]}), encoding="utf-8")
+                    proposal, why = self.ask("", 600 if press else 2, stop_after=2 if press else 0)
+                    self.assertIsNone(proposal)
+                    self.assertIn("止めました", why)
+        time.sleep(8)
+        self.assertFalse(mark.exists(), "包みの中の処理が残っています")
 
     def test_stopping_before_the_model_starts_leaves_nothing_running(self):
         self.assertEqual(self.ask("import time\ntime.sleep(600)", 600, stopped=True), (None, "RuntimeError: 止めました"))

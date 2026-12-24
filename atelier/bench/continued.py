@@ -92,12 +92,15 @@ def outcome(out: Path) -> str:
 
 
 def why_failed(out: Path) -> str:
-    """failed の訳。落ちた台は終了コードと記録の最後の行、終わらなかった台は時間（混ぜて言うと、長い記録を開くまで分からない）"""
-    if not (out / "exit").exists():
-        return "台が時間内に終わりませんでした"
+    """failed の訳。落ちた台は終了コードと記録の最後の行、終わりの記録が無い回は、分かっている所まで（混ぜて言うと、長い記録を開くまで分からない）"""
     log = out / "run.log"
-    lines = [x for x in log.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()] if log.exists() else []
-    return f"台が終了コード {(out / 'exit').read_text().strip()} で落ちました: {lines[-1] if lines else '記録がありません'}"
+    if not log.exists():
+        return "台は始まっていません（この前の段で落ちたか、起動できませんでした）"
+    lines = [x for x in log.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+    last = lines[-1] if lines else "何も書いていません"
+    if not (out / "exit").exists():   # 時間切れと、起動役ごとの強制終了は、残った物からは見分けられない
+        return f"台の終わりの記録がありません（時間切れか、起動役ごと強制終了されました）。記録の最後の行: {last}"
+    return f"台が終了コード {(out / 'exit').read_text().strip()} で落ちました: {last}"
 
 
 def passed(out: Path) -> bool:
