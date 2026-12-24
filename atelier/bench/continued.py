@@ -104,7 +104,8 @@ def launch(script: str, out: Path) -> int:
     out.mkdir(parents=True, exist_ok=True)
     for name in ("exit", ".log_offset"):   # 前のジョブの終わり方を、この処理の物と読み違えない
         (out / name).unlink(missing_ok=True)
-    env = {**os.environ, **{k: str(v) for k, v in json.loads(os.environ.get("BENCH_ENV") or "{}").items()}}
+    # 入力を付けずに動かした回は、空の欄が null で届く。文字の「None」にすると、その名前の模型を取りに行って落ちる
+    env = {**os.environ, **{k: "" if v is None else str(v) for k, v in json.loads(os.environ.get("BENCH_ENV") or "{}").items()}}
     with (out / "run.log").open("wb") as log:
         code = subprocess.run([sys.executable, "-u", "-m", f"atelier.bench.{script}", str(out)], env=env, stdout=log, stderr=subprocess.STDOUT).returncode
     (out / "exit").write_text(str(code))
