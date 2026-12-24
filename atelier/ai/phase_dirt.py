@@ -45,9 +45,10 @@ def speck_mask(image):
     import numpy as np
     from PIL import ImageFilter
     from scipy import ndimage
+    from atelier.ai.morphology import banded
     im = image.convert("RGB")
     a = np.asarray(im, np.int16)
-    med = np.asarray(im.filter(ImageFilter.MedianFilter(7)), np.int16)
+    med = np.asarray(banded(im, ImageFilter.MedianFilter(7)), np.int16)
     dev = np.abs(a - med).max(axis=2)
     strong = dev > MARK_DIFF
     if not strong.any():

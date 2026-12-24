@@ -75,7 +75,7 @@ class ReplayJob:
         self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
         self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
         self.allow_white = allow_white  # 色の上に紙の白を置いてよいか（ハイライトの白い光だけ）
-        self.under = under              # 上のレイヤーの線に隠れる所（human_paint.plan の under）
+        self.under = under              # 上のレイヤーの線に隠れる所（human_paint.plan の under）。配列を返す関数でもよい
         self.before = before.convert("RGB")
         self._make = after if callable(after) else None
         self.after = None if callable(after) else after.convert("RGB")
@@ -112,6 +112,8 @@ class ReplayJob:
         self._box = None          # 前に画面へ写してから筆が画素を置いた所の四角 (y0, y1, x0, x1)
         self._part = None         # 筆先が途中まで進んだ区切り [運びの番号, 射影の順の画素, 射影, 置いた数]
         self._shown_value = None  # この回の advance で置いた色 (R, G, B, A)。1 回に 2 色を置かない（#466）
+        self._rounds: list = []   # 塗る回ごとの画素の数（human_paint.plan の rounds。1 回目が全体、2 回目からは手本と違って残った所）
+        self._laid = 0            # 筆が置いた画素の数（回をまたいだ合計）
         self._soft = None         # 明暗の膜の、粒をならした手本に合わせた画素ごとの値（_light_values。human_paint.plan の soft）
 
     # ---- 裏のスレッド: 筆の運びを先に作る ----
@@ -138,9 +140,12 @@ class ReplayJob:
             # 画素ごとの値は、色を選ぶための手本としてだけ渡す（筆の丸の中に手本の画素を写さない。#432）
             # 差は下の見え方に重ねた結果で測る（半透明の膜の色を、膜の値の近さだけで選ぶと、重ねた結果が手本から外れた。#465）
             below = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
+            if callable(self.under):   # 手本と同じく、重い計算を画面のスレッドでしない
+                self.under = self.under()
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
                                              under=self.under, values=values, below=below, exact=self.exact,
-                                             cover=self.opaque, smooth=self.exact or (self.light and not self.broad), soft=soft):
+                                             cover=self.opaque, smooth=self.exact or (self.light and not self.broad), soft=soft,
+                                             rounds=self._rounds):
                 with self._room:
                     while not self._closed and len(self._events) - self._at >= self.AHEAD_MAX:
                         self._room.wait(1.0)
@@ -440,6 +445,7 @@ class ReplayJob:
         flat = self._layer.reshape(-1, 4)
         flat[idx] = self._value
         self._placed.reshape(-1)[idx] = True
+        self._laid += len(idx)
         self.dirty = True
         if len(idx):
             self._shown_value = tuple(int(v) for v in self._value)
@@ -460,6 +466,18 @@ class ReplayJob:
     def _finish(self):
         self.done = True
         self._pos = None
+
+    def progress(self):
+        """筆の進み (何回目か, その回の塗る画素のうち塗った割合)。1 回目は塗る所の全体、2 回目からは手本と違って残った所の塗り直し。
+        まだ塗っていない（塗る順を作っている）ときは None"""
+        done = self._laid
+        rounds = list(self._rounds)   # 裏の計算が足していくので、写してから読む
+        if not done or not rounds:
+            return None
+        for i, n in enumerate(rounds, 1):
+            if done < n or i == len(rounds):
+                return i, min(1.0, done / n)
+            done -= n
 
     @property
     def tip(self):

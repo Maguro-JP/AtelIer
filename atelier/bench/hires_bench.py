@@ -27,6 +27,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -363,6 +364,22 @@ def default_model() -> str:
     return checked[0].repo if checked else "cagliostrolab/animagine-xl-4.0"
 
 
+def count_midway(out: Path, w, mid, first, seconds: float, said: list) -> None:
+    """描いている途中の見え方 mid と、その時点の数字を残す（描き終わりを待つ輪から、別のスレッドで呼ぶ）"""
+    from atelier.paint import pro_layers as pro
+    try:
+        mid.save(out / "midway.png")
+        if first is None:
+            return
+        got = defects(np.asarray(mid), np.asarray(on_paper(pro.fit(first, mid.size))))
+        got.pop("masks")
+        got["canvas_vs_target"] = canvas_gap(w, mid)
+        (out / "midway.json").write_text(json.dumps({"minutes": round(seconds / 60, 1), "said": said, "defects": got},
+                                                    ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:   # noqa: BLE001  途中の数字が残らなくても台は止めない（理由は記録に出す）
+        print(f"途中の数字を残せませんでした: {type(e).__name__}: {e}", flush=True)
+
+
 def run(out: Path) -> dict:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     out.mkdir(parents=True, exist_ok=True)
@@ -448,6 +465,7 @@ def run(out: Path) -> dict:
         last_note = t0
         last_keep = t0
         stage_seen: set = set()
+        counting = None
         while True:   # 描き終わるまで待つ（回数・秒で切らない）
             qapp.processEvents()
             time.sleep(0.01)
@@ -466,13 +484,13 @@ def run(out: Path) -> dict:
                 print(f"描いています（{(last_note - t0) / 60:.0f} 分、{memory_note()}）: {said[-1] if said else ''}", flush=True)
                 # 時間の上限で切られても、途中の絵と、その時点の数字が残る
                 mid = qimage_to_pil(w.canvas.flatten()).convert("RGB")
-                mid.save(out / "midway.png")
-                if painter.first is not None:
-                    got = defects(np.asarray(mid), np.asarray(on_paper(pro.fit(painter.first, mid.size))))
-                    got.pop("masks")
-                    got["canvas_vs_target"] = canvas_gap(w, mid)
-                    (out / "midway.json").write_text(json.dumps({"minutes": round((last_note - t0) / 60, 1), "said": said[-5:],
-                                                                "defects": got}, ensure_ascii=False, indent=1), encoding="utf-8")
+                # 数えるのは別のスレッド。前はこの輪（画面のスレッド）で数え、測っている窓を台が 29〜50 秒止めた（B-552）
+                if counting is None or not counting.is_alive():
+                    counting = threading.Thread(target=count_midway, args=(out, w, mid, painter.first, last_note - t0, said[-5:]),
+                                                daemon=True)
+                    counting.start()
+        if counting is not None:
+            counting.join()
         for _ in range(50):
             qapp.processEvents()
         keep_stages(out, stage_seen)

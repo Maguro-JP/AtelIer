@@ -348,7 +348,8 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
             inpaint = StableDiffusionXLInpaintPipeline(**parts)   # 読んだ模型の部品をそのまま使う（模型を 2 度読まない）
         mask = region_mask(image.size, regions)   # 枠に沿った楕円。枠の外を大きく塗り直さない（engine.region_mask）
         # なじませるのは囲みの内側だけ。囲みをぼかして外へ広げると、囲みの外の画素まで変わった
-        soft = ImageChops.multiply(mask.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(4)), mask)
+        from atelier.ai.morphology import shrink_image
+        soft = ImageChops.multiply(shrink_image(mask, 9).filter(ImageFilter.GaussianBlur(4)), mask)
         # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。依頼の文（場面の説明）をそのまま渡すと、
         # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。phases の fix_words と同じ決まり）
         words = fix_words(regions) or prompt

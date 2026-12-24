@@ -124,6 +124,30 @@ class PlusShadeRedoNoBlackDotsTest(unittest.TestCase):
         want = np.asarray(second, np.float32) @ W8
         self.assertLess(float(np.abs(end - want).max()), 3.0, "描き終わりが 2 回目の影の絵にならない")
 
+    def test_changed_inputs_do_not_bring_the_calculation_back_to_the_window(self):
+        """仮に置くときと確定のときに、計算に渡す物が先の計算と食い違っても、重い計算（実寸で 3 秒以上）を画面のスレッドで
+        求め直さない（B-552）。仮に置くときの食い違いは裏で求め直し、確定は筆が見せた物をそのまま置く"""
+        import threading
+        from unittest import mock
+        from atelier.app.window import results_and_progress as rp
+        self.w._pro_put(base(), "塗り", exact_color=True)
+        on_window, compared = [], []
+        real, same = rp._stage_layer_content, rp._same_inputs
+
+        def content(*args):
+            on_window.append(threading.current_thread() is threading.main_thread())
+            return real(*args)
+
+        def differs(a, b):
+            compared.append(1)
+            # 初めの 1 回（仮に置くとき）と、2 回より後（確定）は食い違う
+            return same(a, b) if len(compared) == 2 else False
+        with mock.patch.object(rp, "_stage_layer_content", content), mock.patch.object(rp, "_same_inputs", differs):
+            _start, frames, _end, receipt = self.brush("影", shaded((14, 20, 60, 100), 0.5))
+        self.assertTrue(frames, "影の筆が動かない（試せていない）")
+        self.assertTrue(receipt.get("accepted"), receipt.get("reason"))
+        self.assertEqual([False, False], on_window, "色の工程の中身を画面のスレッドで求めた")
+
 
 if __name__ == "__main__":
     unittest.main()

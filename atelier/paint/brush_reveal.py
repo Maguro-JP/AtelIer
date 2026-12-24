@@ -622,7 +622,8 @@ class Plan:
         stages.append(("outline", t0, len(segs)))
         # 3. 大きな面: 平塗りの色でつながった大きな塊を、輪郭から内へ塗る
         a = Image.fromarray(self.A.astype(np.uint8))
-        flat = np.asarray(a.filter(ImageFilter.ModeFilter(7)).filter(ImageFilter.MedianFilter(5)), np.int32)
+        from atelier.ai.morphology import banded
+        flat = np.asarray(banded(banded(a, ImageFilter.ModeFilter(7)), ImageFilter.MedianFilter(5)), np.int32)
         # 周りと違う色で塗られた細い部分を、平滑化で消えた縁のにじみと区別する。
         high = ndimage.maximum_filter(self.A, size=(2, 2, 1))
         low = ndimage.minimum_filter(self.A, size=(2, 2, 1))
