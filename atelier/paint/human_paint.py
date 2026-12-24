@@ -438,7 +438,9 @@ def _film_faces(goal, base, pending, h, w, cost: float, clear: bool, allow_white
             if level == len(FACE_LEVELS):
                 break
             continue
-        # 互いに一番近い組だけをまとめる。同じ近さが並ぶ所は、わずかな揺れで組を決める（番号の順だと 1 回に少ししかまとまらない）
+        # 互いに一番近い組と、その組のどちらかが一番近い隣の広がりを、1 回でまとめる。組だけを 1 つずつまとめると、広い平らな面が
+        # 1 回に 1 つしか隣を取り込めず、なめらかな 1200×1600 の絵で 8,755 回・292 秒かかった。
+        # 同じ近さが並ぶ所は、わずかな揺れで組を決める（番号の順だと 1 回に少ししかまとまらない）
         near = near[np.argsort(more[near] + rng.random(len(near)) * cost * 0.02)[::-1]]
         a, c = one[near], two[near]
         rank = np.arange(len(near), 0, -1)
@@ -447,13 +449,21 @@ def _film_faces(goal, base, pending, h, w, cost: float, clear: bool, allow_white
         best[a] = rank      # 遠い組から順に書くので、最後に残るのは一番近い組
         best2[c] = rank
         best = np.where((best2 > 0) & ((best == 0) | (best2 < best)), best2, best)
-        both = (best[a] == rank) & (best[c] == rank)
-        to = np.arange(k)
-        to[c[both]] = a[both]
-        grew = np.zeros(k, bool)
-        grew[a[both]] = True
-        stay = np.flatnonzero(to == np.arange(k))
-        to = (np.cumsum(to == np.arange(k)) - 1)[to]
+        me = np.arange(k)
+        has = best > 0
+        beside = me.copy()   # 広がりごとの、一番近い隣
+        beside[has] = (a + c)[len(near) - best[has]] - me[has]
+        pair = has & (best[beside] == best)
+        core = np.where(pair, np.minimum(me, beside), me)
+        to = np.where(has & ~pair & pair[beside], core[beside], core)
+        # 隣をまとめて取り込んで、差が 1 つあたりの境を超えて増える所は、組だけをまとめる
+        joined = np.stack([np.bincount(to, q[:, i], k) for i in range(q.shape[1])], axis=1)
+        joined[joined[:, 0] == 0, 0] = 1.0
+        worse = _film_fit(joined, clear)[3] - np.bincount(to, err, k)
+        to = np.where((worse > cost * FACE_LEVELS[level] * (np.bincount(to, minlength=k) - 1))[to], core, to)
+        grew = np.bincount(to, minlength=k) > 1
+        stay = np.flatnonzero(to == me)
+        to = (np.cumsum(to == me) - 1)[to]
         grew = grew[stay]
         k = len(stay)
         q = np.stack([np.bincount(to, q[:, i], k) for i in range(q.shape[1])], axis=1)

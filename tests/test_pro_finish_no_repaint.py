@@ -64,6 +64,17 @@ class FinishDoesNotRepaintTest(unittest.TestCase):
         self.assertLessEqual(float(gap.mean()), GAP_MAX, "筆を減らして、手本から離れた")
         self.assertEqual(int((gap > hp.FINISH).sum()), 0, "仕上げのあとに手本から外れた画素がある")
 
+    def test_a_wide_smooth_picture_is_gathered_in_few_turns(self):
+        """B-550: 広い平らな面が 1 回に 1 つしか隣を取り込めず、なめらかな絵で広がりをまとめる計算が画素の数だけ延びた
+        （600×800 で 1,920 回、描き始めまで 45 秒）。まとめる回は絵の広さによらず少ない（いまは 35 回ほど）"""
+        from unittest import mock
+        from atelier.paint import human_paint as hp
+        yy, xx = np.mgrid[0:400, 0:300]
+        goal = np.clip(np.stack([2 * xx + 60, 2 * yy + 40, 0 * xx + 90], axis=2), 0, 255).astype(np.float32).reshape(-1, 3)
+        with mock.patch.object(hp, "_film_fit", side_effect=hp._film_fit) as fit:
+            hp._film_faces(goal, np.full_like(goal, 255), np.arange(len(goal)), 400, 300, hp.FACE_COST, True, True)
+        self.assertLess(fit.call_count, 400, "広がりをまとめる回が多すぎる")
+
     def test_the_window_hears_how_far_the_finish_is_painted(self):
         """B-550: 仕上げの間、知らせの文が変わらなかった。筆が何割塗ったかが、減らずに進み、塗る所を全部塗った所まで届く"""
         from PySide6.QtWidgets import QApplication
