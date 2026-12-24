@@ -529,6 +529,25 @@ class WindowTest(unittest.TestCase):
         self.assertIn(mine, [x.uid for x in canvas.layers])
         self.assertEqual((0, 0, 255), canvas.flatten().pixelColor(40, 310).getRgb()[:3], "利用者の絵が隠れた")
 
+    def test_a_stage_layer_deleted_while_paused_is_mended_after_undo(self):
+        """止めている間にアタリを消し、再開してから元に戻す。戻ったアタリを利用者のレイヤーとみて、次の直しを断らない"""
+        lines = [figure_lines(k) for k in (12, 30)]
+        self.start_with(lines[0])
+        canvas, said = self.w.canvas, []
+        self.w._brush_failed = said.append
+        self.w._pro_keep_paused("鍵")
+        canvas.select(next(i for i, x in enumerate(canvas.layers) if x.name == "アタリ"))
+        canvas.delete_layer()
+        self.w._pro_paused_more("鍵")
+        self.w._pro_reset()
+        self.w._pro_resume("鍵")
+        canvas.undo()
+        self.give(lines[0][:3] + lines[1][3:], go_on=True, line_mend={"gone": lines[0][3:], "new": lines[1][3:]})
+        T.drain(self.w)
+        self.assertEqual([], said)
+        self.assertEqual([], self.w._pro_tool_queue.failures)
+        self.assertEqual(1, sum(x.name.startswith("アタリ") for x in canvas.layers))
+
     def test_paint_the_user_added_to_the_atari_layer_stays(self):
         """利用者がアタリのレイヤーに描き足した物は、前の線に重なる所も消えず、隠れない"""
         from PySide6.QtCore import QRect

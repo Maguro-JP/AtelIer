@@ -3954,3 +3954,10 @@
 - 直し（続き）: 実物が残るようになったので、描き終わりの絵を筆で見せている途中に戻すと、戻した絵の上に置いた絵を書いた（確かめで見つけ、Release の前に直した）。戻した回数（`put_backs`）が変わっていれば書かない
 - 残り: 直しの線を引いている途中のレイヤーを戻すと、その回の残りの線は引かれない（次の直しでそろう）
 - 試験: tests/test_atari_no_wait.py の test_undoing_the_mend_itself_does_not_hide_the_users_picture と test_a_deleted_stage_layer_brought_back_by_undo_is_still_the_stage_layer、tests/test_pro_final_live.py の test_undo_while_the_final_is_being_drawn_goes_back_to_the_picture_before（どれも直す前のコードで落ちる）
+
+## B-674 止めている間にアタリを消し、再開してから「元に戻す」と、次の直しが見張りに断られる
+
+- 重さ: 軽い（B-672 の直しの確かめで見つけた。前の版では同じ操作で絵が隠れた）
+- 原因: 再開のとき、キャンバスに今あるレイヤーだけを Pro の物として見張りに渡していた。消えていたレイヤーは、戻ったときに利用者の物とみられた
+- 直し: 止めた回のレイヤーを、消えている物も含めて全部渡す
+- 試験: tests/test_atari_no_wait.py の test_a_stage_layer_deleted_while_paused_is_mended_after_undo（直す前のコードで落ちる）

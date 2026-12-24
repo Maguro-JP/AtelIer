@@ -176,7 +176,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             self._pro_layers, self._pro_src, self._pro_lost = dict(got[0]), dict(got[1]), {}
             self._pro_left = dict(got[3]) if len(got) > 3 else {}
             from atelier.paint import pro_guard
-            pro_guard.adopt(self.canvas, [x for x in got[0].values() if any(x is y for y in self.canvas.layers)])
+            # 止めている間に消したレイヤーも渡す。再開したあとに元に戻すで戻ると、見張りが利用者のレイヤーとみて次の直しを断った
+            pro_guard.adopt(self.canvas, list(got[0].values()))
             if self._pro_live():   # 元に戻すなどで消えたレイヤーは外す
                 # 止める前の初めの 1 手（描く前の並び）を戻す。描き終わりの置き換えをこの 1 手にまとめ、元に戻す 1 回で描く前に戻す。
                 # 前の版の覚え（2 つ組）には無いので None のまま（そのときは置き換えを別の 1 手で積む前の動き）
