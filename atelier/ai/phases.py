@@ -2402,7 +2402,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前は構図ラフと同じ、256 画素に縮めた絵の大きな色の塊の境目（scene_strokes.composition。多くて 24 本）をなぞったので、
         家具の輪郭が数画素ずれて角が落ち、引き出し・枕・布のひだ・小物は 1 本も引かれなかった（B-543）。
         人物の線画と同じに、元の大きさの絵の線を 1 本ずつなぞる（trace_lines）"""
-        from atelier.ai import scene_strokes, trace_lines
+        from atelier.ai import scene_joins, scene_strokes, trace_lines
         precise = still_forms(raw)
         if precise:
             paths, major = precise[3], len(precise[0])
@@ -2416,6 +2416,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # かすんだ遠い山のような薄い境目は、大きな色の塊の境目に沿う所だけを足す（元の絵の画素の上でなぞる）
                 faint = scene_strokes.faint_borders(raw, paths, scene_strokes.composition(raw, detail=True)[0])
                 paths, major = faint + paths, len(faint) + major
+                # 縁の弱い所で切れた角と輪郭を元の絵の縁に沿ってつなぐ（B-550）
+                paths = scene_joins.join(raw, paths)
                 if paths:
                     paths, major = scene_strokes.main_first(paths, major, structure, raw.size)
                 else:   # 線の無いぼけた絵は、色の塊の境目だけが元の絵の形を伝える
