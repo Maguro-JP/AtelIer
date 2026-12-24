@@ -589,6 +589,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if not keep_undo:
             self._leave_document()
         self.document_reset.emit()
+        self._layer_bodies.clear()   # 前の絵のレイヤーの実物は、窓がその絵の覚えに持つ。この絵の元に戻すで書き換えない
         self.layers, self.current = layers, current
         self.front_layer = None   # 絵を替えたら、前の絵のピックアップは外す
         self._spare = None
@@ -1288,6 +1289,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                     if body is not None:
                         body.put_back(kept)
                         back[k] = body
+            else:
+                self._layer_bodies.clear()
             self.layers, self.current = back, cur
             # 元に戻すはレイヤーを控えに置き換えるので、同じレイヤー（番号）にピックアップを付け直す。無くなったら外す
             self.front_layer = next((layer for layer in self.layers if layer.uid == front_uid), None) \
