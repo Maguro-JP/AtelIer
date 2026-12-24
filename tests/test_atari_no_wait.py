@@ -409,11 +409,91 @@ class WindowTest(unittest.TestCase):
         T.drain(self.w)
         self.assertEqual(["アタリ"], self.atari_names())
         self.assertEqual("自分の線", canvas.layers[canvas.current].name, "利用者の選んだレイヤーが動いた")
-        while len(canvas.undo_stack) > steps:
-            canvas.undo()
+        canvas.undo()   # 1 回目で、利用者の線だけが消える
+        self.assertFalse(self.pixels("自分の線")[..., 3].any(), "元に戻す 1 回で、利用者の線が消えない")
+        self.assertEqual(["アタリ"], self.atari_names())
+        self.assertIn("アタリ", self.w._pro_live(), "窓が工程のレイヤーを見失った")
+        canvas.undo()
+        self.assertEqual(steps, len(canvas.undo_stack), "まとめた手を余計に積んだ")
         self.assertIsNone(next(x for x in canvas.layers if x.name == "アタリ").mask)
         self.assertTrue((self.pixels("アタリ") == before).all())
         self.assertFalse(self.pixels("自分の線")[..., 3].any(), "別のレイヤーの絵を戻した")
+
+    def mend_while(self, act):
+        """手の線を直す筆の途中で act() をして、引き終えるまで進める"""
+        old, new = figure_lines(12), figure_lines(30)
+        queue = self.w._pro_tool_queue
+        queue.rate = 1
+        self.give(old[:3] + new[3:], go_on=True, line_mend={"gone": old[3:], "new": new[3:]})
+        for _ in range(44):
+            queue.step(T.DT)
+        while self.w.canvas._tool_live is not None:   # 線を 1 本引き終えた所（draw_stroke は、道具の線の途中では引けない）
+            queue.step(T.DT)
+        self.assertTrue(queue.active(), "筆の途中になっていない")
+        act()
+        T.drain(self.w)
+        self.assertEqual([], queue.failures)
+
+    def test_lines_the_user_draws_during_the_mend_keep_their_undo_and_redo(self):
+        """筆が直している間に利用者が 2 本描いて 1 本戻す。直しのあとも、やり直すと元に戻すが利用者の線に効き、清書で絵が隠れない"""
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QColor, QPainter
+        from atelier.paint.canvas import Layer, blank
+        self.start_with(figure_lines(12))
+        canvas = self.w.canvas
+        mine = Layer("自分の線", blank(*SIZE))
+        p = QPainter(mine.image)
+        p.fillRect(QRect(10, 300, 40, 40), QColor(0, 0, 255))
+        p.end()
+        canvas.layers.append(mine)
+        canvas.rebuild()
+        canvas.select(len(canvas.layers) - 1)
+
+        def red():
+            return int((self.pixels("自分の線")[..., 0] > 200).sum())
+
+        def draw():
+            for x in (20, 60):
+                canvas.draw_stroke([(x, 350), (x + 20, 370)], color="#ff0000", size=8)
+            canvas.undo()
+        self.mend_while(draw)
+        one = red()
+        self.assertGreater(one, 0)
+        self.assertEqual(1, len(canvas.redo_stack), "直しをまとめると、やり直すが消えた")
+        canvas.redo()
+        self.assertGreater(red(), one)
+        canvas.undo()
+        canvas.undo()
+        self.assertEqual(0, red())
+        self.give([dict(x, tool="pen", color=(20, 20, 20)) for x in figure_lines(30)], layer="清書", tool="pen")
+        T.drain(self.w)
+        self.assertNotIn("紙", [x.name for x in canvas.layers], "描いている途中に白い紙を足した")
+        self.assertFalse(next(x for x in canvas.layers if x.name == "アタリ").visible)
+        self.assertEqual((0, 0, 255), canvas.flatten().pixelColor(30, 320).getRgb()[:3], "利用者の絵が隠れた")
+
+    def test_paint_the_user_added_to_the_atari_layer_stays(self):
+        """利用者がアタリのレイヤーに描き足した物は、前の線に重なる所も消えず、隠れない"""
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QColor, QPainter
+        self.start_with(figure_lines(12))
+        canvas = self.w.canvas
+        p = QPainter(next(x for x in canvas.layers if x.name == "アタリ").image)
+        p.fillRect(QRect(192, 200, 12, 16), QColor(200, 0, 0))
+        p.end()
+        canvas.rebuild()
+        self.mend_while(lambda: None)
+        self.assertEqual(["アタリ"], self.atari_names())
+        self.assertTrue((self.pixels("アタリ")[200:216, 192:204, 3] == 255).all(), "描き足した所が欠けた")
+
+    def test_a_mend_layer_the_user_renamed_is_kept(self):
+        """筆の途中で利用者が名前を変えた直しのレイヤーは、まとめて消さない"""
+        self.start_with(figure_lines(12))
+        canvas = self.w.canvas
+
+        def rename():
+            next(x for x in canvas.layers if x.name == "アタリ（直し）").name = "私の手"
+        self.mend_while(rename)
+        self.assertIn("私の手", [x.name for x in canvas.layers])
 
 
 class MergeTest(unittest.TestCase):
