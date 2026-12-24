@@ -342,6 +342,10 @@ GPEN_KEEP = 1.2        # ならした道が線画の道から離れてよい距�
 GPEN_BODY = (0.7, 0.16)   # 線の胴の筆圧（両端の間の一番細い所と、真ん中の膨らみ）。胴を一番太い所より細くし、重なりの所だけを太らせる（私の推測）
 GPEN_SWELL = 0.3       # 重なりの所（ほかの線の端が触れる所）で足す筆圧。G ペンは線が合わさる所で筆圧が掛かりインクが溜まる（私の推測）
 GPEN_SWELL_REACH = 2.5  # 太らせる範囲（その線の太さの何倍の距離か）（私の推測）
+CLOSE_POWER = 0.7      # 小さく写った顔の周りで線を細くする割合（close_up の大きさの比の何乗か）。比のまま（1 乗）では 1 画素を切り、線が灰色に薄れる（私の推測）
+CLOSE_REACH = (1.3, 2.5)   # 細くする広さ（2 つの目の間の倍）。内側まで一番細く、外側で元の太さに戻る。前髪まで入り、頭の外の縁と肩では体の線の太さへ戻る（私の推測）
+CLOSE_BOLD = 0.6       # 清書の上まぶたと G ペンの線（顔・髪・服の形の輪郭）の細り方（割合の何乗か）。ほかの線と同じだけ細くすると、全身を見たとき顔だけが薄く抜けた（私の推測）
+CLOSE_LEAST = 1.0      # 細くした線の下限（画素）。これより細いと縁の薄い画素だけになり、途切れて見える（私の推測）
 # 入り抜きと強弱（2026-12-13、利用者の指摘「線画のクオリティが低すぎる」「全然魅力が見せれてない」）。実寸の剣士の絵で、清書の
 # 細いペンの線（105 本、全体の 6 割）が筆圧一定で両端まで同じ太さの管になり、開いた線のうち入り抜きのある線は 16% だった。
 # 線画の鉛筆も全部が 1.8 画素の 1 つの太さで、紙の目で点線に割れた。人のペン入れは、離れた端を払って細くし、外の輪郭を太く、
@@ -549,7 +553,7 @@ def _joints(paths, reach):
     return out
 
 
-def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=None, light=None, reference=None):
+def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=None, light=None, reference=None, close=None):
     """清書の G ペンのストローク。道は線画の道をならした物（線画から GPEN_KEEP 画素の内）、太さは外の輪郭・中の長い線・細部の
     3 段、筆圧は入り抜きのある形（gpen_pressure）。線の色は墨 1 色"""
     from atelier.paint import tool_motion
@@ -640,7 +644,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
                  "lower": max(GPEN_TIP_PX * 2, 0.5 * max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)),
                  "iris": max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)}
         # 顔の中の線なので細いペンで引く（太さの段はそのまま）
-        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "pen", width_of=lambda tier: round(tiers[tier], 2))
+        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "pen", width_of=lambda tier: _eye_width(tiers[tier], close, CLOSE_BOLD if tier == "lid" else 1.0))
     return strokes
 
 
@@ -785,17 +789,60 @@ def _close_width(w, h):
     return round(max(CLOSE_WIDTH, CLOSE_WIDTH * min(w, h) / 832), 2)
 
 
-def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None, even=False):
+def close_scale(close):
+    """小さく写った顔の周りの線の太さの割合（1 以下）。close は trace_lines.close_up の (中心の横, 縦, 目の間, 大きさの比) か None"""
+    return 1.0 if close is None else min(1.0, close[3] ** CLOSE_POWER)
+
+
+def _eye_width(width, close, keep=1.0):
+    """目の線の太さ（画素）。小さく写った顔では、顔の大きさに合わせて CLOSE_LEAST まで細くする。keep を 1 より小さくすると細り方を弱める"""
+    return round(max(width * close_scale(close) ** keep, min(width, CLOSE_LEAST)), 2)
+
+
+def fit_close(strokes, close, bold=None):
+    """小さく写った顔の周りを、顔の大きさに合う細さで引く。太さは紙の大きさから決めるので、全身の絵の 9 画素の瞳や
+    数画素おきの前髪にも、顔が大きい絵と同じ 3〜6 画素の線が引かれ、隣の線とくっついて塊になった（B-544）。
+    bold は、細り方を弱める道具の名前（清書の G ペン）。点の並びは変えず筆圧だけを下げる（画面の筆も同じ道と筆圧をなぞる）。
+    中心から離れるほど元の太さへなめらかに戻す。筆圧で濃さが変わる画材（鉛筆・木炭）は、下げると薄れて消えるので変えない。
+    目の線は、線どうしの間を太さから決める部品（eye_strokes）が受け持つので、ink で初めから細く引いてある"""
+    least = close_scale(close)
+    if least >= 1.0:
+        return strokes
+    from atelier.paint import stroke_render
+    from atelier.paint.brush import pressure_width
+    cx, cy, gap, _ratio = close
+    inner, outer = (r * gap for r in CLOSE_REACH)
+    out = []
+    for st in strokes:
+        brush = stroke_render.brush_for(st["tool"])
+        if (st["what"].startswith("目・") or not brush.size_pressure or brush.opacity_pressure
+                or all(math.dist(p[:2], (cx, cy)) >= outer for p in st["points"])):
+            out.append(st)
+            continue
+        most = least ** (CLOSE_BOLD if bold == st["tool"] else 1.0)
+        points = []
+        for x, y, p in st["points"]:
+            t = min(1.0, max(0.0, (math.dist((x, y), (cx, cy)) - inner) / (outer - inner)))
+            share = most + (1.0 - most) * t * t * (3 - 2 * t)
+            now = pressure_width(brush, p)
+            want = max(now * share, min(now, CLOSE_LEAST / st["width"]))
+            points.append((x, y, round(min(p, want ** (1.0 / brush.size_curve)), 3)))
+        out.append(dict(st, points=points))
+    return out
+
+
+def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None, even=False, close=None):
     """Trace the measured silhouettes with the app pen and explicit pressure.
     hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる。
     eyes（eye_strokes.find の目の見当、image と同じ大きさの座標）を渡すと、目の所のなぞった道を、上まぶた（太い）・まつ毛の束・
     下まぶた（細い）・瞳の線に替える。None なら前と同じ線。even（Pro の線画）は目の線も主の線と同じ太さで引く（まぶたの強弱は清書の役目）。light（phase_tools.light の光の向き）は G ペンの外の輪郭で
-    影の側を太くする向きで、None なら左上からの光とみる。reference（元の絵）を渡すと、縁の内側に絵の影が落ちている所も太くする"""
+    影の側を太くする向きで、None なら左上からの光とみる。reference（元の絵）を渡すと、縁の内側に絵の影が落ちている所も太くする。
+    close（trace_lines.close_up）を渡すと、目の線を顔の大きさに合う細さにする（ほかの線は fit_close が細くする）"""
     eyes = eye_strokes.for_ink(eyes)
     if eyes:
         paths, major_count = eye_strokes.cut_paths(paths, major_count, eyes, image.size)
     if tool == "gpen":
-        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes, light=light, reference=reference)
+        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes, light=light, reference=reference, close=close)
     is_hair, root = _hair_of(paths, hair)
     w, h = image.size
     width = max(1.8, min(w, h) * 0.003)
@@ -846,7 +893,7 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
         tiers = {"lid": width * 1.4, "lash": width * 1.1, "lower": max(1.2, width * 0.6), "iris": max(width * 0.68, MINOR_WIDTH * 0.75)}
         if even:
             tiers = dict.fromkeys(tiers, width)   # Pro の線画は太さのそろったペンの線まで。強弱は清書が G ペンで付ける
-        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), tool, width_of=lambda tier: round(tiers[tier], 2))
+        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), tool, width_of=lambda tier: _eye_width(tiers[tier], close))
     return strokes
 
 

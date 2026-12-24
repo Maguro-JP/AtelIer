@@ -334,6 +334,10 @@ MOUTH_CORNER = 15.0    # 口の端の点とみる、上下の肌との明るさ�
 MOUTH_WIDE = 0.4         # 口の端の点までつなぐ長さの上限（2 つの目の間の倍。口の幅ほど。筋があることは肌と比べて確かめる。私の推測）
 MOUTH_FAINT = 0.8      # 口の端の点へ続く薄い筋とみる、何も無い肌との深さの差の下限（測った絵では筋が 1.3、肌が 0.1。値は私の推測）
 MOUTH_DIP, MOUTH_SIDE = 1.5, 2.5   # 切れ目に線が続いているとみる、両脇（この画素だけ離れた所）との明るさの差の下限（私の推測）
+RING_SIGMA = 0.8       # 開いた輪を閉じるときに、色の境を測るぼかし（画素。私の推測）
+RING_BEND = 1.4        # 輪になりかけた線とみる、線の長さの下限（両端の間の倍。閉じた口の弧は 1.1 ほど。私の推測）
+RING_STEP = 3.0        # 縁が続いているとみる、色の差の下限（Lab、1 画素あたり。私の推測）
+RING_LONG = 3.0        # 閉じる線の長さの上限（両端の間の倍。私の推測）
 CLOSER_SNAP = 5.0      # 囲みの縁で切れた線の端どうしをつなぐ距離の上限（画素。私の推測）
 
 
@@ -370,6 +374,67 @@ def _split_at(path, boxes, inside):
 
 
 @figure.part("trace_lines.closer")
+def close_up(points, eyes, size, paper=None):
+    """小さく写った顔の (中心の横, 縦, 2 つの目の間, 大きさの比)。paper（線画の紙の大きさ）の座標で返す。比は、目の間が
+    CLOSER_FACE（元の大きさで目の形が取れる顔）の何倍か。目の場所は、測れた瞳（eyes）、無ければ体の点から読む。
+    どちらも無い絵・大きな顔では None"""
+    spots = [e["iris"][:2] for e in eyes or []]
+    if len(spots) != 2:
+        spots = [(points or {}).get("left_eye"), (points or {}).get("right_eye")]
+    if any(p is None for p in spots):
+        return None
+    a, b = spots
+    gap = math.dist(a[:2], b[:2])
+    ratio = gap / (CLOSER_FACE * min(size))
+    if not 0 < ratio < 1:
+        return None
+    sx, sy = (paper[0] / size[0], paper[1] / size[1]) if paper else (1.0, 1.0)
+    return float((a[0] + b[0]) / 2 * sx), float((a[1] + b[1]) / 2 * sy), float(gap * sx), float(ratio)
+
+
+def _closed_rings(reference, inner, box):
+    """口の囲みの中で、輪になりかけて片側が開いた線を、残りの縁の上で閉じる。開いた口の下の縁は、口の中と肌の色が近く、
+    影と光の境とみて切られるので、口が「⊃」の形に割れて見えた（B-544）。両端の間に、色の境が続いて見える所だけを通す"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import color
+    from skimage.graph import route_through_array
+
+    from atelier.ai import stroke_shapes as sh
+    k = 2
+    x0, y0, x1, y1 = (int(v) for v in (box[0] - 2, box[1] - 2, box[2] + 3, box[3] + 3))
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(reference.width, x1), min(reference.height, y1)
+    part = reference.convert("RGB").crop((x0, y0, x1, y1))
+    lab = color.rgb2lab(np.asarray(part.resize((part.width * k, part.height * k), 3)))
+    step = np.sqrt(sum(ndimage.gaussian_gradient_magnitude(lab[..., c], RING_SIGMA * k) ** 2 for c in range(3))) * k   # 1 画素あたりの色の差
+    out = []
+    for path, start, end in inner:
+        dense = np.asarray(_dense(path))
+        length = sum(math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:]))
+        far = math.dist(path[0][:2], path[-1][:2])
+        if start or end or far < 2 or length < RING_BEND * far or not (
+                (dense >= (box[0], box[1])).all() and (dense <= (box[2], box[3])).all()):
+            out.append([path, start, end])
+            continue
+        cells = np.clip(np.rint((dense - (x0, y0) + 0.5) * k - 0.5).astype(int), 0, (step.shape[1] - 1, step.shape[0] - 1))
+        line = np.ones(step.shape, bool)
+        line[cells[:, 1], cells[:, 0]] = False
+        away = ndimage.distance_transform_edt(line)
+        ends = [tuple(int(v) for v in cells[i][::-1]) for i in (-1, 0)]
+        near = np.minimum(*(np.hypot(*(np.indices(step.shape) - np.reshape(e, (2, 1, 1)))) for e in ends))
+        back = (away < 1.5 * k) & (near > 2 * k)   # 引いてある線の上を戻らない
+        route, _cost = route_through_array(np.where(back, 1e4, 1 / (0.3 + step)), *ends, geometric=True)
+        route = np.asarray(route)
+        on = step[route[:, 0], route[:, 1]]
+        if back[route[:, 0], route[:, 1]].any() or np.percentile(on, 20) < RING_STEP or len(route) > RING_LONG * far * k:
+            out.append([path, start, end])
+            continue
+        xy = np.stack([(ndimage.gaussian_filter1d(route[:, a].astype(float), k, mode="nearest") + 0.5) / k - 0.5 + o for a, o in ((1, x0), (0, y0))], 1)
+        whole = [tuple(q[:2]) for q in path] + [tuple(float(v) for v in q) for q in xy[1:-1]] + [tuple(path[0][:2])]
+        out.append([type(path)(sh.rdp(whole, 0.3)), False, False])
+    return out
+
+
 def closer(reference, lines, major, boxes):
     """目と口の囲みの中だけを、CLOSER_ZOOM 倍に大きくしてなぞった線に替える。小さく写った目と口は、線と線の間が数画素しか無く、
     元の大きさのなぞりでは瞳が切れ端になり、まぶたの線が落ちた。囲みの外の道は変えず、縁で切れた端どうしだけをつなぐ"""
@@ -412,7 +477,7 @@ def closer(reference, lines, major, boxes):
                 inner.append([type(p)(sh.rdp(run, 0.3)) if (start or end) else p, start, end])
     if not inner:
         return lines, major
-    inner = mouth_lines(reference, inner, mouth[0], gap)
+    inner = _closed_rings(reference, mouth_lines(reference, inner, mouth[0], gap), mouth[0])
     gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
     first, second = [], []
     for i, p in enumerate(lines):

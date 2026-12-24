@@ -2729,10 +2729,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.ai import focus_lines
             paths, major = focus_lines.sharp(raw, paths, major, draft.size)
         layout = (paths, major)
+        # 小さく写った顔の周りは、線の太さを顔の大きさに合わせる（紙の大きさだけで決めると、瞳と前髪が線で埋まる。B-544）
+        from atelier.ai import trace_lines as _trace
+        close = _trace.close_up(base_points(raw), eyes, raw.size, draft.size) if figure and prefer_quality else None
         eyes = eye_strokes.scale(eyes, raw.size, draft.size)
         # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）
         # Pro で清書が後に来る線画は太さのそろった線（強弱は清書）。線画で終わる頼みと Plus は前のまま
         shade = dict(light=pt.light(raw), reference=raw) if cleanup else ({"even": True} if pro_cleanup_follows else {})
+        if close is not None:
+            shade["close"] = close
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes, **shade) if grid else \
             scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes, **shade)
         strokes = in_medium(strokes)
@@ -2748,6 +2753,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             shadow = st.get("figure_ink_shadow") if same_ink else None
             keep = binary_dilation(ink_source.ink(shadow["contours"] if shadow else draft, draft.size), iterations=2)
         strokes = border_lines.soften(raw, strokes, draft.size, redone, split=cleanup, keep=keep)
+        strokes = scene_strokes.fit_close(strokes, close, tool if cleanup else None)
         if cleanup:
             strokes = redo_cleanup(strokes, redone) if ink_retry else strokes
         strokes = human_order(strokes, draft.size, raw)
