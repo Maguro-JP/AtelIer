@@ -347,7 +347,10 @@ class ProToolDrawMixin:
         existing = np.asarray(qimage_to_pil_rgba(layer.image))
         if kind in pro.LINE_KINDS:
             color = PENCIL_COLOR if tool == "pencil" else None   # 鉛筆は芯の 1 色。色鉛筆・ペンは手本の線の色で 1 色ずつ
-            parts = pro.tool_parts(parts_tag, img.size, canvas.size_px()) if parts_tag else None
+            # 受け持ちは印の線を全部描いて決めるので、裏のスレッドで求める。前はここで求め、清書を描き始めるときに画面が
+            # 1.5 秒止まった（B-552）
+            canvas_px = tuple(canvas.size_px())
+            parts = (lambda: pro.tool_parts(parts_tag, img.size, canvas_px)) if parts_tag else None
             # 描く側のストローク（人の描く順の、形に沿った長い線）があれば、その順に引く。無ければ手本の絵からなぞり直す
             plan = pro.stroke_ops(parts_tag, img.size, canvas.size_px(), tool, color=color) if parts_tag else None
             # ラフ画は消しゴムを使わない（描き重ねるだけ）。あとに清書が来る線画（印の draft_line）は初めの描き込みだけで終え、
@@ -413,7 +416,11 @@ class ProToolDrawMixin:
         # - 色の手本の線の芯は、周りの面の色で埋める（pro.fill_under_lines）。色の筆が線をなぞって線を消しに行く動きを無くす
         # - 描いた線は最後まで隠さない（0.1.308）。最後の色の工程（仕上げ）だけは、線の芯を埋めずに模型の絵のままの手本で塗る
         #   （清書は不透明な塗りの下で見えないので、絵の線は仕上げが描く。B-401）
-        ink = self._ink_core()
+        # 線の芯を求める計算（1024×1536 で CPU 0.1 秒。工程の用意の半分）も、手本と同じく裏のスレッドで行う。ここでは線の
+        # レイヤーの画素を写すだけにする（B-552）
+        from functools import cache
+        line_px = self._ink_pixels()
+        ink_of = cache(lambda: None if line_px is None else pro.ink_core(line_px, self.INK_KEEP))
         # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーと上のレイヤー（工程を戻ったときの上の色のレイヤー）を除いて
         # 重ねて計算する。塗りの運びが見る「今の見え方」も上のレイヤーを除く（清書の線の下も、このレイヤーの面として塗る）
         above = canvas.layers[index + 1:]
@@ -447,6 +454,7 @@ class ProToolDrawMixin:
 
         def target():
             got = pro.layer_target(kind, sample_rgb, base_below, fill).convert("RGB")
+            ink = ink_of()
             # 仕上げは描き終わりの絵（模型の絵）に見分けられない所まで合わせるので、線の芯を面の色で埋めない。清書の線は不透明な
             # 塗りの下にあり見えないので、仕上げの手本で線の芯を埋めると、清書の線と重なる所だけ絵の外の線が消え、描き終わりで
             # 外の線が途切れた（剣士 570×700 で、仕上げの絵と 60 より違う画素 159）
@@ -477,16 +485,19 @@ class ProToolDrawMixin:
         # 仕上げは手本と見分けられない所まで合わせる工程で、白い紙の上にはみ出した清書の線の外側の縁（人物の輪郭の外の灰色の縁）を
         # 白で塗って手本に戻す。前は仕上げでも白を置かず、白い背景の絵では輪郭の外に線の縁が残った（160×240 の試験で 592 画素）
         # 線の下と縁のにじみ（線の芯を UNDER_GROW 画素広げた所）は、隣の面を塗る筆が一緒に塗る（human_paint.plan の under）
-        under = None
-        if ink is not None:
-            under = ink[0].copy()
+        def under():
+            ink = ink_of()
+            if ink is None:
+                return None
+            got = ink[0].copy()
             for _ in range(self.UNDER_GROW):
-                g = under.copy()
-                g[1:] |= under[:-1]
-                g[:-1] |= under[1:]
-                g[:, 1:] |= under[:, :-1]
-                g[:, :-1] |= under[:, 1:]
-                under = g
+                g = got.copy()
+                g[1:] |= got[:-1]
+                g[:-1] |= got[1:]
+                g[:, 1:] |= got[:, :-1]
+                g[:, :-1] |= got[:, 1:]
+                got = g
+            return got
         job = ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り" and not mend),
                         allow_white=(kind in ("ハイライト", "仕上げ")), under=under,
                         exact=(kind == "仕上げ"), light=(kind in ("影", "落ち影", "明暗")), pace_x=pace_x,
@@ -702,17 +713,22 @@ class ProToolDrawMixin:
         """色の工程が下に敷く線のレイヤー（清書。無ければ線画）。無ければ None"""
         return live.get("清書") or live.get("線画")
 
-    def _ink_core(self):
-        """線のレイヤー（清書。無ければ線画）の線の芯を 1 画素広げた所（bool の配列）と、そこの線の色。無ければ None。
-        隠したあとの工程でも同じ所を面の色で埋める（色の筆が線をなぞらない）"""
+    def _ink_pixels(self):
+        """線のレイヤー（清書。無ければ線画）の今の画素の写し（RGBA の配列）。無ければ None"""
         import numpy as np
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         line = self._ink_layer(self._run_layers())
-        if line is None:
+        return None if line is None else np.asarray(qimage_to_pil_rgba(line.image))
+
+    def _ink_core(self):
+        """線のレイヤー（清書。無ければ線画）の線の芯を 1 画素広げた所（bool の配列）と、そこの線の色。無ければ None。
+        隠したあとの工程でも同じ所を面の色で埋める（色の筆が線をなぞらない）"""
+        px = self._ink_pixels()
+        if px is None:
             return None
         from atelier.paint import pro_layers as pro
         # 線の色は芯の色を縁へ、上下左右のどの向きにも広げる（縁の半透明の画素の色は薄い。#440）
-        return pro.ink_core(np.asarray(qimage_to_pil_rgba(line.image)), self.INK_KEEP)
+        return pro.ink_core(px, self.INK_KEEP)
 
     def _tool_replace(self):
         """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーだけにする。

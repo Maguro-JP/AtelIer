@@ -75,7 +75,7 @@ class ReplayJob:
         self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
         self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
         self.allow_white = allow_white  # 色の上に紙の白を置いてよいか（ハイライトの白い光だけ）
-        self.under = under              # 上のレイヤーの線に隠れる所（human_paint.plan の under）
+        self.under = under              # 上のレイヤーの線に隠れる所（human_paint.plan の under）。配列を返す関数でもよい
         self.before = before.convert("RGB")
         self._make = after if callable(after) else None
         self.after = None if callable(after) else after.convert("RGB")
@@ -138,6 +138,8 @@ class ReplayJob:
             # 画素ごとの値は、色を選ぶための手本としてだけ渡す（筆の丸の中に手本の画素を写さない。#432）
             # 差は下の見え方に重ねた結果で測る（半透明の膜の色を、膜の値の近さだけで選ぶと、重ねた結果が手本から外れた。#465）
             below = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
+            if callable(self.under):   # 手本と同じく、重い計算を画面のスレッドでしない
+                self.under = self.under()
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
                                              under=self.under, values=values, below=below, exact=self.exact,
                                              cover=self.opaque, smooth=self.exact or (self.light and not self.broad), soft=soft):

@@ -62,7 +62,8 @@ def despeckle(image, mask=None, max_area: int = 12, contrast: int = 60):
     img = image.convert("RGB")
     # 9 画素の窓の真ん中の値を地の色とする。細い線は線ごと 1 つの大きな塊になり、点だけが小さな塊で残る
     # （5 画素の窓では線の端だけが地と違って小さな塊になり、線の端まで消していた）
-    med = img.filter(ImageFilter.MedianFilter(9))
+    from atelier.ai.morphology import banded
+    med = banded(img, ImageFilter.MedianFilter(9))
     a = np.asarray(img).astype(np.int16)
     b = np.asarray(med).astype(np.int16)
     hit = np.abs(a - b).sum(axis=2) > contrast

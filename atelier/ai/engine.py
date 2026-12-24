@@ -1065,12 +1065,13 @@ def seams(before, after, mask, limit: float = 28.0, grow: int = 12):
     元の絵にもともとある線（髪の線など）は、元の絵の勾配を引くので数えない。
     """
     import numpy as np
-    from PIL import Image, ImageFilter
+    from PIL import Image
+    from atelier.ai.morphology import grow_image, shrink_image
     m = np.asarray(mask.convert("L")) > 127
     if not m.any():
         return None
-    outer = np.asarray(mask.convert("L").filter(ImageFilter.MaxFilter(9))) > 127
-    inner = np.asarray(mask.convert("L").filter(ImageFilter.MinFilter(9))) > 127
+    outer = np.asarray(grow_image(mask.convert("L"), 9)) > 127
+    inner = np.asarray(shrink_image(mask.convert("L"), 9)) > 127
     band = outer & ~inner
 
     def grad(img):
@@ -1083,7 +1084,7 @@ def seams(before, after, mask, limit: float = 28.0, grow: int = 12):
     hit = band & step
     if hit.sum() < 12:   # 数画素の点は段差として数えない
         return None
-    out = Image.fromarray((hit * 255).astype(np.uint8), "L").filter(ImageFilter.MaxFilter(2 * (grow // 2) + 1))
+    out = grow_image(Image.fromarray((hit * 255).astype(np.uint8), "L"), 2 * (grow // 2) + 1)
     return out
 
 
@@ -1094,7 +1095,8 @@ def erase(image, mask, rounds: int = 60):
     img = image.convert("RGB")
     keep = mask.convert("L").point(lambda v: 0 if v > 127 else 255)
     from PIL import ImageStat
-    ring = ImageChops.subtract(mask.convert("L").filter(ImageFilter.MaxFilter(9)), mask.convert("L"))
+    from atelier.ai.morphology import grow_image
+    ring = ImageChops.subtract(grow_image(mask.convert("L"), 9), mask.convert("L"))
     mean = tuple(int(v) for v in ImageStat.Stat(img, ring).mean) if ring.getbbox() else (128, 128, 128)
     fill = Image.composite(img, Image.new("RGB", img.size, mean), keep)   # 中の元の線は使わず、周りの色から始める
     for i in range(rounds):
@@ -1113,6 +1115,7 @@ def flaws(before, after, mask) -> list[str]:
     """
     import numpy as np
     from PIL import Image, ImageFilter
+    from atelier.ai.morphology import grow_image, shrink_image
     try:
         from scipy import ndimage
         labels, n = ndimage.label(np.asarray(mask.convert("L")) > 127)
@@ -1137,9 +1140,9 @@ def flaws(before, after, mask) -> list[str]:
     for k in range(1, n + 1):
         part = Image.fromarray(((labels == k) * 255).astype(np.uint8), "L")
         full = labels == k
-        inner = np.asarray(part.filter(ImageFilter.MinFilter(9))) > 127
-        core = np.asarray(part.filter(ImageFilter.MinFilter(15))) > 127
-        outer = (np.asarray(part.filter(ImageFilter.MaxFilter(15))) > 127) & ~full
+        inner = np.asarray(shrink_image(part, 9)) > 127
+        core = np.asarray(shrink_image(part, 15)) > 127
+        outer = (np.asarray(grow_image(part, 15)) > 127) & ~full
         band = full & ~inner
         if not core.any() or not band.any() or not outer.any():
             continue
@@ -2110,7 +2113,8 @@ def hires_inpaint(image, mask, run, scale: float = 1.5):
     if scale != 1:
         out = out.resize((w, h), Image.LANCZOS)
     # 直す所の外は元の画素のまま残す。境目は直す所の内側でだけなじませる（外へはにじませない）
-    inner = ImageChops.multiply(mask.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(3)), mask)
+    from atelier.ai.morphology import shrink_image
+    inner = ImageChops.multiply(shrink_image(mask, 9).filter(ImageFilter.GaussianBlur(3)), mask)
     return Image.composite(out, src, inner)
 
 

@@ -464,7 +464,8 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         from PIL import ImageFilter
         rgb = picture.convert("RGB")
         a = np.asarray(rgb, np.int16)
-        m = np.asarray(_rank_filter(rgb, ImageFilter.MedianFilter(3)), np.int16)
+        from atelier.ai.morphology import banded
+        m = np.asarray(banded(rgb, ImageFilter.MedianFilter(3)), np.int16)
         calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
         # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
         flat = light_steps.base_split(Image.fromarray(calm), ink=below)["flat"]
@@ -572,39 +573,18 @@ DARK_FACE = 0.6    # without_lines: 線の太さの 9 倍の広さの中で、�
 LINE_EDGE = 20     # without_lines: 線とみた画素に接し、周りより暗さがこれを超える画素は線の縁のにじみとみる（私の推測）
 
 
-RANK_ROWS = 128   # _rank_filter: 1 回に掛ける帯の行の数（1024 幅で 1 帯 20 ミリ秒ほど。私の推測）
-
-
-def _rank_filter(img, filt):
-    """Pillow の順位のフィルター（中央値・最大・最小）を、横の帯ごとに掛けた絵。結果は絵全体に 1 回掛けたものと同じ（帯の上下に
-    フィルターの半分の幅の行を足して掛け、足した行は捨てる）。Pillow の順位のフィルターは計算の間 GIL を離さず、1024×1536 で
-    0.15〜0.35 秒、裏のスレッドで掛けても画面のスレッドが止まった（tests/test_pro_paint_window_responsive が 0.50 秒を超えた）。
-    帯ごとに掛ければ、帯の間で画面のスレッドが動ける"""
-    w, h = img.size
-    margin = filt.size // 2
-    if h <= RANK_ROWS:
-        return img.filter(filt)
-    out = Image.new(img.mode, img.size)
-    for y0 in range(0, h, RANK_ROWS):
-        y1 = min(h, y0 + RANK_ROWS)
-        a, b = max(0, y0 - margin), min(h, y1 + margin)
-        part = img.crop((0, a, w, b)).filter(filt)
-        out.paste(part.crop((0, y0 - a, w, y1 - a)), (0, y0))
-    return out
-
-
 def without_lines(rgb: np.ndarray) -> np.ndarray:
     """塗り（下塗り）の手本から、細い暗い線（線画・清書の線、模型の絵の主線と中の線）を除き、周りの面の色で埋めた絵。
     線は線画・清書の工程の物で、塗りの工程で線が現れないようにする。線の太さより広い暗い面（黒い髪、瞳）は残す。
     幅は絵の長い辺 600 画素ごとに 2 画素（832×1216 で 5 画素の窓。私の推測）。面の色は、明るさの閉じ（最大→最小）で
     線を消した明るさに一番近い、近くの線でない画素の色"""
     from PIL import ImageFilter
-    from atelier.ai.morphology import max_filter, min_filter
+    from atelier.ai.morphology import banded, max_filter, min_filter
     a = np.asarray(rgb, np.uint8)
     h, w = a.shape[:2]
     k = 2 * max(2, round(max(h, w) / 600)) + 1
     luma = Image.fromarray(a).convert("L")
-    closed = np.asarray(_rank_filter(_rank_filter(luma, ImageFilter.MaxFilter(k)), ImageFilter.MinFilter(k)), np.int16)
+    closed = np.asarray(banded(banded(luma, ImageFilter.MaxFilter(k)), ImageFilter.MinFilter(k)), np.int16)
     lum = np.asarray(luma, np.int16)
     depth = closed - lum
     # 線は暗い色の細い画素だけ。明るい色の細い物（紙の上の淡い髪の毛先、薄い色の飾り）は物の色なので残す
@@ -632,33 +612,47 @@ def _fill_from_one_neighbour(a: np.ndarray, todo: np.ndarray) -> np.ndarray:
     """todo の画素を、外側から 1 画素ずつ、隣の埋まった画素 1 つの色をそのまま写して埋める（色の面の固有色を 1 色ずつ置く。#453）。
     fill_under_lines のように周りの平均で埋めると、髪と肌の間の線の所に 2 つの面を混ぜた新しい色（tests/test_plus_fill_gaps の人物の絵で 603 色）が生まれ、
     面の色でも紙の色でもない筋が塗りに残った。紙の白より色のある隣を先に選ぶ（外の線の下を人物の側の色で埋める。fill_under_lines と同じ）"""
-    out = a.copy()
-    todo = np.asarray(todo, bool).copy()
-    known = ~todo
+    todo = np.asarray(todo, bool)
     h, w = todo.shape
-    steps = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
-    while todo.any():
+    # 見るのは、前の回に埋めた画素の隣だけにする（fill_under_lines と同じ）。前は毎回、絵全体の紙の色と 8 方向の隣を計算し直し、
+    # 線だけの絵（清書）では 1 画素ずつ何百回も回って、832×1216 で 58 秒の計算になった（B-552）
+    W = w + 2   # 絵の外に 1 画素の余白を付けた、平らな並び。余白は埋まった画素として数えない
+    steps = [dy * W + dx for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))]
+    flat = np.pad(a, ((1, 1), (1, 1), (0, 0))).reshape(-1, a.shape[2])
+    known, left = np.pad(~todo, 1).ravel(), np.pad(todo, 1).ravel()
+    colored = known & ~_paper_like(flat)
+    waiting = np.zeros(len(left), bool)   # 紙の側だけに隣がある画素（色のある側から届かないと分かるまで埋めない）
+    at = np.nonzero(left)[0]
+
+    def source(at, pool):
+        """at の画素ごとに、pool の画素である隣（steps の順で初めの 1 つ）の番号。無ければ -1"""
+        got = np.full(len(at), -1, np.int64)
+        for step in steps:
+            q = at + step
+            take = (got < 0) & pool[q]
+            got[take] = q[take]
+        return got
+
+    while True:
         # 色のある隣から埋められる画素が 1 つでもあるうちは、紙の側から埋めない。前は同じ回に紙の側からも埋め、外の線の
         # 外寄りの半分が紙と線の境目のぼけ（(236,234,227) のような白に近い色）で埋まり、塗りが外の線の上に白い筋を置いた
-        colored = known & ~_paper_like(out)
-        grew = np.zeros_like(todo)
-        for pool in (colored, known):   # 色のある隣があればその色、無ければ紙の色
-            for dy, dx in steps:
-                src = np.zeros_like(todo)
-                src[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)] = \
-                    pool[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)]
-                take = todo & ~grew & src
-                if take.any():
-                    ys, xs = np.nonzero(take)
-                    out[ys, xs] = out[ys + dy, xs + dx]
-                    grew |= take
-            if grew.any():
+        src = source(at, colored)
+        hit = src >= 0
+        rest = at[~hit]
+        waiting[rest[source(rest, known) >= 0]] = True
+        if not hit.any():   # 色のある隣があればその色、無ければ紙の色
+            at = np.nonzero(waiting)[0]
+            if not len(at):
                 break
-        if not grew.any():
-            break
-        known |= grew
-        todo &= ~grew
-    return out
+            src = source(at, known)
+            hit = src >= 0
+        new, src = at[hit], src[hit]
+        flat[new] = flat[src]
+        known[new], left[new], waiting[new] = True, False, False
+        colored[new] = colored[src]   # 写した色なので、紙の色かどうかも写す元と同じ
+        at = np.unique(np.concatenate([new + step for step in steps]))
+        at = at[left[at]]
+    return flat.reshape(h + 2, W, -1)[1:-1, 1:-1].copy()
 
 
 RIM_PAPER = 235    # 塗り: 人物の外の縁で、各色の最小がこれより暗い手本の画素は色のある所とみる（紙は 235 以上）

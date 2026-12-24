@@ -1223,9 +1223,10 @@ def grain(image) -> float:
     下塗りで色をのせたはずが粒だらけになっていないかを見る（利用者の指摘）"""
     import numpy as np
     from PIL import ImageFilter
+    from atelier.ai.morphology import banded
     im = image.convert("RGB")
     a = np.asarray(im, np.int16)
-    med = np.asarray(im.filter(ImageFilter.MedianFilter(3)), np.int16)
+    med = np.asarray(banded(im, ImageFilter.MedianFilter(3)), np.int16)
     return float((np.abs(a - med).max(axis=2) > 24).mean())
 
 
@@ -1233,7 +1234,8 @@ def flatten_base(image):
     """下塗りの色を平らにする。面の中で一番多い色に寄せるので、1〜2 画素の粒は消え、
     面の色と境目は残る。下塗りはベタ塗りが正しい（粒は影や質感の工程で付ける）"""
     from PIL import ImageFilter
-    return image.convert("RGB").filter(ImageFilter.ModeFilter(5))
+    from atelier.ai.morphology import banded
+    return banded(image.convert("RGB"), ImageFilter.ModeFilter(5))
 
 
 def _mode_flat(image, stop=None, before=None):

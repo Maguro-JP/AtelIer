@@ -71,7 +71,8 @@ def _remove_dust(image):
 def _clean_apply(image):
     """線を保ったまま塗りのむらを均す（中央値で細かいざらつきを消し、輪郭は元の絵から戻す）。重みは要らない。白い紙の上のほこりも消す"""
     from PIL import ImageChops, ImageFilter
-    smooth = image.filter(ImageFilter.MedianFilter(3))
+    from atelier.ai.morphology import banded
+    smooth = banded(image, ImageFilter.MedianFilter(3))
     edges = image.convert("L").filter(ImageFilter.FIND_EDGES).point(lambda v: 255 if v > 40 else 0)
     out = ImageChops.composite(image, smooth, edges)   # 輪郭の画素は元のまま、平らな所だけ均す
     try:
@@ -985,7 +986,8 @@ def guard(name: str, src, out, mask=None):
         return back
     if nb:
         core = Image.fromarray(_cell_pixels(bad, s.height, s.width).astype("uint8") * 255)
-        feather = core.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(3))
+        from atelier.ai.morphology import grow_image
+        feather = grow_image(core, 5).filter(ImageFilter.GaussianBlur(3))
         full = ImageChops.lighter(core, feather)
         o = Image.composite(back, o, full if same else full.resize(o.size, Image.BILINEAR))
         if mask is not None:
