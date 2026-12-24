@@ -182,6 +182,37 @@ class ProResumeAcceptedPictureTest(Flow):
             next(l for l in self.w.canvas.layers if l.name==hide).visible=False
             self.assertEqual(self._seen().tobytes(),out[phases.NAMES.index(left)].tobytes(),left)
 
+    def test_restored_sketch_is_not_put_as_paint_and_keeps_the_selection(self):
+        """B-611: アタリの区切りで止めた回を開き直して再開すると、次の工程の下描きの絵を「塗り」のレイヤーに置いた。その下に線画を
+        差し込むと選択が線画へずれ、見張り（pro_guard）が止めて、再開してもすぐ一時停止した"""
+        from atelier.paint import pro_guard
+        size=(64,80)
+        rough,guide,base=(Image.new("RGB",size,"white") for _ in range(3))
+        ImageDraw.Draw(rough).line((5,10,60,70),fill="#777777",width=2)
+        ImageDraw.Draw(guide).line((5,40,60,40),fill="#4488cc",width=2)
+        ImageDraw.Draw(base).line((8,12,58,66),fill="#777777",width=2)
+        saved={"st":{"image":base,"layers":{"ラフ":rough,"アタリ":guide}},"entry":{},"final":{},
+               "plan":{"steps":[{"kind":"draw","phase":3,"item":"","status":"todo"}],"pos":0}}
+        self.assertEqual(self._restore(saved),["紙","構図ラフ","アタリ"])
+        ink=Image.new("RGB",size,"white")
+        ImageDraw.Draw(ink).line((10,5,10,75),fill="black",width=2)
+        with pro_guard.drawing(self.w.canvas):
+            self.w._tool_prepare(ink,"線画","pen",rounds=0)
+        self.assertEqual(self._names(),["紙","構図ラフ","アタリ","線画"])
+
+    def test_stage_layer_put_under_the_selected_one_keeps_the_selection(self):
+        """B-611: 選んだレイヤーの下に工程のレイヤーを差し込んでも、選択は同じレイヤーのまま"""
+        from atelier.paint import pro_guard
+        _now,saved=self._saved("check","明暗")
+        saved["st"]["layers"]={"線画":saved["st"]["layers"]["線画"]}
+        self._restore(saved)
+        chosen=self.w.canvas.layers[self.w.canvas.current]
+        with pro_guard.drawing(self.w.canvas):
+            self.w._tool_prepare(self._stages()[0].copy(),"清書","pen",rounds=0)
+            self.w._tool_mend_layer("塗り",self.w._pro_live())
+        self.assertIn("清書",self._names())
+        self.assertIs(self.w.canvas.layers[self.w.canvas.current],chosen)
+
     def test_restored_stage_not_yet_drawn_has_no_layer(self):
         now,saved=self._saved("draw","影")
         self.assertEqual(self._restore(saved),["紙","線画","清書","塗り","細部"])

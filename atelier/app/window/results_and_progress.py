@@ -296,7 +296,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if had:
             canvas.snapshot_all(whole=True)
         canvas._reset(list(live.values()),len(live)-1,keep_undo=had)
-        if not same_line:
+        # ラフの工程で止めた回の絵は、次の工程へ渡す鉛筆の下描きで、色の絵ではない。色の工程の絵も線画も無ければ「塗り」に置かない
+        # （置くと、描き終わりまで線画の上に鉛筆の絵が重なり、描いていない塗りのレイヤーが残った。B-611）
+        sketch=not stages and top in pro.SKETCH_KINDS
+        if not same_line and not sketch:
             below=qimage_to_pil(canvas.flatten())
             # どの工程のレイヤーも、下の見え方と違う画素だけを持つ。重ねると、その工程を描き終えた絵と画素まで同じになる
             for name,image in (stages or {"塗り":picture}).items():
@@ -809,7 +812,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
         def undim():
             for item, visible, opacity in dimmed:
-                item.visible, item.opacity = visible, opacity
+                # 筆の間に利用者が変えた表示と不透明度は、元に戻さない（戻すと、隠したレイヤーがまた出た）
+                if item.visible == settled[id(item)][0]:
+                    item.visible = visible
+                if item.opacity == settled[id(item)][1]:
+                    item.opacity = opacity
             dimmed.clear()
 
         def unbrush():
@@ -935,8 +942,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
                 self.terminal = True
                 receipt["reason"] = why
+                same = owned()   # 筆の間だけの見え方を戻す前に比べる。戻したあとでは、利用者が隠したことが分からない
                 unbrush()
-                if not owned():
+                if not (same and owned()):
                     receipt["reason"] = "作品かレイヤーが変更されました"
                     receipt["again"] = may_again()
                     return
@@ -993,6 +1001,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         replay.step = guard.step
         replay.plus_presented = guard.plus_presented
         replay.plus_finish = guard.plus_finish
+        replay.plus_owned = owned   # 範囲を選ぶなど、絵の変わらない知らせで筆を切らない（B-600）
         player.show(before, after, keep=False, tool=tool, ordered=True, replay=replay, skip_on_input=False,
                     paint_into=paint_into)
         if player.active() and self.activity.started is not None:

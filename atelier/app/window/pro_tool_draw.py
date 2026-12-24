@@ -238,14 +238,6 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             live[pro.PAPER] = Layer(pro.PAPER, blank(w, h, QColor("white")))
             canvas.layers.append(live[pro.PAPER])
 
-    def _insert_layer(self, at: int, layer):
-        """layer を at の位置に差し込む。利用者が選んでいるレイヤーより下に入るときは番号を合わせ、選んだレイヤーを動かさない
-        （番号だけが残ると、選択が 1 つ下のレイヤーへ移り、見張りに止められて、あとの工程の用意が進まなかった）"""
-        canvas = self.canvas
-        keep = canvas.current + 1 if at <= canvas.current < len(canvas.layers) else canvas.current
-        canvas.layers.insert(at, layer)
-        canvas.current = keep
-
     def _tool_layer(self, kind: str, live: dict):
         """kind のレイヤー（無ければ透明で立て、下の工程を薄くする）"""
         from atelier.paint import pro_layers as pro
@@ -272,7 +264,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         pro_guard.retire_sketches(live, kind)
         layer = Layer(kind, blank(*canvas.size_px()))
         # 順は pro.rank の 1 か所で決める（上の工程・直し・線の重ねが先にあれば、その下に差し込む）
-        self._insert_layer(pro.insert_at(canvas.layers, live, kind), layer)
+        pro.insert_layer(canvas, pro.insert_at(canvas.layers, live, kind), layer)
         live[kind] = layer
         return layer
 
@@ -350,7 +342,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         n = max([pro.mend_no(k) for k in live if k.startswith(f"{kind}（直し")], default=0) + 1
         name = f"{kind}（直し）" if n == 1 else f"{kind}（直し{n}）"
         layer = Layer(name, blank(*canvas.size_px()))
-        self._insert_layer(pro.insert_at(canvas.layers, live, name), layer)
+        pro.insert_layer(canvas, pro.insert_at(canvas.layers, live, name), layer)
         live[name] = layer
         return layer
 

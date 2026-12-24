@@ -125,6 +125,7 @@ def load_entry_points() -> list[str]:
     return names
 
 
+HIDDEN = "."   # 置き場で、この字から始まるフォルダーは拡張と見ない。入れている途中の仮の置き場（extension_setup.fetch の .getting-…）で、すぐ消える
 MANIFEST = "extension.json"   # 拡張の置き場の 1 つの拡張の印: {"module": "...", "attr": "EXTENSION", "path": "."}
 
 
@@ -140,7 +141,7 @@ def load_dropins(root) -> list[str]:
     try:
         if not root.is_dir():
             return names
-        folders = sorted(root.iterdir())
+        folders = [p for p in sorted(root.iterdir()) if not p.name.startswith(HIDDEN)]
     except OSError:   # 置き場を一覧にできなくても本体の窓は開く（起動は Window() の前にここを通る。#526）
         _warn(f"拡張の置き場 {root} を一覧にできませんでした")
         return names

@@ -63,6 +63,21 @@ class FetchTest(unittest.TestCase):
         out = subprocess.run([sys.executable, "-c", code], cwd=self.home, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, check=True)
         self.assertEqual(out.stdout.split(), ["True", "7"], out.stderr)
 
+    def test_a_half_placed_copy_is_not_an_extension(self):
+        """入れている途中の仮の置き場を、入った拡張と見ない。別の窓が入れている間に描くと、消えた置き場を読んで 1 枚も描けなかった（B-630）"""
+        from atelier import extensions as dropins
+        for field in setup.catalog():
+            done = setup.fetch(field, opener=repository)
+            half = done.with_name(f".getting-{field}")
+            done.rename(half)
+            self.assertFalse(setup.installed(field), field)
+            if field in specialties.FIELDS:
+                self.assertIsNone(specialties.choose(field)[0], field)
+            half.rename(done)
+            self.assertTrue(setup.installed(field), field)
+            done.rename(half)
+        self.assertEqual(dropins.load_dropins(self.home / "extensions"), [])
+
     def test_what_atelier_placed_follows_the_new_version(self):
         """0.1.512 が置いた物（印が無く、人物は部品だけ）と、前の版の中身を、この版の物に替える。利用者の物には触らない"""
         home = self.home / "extensions"
