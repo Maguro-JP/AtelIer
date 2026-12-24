@@ -3955,6 +3955,15 @@
 - 残り: 直しの線を引いている途中のレイヤーを戻すと、その回の残りの線は引かれない（次の直しでそろう）
 - 試験: tests/test_atari_no_wait.py の test_undoing_the_mend_itself_does_not_hide_the_users_picture と test_a_deleted_stage_layer_brought_back_by_undo_is_still_the_stage_layer、tests/test_pro_final_live.py の test_undo_while_the_final_is_being_drawn_goes_back_to_the_picture_before（どれも直す前のコードで落ちる）
 
+## B-673 アタリに筆と同じ色や紺で描き足した物が、直しのあとに欠ける
+
+- 重さ: 重い（0.2.11 から。B-671 の直しの残り）
+- 起きること: アタリのレイヤーに筆と同じ色 (40,120,210) か紺 (0,0,128) で 12×16 の四角を描き足すと、手の直しのあと 192 画素のうち 77 画素が見えなくなる。35 本の人物を 3 回直すと、逆に前の線が数画素残ることがある
+- 原因: 利用者の物かを「色が筆の線と違うか」で当てていた。線は重なりと紙の目で濃さが変わるので、幅を狭めると筆の線を利用者の物とみて残し、広げると近い色の描き足しを隠した
+- 直し: 色で当てるのをやめ、筆の外で変わった画素を利用者の物として覚える（`atelier/paint/hand_ink.py`）。筆が重ねる前・元に戻すに積む前・隠す前に、控えた絵と比べる。利用者の線は、通った画素も覚える（同じ濃さの線をなぞると、比べても変わらない）。覚えは元に戻すの手と一緒に持つ
+- 残り: 塗りや図形で、筆の線と 1 画素も違わない色を重ねた画素は、比べても分からない。色鉛筆の線の透明度は 252 までで、不透明な塗りとは必ず違った（35 本の人物、832×1216）
+- 試験: tests/test_atari_no_wait.py の test_paint_of_any_color_the_user_added_stays、test_the_users_stroke_over_the_old_line_stays、test_the_memory_of_the_users_paint_follows_undo_and_redo、test_a_full_figure_mended_three_times_leaves_one_layer（どれも直す前のコードで落ちる）
+
 ## B-674 止めている間にアタリを消し、再開してから「元に戻す」と、次の直しが見張りに断られる
 
 - 重さ: 軽い（B-672 の直しの確かめで見つけた。前の版では同じ操作で絵が隠れた）
