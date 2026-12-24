@@ -930,7 +930,9 @@ class ColorReplay:
                     self._held = (*b, size)
                     if self._tip is None or math.dist(self._tip, b) >= max(2.0, radius):
                         yield from self.flush()
-            elif q < n and self._tip is not None and math.dist(self._tip, b) >= max(2.0, radius):
+            elif q < n and self._tip is not None and math.dist(self._tip, b) >= max(2.0, min(radius, size)):
+                # 筆の太さは、ここで運ぶ筆（size）で測る。色の筆の太さ（radius）で測ると、細くした筆が塗り終えた所を通る間、
+                # 筆先を見せないまま 4 画素先に色が出た（B-546）
                 yield from self.flush()
                 self._tip, self._glide = b, None
                 yield (*b, size)

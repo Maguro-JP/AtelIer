@@ -175,7 +175,7 @@ class LateFoundFlawKeptTest(unittest.TestCase):
 
         state = {"after": 0}
 
-        def streaks(img):
+        def streaks(img, base=None):
             if state["after"] == 0:
                 return {"readable": True, "boxes": [(0, 10, 4, 40)], "share": 0.05}
             return {"readable": True, "boxes": [], "share": 0.0}

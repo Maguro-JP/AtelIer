@@ -568,7 +568,7 @@ SHADE_EDGE = 32.0  # layer_target の影: 1 画素の明るさがこれより暗
 LINE_DEPTH = 40    # without_lines: 周りの面より暗さがこれを超える細い画素を線とみる（明るさ 0〜255。私の推測）
 LINE_DARK = 128    # without_lines: 線とみる画素の明るさの上限（0〜255。私の推測）
 DARK_LUM = 70      # without_lines: 黒に近いとみる明るさの上限（light_steps.LINE_DARK と同じ）
-DARK_FACE = 0.5    # without_lines: 線の太さの 3 倍の広さの中で、暗い画素がこの割合を超える所は暗い面とみる（私の推測）
+DARK_FACE = 0.6    # without_lines: 線の太さの 9 倍の広さの中で、暗い画素がこの割合を超える所は暗い面とみる（私の推測）
 LINE_EDGE = 20     # without_lines: 線とみた画素に接し、周りより暗さがこれを超える画素は線の縁のにじみとみる（私の推測）
 
 
@@ -609,8 +609,13 @@ def without_lines(rgb: np.ndarray) -> np.ndarray:
     # 線は暗い色の細い画素だけ。明るい色の細い物（紙の上の淡い髪の毛先、薄い色の飾り）は物の色なので残す
     line = (depth > LINE_DEPTH) & (lum < LINE_DARK)
     # 黒に近い画素が周りの半分を超える所は、線でなく暗い面（光の筋の間の黒い髪）。茶色や赤の面の中の線は、今まで通り線とみる。線とみて埋めると、光の色が髪に広がった（B-541）
-    r = 3 * k // 2
-    line &= _box_mean((lum < DARK_LUM).astype(np.float32), r) <= DARK_FACE * _box_mean(np.ones((h, w), np.float32), r)
+    # 暗い面には、線の太さの 5 倍より広い芯がある（1 画素の光の筋はふさいで見る）。割合だけで見ると、膝や靴の縁の太い線まで暗い面とみて残した
+    dark = lum < DARK_LUM
+    o = 5 * k | 1
+    core = _rank_filter(_rank_filter(Image.fromarray(dark.astype(np.uint8) * 255), ImageFilter.MaxFilter(3)), ImageFilter.MinFilter(3 + o - 1))
+    core = np.asarray(_rank_filter(core, ImageFilter.MaxFilter(o))) > 0
+    r = 4 * k
+    line &= ~core | (_box_mean(dark.astype(np.float32), r) <= DARK_FACE * _box_mean(np.ones((h, w), np.float32), r))
     if not line.any():
         return a
     grown = line.copy()

@@ -50,6 +50,17 @@ class EdgeStreakObjectsTest(unittest.TestCase):
             self.assertTrue(got["readable"], name)
             self.assertEqual(got["boxes"], [], (name, got))
 
+    def test_railing_in_the_base_picture_is_an_object(self):
+        """元の絵にもある手すりと窓枠は、筋と読まない（ならすと消える）。その上に工程で出た筋は、筋と読む"""
+        base = placed("railing-final.png")
+        rng = np.random.default_rng(4)
+        drawn = np.asarray(base).astype(float) + rng.normal(0, 3, (1152, 768, 1))   # 描いた絵は、元の絵と少し違う
+        got = pf.edge_streaks(Image.fromarray(np.clip(drawn, 0, 255).astype(np.uint8)), base)
+        self.assertEqual((got["boxes"], got["objects"]), ([], 1), got)
+        drawn[850:1010, :92] += rng.uniform(-40, 40, (1, 92, 1))
+        got = pf.edge_streaks(Image.fromarray(np.clip(drawn, 0, 255).astype(np.uint8)), base)
+        self.assertTrue(got["boxes"], got)
+
     def test_drawn_streaks_are_still_found(self):
         rng = np.random.default_rng(3)
         cases = {

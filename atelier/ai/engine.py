@@ -1224,7 +1224,7 @@ class Stopped(Exception):
 
 
 class StopAndKeep(Stopped):
-    """途中を残して止める（描き手の pause が True の間）。時間の上限のある所（Actions の台）が、上限の前で止めて続きを後で描くための物。
+    """途中を残して止める（描き手の stop_and_keep が True の間）。時間の上限のある所（Actions の台）が、上限の前で止めて続きを後で描くための物。
     Stopped と同じく、描く途中のどの受け口にも飲まれない。phases.draw が途中を残し、pause_keep.Paused に替えて返す"""
 
 

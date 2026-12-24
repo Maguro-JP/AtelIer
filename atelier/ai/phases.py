@@ -585,7 +585,7 @@ class _Replayed:
             if at is not None:
                 out = self.ready.pop(at)[1]
             else:
-                if getattr(self._painter, "pause", False) is True:
+                if getattr(self._painter, "stop_and_keep", False) is True:
                     raise StopAndKeep("途中を残して止めました")
                 out = call(*args, **kw)
             if hasattr(out, "tobytes"):
@@ -1595,7 +1595,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def stop():
         if getattr(painter, "stop", False) is True:
             raise Stopped("止めました")
-        if getattr(painter, "pause", False) is True:
+        if getattr(painter, "stop_and_keep", False) is True:
             raise StopAndKeep("途中を残して止めました")
 
     def _painter_steps():
@@ -3936,7 +3936,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"署名のような崩れた文字がある（{len(tx['boxes'])} 行）")
                 regions += [(b, "text") for b in tx["boxes"]]
                 numbers["text_rows"] = len(tx["boxes"])
-        sk = pf.edge_streaks(img)
+        sk = pf.edge_streaks(img, (st.get("base") or {}).get("image"))
         if sk.get("readable"):
             numbers["edge_streak"] = sk["share"]
             if sk["boxes"]:
