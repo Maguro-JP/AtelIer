@@ -37,7 +37,7 @@ class Painter(FakePainter):
         self.drawn = []
 
     @property
-    def pause(self):
+    def stop_and_keep(self):
         return self.pause_at is not None and len(self.drawn) >= self.pause_at
 
     def redraw(self, prompt, seed, image, mask, on_step=None, **kw):

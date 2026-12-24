@@ -24,7 +24,7 @@ from pathlib import Path
 
 
 class Timed:
-    """描き手を包み、時間の上限を見張る。pause が True になると、phases.draw が途中を残して止める"""
+    """描き手を包み、時間の上限を見張る。stop_and_keep が True になると、phases.draw が途中を残して止める"""
 
     def __init__(self, painter):
         now = time.time()
@@ -32,7 +32,7 @@ class Timed:
         self.__dict__.update(_p=painter, _soft=now + soft * 60 if soft else None, _hard=now + hard * 60 if hard else None)
 
     @property
-    def pause(self) -> bool:
+    def stop_and_keep(self) -> bool:
         return self._soft is not None and time.time() > self._soft
 
     def __getattr__(self, name):
