@@ -457,7 +457,9 @@ def _legacy_trace_ops(ink,tool):
         span=sum(math.dist(a,b) for a,b in zip(chain,chain[1:]))
         if span<max(2.5,.008*min(w1,h1)):
             continue
-        pts=stroke_shapes.rdp([((x+.5)/sc-.5,(y+.5)/sc-.5) for y,x in chain],max(.65,.55/sc))
+        # 縮めた絵の升は左上の角で元の座標に写す。升の真ん中に写すと、border_lines が色の境とみなす線の組が変わり、
+        # 濃く残っていたボタン・瞳・手の輪郭の墨が薄い線に置き換わった（B-275 の 2 回目の直し）
+        pts=stroke_shapes.rdp([(float(x)/sc,float(y)/sc) for y,x in chain],max(.65,.55/sc))
         if len(set(pts))<2:
             continue
         by_span.append((span,pts))
@@ -518,13 +520,14 @@ def _beyond_ink(paths,ink,stop=lambda:None):
 
 
 DRAWN_VALLEY=10   # _drawn_lines: 両脇よりこれ（Lab の L）以上暗い細い所を、描かれた線とみる（色のむらを拾わないよう BORDER_VALLEY の 6 より深くする。私の推測）
+DRAWN_HUE=12      # _drawn_lines: 色が両脇の色の間からこれ（Lab の距離）以上外れた細い所も、描かれた線とみる（DRAWN_VALLEY より少し大きくする。私の推測）
 DRAWN_DARK=54     # _drawn_lines: これ（Lab の L）より明るい細い所は線とみない。淡い影の筋や服のしわの影は、色の境のまま細く薄く引く
 # （塗りの手本が線とみる明るさの上限 pro_layers.LINE_DARK の 128 と同じ明るさ）
 DRAWN_LEAST=.02   # _drawn_lines: これより小さい塊（囲みの長い辺の、短い辺に対する割合）は線とみない（塗りのむらと点。私の推測）
 
 
 def _drawn_lines(reference):
-    """元の絵に描かれている線（両脇のどちらより暗い細い所）の画素（bool）を、なぞる線のずれの分だけ広げた物。
+    """元の絵に描かれている線（両脇のどちらより暗い細い所と、両脇のどちらの色とも違う暗い細い所）の画素（bool）を、なぞる線のずれの分だけ広げた物。
     border_lines が線の両脇を見る決まり（BORDER_SIDE）と同じ幅で、なぞる線の上ではなく画素ごとに測る。なぞる線の上で測ると、
     ずれた所で線の真ん中を外し、描かれた線を色の境と読む"""
     import math
@@ -533,14 +536,28 @@ def _drawn_lines(reference):
     from skimage.color import rgb2lab
     from atelier.ai import border_lines
 
-    L=ndimage.gaussian_filter(rgb2lab(np.asarray(reference.convert("RGB")))[...,0],.5)
+    lab=rgb2lab(np.asarray(reference.convert("RGB")))
+    lab=np.stack([ndimage.gaussian_filter(lab[...,c],.5) for c in range(3)],-1).astype(np.float32)
+    L=lab[...,0]
     side=2*round(border_lines.BORDER_SIDE)+1
-    line=(ndimage.grey_closing(L,size=(side,side))-L>=DRAWN_VALLEY)&(L<DRAWN_DARK)
+    line=ndimage.grey_closing(L,size=(side,side))-L>=DRAWN_VALLEY
+    # 明るさが隣の面と近い線（青緑の面の茶色の枠など）は、明るさの谷では見えない。両脇のどちらよりも暗く、色が両脇の間（にじんだ
+    # 面の境の色）から外れている所も線とみる
+    reach=round(border_lines.BORDER_SIDE)
+    h,w=L.shape
+    padded=np.pad(lab,((reach,reach),(reach,reach),(0,0)),mode="edge")
+    for dy,dx in ((0,reach),(reach,0),(round(reach*.7),round(reach*.7)),(round(reach*.7),-round(reach*.7))):
+        a=padded[reach+dy:reach+dy+h,reach+dx:reach+dx+w]
+        b=padded[reach-dy:reach-dy+h,reach-dx:reach-dx+w]
+        ab,ac=b-a,lab-a
+        t=np.clip((ab*ac).sum(-1)/np.maximum((ab*ab).sum(-1),1e-6),0,1)[...,None]
+        line|=(L<=np.minimum(a[...,0],b[...,0]))&(((ac-t*ab)**2).sum(-1)>=DRAWN_HUE**2)
+    line&=L<DRAWN_DARK
     labels,count=ndimage.label(line,structure=np.ones((3,3)))
     least=DRAWN_LEAST*min(reference.size)
     long=np.array([False]+[max(s.stop-s.start for s in box)>=least for box in ndimage.find_objects(labels)])
-    # _legacy_trace_ops は長い辺 TRACE_SIDE 画素の絵で細線化し、その 1.1 画素分までずれる（細線化の升の半分と、折れ線の間引きの .55）。
-    # 抜いた線の帯が描かれた線の片側へ太る分の 1 画素を足す
+    # _legacy_trace_ops は長い辺 TRACE_SIDE 画素の絵で細線化し、升の左上を元の座標に写して折れ線を間引くので、線の真ん中からずれる。
+    # 囲みは縮めた絵の 1.1 画素分と、抜いた線の帯が描かれた線の片側へ太る分の 1 画素（幅 1〜8 画素の枠の線で測って足りた広さ。私の推測）
     grow=1.1*max(1,max(reference.size)/TRACE_SIDE)+1
     return ndimage.distance_transform_edt(~long[labels])<=math.ceil(grow)
 

@@ -10,6 +10,11 @@
   幅 2 画素では右と下の辺が薄い 1 画素の線になった（清書に無い画素 42%、離れた墨 1,076 画素）
   抜いた線の縁のにじみは絵の短い辺に合わせて広がるので、1024×1536 の幅 2 画素だけは 3 画素ではなく 3 × 1024/832 画素で測る
 - 枠の線が 5 本以上ある絵（線の絵をそのまま清書にする経路）でも、細い枠の線が清書に残る（直す前は 832×1216 の幅 2 画素で 23% が無い）
+- 隣の面と明るさの近い色の枠の線（青緑と赤の面の茶色の枠、幅 2 画素）も、実寸の両方で清書に残る（直す前は全部、2 回目の直しでは
+  1024×1536 で 43% が無い）
+- 枠の線を残す直しで、絵の細部が清書から消えない。見本の絵（人物のコートのボタン・胸のボタン・手の輪郭、動物の瞳）の囲みの中の墨が、
+  直す前の画素数の 9 割以上ある（2 回目の直しでは、なぞる線を 1 画素ほど動かしただけで 151 → 21、628 → 168 画素に減り、
+  黒いボタンと瞳が薄い灰色の輪だけになった）
 - 線の無い面の境（人物の絵の、線無しで隣り合う服とスカートの境）は、描かれた線をなぞるようにしても清書に残る
 """
 import sys
@@ -27,13 +32,22 @@ from atelier.ai import plus_pipeline  # noqa: E402
 from tests.test_plus_fill_gaps import figure  # noqa: E402
 
 
-def framed(size, width=4):
+# 見本の絵の細部の囲みと、直す前の清書にあった墨（明るさ 150 未満）の画素数
+DETAILS = (
+    ("library/feedback/phases/2026-11-14/schoolgirl/schoolgirl-phases-s7.jpg", None,
+     (((528, 440, 548, 468), 151), ((452, 546, 472, 570), 150), ((486, 325, 500, 380), 274))),
+    ("library/feedback/stylize/2026-10-19/axolotl-real/axolotl-real-base-s1.jpg", (1248, 832),
+     (((866, 340, 908, 374), 628),)),
+)
+
+
+def framed(size, width=4, outlines=((22, 59, 63), (97, 39, 43))):
     s = size[0] / 240
     im = Image.new("RGB", size, "ivory")
     d = ImageDraw.Draw(im)
     d.rounded_rectangle([round(v * s) for v in (30, 70, 145, 222)], round(16 * s), fill=(38, 125, 127),
-                        outline=(22, 59, 63), width=width)
-    d.ellipse([round(v * s) for v in (158, 170, 218, 235)], fill=(181, 63, 45), outline=(97, 39, 43), width=width)
+                        outline=outlines[0], width=width)
+    d.ellipse([round(v * s) for v in (158, 170, 218, 235)], fill=(181, 63, 45), outline=outlines[1], width=width)
     return im
 
 
@@ -67,6 +81,26 @@ class PlusInkHoldsDrawnLinesTest(unittest.TestCase):
                     reach = 3 * size[0] / 832 if width == 2 else 3
                     away = ink & (ndimage.distance_transform_edt(~line) > reach)
                     self.assertEqual(int(away.sum()), 0)
+
+    def test_frame_line_as_light_as_the_area_beside_it(self):
+        brown = (120, 90, 70)
+        for size in ((832, 1216), (1024, 1536)):
+            with self.subTest(size=size):
+                guide = framed(size, 2, (brown, brown))
+                line = (np.asarray(guide) == brown).all(axis=2)
+                self.assertGreater(int(line.sum()), 4000)
+                ink = luma(clean_ink(guide)) < 200
+                self.assertLessEqual(int((line & ~ink).sum()) / int(line.sum()), .05)
+
+    def test_small_dark_details_stay_in_the_clean_ink(self):
+        for path, size, details in DETAILS:
+            guide = Image.open(ROOT / path).convert("RGB")
+            if size:
+                guide = guide.resize(size, Image.Resampling.LANCZOS)
+            ink = luma(clean_ink(guide)) < 150
+            for (x0, y0, x1, y1), before in details:
+                with self.subTest(path=path, box=(x0, y0, x1, y1)):
+                    self.assertGreaterEqual(int(ink[y0:y1, x0:x1].sum()), .9 * before)
 
     def test_many_thin_frame_lines(self):
         w, h = size = (832, 1216)
