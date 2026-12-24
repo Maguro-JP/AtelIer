@@ -50,6 +50,7 @@ from __future__ import annotations
 import copy
 import gc
 from hashlib import sha256
+import importlib
 import json
 import math
 import os
@@ -419,6 +420,17 @@ class Checks:
         return {"readable": True, "hands": hand_check.finger_points(image.convert("RGB"))}
 
     @staticmethod
+    def hand_change(before, after, boxes):
+        """同じ所の手の描き直しが、枠ごとにどれだけ良いか。1 より大きければはっきり良く、-1 より小さければはっきり悪い。比べられない手は None。
+        拡張に手の判定が無い（前の版の拡張、拡張なし）・判定の模型が無いときは readable が偽"""
+        try:
+            judge = importlib.import_module("atelier.person.hand_judge")
+        except ImportError:
+            return {"readable": False}
+        gains = judge.compare(before, after, boxes)
+        return {"readable": gains is not None, "gains": gains or []}
+
+    @staticmethod
     def points_lacking(image, kp) -> str:
         """体の点が足りないときの崩れの文（足りていれば空）。要る点の数は絵で決める。主役が絵の下の縁で切れている絵
         （上半身の絵など）は、腰から下・手が絵に無いので、顔と両肩だけを要る点にする。前は 17 点のうち 10 点を必ず要るとし、
@@ -689,6 +701,14 @@ def _same_place(a, b) -> bool:
     def inside(p, q):
         return q[0] <= (p[0] + p[2]) / 2 <= q[2] and q[1] <= (p[1] + p[3]) / 2 <= q[3]
     return inside(a, b) or inside(b, a)
+
+
+def _nearest_box(parts, box):
+    """囲み box に真ん中が一番近い手・足・顔の枠。重なって写ったもう片方の手を、同じ手と数えないために 1 つだけを選ぶ"""
+    def away(b):
+        return math.hypot(b[0] + b[2] - box[0] - box[2], b[1] + b[3] - box[1] - box[3])
+    boxes = [tuple(p["box"]) for p in parts or [] if p.get("box")]
+    return min(boxes, key=away) if boxes else None
 
 
 def _mask(size, regions):
@@ -4217,6 +4237,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # （検証 #27 の監査）。アタリで直していない（初めて見つかった）欠けはこの限りではない
     composition_mended: set = set()
     part_tried: list = []   # 手・足・顔を描き直した所と回数（[種類, 絵の大きさに対する割合の枠, 回数]）。アタリから仕上げまで通して数える
+    judged_hands: list = []   # 判定（Checks.hand_change）がはっきり良いと言って採った手の、絵の大きさに対する割合の枠
     seen_left: set = set()      # 前の回までに最後の検品が出した、残った崩れ（測った数字を含む文）の組。同じ組がまた出たら進みが止まっている
     stage_made: dict = {}   # 線の工程（アタリ・線画・清書）を描いたときに模型が返した絵。最後の検品のあとの描き直し（mend_layer）が使う
     if saved:   # 直しの数えも続ける。空から数え直すと、手を尽くした崩れをもう一度始めの強さから描き直した
@@ -4227,12 +4248,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         composition_mended.update(counts.get("composition_mended") or ())
         unreadable_hopeless.update(counts.get("unreadable_hopeless") or ())
         part_tried.extend(counts.get("part_tried") or ())
+        judged_hands.extend(counts.get("judged_hands") or ())
         seen_left.update(counts.get("seen_left") or ())
 
     def counts_now():
         """直しの数えの控え。工程の途中で止めたら、工程に入ったときの数えを残す（続きはその工程を入り口からやり直す）"""
         return copy.deepcopy({"no_progress": no_progress, "best": best, "composition_mended": composition_mended,
-                              "unreadable_hopeless": unreadable_hopeless, "part_tried": part_tried, "seen_left": seen_left})
+                              "unreadable_hopeless": unreadable_hopeless, "part_tried": part_tried,
+                              "judged_hands": judged_hands, "seen_left": seen_left})
 
     def tkey(i, item):
         return f"{i}:{item}"
@@ -4924,9 +4947,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
         return any(t[0] == kind and t[2] >= PART_TRIES and _same_place(t[1], share) for t in part_tried)
 
-    def redraw_on_base(raw, spots, words, seed, strength, on_step, name, drawn=None):
+    def redraw_on_base(raw, spots, words, seed, strength, on_step, name, drawn=None, first=None):
         """土台（元の色の絵）の、同じ種類の囲み spots（枠と hand / foot / face の組）の中だけを裏で描き直す。
         直した所を測り、崩れが軽くなり、ほかの手・足・顔が重くならず、汚れも増えないときだけ返す。だめなら None（元の絵のまま）。
+        手は、指の点の測りだけで決めない。指の点は、軽く曲げた手や奥へ向いた手を読み違え、自然な手に直った描き直しも捨てた。
+        元の手と見比べた判定（Checks.hand_change）がはっきり良ければ、指の点で軽くならなくても採り、はっきり悪ければ、軽くなっても採らない。
+        判定で採った手を後の段で替えるのは、判定がもう一度はっきり良いと言うときだけにする（指の点の読み違いで、良い手を失わない）。
+        first は 1 つも直していない元の絵。前の強さの段で、指の点が軽いだけの崩れた手を採っていると、次の段の良い手との差が小さくなって
+        選べない。元の手よりはっきり良く、今の手よりも良ければ、その段の手を選ぶ（強さの段の中で一番良い手が残る）。
         アタリの直しと、線画の工程で見つけた手の直しが、同じ基準で採る。drawn は、ほかの囲みとまとめて描き直し済みの絵"""
         mask = _mask(raw.size, spots)
         if drawn is None:
@@ -4944,15 +4972,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         old, new = hands_of(raw, tags), hands_of(fixed, tags)
         before, after = flaws_at(old), flaws_at(new)
         lighter = after is not None and before is not None and _severity(after) < _severity(before)
-        if not lighter:
+        shares = [[b[0] / raw.width, b[1] / raw.height, b[2] / raw.width, b[3] / raw.height] for b, _kind in spots]
+        gains = hand_change(raw, fixed, spots) if after is not None and before is not None else []
+        if any(g is not None and g < -1 for g in gains):
+            say(f"裏で描き直した{name}は、元の{name}より形が悪いので採りません")
+            return None
+        judged = any(_same_place(s, b) for s in shares for b in judged_hands)
+        chosen = bool(gains) and all(g is not None and g > 1 for g in gains)
+        if not chosen and not judged and first is not None and first is not raw and gains and all(g is not None and g > 0 for g in gains):
+            whole = hand_change(first, fixed, spots)
+            chosen = bool(whole) and all(g is not None and g > 1 for g in whole)
+        if not chosen and (judged or not lighter):
             say(f"裏で描き直した{name}は、崩れが軽くならなかったので採りません")
             return None
-        if broken_parts(old, new, mask):
+        # 判定で良くなった手そのものは、指の点の重さでもう一度落とさない。ほかの手・足・顔は、今まで通り 1 つも悪くさせない
+        better = [_nearest_box(old.get("hands"), box) for box, _kind in spots] if chosen else []
+        if any(kind != "hand" or box not in better for box, kind in broken_parts(old, new, mask)):
             say(f"裏で描き直した{name}は、正しかったほかの所を崩したので採りません")
             return None
         if pd.spots_added(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{name}」の土台の直し") is raw:
             return None
+        if chosen:
+            judged_hands.extend(shares)
         return fixed
+
+    def hand_change(raw, fixed, spots) -> list:
+        """手の囲みごとの判定（Checks.hand_change）。手でない・判定が無い・検品の側が判定を持たないときは空"""
+        if any(kind != "hand" for _box, kind in spots) or getattr(getattr(checks, "inner", checks), "hand_change", None) is None:
+            return []
+        got = checks.hand_change(raw, fixed, [box for box, _kind in spots])
+        return list(got.get("gains") or []) if got.get("readable") else []
 
     def redraw_limb(raw, limb, words, seed, strength):
         """骨の長さが食い違う腕か脚 limb（limb_check.broken の 1 つ）を、土台の、その骨に沿った帯の中だけ裏で描き直す。
@@ -5137,8 +5186,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base = st.get("base") or {}
         if base.get("kind") not in ("person", "face") or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix:
             return 0
-        took, tried = 0, 0
+        took, tried, first = 0, 0, base["image"]
         part_tried.clear()   # 元の絵が新しくなったら、数え直す
+        judged_hands.clear()
         for kind in ("hand", "foot", "face") if base["kind"] == "person" else ("face",):
             name = BASE_PARTS[kind]
             for turn, strength in enumerate((*FIXES, None), 1):
@@ -5160,7 +5210,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 stop()
                 note_part_try(raw.size, spots)
                 for spot in spots:
-                    fixed = redraw_on_base(st["base"]["image"], [spot], words, seed, strength, on_step, name, drawn=drawn)
+                    fixed = redraw_on_base(st["base"]["image"], [spot], words, seed, strength, on_step, name, drawn=drawn, first=first)
                     if fixed is not None:
                         took += 1
                         put_base(fixed)

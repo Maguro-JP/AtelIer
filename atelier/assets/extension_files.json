@@ -1,7 +1,7 @@
 {
  "person": {
   "LICENSE": "6ed468e232e17d2a0e89dabdd31e34fd3b3139ccb0c4a8bad76ba1aed063b6a9",
-  "VERSION": "85538ce20b3984a532d79c39b97ae885ae73d2bb2cdfeb18d9ef19243c2fb51a",
+  "VERSION": "c95fe3cdeb012cc6a03e61d8b5bfea1b6c302ab0a293bfd810b9067d38094b79",
   "casts/body-plans.json": "5b47abd1955a13703b946cefac3fac290f6c8fe1161081f08e7c77eaa1146340",
   "casts/body-types.json": "8ca236a56bf853a4c02f077d8ce2d71002c8b330fa4abcfa898056c948ddb180",
   "casts/brushes.json": "43915409a57cd1be07be41bd83f9370f8e0ff682d1eb2860272e49c24317b35c",
@@ -12,7 +12,7 @@
   "casts/poses.json": "626c27347808465cae1cdc98a12b673b56ed8996dd99e2f7063f7e1ad05b0787",
   "casts/rom.json": "ee358c5107895b56ff80730fc6013d1d8acf6bb016cd6a02be219faa55af977d",
   "character_designer/__init__.py": "b223ce03400a0c26862f74076210cf1f67774a0adb969bc1868b0846ae734dbd",
-  "character_designer/atelier_parts/__init__.py": "43b144c8bd05076f5b673effc89fa17441398ae1fa3e041b4211ac6c0d917ca5",
+  "character_designer/atelier_parts/__init__.py": "02622201aeb26d721aaf95853dd6eef09bda8946aed2dc3d947894a13428744a",
   "character_designer/atelier_parts/atari_body.py": "106e48c1983ef43484c9e06ea627e3715b8686cab18095957761191c956184b7",
   "character_designer/atelier_parts/bangs_lines.py": "b0d412d4a2297724542eaae5bc6d8c3325299c8b188e4978fd50367e748c2b6a",
   "character_designer/atelier_parts/body_check.py": "1099a462c8339096d54c62a1b6be2ca7ec4241a5349be5c4bbc46bf0f53ddfdd",
@@ -25,6 +25,8 @@
   "character_designer/atelier_parts/hair_gloss.py": "f62d9ea973178ef0a396c2c5bd3a3a044ea50c41e0e81814856a11cd3d3cbf96",
   "character_designer/atelier_parts/hair_strokes.py": "70e370ae79c6260241c82691dccb2c9a9076f7dc0487d3d1e2665a5fa219fe7e",
   "character_designer/atelier_parts/hand_check.py": "bb64f9d35a7c39b1a7d2a016a1d4962eee3cf9a4933406589f7044bd6ee3f2e3",
+  "character_designer/atelier_parts/hand_judge.json": "e6f41a6ac441e60b196a3b19d283768f6a9c3311d4c97178e6f21cffc2f43236",
+  "character_designer/atelier_parts/hand_judge.py": "b9f64b4ee6a9a4b685334ecb29df2005bc6dfaa5bb99fdf117522f4a41174e83",
   "character_designer/atelier_parts/hand_tools.py": "079dbe4b12f460c7c94afa0ae59bb8618b8e171644e8c1f7576c900415484f7b",
   "character_designer/atelier_parts/head_fit.py": "d0b1888fb3462db78b31d95226a388896db9d44547fb381d3ea0f5829c54f9ac",
   "character_designer/atelier_parts/limb_check.py": "ff52533f83ec0f01faeaa37f99ec502a82e012bf2a4d37ddc213219f5b705b8b",
