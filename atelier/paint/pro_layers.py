@@ -478,9 +478,8 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         from atelier.ai.morphology import banded
         m = np.asarray(banded(rgb, ImageFilter.MedianFilter(3)), np.int16)
         calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
-        # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
-        flat = light_steps.base_split(Image.fromarray(calm), ink=below)["flat"]
-        out = without_lines(np.asarray(flat.convert("RGB")))
+        # 線は flat_shapes が面ごとに除く。ここで画素の太さだけを見て除くと、髪の細い房まで線とみて背景の色で埋めた
+        out = np.asarray(light_steps.base_split(Image.fromarray(calm), ink=below)["flat"].convert("RGB"))
         k = max(2, min(a.shape[:2]) // 20)
         if np.median(np.concatenate([a[y, x].reshape(-1, 3) for y in (slice(k), slice(-k, None)) for x in (slice(k), slice(-k, None))]),
                      axis=0).min() < RIM_PAPER:
