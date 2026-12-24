@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import numpy as np
 
-KEEP = 180.0          # 面をまとめる組の上限（失う色の差の 2 乗 × 面積 ÷ 触れ合う長さ）。600 では手と机が周りにまとまった
+KEEP = 140.0          # 面をまとめる組の上限（失う色の差の 2 乗 × 面積 ÷ 触れ合う長さ）。600 では手と机が周りにまとまり、160 では靴の甲が、180 では靴の光も消えた
 STEPS = (20.0, 8)     # 面をまとめる上限を、この値から KEEP まで何段で上げるか（似た組から先にまとめるため）
 LIGHT_WEIGHT = 0.8    # 色の差に入れる明るさ（Lab の L）の重み（影の差を、色味の差より少し軽くみる）
 REACH = 3             # 境目の段を測る幅（境目の両側へ何画素か。にじみの幅）
@@ -30,7 +30,7 @@ SHINE_LIGHT = 48.0    # 光の筋とみる、暗い面との明るさの差の�
 SHINE_HUE = 18.0      # 光の筋とみる、暗い面との色味（Lab の a, b）の差の上限
 SHINE_HELD = 0.45     # 光の筋とみる、縁のうち暗い面に接する割合の下限
 DARK_L = 30.0         # 暗い面（黒い髪・黒い服）とみる明るさの上限
-DARK_SHARE = 0.004    # 光の筋をまとめる暗い面の大きさの下限（絵の画素の割合。瞳に白目がまとまり、目が黒い塊になった）
+DARK_SHARE = 0.006    # 光の筋をまとめる暗い面の大きさの下限（絵の画素の割合。小さい面に当てると、瞳に白目がまとまり、黒い靴の光も消えた）
 
 TONE_MID = (0.3, 0.7)    # 面の色に使う画素の、明るさの順位の幅（房と光の筋を入れない）
 SMOOTH_LEAST = 0.003     # なだらかな色で塗るかを見る面の大きさの下限（絵の画素の割合）
@@ -56,8 +56,12 @@ LEVEL_REACH = 40.0    # _level: 段をならす幅（画素）
 LEVEL_SOFT = 1.0      # _level: 隣の画素との色の差がこれ以下の所は、なだらかとみる
 LEVEL_STOP = 1.5      # _level: なだらかを超えた差の合計がこれだけあれば、越えない（物の縁）
 
+LUM = np.array([0.299, 0.587, 0.114], np.float32)   # 明るさの重み（ITU-R BT.601）
 LINE_DEPTH = 25.0     # 線とみる、周りより暗い差（0〜255）
 LINE_LUM = 128.0      # 線とみる明るさの上限（0〜255）
+VIVID = (35.0, 1.15)  # 色のある物とみて線にしない、色の濃さ（Lab の彩度）の下限と、隣の一番濃い色に対する割合の下限
+RIM_DIP = 10.0        # 紙の上の絵で、物の外の輪郭の線とみる、紙と物のどちらよりも暗い差（Lab の L）の下限
+RIM_SIDE = 0.2        # 同じく、まわりのうち紙の割合と、明るい物に接する割合の下限（房は両側とも紙か、片側が髪）
 OUTLINE_APART = 5.5   # 両側の面の色の開きがこれを超える線は、物の輪郭の線（帽子と背景の間）
 SIDE_SHARE = 0.0015   # 線の両側の物とみる面の大きさの下限（絵の画素の割合）
 STRAND_L = 55.0       # 房をつなぐ暗い面の明るさの上限
@@ -65,6 +69,9 @@ STRAND_GAPS = (2, 5, 8)   # 房の切れ目とみる間（画素。房は途中�
 STRAND_HOPS = 12      # 髪からたどる房の数の上限
 OUTLINED = 3.0        # 紙の上の太い主線の絵とみる、房の候補が髪より明るい差（面積で重みを付けた中央値）の上限（塗りで描いた絵の多くは 3〜22 明るい）
 LINE_SURE = (0.8, 0.25)   # 太い主線の絵で、太い線とみる、暗い筋の画素の割合と、縁の画素の割合の下限
+MARK_THICK = 0.6      # 太い主線の絵で、線でなく目や口とみるかたまりの、一番太い所の半分の幅の下限（線の太さの上限に対する割合。0.5 では顔の輪郭の切れ端も残った）
+LOCK = (0.7, 0.4, 2.0)     # 紙の中に離れて伸びる髪の束とみて線にしない、まわりのうち紙の色の割合と、紙そのものの割合と、大きさ（線の太さの上限の 2 乗の倍数）の下限
+MARK_LONG = 0.05      # 太い主線の絵で、線でなく目や口とみるかたまりの長さの上限（絵の長い辺の割合）
 LINE_BIT = 0.3        # 太い主線の絵で、線の切れ端がまざる面とみる、暗い筋の画素の割合の下限
 
 
@@ -199,31 +206,50 @@ def flat_shapes(rgb: np.ndarray, ink: np.ndarray):
     ink = np.asarray(ink, bool)
     lab = regions(a, lab3, ink)
     sheet, paper = _sheet(a, lab)
-    lines, bits = _lines(a, lab3, lab, bool(sheet.any()))
+    lines, outlined = _lines(a, lab3, lab, sheet)
     lab, shaded = _one_object(a, lab3, lab, ink)
-    out = _level(_tones(a, lab, shaded), lab3)
+    out = _tones(a, lab, shaded)
     lab = lab + 1
     lab[sheet] = 0
     if lines.any():
-        # 線は、いちばん近い物の色で埋める。紙の色で埋めると、物の縁の内側に紙の白が残った。物から離れた線は紙の色
-        off, (iy, ix) = ndimage.distance_transform_edt(lines | sheet, return_indices=True)
-        reach = 2 * _line_width(lab.shape)
-        if not (lines | sheet).all():
-            near = lines & ((off <= reach) | (not sheet.any()))
-            out[near], lab[near] = out[iy[near], ix[near]], lab[iy[near], ix[near]]
+        # 線は、いちばん近い物の色で埋める。紙の色で埋めると、物の縁の内側に紙の白が残った。物から離れた線は紙の色。
+        # 色は太さのある面からだけ取る。線の縁のにじみの細い面から取ると、輪郭に沿って櫛の歯のような筋が並んだ。
+        # 段をならす（_level）前に埋めるのも同じ理由（ならすと、線の暗さが隣の物の縁へにじむ）
+        solid = _solid(lab) & ~lines & ~sheet
+        if solid.any():
+            off, (iy, ix) = ndimage.distance_transform_edt(~solid, return_indices=True)
+            near = lines & ((off <= 3 * _line_width(lab.shape)) | (not sheet.any()))
+            # 元の色（lab3）も、埋めた色の元の画素の物にする。線の色のままだと、線の両側の色が _level で混ざった
+            for x in (out, lab, lab3):
+                x[near] = x[iy[near], ix[near]]
+            # 暗い物の細い所の色で埋めて、まだ細く暗い筋に見える画素は、いちばん近い明るい物の色にする（帽子の外の輪郭に髪の色が伸びた）
+            for _ in range(3):
+                still, bright = near & thin_dark(out), solid & (out @ LUM >= LINE_LUM) & (out.min(axis=2) < SHEET)
+                if outlined:   # 物の縁に付いた線の屑（線の太さの四角の半分より小さい、細く暗い点）も
+                    ids, _ = ndimage.label(thin_dark(out), structure=np.ones((3, 3), bool))
+                    still |= (ids > 0) & (np.bincount(ids.ravel()) < _line_width(lab.shape) ** 2 / 2)[ids] & ~sheet
+                if still.any() and bright.any():
+                    away, (iy, ix) = ndimage.distance_transform_edt(~bright, return_indices=True)
+                    still &= away <= 4 * _line_width(lab.shape)   # 遠い物の色を持ってくると、髪の先に肌色の欠けが出た
+                    for x in (out, lab, lab3):
+                        x[still] = x[iy[still], ix[still]]
             lines &= ~near
-            # 太い主線の絵の線の切れ端と、暗い物の隣で暗い色に埋まった所は、明るい側の色にする。前は線の跡が黒い筋で残った
-            rest = thin_dark(out) & (near | bits) & bits.any()
-            light = ~lines & ~sheet & (out @ np.array([0.299, 0.587, 0.114], np.float32) >= LINE_LUM)
-            if rest.any() and light.any():
-                off, (iy, ix) = ndimage.distance_transform_edt(~light, return_indices=True)
-                rest &= off <= reach
-                out[rest], lab[rest] = out[iy[rest], ix[rest]], lab[iy[rest], ix[rest]]
         if sheet.any():
-            out[lines], lab[lines] = np.round(paper).astype(np.uint8), 0
+            out[lines], lab[lines] = paper, 0
+    out = _level(out, lab3)
     same = np.abs(a - paper).max(axis=2) <= SHEET_NEAR
     out[sheet] = np.where(same[sheet][:, None], rgb[sheet], np.round(paper).astype(np.uint8))
     return out, lab
+
+
+def _solid(lab: np.ndarray) -> np.ndarray:
+    """線より太い面の画素（面の中に、線の太さの半分より大きな四角が収まる所を含む面。bool）"""
+    from scipy import ndimage
+    k = _line_width(lab.shape)
+    same = ndimage.maximum_filter(lab, k) == ndimage.minimum_filter(lab, k)
+    wide = np.zeros(int(lab.max()) + 1, bool)
+    wide[np.unique(lab[same])] = True
+    return wide[lab]
 
 
 def _sheet(a: np.ndarray, lab: np.ndarray):
@@ -388,8 +414,8 @@ def thin_dark(rgb: np.ndarray) -> np.ndarray:
     return (ndimage.grey_closing(lum, size=(k, k)) - lum > LINE_DEPTH) & (lum < LINE_LUM)
 
 
-def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray, on_paper: bool):
-    """線（線画・清書の物）だけでできた面の画素と、紙の上の太い主線の絵なら線の切れ端がまざる面の画素（どちらも bool）。
+def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray, sheet: np.ndarray):
+    """線（線画・清書の物）だけでできた面の画素（bool。紙の上の太い主線の絵では、線の切れ端がまざる面の中の線も）と、太い主線の絵か。
     髪の細い房は線にしない。前は房まで線とみて、髪の外の房が背景の色になった"""
     h, w = lab.shape
     k = _line_width(lab.shape)
@@ -405,10 +431,30 @@ def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray, on_paper: bool):
     rim[:, :-1] |= right
     dark, thin = np.bincount(li, deep.ravel(), n) / area, np.bincount(li, rim.ravel(), n) / area
     line = (dark > 0.6) & (thin > 0.5)
-    if not line.any():
-        return line[lab], line[lab]
+    on_paper = bool(sheet.any())
+    if not line.any() and not on_paper:
+        return line[lab], False
     mean = np.stack([np.bincount(li, lab3[..., c].ravel(), n) for c in range(3)], 1) / area[:, None]
     pair, length = _touching(lab)
+    # 両隣のどちらよりも色の濃い筋（唇の合わせ目、赤いひも）は、色のある物で、線ではない。線は物の色より濃くならない
+    chroma = np.hypot(mean[:, 1], mean[:, 2])
+    beside = np.zeros(n)
+    for x, y in ((pair[:, 0], pair[:, 1]), (pair[:, 1], pair[:, 0])):
+        wide = length >= 0.1 * np.sqrt(area[x])
+        np.maximum.at(beside, x[wide & ~line[y]], chroma[y[wide & ~line[y]]])
+    line &= ~((chroma >= VIVID[0]) & (chroma >= VIVID[1] * beside))
+    lock = np.zeros(n, bool)
+    if on_paper:   # 両側とも紙の太い筋（後ろへ流れる髪の束の先）は、物の輪郭ではなく物そのもの
+        white = np.bincount(li, sheet.ravel(), n) > 0
+        lock = _locks(lab, sheet, a.min(axis=2) >= SHEET, (dark > LINE_BIT) & ~white & (area >= LOCK[2] * k * k), k)
+        for _ in range(3):   # 束の根元は隣の束との間が狭く、まわりの紙が少ない。束に触れる似た色の面も束とみる
+            for x, y in ((pair[:, 0], pair[:, 1]), (pair[:, 1], pair[:, 0])):
+                go = lock[x] & (dark[y] > LINE_BIT) & (area[y] < 40 * k * k) & (length >= 2) & (_off(mean[x] - mean[y]) < 40)
+                lock[y[go]] = True
+        line &= ~lock
+    rims = _rims(mean, area, pair, length, white, k) & ~lock if on_paper else np.zeros(n, bool)
+    if not line.any():
+        return rims[lab], False
     # 両側が違う物の線（帽子と背景の間、足と床の間）は、物の輪郭の線
     x, y, m = np.r_[pair[:, 0], pair[:, 1]], np.r_[pair[:, 1], pair[:, 0]], np.r_[length, length]
     side = line[x] & ~line[y] & (mean[y, 0] >= DARK_L) & (area[y] > SIDE_SHARE * h * w)
@@ -440,5 +486,43 @@ def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray, on_paper: bool):
         order = np.argsort(lift)
         share = np.cumsum(area[strand][order])
         if lift[order][np.searchsorted(share, share[-1] / 2)] < OUTLINED:
-            return (line | ((dark > LINE_SURE[0]) & (thin > LINE_SURE[1])))[lab], (dark > LINE_BIT)[lab]
-    return (line & (root < 0))[lab], np.zeros(lab.shape, bool)
+            return _without_marks((line | rims | ((dark > LINE_SURE[0]) & (thin > LINE_SURE[1]) & ~lock))[lab] | ((dark > LINE_BIT) & ~lock)[lab] & deep, k), True
+    return (rims | (line & (root < 0)))[lab], False
+
+
+def _locks(lab: np.ndarray, sheet: np.ndarray, pale: np.ndarray, may: np.ndarray, k: int) -> np.ndarray:
+    """may の面のうち、まわりがほとんど紙の面（面ごとの bool）。すぐ隣はにじみの細い面なので、線の太さだけ離れた所を見る。
+    紙の色（pale）だけで見ると白い服のしわの線が入り、紙（sheet）だけで見ると束どうしの間の細いすき間が外れる"""
+    from scipy import ndimage
+    out = np.zeros(len(may), bool)
+    boxes = ndimage.find_objects(lab + 1)
+    for i in np.flatnonzero(may):
+        box = tuple(slice(max(0, b.start - k), b.stop + k) for b in boxes[i])
+        far = ndimage.distance_transform_edt(lab[box] != i)
+        ring = (far > k - 2) & (far <= k)
+        out[i] = ring.any() and pale[box][ring].mean() >= LOCK[0] and sheet[box][ring].mean() >= LOCK[1]
+    return out
+
+
+def _without_marks(lines: np.ndarray, k: int) -> np.ndarray:
+    """線の画素から、短くて線より太いかたまり（目、口、飾り）を外す。線と一緒に除くと、目が周りの色のまだらになった"""
+    from scipy import ndimage
+    ids, n = ndimage.label(lines, structure=np.ones((3, 3), bool))
+    if not n:
+        return lines
+    long = np.array([max(b[0].stop - b[0].start, b[1].stop - b[1].start) for b in ndimage.find_objects(ids)]) > MARK_LONG * max(lines.shape)
+    thick = ndimage.maximum(ndimage.distance_transform_edt(lines), ids, np.arange(1, n + 1)) >= MARK_THICK * k
+    return lines & ~np.r_[False, thick & ~long][ids]
+
+
+def _rims(mean: np.ndarray, area: np.ndarray, pair: np.ndarray, length: np.ndarray, white: np.ndarray, k: int) -> np.ndarray:
+    """紙の上の物の、外の輪郭の線（面ごとの bool）。片側が紙、もう片側が明るい物で、どちらよりも暗い細い面。
+    線の色が髪に近く、髪の近くまで続いていると、房としてたどれてしまい、白い頭巾の輪郭が下塗りに灰色の線で残った"""
+    n = len(area)
+    x, y, m = np.r_[pair[:, 0], pair[:, 1]], np.r_[pair[:, 1], pair[:, 0]], np.r_[length, length]
+    around = np.maximum(np.bincount(x, m, n), 1e-9)
+    slim = 2 * area / around <= k
+    over = mean[y, 0] - mean[x, 0] >= RIM_DIP
+    paper = np.bincount(x, m * (white[y] & over), n) / around
+    body = np.bincount(x, m * (~white[y] & over & ~slim[y]), n) / around
+    return slim & ~white & (paper >= RIM_SIDE) & (body >= RIM_SIDE)

@@ -14,11 +14,12 @@ import sys
 import time
 
 
-def _stage_layer_content(kind, fitted, below, fill, exact):
+def _stage_layer_content(kind, fitted, below, fill, exact, flat=False):
     """色の工程の絵から、その種類のレイヤーに置く中身を求める（重い。832×1216 で 3 秒ほど）。
+    flat は、工程の絵がもう固有色に分けてある回（Plus。light_steps.split の絵）。塗りの手本で面を分け直さない。
     画面のスレッドの外でも呼べるように、レイヤーや窓には触らない（PIL と numpy だけ）"""
     from atelier.paint import pro_layers as pro
-    wanted = pro.layer_target(kind, fitted, below, fill)
+    wanted = pro.layer_target(kind, fitted, below, fill, flat=flat)
     # 影・明暗は明度の効果だけ（黒か白の膜）。工程の絵の色相の違いは仕上げの側が持つ（#449）
     return (pro.light_layer(wanted, below) if kind in pro.LIGHT_KINDS
             else pro.paint_layer(wanted, below, exact=exact))
@@ -557,7 +558,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                           exact_color=live_pro_color or (plus and kind in pro.COLOR_KINDS),
                           # Plus の keep_ink は「塗りの間に清書を隠さない」の印で、線を強調する画風の印ではない。Plus は生成の絵を
                           # そのままなぞるので、線の重ねを置くと描き終わりが生成の絵・保存した絵と違った（B-211）
-                          line_overlay=False if plus else (tag or {}).get("keep_ink"))
+                          line_overlay=False if plus else (tag or {}).get("keep_ink"), flat=bool(plus))
         except (OSError, ValueError) as e:
             if mandatory:
                 player.placing = False
@@ -721,7 +722,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         def install():
             self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
                           exact_color=kind in pro.COLOR_KINDS, line_overlay=False,   # Plus は線の重ねを置かない（B-211）
-                          content_of=content_of)
+                          content_of=content_of, flat=True)
 
         def preview():
             """仮に置いた見え方を読み、元に戻す。返りは (置いた見え方, 影・明暗の膜, 下のレイヤーの見え方)"""
@@ -975,7 +976,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         try:
             # 置くときと同じ手順（レイヤーを足す、下の工程を薄くする・隠す）で下の見え方を求め、計算の手前で戻る
             self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
-                          exact_color=kind in pro.COLOR_KINDS, line_overlay=False, content_of=capture)
+                          exact_color=kind in pro.COLOR_KINDS, line_overlay=False, content_of=capture, flat=True)
         except _StageInputs as got:
             args = got.args
         else:
@@ -1098,9 +1099,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         return self._retire_sketches(phases.layer_of(name), self._pro_live(), line=True)
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
-                 exact_color: bool = False, line_overlay: bool | None = None, content_of=None):
+                 exact_color: bool = False, line_overlay: bool | None = None, content_of=None,
+                 flat: bool = False):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ。
-        content_of は色の工程の中身の求め方（既定は _stage_layer_content）。Plus は裏の糸で先に求めた物を渡す"""
+        content_of は色の工程の中身の求め方（既定は _stage_layer_content）。Plus は裏の糸で先に求めた物を渡す。
+        flat は工程の絵がもう固有色に分けてある回（Plus）"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
         from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
@@ -1165,7 +1168,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             below = qimage_to_pil(canvas.flatten())
             layer.visible = was
             fill = pro.fit(src["塗り"], size) if src.get("塗り") is not None else None
-            content = (content_of or _stage_layer_content)(kind, fitted, below, fill, exact_color)
+            content = (content_of or _stage_layer_content)(kind, fitted, below, fill, exact_color, flat)
         self._set_layer_image(layer, content)
         if kind == "塗り" and line_overlay is not None:
             # 線を強調する画風の回か（描く側が塗りの印に入れた keep_ink）。線の重ねのレイヤーを置くかを決める。

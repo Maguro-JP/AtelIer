@@ -1,4 +1,4 @@
-"""Pro の下塗りの手本（pro_layers.layer_target の「塗り」）が、元の絵の物の形のままであることを確かめる試験（B-620〜B-623）。
+"""Pro の下塗りの手本（pro_layers.layer_target の「塗り」）が、元の絵の物の形のままであることを確かめる試験（B-620〜B-625）。
 
 前は、細い暗い画素を「線」として面から外し、線の際の画素の色を近くの面から 1 画素ずつ選んでいた。髪の暗い房が線とみなされて
 面から外れ、髪が肌色と背景の色の塊になり、物の縁がぎざぎざに欠け、なだらかな壁が段の帯に割れた。
@@ -103,6 +103,38 @@ class UndercoatKeepsApartTest(unittest.TestCase):
         got = np.asarray(light_steps.base_colors(im, ink=np.asarray(ink) < 128), np.int16)
         for (x, y), want in (((160, 130), shelf), ((160, 250), box)):
             self.assertLessEqual(int(np.abs(got[y, x] - want).max()), 8, f"{(x, y)} の色 {tuple(got[y, x])} が、物の色 {want} と違う")
+
+    def test_outline_on_paper_is_not_painted(self):
+        """紙の上の人物で、淡い帽子の外の輪郭の線を下塗りに残さない（線は清書の物）。隣の黒い髪は残す（B-624）"""
+        from atelier.paint import pro_layers as pro
+        hat = (222, 212, 210)
+
+        def picture(d, im):
+            im.paste((255, 255, 255), (0, 0, W * UP, H * UP))
+            d.ellipse([c * UP for c in (80, 60, 240, 300)], fill=hat, outline=(60, 44, 48), width=4 * UP)
+            d.rectangle([c * UP for c in (0, 180, 320, 360)], fill="white")
+            d.rectangle([c * UP for c in (84, 180, 236, 330)], fill=(250, 232, 222))
+            d.rectangle([c * UP for c in (84, 180, 104, 330)], fill=(30, 30, 44))
+
+        def lines(d, im):
+            im.paste((255, 255, 255), (0, 0, W * UP, H * UP))
+            d.arc([c * UP for c in (81, 61, 239, 299)], 180, 360, fill=INK, width=2 * UP)
+        im = _smooth(picture)
+        got = np.asarray(pro.layer_target("塗り", im, _smooth(lines)).convert("L"), np.int16)
+        self.assertLessEqual(int((got[40:170] < 150).sum()), 20, "帽子の外の輪郭が、暗い線として下塗りに残った")
+        self.assertGreater(float((got[200:320, 88:100] < 80).mean()), 0.95, "黒い髪が消えた")
+
+    def test_eye_and_lock_stay_in_a_thickly_outlined_sheet(self):
+        """太い主線の設定画（紙の上）で、目と、後ろへ伸びる髪の束を、線と一緒に消さない（B-625）"""
+        from atelier.paint import pro_layers as pro
+        from tests.test_pro_fill_visible import figure
+        im = figure(1)
+        a = np.asarray(im.convert("L"), np.int16)
+        got = np.asarray(pro.layer_target("塗り", im, Image.new("RGB", im.size, "white")).convert("L"), np.int16)
+        for name, (x0, y0, x1, y1), most in (("目", (205, 185, 240, 225), 50), ("髪の束", (485, 350, 506, 430), 80)):
+            dark = a[y0:y1, x0:x1] < most
+            self.assertGreater(int(dark.sum()), 100, f"{name}が手本の絵に無い（試せていない）")
+            self.assertGreaterEqual(float((got[y0:y1, x0:x1][dark] < 110).mean()), 0.7, f"{name}が下塗りから消えた")
 
 
 if __name__ == "__main__":

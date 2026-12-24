@@ -363,7 +363,7 @@ _BASE_CACHE: list = []   # base_split の覚え（絵の中身の指紋, 結果�
 
 def base_split(picture, ink=None) -> dict:
     """固有色の塗り（base_colors。Pro は清書 ink を渡す）と、元の絵が塗りよりハイライトとみるほど明るい画素（high）。
-    返すのは {"flat": 絵, "high": bool の配列}。832×1216 で 1 秒ほどかかるので、同じ絵は覚えた結果を返す"""
+    返すのは {"flat": 絵, "high": bool の配列, "paper": 塗らずに残す紙の画素（bool。ink が無ければ None）}。832×1216 で 1 秒ほどかかるので、同じ絵は覚えた結果を返す"""
     import hashlib
     img = picture.convert("RGB")
     walls = None
@@ -373,10 +373,10 @@ def base_split(picture, ink=None) -> dict:
     for k, got in _BASE_CACHE:
         if k == key:
             return got
-    flat = base_colors(img, ink=walls)
+    flat, parts = base_colors(img, with_parts=True, ink=walls)
     w8 = np.array([0.299, 0.587, 0.114], np.float32)
     d = np.asarray(img, np.float32) @ w8 - np.asarray(flat, np.float32) @ w8
-    got = {"flat": flat, "high": d > SPLIT_SHADE}
+    got = {"flat": flat, "high": d > SPLIT_SHADE, "paper": None if walls is None else parts == 0}
     _BASE_CACHE.append((key, got))
     del _BASE_CACHE[:-2]
     return got

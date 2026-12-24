@@ -457,10 +457,13 @@ def light_layer(picture: Image.Image, below: Image.Image) -> Image.Image:
     return Image.fromarray(out, "RGBA")
 
 
-def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_picture: Image.Image | None = None) -> Image.Image:
+def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_picture: Image.Image | None = None,
+                 *, flat: bool = False) -> Image.Image:
     """kind のレイヤーに描く手本（重ねたときにこう見えてほしい絵）。picture はその工程の絵、below はこのレイヤーの下の見え方、
     fill_picture は塗りの工程の絵（明暗で、塗りの工程の絵のハイライトを分けるのに使う）。どれも同じ大きさ。
-    - 塗り: 物ごとの固有色だけの絵（light_steps.base_split の flat）。塗りの工程の絵の陰影とハイライトは入れない
+    - 塗り: 物ごとの固有色だけの絵（light_steps.base_split の flat）。塗りの工程の絵の陰影とハイライトは入れない。
+      flat は、picture がもう固有色に分けてある回（Plus）。面を分け直さず、線だけを除く。分け直すと、線の芯の残った絵の
+      境目が別の面になり、面の間にどの面の色でもない画素が出た
     - 細部: 工程の絵が塗りの工程の絵（fill_picture）と違う所だけ工程の絵、ほかは下の見え方のまま（描き足した所だけを持つ）
     - 影: 工程の絵のうち、下の見え方より暗い所だけ（粒をならした明るさで比べる。明るい所は下の見え方のまま。影のレイヤーに光を描かない）
     - 明暗: 工程の絵のうち、塗りの工程の絵でハイライトだった画素（固有色より SPLIT_SHADE より明るい画素）を除いた所。
@@ -479,7 +482,11 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         m = np.asarray(banded(rgb, ImageFilter.MedianFilter(3)), np.int16)
         calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
         # 線は flat_shapes が面ごとに除く。ここで画素の太さだけを見て除くと、髪の細い房まで線とみて背景の色で埋めた
-        out = np.asarray(light_steps.base_split(Image.fromarray(calm), ink=below)["flat"].convert("RGB"))
+        if flat:
+            out, bared = without_lines(a.astype(np.uint8)), np.ones(a.shape[:2], bool)
+        else:
+            got = light_steps.base_split(Image.fromarray(calm), ink=below)
+            out, bared = np.asarray(got["flat"].convert("RGB")), got["paper"]   # bared は塗らずに残す紙の所。白い鎧は、紙の色に近くても紙ではない
         k = max(2, min(a.shape[:2]) // 20)
         if np.median(np.concatenate([a[y, x].reshape(-1, 3) for y in (slice(k), slice(-k, None)) for x in (slice(k), slice(-k, None))]),
                      axis=0).min() < RIM_PAPER:
@@ -491,21 +498,31 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         # 下の見え方が紙の所（線が描かれていない所）は固有色のまま塗る。白に近い固有色の面（白い肩当て）まで下の見え方にすると、
         # 面の丸ごとが紙の白のまま残った（B-369）
         b = np.asarray(below.convert("RGB").resize(picture.size))
-        bare = _paper_like(out) & ~_paper_like(a) & ~_paper_like(b)
+        from scipy import ndimage
+        bare = bared & _paper_like(out) & ~_paper_like(a) & ~_paper_like(b)
+        # 1 画素の細さの切れ端には、隣の物の色を置く。下の見え方を置くと、物の色で縁まで塗れた所で、清書の線の外寄りの 1 画素だけが
+        # 黒い点になって並び、何も置かないと、線の下に紙の白が残った
+        wide = ndimage.binary_opening(bare, structure=np.ones((2, 2), bool))
+        crumb = bare & ~wide
+        if crumb.any():
+            off, near = ndimage.distance_transform_edt(_paper_like(out), return_indices=True)
+            crumb &= off <= RIM_REACH
+            bare, bared = bare & ~crumb, bared & ~crumb
+            out = out.copy()
+            out[crumb] = out[near[0][crumb], near[1][crumb]]
         if bare.any():
             out = out.copy()
             out[bare] = b[bare]
         # 人物の外の縁（外の紙から RIM_REACH 画素まで）で、手本が紙でなく下も紙の所（清書の線が手本の外の線の外寄りの縁まで
         # 届いていない所）は、いちばん近い面の色で埋める。紙の色のままにすると、人物の外の縁の内側に紙の白が残った
         # （剣士 540×1000 の Plus の塗りの段で 4,912 画素）。手本の色（線の暗さ）を置くと、塗りのレイヤーに線が入る
-        from scipy import ndimage
         sheet = a.min(axis=-1) >= RIM_PAPER
         lab, _ = ndimage.label(sheet)
         edge = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])
         outside = np.isin(lab, edge[edge > 0])
         rim = ~outside & (ndimage.distance_transform_edt(~outside) <= RIM_REACH)
         blank = _paper_like(out)
-        gap = rim & blank & _paper_like(b)
+        gap = rim & bared & blank & _paper_like(b)
         if gap.any() and (~blank).any():
             # 面から離れた所は埋めない（面との間に紙が残り、埋めた所が細い線のように浮いた）
             far, near = ndimage.distance_transform_edt(blank, return_indices=True)
@@ -516,6 +533,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
             gap &= _rim_closer(face, out, a)
             out = out.copy()
             out[gap] = face[gap]
+            bared = bared & ~gap
             # 暗い物の切れ端の隣で細い暗い筋になった所は、明るい面の色で埋める。暗いままだと、塗りの筆が輪郭の線を描いた
             thin = gap & flat_shapes.thin_dark(out)
             light = ~blank & (out @ np.array([0.299, 0.587, 0.114], np.float32) >= flat_shapes.LINE_LUM)
@@ -529,7 +547,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         # 線より外へはみ出した所）は紙の色を置く（残すと、人物の外に線の暗い画素が浮いた）
         lab, _ = ndimage.label(blank)
         edge = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])
-        beyond = np.isin(lab, edge[edge > 0]) & ~_paper_like(b) & ~_paper_like(a)
+        beyond = bared & np.isin(lab, edge[edge > 0]) & ~_paper_like(b) & ~_paper_like(a)
         if beyond.any():
             out = out.copy()
             out[beyond] = b[beyond]
