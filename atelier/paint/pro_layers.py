@@ -599,6 +599,7 @@ def without_lines(rgb: np.ndarray) -> np.ndarray:
     幅は絵の長い辺 600 画素ごとに 2 画素（832×1216 で 5 画素の窓。私の推測）。面の色は、明るさの閉じ（最大→最小）で
     線を消した明るさに一番近い、近くの線でない画素の色"""
     from PIL import ImageFilter
+    from atelier.ai.morphology import max_filter, min_filter
     a = np.asarray(rgb, np.uint8)
     h, w = a.shape[:2]
     k = 2 * max(2, round(max(h, w) / 600)) + 1
@@ -612,8 +613,8 @@ def without_lines(rgb: np.ndarray) -> np.ndarray:
     # 暗い面には、線の太さの 5 倍より広い芯がある（1 画素の光の筋はふさいで見る）。割合だけで見ると、膝や靴の縁の太い線まで暗い面とみて残した
     dark = lum < DARK_LUM
     o = 5 * k | 1
-    core = _rank_filter(_rank_filter(Image.fromarray(dark.astype(np.uint8) * 255), ImageFilter.MaxFilter(3)), ImageFilter.MinFilter(3 + o - 1))
-    core = np.asarray(_rank_filter(core, ImageFilter.MaxFilter(o))) > 0
+    # 広い窓は morphology で掛ける。Pillow の順位のフィルターは窓の幅の 2 乗で遅く、計算の間は画面のスレッドも止まる（B-549）
+    core = max_filter(min_filter(max_filter(dark.astype(np.uint8), 3), 3 + o - 1), o) > 0
     r = 4 * k
     line &= ~core | (_box_mean(dark.astype(np.float32), r) <= DARK_FACE * _box_mean(np.ones((h, w), np.float32), r))
     if not line.any():
