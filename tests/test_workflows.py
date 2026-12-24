@@ -32,6 +32,23 @@ class WorkflowFilesTest(unittest.TestCase):
         for need in ("atelier/**", "tests/**", "scripts/**"):
             self.assertIn(need, paths, f"atelier-e2e.yml の push の paths に {need} が無い")
 
+    def test_pull_request_runs_only_the_picture_comparison(self):
+        # 作業ブランチの push が同じ試験を流すので、PR の回で組み立てと回帰の試験を 2 度流さない。見比べは PR でだけ流し、
+        # 工程のコードを変えた PR では必ず起きる
+        d = yaml.safe_load((WORKFLOWS / "atelier-e2e.yml").read_text(encoding="utf-8"))
+        paths = (d.get("on") or d.get(True))["pull_request"]["paths"]
+        for need in ("atelier/ai/**", "atelier/paint/**", "atelier/qc/**", "atelier/assets/extensions.json"):
+            self.assertIn(need, paths)
+        for name in ("regression", "build", "apk"):
+            self.assertEqual(d["jobs"][name]["if"], "github.event_name != 'pull_request'", name)
+        job = d["jobs"]["no-worse"]
+        self.assertEqual(job["if"], "github.event_name == 'pull_request'")
+        self.assertLessEqual(job["timeout-minutes"], 15)
+        run = next(s for s in job["steps"] if "no_worse.py" in s.get("run", ""))
+        self.assertFalse({"if", "continue-on-error"} & set(run) or "continue-on-error" in job or "||" in run["run"])
+        shards = job["strategy"]["matrix"]["shard"]
+        self.assertEqual(shards, [f"{i}/{len(shards)}" for i in range(1, len(shards) + 1)])   # 流さない組があると、その絵を見ずに通る
+
     def test_apk_is_signed_with_the_same_key_every_release(self):
         # build.gradle は APK_KEYSTORE_FILE などの環境変数があればその鍵で署名する。workflow が secrets を渡していなかったので
         # 組むたびに debug の鍵で署名され、Release ごとに証明書が変わり、スマホでは古いアプリを消さないと入れられなかった

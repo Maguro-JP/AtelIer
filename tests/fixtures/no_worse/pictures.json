@@ -1,0 +1,13 @@
+{
+ "schoolgirl": {"file": "library/feedback/phases/2026-11-14/schoolgirl/schoolgirl-one-s7.jpg", "prompt": "1girl, solo, standing, waving, red scarf, school uniform", "seconds": 118},
+ "swordswoman": {"file": "tests/fixtures/swordswoman-front.png", "size": [832, 1216], "prompt": "1girl, solo, upper body, armor, red scarf, hood", "seconds": 158},
+ "swordswoman-fill": {"file": "tests/fixtures/swordswoman-front.png", "size": [832, 1216], "fill": "tests/fixtures/no_worse/swordswoman-fill.png", "ink": "tests/fixtures/no_worse/swordswoman-ink.png", "seconds": 12},
+ "knight": {"file": "library/feedback/baseline/2026-10-18/knight/knight-stand-s5.jpg", "prompt": "1boy, solo, standing, knight, full armor, sword", "seconds": 165},
+ "bartender": {"file": "library/feedback/finish/2026-11-07/nobreak-scene/nobreak-scene-detail-s24.jpg", "prompt": "1girl, solo, bartender, holding glass, bar", "seconds": 95},
+ "bedroom": {"file": "tests/fixtures/no_worse/bedroom.jpg", "prompt": "no humans, bedroom, window, bed, indoors", "seconds": 85},
+ "study": {"file": "tests/fixtures/room-lines/bedroom.jpg", "prompt": "no humans, bedroom, window, desk, bed, indoors", "seconds": 85},
+ "library-room": {"file": "tests/fixtures/room-lines/library.jpg", "prompt": "no humans, library, bookshelf, chair, indoors", "seconds": 100},
+ "hall": {"file": "tests/fixtures/no_worse/hall.jpg", "prompt": "no humans, great hall, stone pillars, candles, indoors", "seconds": 90},
+ "capybara": {"file": "library/feedback/stylize/2026-10-19/capybara/capybara-base-s1.jpg", "prompt": "no humans, capybara, animal focus, full body", "seconds": 70},
+ "car": {"file": "tests/fixtures/no_worse/car.jpg", "prompt": "no humans, blue car, front view, street", "seconds": 100}
+}

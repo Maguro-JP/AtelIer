@@ -104,6 +104,22 @@ class UndercoatKeepsApartTest(unittest.TestCase):
         for (x, y), want in (((160, 130), shelf), ((160, 250), box)):
             self.assertLessEqual(int(np.abs(got[y, x] - want).max()), 8, f"{(x, y)} の色 {tuple(got[y, x])} が、物の色 {want} と違う")
 
+    def test_drawn_plate_beside_black_cloth_keeps_its_color(self):
+        """黒い布に挟まれた、清書の線で囲んだ細い紺の板は、髪のつやではないので、黒にまとめない。線の無い細いつやは黒にまとめる（B-640）"""
+        from atelier.ai import light_steps
+        black, plate = (12, 14, 18), (39, 61, 82)
+        im = Image.new("RGB", (W * 2, H * 2), (222, 216, 226))
+        ink = Image.new("L", (W * 2, H * 2), 255)
+        d, g = ImageDraw.Draw(im), ImageDraw.Draw(ink)
+        d.rectangle((100, 100, 540, 620), fill=black)
+        g.rectangle((100, 100, 540, 620), outline=0, width=3)
+        for x in (200, 400):
+            d.rectangle((x, 300, x + 4, 340), fill=plate)
+        g.rectangle((199, 299, 205, 341), outline=0, width=2)
+        got = np.asarray(light_steps.base_colors(im.filter(ImageFilter.GaussianBlur(0.6)), ink=np.asarray(ink) < 128), np.int16)
+        self.assertGreater(int(got[320, 202, 2]), 60, "線で囲んだ紺の板が、隣の黒になって消えた")
+        self.assertLess(int(got[320, 402, 2]), 40, "黒い面の中の線の無い細いつやが、下塗りに残った")
+
 
 if __name__ == "__main__":
     unittest.main()

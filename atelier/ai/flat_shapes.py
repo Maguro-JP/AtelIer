@@ -29,6 +29,7 @@ SHINE_WIDTH = 0.008   # 暗い面の中の光の筋とみる太さの上限（�
 SHINE_LIGHT = 48.0    # 光の筋とみる、暗い面との明るさの差の上限（白い縁取りは筋とみない）
 SHINE_HUE = 18.0      # 光の筋とみる、暗い面との色味（Lab の a, b）の差の上限
 SHINE_HELD = 0.45     # 光の筋とみる、縁のうち暗い面に接する割合の下限
+SHINE_DRAWN = 0.5     # 光の筋とみない、暗い面と触れ合う所のうち清書の線のある割合の下限（線で仕切った面は物）
 DARK_L = 30.0         # 暗い面（黒い髪・黒い服）とみる明るさの上限
 DARK_SHARE = 0.004    # 光の筋をまとめる暗い面の大きさの下限（絵の画素の割合。瞳に白目がまとまり、目が黒い塊になった）
 
@@ -103,7 +104,11 @@ class _Regions:
             i = np.arange(m - 1)
             d = _off(np.take(lab3, np.maximum(i - REACH + 1, 0), ax) - np.take(lab3, np.minimum(i + REACH, m - 1), ax))
             return d + INK_EDGE * (np.take(ink, i, ax) | np.take(ink, i + 1, ax))
-        self.pair, self.length, self.step = _touching(seg, step)
+
+        def drawn(ax):
+            i = np.arange(seg.shape[ax] - 1)
+            return (np.take(ink, i, ax) | np.take(ink, i + 1, ax)).astype(np.float64)
+        self.pair, self.length, self.step, self.drawn = _touching(seg, step, drawn)
 
     def mean(self, i):
         return self.sum[i] / self.area[i, None]
@@ -143,6 +148,7 @@ class _Regions:
         self.pair = np.stack([key // self.n, key % self.n], 1)
         self.length = np.bincount(back, self.length[k], len(key))
         self.step = np.bincount(back, self.step[k], len(key))
+        self.drawn = np.bincount(back, self.drawn[k], len(key))
 
     def labels(self) -> np.ndarray:
         """画素ごとの面の番号（0 から詰めた番号）"""
@@ -159,7 +165,8 @@ def _loss(r: _Regions) -> np.ndarray:
 
 
 def _shine(r: _Regions) -> np.ndarray:
-    """暗い大きな面（黒い髪）の中の、細い光の筋。色味が近く、縁の半分ほどが暗い面に接する物だけ"""
+    """暗い大きな面（黒い髪）の中の、細い光の筋。色味が近く、縁の半分ほどが暗い面に接する物だけ。
+    清書の線で仕切られた物は光の筋ではない。前は、陰の中の瓶の首・棚の縁・鎧の板が、隣の暗い面の色になって消えた"""
     i, j = r.pair[:, 0], r.pair[:, 1]
     around = r.around()
     d = r.mean(i) - r.mean(j)
@@ -167,7 +174,8 @@ def _shine(r: _Regions) -> np.ndarray:
     out = np.full(len(i), np.inf)
     for a, b, up in ((i, j, d[:, 0]), (j, i, -d[:, 0])):
         ok = ((2 * r.area[a] < SHINE_WIDTH * max(r.seg.shape) * around[a]) & (up > 0) & (up < SHINE_LIGHT) & (hue < SHINE_HUE)
-              & (r.length >= SHINE_HELD * around[a]) & (r.mean(b)[:, 0] < DARK_L) & (r.area[b] > DARK_SHARE * r.seg.size))
+              & (r.length >= SHINE_HELD * around[a]) & (r.mean(b)[:, 0] < DARK_L) & (r.area[b] > DARK_SHARE * r.seg.size)
+              & (r.drawn < SHINE_DRAWN * r.length))
         out = np.where(ok, np.minimum(out, hue + up), out)
     return out
 
