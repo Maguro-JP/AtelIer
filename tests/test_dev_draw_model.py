@@ -5,6 +5,7 @@
 - Dev がオンなら項目が出て、押すと窓が開く。オフに戻すと項目が消え、窓が閉じる
 - 描画モデル（命令で動かす本物と同じ経路の小さな台本）の提案を採用すると、一筆が足され、元に戻すで画素まで戻る
 - 提案のあとに絵が変わったら・範囲の外の点なら、当てずに理由を出す
+- 固まった描画モデルを待ち続けず、進んでいるモデルは切らないこと。使わなかったモデルの理由を捨てないこと
 - 描画モデルが無いときの表示（言語モデルによる補助・使えません）と、言語モデルの不正な答えを当てないこと
 - 作画ログは「記録を開始」のあとだけ書き、Dev をオフにしたら書かない。書けなくても筆は止まらない
 """
@@ -302,6 +303,86 @@ class DevDrawModelTest(unittest.TestCase):
         drag(c, [(30, 120), (90, 125)])
         self.assertNotEqual(c.layers[c.current].image, before)
         self.assertIn("書けません", d.log_label.text())
+
+
+class DrawModelProcessTest(unittest.TestCase):
+    """描画モデルの処理との受け渡しと、置き場の探し方（窓は要らない）"""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.draw = model_home(self.folder)
+
+    def ask(self, script: str, stall: float, stopped: bool = False):
+        """script のモデルに、stall 秒の見張りで頼む。終わらなければ、試験の側で落とす"""
+        from PySide6.QtGui import QImage
+        from atelier.dev import draw_advisor, draw_model_find
+        from atelier.dev.draw_state import Target
+        (self.draw / "fake" / "run.py").write_text(textwrap.dedent(script), encoding="utf-8")
+        advisor = draw_advisor.DrawModelAdvisor(draw_model_find.find(self.draw)[0])
+        self.addCleanup(advisor.stop)
+        if stopped:   # 絵を書き出している間に「止める」が押された。モデルの処理はまだ無い
+            advisor.stop()
+        picture = QImage(20, 20, QImage.Format_ARGB32_Premultiplied)
+        picture.fill(0)
+        got = []
+        request = draw_advisor.Request(Target(0, "線", (0, 0, 20, 20), "id"), "前髪", ["ペン"], (20, 20), picture, picture)
+        with mock.patch.object(draw_advisor, "STALL_SECONDS", stall, create=True):
+            worker = draw_advisor.Worker(advisor, request, lambda proposal, why: got.append((proposal, why)))
+            worker.start()
+            worker.join(40)
+        self.assertTrue(got, "問い合わせが終わりませんでした")
+        return got[0]
+
+    def test_a_frozen_model_is_stopped_with_the_reason(self):
+        mark = self.folder / "alive"
+        for what, script in (
+                ("答えない", f"""
+                    import sys, time
+                    sys.stdin.read()
+                    time.sleep(8)
+                    open({str(mark)!r}, "w").close()
+                    time.sleep(600)
+                    """),
+                ("頼みを読まない・出力を閉じて残る", """
+                    import os, time
+                    os.close(1)
+                    os.close(2)
+                    time.sleep(600)
+                    """)):
+            with self.subTest(what):
+                proposal, why = self.ask(script, 2)
+                self.assertIsNone(proposal)
+                self.assertIn("進みませんでした", why)
+        time.sleep(7)
+        self.assertFalse(mark.exists(), "固まったモデルの処理が残っています")
+
+    def test_stopping_before_the_model_starts_leaves_nothing_running(self):
+        self.assertEqual(self.ask("import time\ntime.sleep(600)", 600, stopped=True), (None, "RuntimeError: 止めました"))
+
+    def test_a_slow_model_that_keeps_moving_is_not_cut(self):
+        proposal, why = self.ask("""
+            import json, sys, time
+            req = json.load(sys.stdin)
+            for i in range(20):
+                print("進み", i, file=sys.stderr, flush=True)
+                time.sleep(0.5)
+            print(json.dumps({"state_id": req["state_id"], "kind": "hold", "reason": "迷った"}))
+            """, 5)
+        self.assertEqual(why, "")
+        self.assertEqual((proposal.kind, proposal.reason), ("hold", "迷った"))
+
+    def test_the_reason_of_a_skipped_model_is_kept(self):
+        """使える物があっても、合わなくて使わなかった物の理由を出す（並びの前でも後ろでも）"""
+        from atelier.dev import draw_advisor
+        for name in ("a-new", "z-new"):
+            (self.draw / name).mkdir()
+            (self.draw / name / "model.json").write_text(json.dumps(
+                {"name": name, "protocol": 2, "command": ["python", "run.py"], "tools": ["ペン"]}), encoding="utf-8")
+        advisor, label, why = draw_advisor.detect(None, self.draw)
+        self.assertEqual(advisor.model.name, "試験の台本")
+        self.assertIn("試験の台本", why)
+        for name in ("a-new", "z-new"):
+            self.assertIn(f"{name}: 版が合いません（protocol 2", why)
 
 
 if __name__ == "__main__":

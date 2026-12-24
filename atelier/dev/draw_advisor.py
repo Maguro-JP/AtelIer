@@ -12,6 +12,7 @@
     {"state_id": 同じ識別子, "kind": "stroke", "stroke": {"points": [[x, y], ...], "pressures": [...] か null,
      "size": 太さ, "color": "#rrggbb", "brush": 道具の名前}}
     または {"state_id": 同じ識別子, "kind": "hold", "reason": 保留の理由}
+長く考える描画モデルは、進むたびに標準エラーへ 1 行書く。何も書かない間が STALL_SECONDS 続くと、固まったとみて止める。
 """
 from __future__ import annotations
 
@@ -19,12 +20,18 @@ import json
 import subprocess  # nosec B404  利用者が置いた描画モデルを、決めた命令の並びで動かす（シェルは通さない）
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from atelier.dev import draw_model_find, draw_proposal
 from atelier.dev.draw_proposal import BadReply, Proposal
 from atelier.dev.draw_state import Target
+
+
+# 描画モデルが何も書かず、AtelIer のほかの描く作業も進まない間が、この秒だけ続いたら止める。考えた長さの全体では切らない。
+# 本体の言葉の模型の見張り（180 秒）は模型の中の進みを見るが、外の処理は中が見えないので、黙って考える物を切らないよう長くする（私の推測の値）
+STALL_SECONDS = 600.0
 
 
 @dataclass
@@ -67,8 +74,12 @@ class DrawModelAdvisor:
                        "layer_image": str(layer_png), "reference": req.reference or None}
             self._proc = subprocess.Popen(list(self.model.command), cwd=str(self.model.folder), stdin=subprocess.PIPE,  # nosec B603
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            out, err = self._proc.communicate(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-            code, self._proc = self._proc.returncode, None
+            try:
+                out, err = self._talk(self._proc, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+            finally:
+                self._proc.kill()   # 固まった・止めた処理を残さない（終わった処理には何もしない）
+                self._proc.wait()   # 渡した絵を消す前に、読んでいる処理が終わるのを待つ
+                code, self._proc = self._proc.returncode, None
         if self._stopped:
             raise RuntimeError("止めました")
         if code != 0:
@@ -79,6 +90,33 @@ class DrawModelAdvisor:
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise BadReply(f"描画モデルの答えが JSON ではありません: {e}") from e
         return draw_proposal.from_draw_model(reply, t.state_id, req.tools)
+
+    def _talk(self, proc, asked: bytes) -> tuple[bytes, bytes]:
+        """頼みを渡し、終わるまでに書いた (標準出力, 標準エラー) を返す。進みが止まったら TimeoutError。止められたら途中で返る"""
+        from atelier.ai import progress_watch
+        got = {proc.stdout: [], proc.stderr: []}
+
+        def give():
+            try:
+                with proc.stdin:
+                    proc.stdin.write(asked)
+            except OSError:   # 頼みを読まずに終わった。訳は終了コードと標準エラーで出す
+                pass
+
+        def read(pipe):
+            with pipe:
+                while piece := pipe.read1(65536):
+                    got[pipe].append(piece)
+
+        readers = [threading.Thread(target=read, args=(pipe,), daemon=True) for pipe in got]
+        watch = progress_watch.StallClock(STALL_SECONDS, lambda: sum(map(len, got.values())))
+        for t in (threading.Thread(target=give, daemon=True), *readers):
+            t.start()
+        while not self._stopped and (proc.poll() is None or any(t.is_alive() for t in readers)):
+            if watch.stalled():
+                raise TimeoutError(f"描画モデルが {STALL_SECONDS:g} 秒の間進みませんでした。処理を止めました")
+            time.sleep(0.05)
+        return b"".join(got[proc.stdout]), b"".join(got[proc.stderr])
 
 
 _SYSTEM = ("あなたはペイントソフトの描画の補助です。あなたは絵を見ていません。渡された部位名・範囲・状態・選べる道具だけから、"
@@ -122,7 +160,7 @@ def detect(words, where: Path | None = None):
     """(相手, 表示, 理由) を返す。相手が無いときは (None, "使えません", 原因)"""
     model, why = draw_model_find.find(where)
     if model is not None:
-        return DrawModelAdvisor(model), draw_proposal.DRAW_MODEL, f"描画モデル「{model.name}」"
+        return DrawModelAdvisor(model), draw_proposal.DRAW_MODEL, f"描画モデル「{model.name}」" + (f"。ほかの{why}" if why else "")
     ready = False
     try:
         ready = words is not None and callable(getattr(words, "ask", None)) and bool(words.ready())
