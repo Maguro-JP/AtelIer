@@ -132,6 +132,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        self._pro_left = {}   # 見張りが捨てて、まだ上から塗っていない工程（種類 → 工程の入り口の絵。pro_tool_draw）
         self._pro_rounds = {}   # 工程ごとの、この絵で描いた回数（描く様子の速さの表 tool_motion.stage_speed の初回・直しの見分け）
         self._pro_keep_lines = False   # 線を強調する画風の回だけ True（工程の印の keep_ink。pro_tool_draw）
         from atelier.paint import pro_guard
@@ -151,7 +152,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             kept = getattr(self, "_pro_paused", None) or {}
             # 初めの 1 枚で積んだ「元に戻す」の 1 手も残す。残さないと、再開した回の描き終わりの置き換えがその 1 手にまとまらず
             # （_merge_pro_undo）、別の 1 手になって、元に戻す 1 回では置き換えだけが戻り、Pro のレイヤーが残った
-            kept[k] = (dict(live), dict(getattr(self, "_pro_src", None) or {}), getattr(self, "_pro_undo", None))
+            kept[k] = (dict(live), dict(getattr(self, "_pro_src", None) or {}), getattr(self, "_pro_undo", None),
+                       dict(getattr(self, "_pro_left", None) or {}))
             self._pro_paused = kept
 
     def _pro_paused_live(self, k: str) -> bool:
@@ -164,6 +166,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)
         if got:
             self._pro_layers, self._pro_src = dict(got[0]), dict(got[1])
+            self._pro_left = dict(got[3]) if len(got) > 3 else {}
             from atelier.paint import pro_guard
             pro_guard.adopt(self.canvas, [x for x in got[0].values() if any(x is y for y in self.canvas.layers)])
             if self._pro_live():   # 元に戻すなどで消えたレイヤーは外す
@@ -1148,6 +1151,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if getattr(self, "_pro_tool_used", False) and getattr(self, "_pro_draw_on_layer", False) and not stopped:
             # 道具で工程のレイヤーに直に描いた回（精度優先の既定）は、道具が描いた物がこの回の結果。描き終わりの絵で描き直さず、
             # 検品を通っていない絵は、描いている工程を描き終えたあとに名前だけを足す
+            self._tool_settle_left()
             if note:
                 self._tool_queue().add("名前", lambda: self._tool_note(note))
             return True
