@@ -44,6 +44,16 @@ def key(*parts) -> str:
     return hashlib.sha1(json.dumps([str(p) for p in parts], ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
+def fresh_key(*parts) -> str:
+    """新しく描き始める回の鍵。同じ頼み・種で一時停止した前の回の記録が残っていれば、番号を足した別の鍵にする。
+    前は頼みの値だけの鍵をいつも使い、同じ頼みの新しい回が、前の回の途中を上書きし、描き終えると消した"""
+    k, n = key(*parts), 1
+    while any((root() / f"{k}{suf}").exists() for suf in (".json", ".pickle")):
+        n += 1
+        k = key(*parts, f"{n} 回目")
+    return k
+
+
 def is_pause(e: BaseException) -> bool:
     """止めて捨てる代わりに一時停止にする打ち切りか。メモリの見張り・メモリ不足・進みの止まり・取得の切れ。
     TimeoutError は、進みが止まってから測った見張り（progress_watch）と、届く物が途切れた取得だけが出す。

@@ -104,8 +104,12 @@ def run(jobs: list[dict], draw, say=lambda m: None, stopped=lambda: False, done=
             except Exception as e:   # noqa: BLE001  1 枚の失敗で残りを止めない。理由は最後にまとめて出す
                 if pausekeep.is_pause(e):
                     out["paused"] = k - 1
+                    out["why"] = str(e).strip().split("\n")[0]
+                    # 工程に分けて描いた枚は、描きかけの記録（phases）が別にある。その鍵を残し、再開した回がこの枚を続きから描く
+                    held = getattr(e, "key", None) or getattr(e.__cause__, "key", None) or (prior.get("held") if k - 1 == start else None)
                     if pause_key:
-                        pausekeep.save(pause_key, "batch", f"一括生成 {k}/{n} 枚目で一時停止", {"jobs": jobs, "start": k - 1, "done": out["done"], "failed": [list(f) for f in out["failed"]]})
+                        pausekeep.save(pause_key, "batch", f"一括生成 {k}/{n} 枚目で一時停止", {"jobs": jobs, "start": k - 1, "done": out["done"], "failed": [list(f) for f in out["failed"]],
+                                       "held": held})
                     say(f"一括生成 {k}/{n} 枚目で一時停止しました。「再開」でこの枚から続けます")
                     return out
                 from atelier.ai.engine import explain
@@ -124,5 +128,6 @@ def summary(res: dict) -> str:
         head += "（途中で止めました）"
     if res.get("paused") is not None:
         head += f"（{res['paused'] + 1} 枚目で一時停止しました。「再開」で続きから描きます）"
-    lines = [head] + [f"{line} 行目「{text[:30]}」: {why}" for line, text, why in res["failed"]]
+    why = [f"止まった理由: {res['why']}"] if res.get("why") else []
+    lines = [head] + why + [f"{line} 行目「{text[:30]}」: {why}" for line, text, why in res["failed"]]
     return "\n".join(lines)

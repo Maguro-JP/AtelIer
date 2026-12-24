@@ -88,7 +88,7 @@ def strays() -> list[str]:
     out = []
     owned: dict[str, str] = {}
     for field, spec in specialties.FIELDS.items():
-        for module in spec.modules:
+        for module in spec.modules + spec.later:
             out += [str(p.relative_to(ROOT)) for p in (ROOT / "atelier").rglob(f"{module}.py")]
         folder = os.environ.get(specialties.dir_env(field), "")
         if folder and folder != "none":
@@ -154,7 +154,7 @@ def check() -> int:
         if package.FOLDER is None:
             bad.append(f"{spec.title} の部品が読まれていません {package.WHY}")
             continue
-        for module in spec.modules:
+        for module in spec.modules + spec.later:
             read = Path(importlib.import_module(f"atelier.{field}.{module}").__file__).resolve()
             if read.parent != package.FOLDER.resolve():
                 bad.append(f"{field}/{module} が拡張から読まれていません（{read}）")
@@ -162,7 +162,7 @@ def check() -> int:
         if missing:
             bad.append(f"{spec.title} の部品が読む {sorted(missing)} が atelier/assets/extensions.json の reads にありません（配る版に入らない）")
         bad += [f"{spec.title}: 無い名前を読んでいます {x}" for x in lost_names([package.FOLDER])]
-        print(f"{spec.title}: 部品 {len(spec.modules)} 個、中身の版 {package.REVISION}")
+        print(f"{spec.title}: 部品 {len(spec.modules + spec.later)} 個、中身の版 {package.REVISION}")
     bad += [f"AtelIer: 無い名前を読んでいます {x}" for x in lost_names([ROOT / "atelier"])]
     print("\n".join(bad) if bad else "全部の部品が拡張から読まれ、AtelIer に写しはありません")
     return 1 if bad else 0

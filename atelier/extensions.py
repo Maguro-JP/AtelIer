@@ -41,8 +41,20 @@ _registered: list[Extension] = []
 _bundled_loaded = False
 
 
+_troubles: list[str] = []   # 読めなかった・付けられなかった拡張と理由。窓がまだ無いうちに起きるので、溜めて窓が出す
+
+
+def take_troubles() -> list[str]:
+    """溜まった失敗を渡して空にする（窓が 1 回だけ知らせる）"""
+    out = list(_troubles)
+    _troubles.clear()
+    return out
+
+
 def _warn(what: str) -> None:
-    """拡張 1 つの失敗で本体を止めない。理由は捨てずに stderr へ出す"""
+    """拡張 1 つの失敗で本体を止めない。理由は捨てずに stderr へ出し、窓の知らせにも回す（配った版では stderr が見えない）"""
+    e = sys.exc_info()[1]
+    _troubles.append(f"{what}（{type(e).__name__}: {e}）")
     print(f"[extensions] {what}\n{traceback.format_exc()}", file=sys.stderr)
 
 

@@ -20,6 +20,20 @@ class ExtensionsMixin:
             act.setToolTip(WHAT.get(field, ""))
             act.setEnabled(not have)
 
+    def tell_extension_troubles(self):
+        """読めなかった・付けられなかった拡張を、理由つきで知らせる。黙っていると、メニューが出ない訳が分からない"""
+        from atelier import extensions, specialties
+        said = extensions.take_troubles()
+        for field in specialties.FIELDS:
+            try:
+                folder, _revision, why = specialties.choose(field)
+            except ImportError as e:   # 開発で決めた置き場が合わない
+                folder, why = None, str(e)
+            if folder is None and why:
+                said.append(why)
+        if said:
+            self.notify("使えない拡張があります", "error", "　".join(said) + "　AtelIer を開き直しても出るときは、その拡張を入れ直してください")
+
     def add_extension(self, field: str):
         """拡張を取って入れる。描く部品はその場で使え、拡張のメニューは次の起動から出る"""
         self.add_extensions([field])
