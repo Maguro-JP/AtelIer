@@ -26,12 +26,13 @@ class Field(NamedTuple):
     title: str      # 知らせに出す名前
     modules: tuple
     api: int = 1    # 口の版。部品の名前や返す物の形を変えたら上げる
+    later: tuple = ()   # あとから増えた部品。無い前の版の拡張も使うが、足りないことは言う（modules に入れると、前の版の拡張を全部使わなくなる）
 
 
 FIELDS = {
     "person": Field("character_designer", "CharacterDesigner", (
         "atari_body", "bangs_lines", "body_check", "body_frame", "eye_fit", "eye_strokes", "face_features", "figure_details", "figure_guess",
-        "hair_gloss", "hair_strokes", "hand_check", "hand_tools", "head_fit", "limb_check", "sanity")),
+        "hair_gloss", "hair_strokes", "hand_check", "hand_tools", "head_fit", "limb_check", "sanity"), later=("hand_judge",)),
     "garment": Field("fashion_designer", "FashionDesigner", ("garment_finish",)),
     "logo": Field("logo_designer", "LogoDesigner", ("logo_maker",)),
     "machine": Field("mechanical_designer", "MechanicalDesigner", ("wheels",)),
@@ -89,7 +90,7 @@ def _unfit(folder: Path, modules: tuple, api: int) -> tuple[int, str]:
 
 def choose(field: str) -> tuple[Path | None, int, str]:
     """分野の (読む置き場, 中身の版, 使えない訳)。拡張が無ければ置き場は None"""
-    package, title, modules, api = FIELDS[field]
+    package, title, modules, api, later = FIELDS[field]
     asked = os.environ.get(dir_env(field), "")
     if asked == "none":
         return None, 0, ""
@@ -103,6 +104,9 @@ def choose(field: str) -> tuple[Path | None, int, str]:
             print(f"[specialties] {why}", file=sys.stderr)
         elif best is None or theirs > revision:
             best, revision = folder, theirs
+    lacks = [m for m in later if best is not None and not (best / f"{m}.py").is_file()]
+    if lacks:
+        print(f"[specialties] {title} の部品（{best}）は前の版で、{'、'.join(lacks)} がありません。その部品を使わずに描きます", file=sys.stderr)
     return best, revision, why
 
 
@@ -170,7 +174,7 @@ def reopen(field: str) -> bool:
 def in_use() -> dict[str, str]:
     """読んだ分野のうち、拡張の部品で動く物: 部品の名前 → 拡張の名前"""
     out = {}
-    for field, (_package, title, modules, _api) in FIELDS.items():
+    for field, (_package, title, modules, *_rest) in FIELDS.items():
         read = sys.modules.get(f"atelier.{field}")
         if read is not None and read.FOLDER is not None:
             out.update({m: title for m in modules})

@@ -102,6 +102,10 @@ class Base(unittest.TestCase):
         tabs = w.library_panel.tabs
         return [tabs.tabText(i) for i in range(tabs.count())]
 
+    @staticmethod
+    def notes(w):
+        return [w.activity.notes.item(i).text() for i in range(w.activity.notes.count())]
+
 
 class WithoutExtensionTest(Base):
     def test_window_opens_without_character_design(self):
@@ -203,6 +207,32 @@ class WithExtensionTest(Base):
         self.assertTrue(w.isVisible())
         self.assertIn("broken", err.getvalue())        # 失敗は捨てずに stderr へ出す
         self.assertIn("付けられない", err.getvalue())
+
+    def test_failures_are_shown_in_the_window(self):
+        """読めない拡張・付けられない拡張・版の合わない部品は、窓の知らせに理由つきで 1 回出す（配った版では stderr が見えない）"""
+        from atelier import specialties
+
+        class Broken:
+            name = "broken"
+
+            def attach(self, window) -> None:
+                raise RuntimeError("付けられない")
+
+        root = self.d / "drop"
+        (root / "half").mkdir(parents=True)
+        (root / "half" / extensions.MANIFEST).write_text('{"module": "no_such_module_here"}', encoding="utf-8")
+        old = lambda field: (None, 0, "MechanicalDesigner の部品は使えません: 口の版が違います") if field == "machine" else (root, 1, "")   # noqa: E731
+        with redirect_stderr(io.StringIO()), mock.patch.object(specialties, "choose", old):
+            self.assertEqual(extensions.load_dropins(root), [])
+            extensions.register(Broken())
+            w = self.window()
+            for _ in range(5):
+                self.qapp.processEvents()
+        told = [t for t in self.notes(w) if "使えない拡張" in t]
+        self.assertEqual(len(told), 1, self.notes(w))
+        for word in ("half", "no_such_module_here", "broken", "付けられない", "口の版が違います"):
+            self.assertIn(word, told[0])
+        self.assertEqual(extensions.take_troubles(), [])   # 出したら空にし、次の窓で同じ物を繰り返さない
 
     def test_entry_points_load_and_skip_a_broken_one(self):
         class Good:

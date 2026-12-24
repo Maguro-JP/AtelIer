@@ -1145,6 +1145,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         # メニューの編集（どれも今ある項目を見て当てる）より前に呼ぶ。あとに呼ぶと、拡張の項目だけが訳されず、覚えた並びにも入らない
         from atelier import extensions
         extensions.attach_all(self)
+        QTimer.singleShot(0, self, self.tell_extension_troubles)   # 窓が開いてから出す
         self._fill_logo_menu()   # 拡張が表情差分の出どころ（expression_sources）を足すと項目が増えるので、付けたあとに作り直す
         lang = self.settings.get("language")
         i18n.translate_menus(self.menuBar(), lang)   # 英語を選んだときだけ換える（表に無い言葉は日本語のまま）

@@ -9,6 +9,7 @@
 - 描き直したあと、同じ工程の確かめ直しで崩れが消え、残った崩れに手が無い
 """
 import os
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +21,7 @@ import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from atelier.ai import phase_tools as pt  # noqa: E402
+from atelier.ai import phases  # noqa: E402
 from atelier.ai import trace_lines  # noqa: E402
 from atelier.ai.phases import FIXES, PART_TRIES  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
@@ -84,7 +86,7 @@ class ProPartsInStageTest(unittest.TestCase):
 
     def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=(), change=0.0):
         """線の手は読めず、土台の手は読める検品で最後まで描く。stubborn は、手が直るまでに空振りする色の絵の描き直しの数。
-        bad は土台の手の指摘、mended は描き直した手に残る指摘。change は元の手と見比べた判定の答え。
+        bad は土台の手の指摘、mended は描き直した手に残る指摘。change は元の手と見比べた判定の答え（None なら、本物の検品に聞く）。
         返すのは（線の絵の手の描き直し, 色の絵の手の描き直し, 結果, 知らせ）"""
         state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": []}
         blind = {"readable": True, "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"], "feet": [], "faces": [],
@@ -110,6 +112,8 @@ class ProPartsInStageTest(unittest.TestCase):
 
             @staticmethod
             def hand_change(before, after, boxes):
+                if change is None:
+                    return phases.Checks.hand_change(before, after, boxes)
                 return {"readable": True, "gains": [change] * len(boxes)}
 
         real_paths = trace_lines.paths
@@ -132,6 +136,18 @@ class ProPartsInStageTest(unittest.TestCase):
         state, got, said = self.blind_line_hand(base_bad=False)
         self.assertEqual(0, state["line"] + state["color"], [s for s in said if "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f)], got.get("left"))
+
+    def test_a_missing_hand_comparison_is_told_once(self):
+        """手の見比べが拡張に無い・模型が無いときは、指の点の測りだけで採ることを 1 回知らせる（黙って前の採り方に戻らない）"""
+        from atelier.person import hand_judge
+        for name, broken in (("部品", patch.dict(sys.modules, {"atelier.person.hand_judge": None})),
+                             ("模型", patch.object(hand_judge, "compare", lambda *_a, **_k: None))):
+            with self.subTest(name), broken:
+                state, _got, said = self.blind_line_hand(base_bad=True, stubborn=1, change=None)
+                self.assertTrue(state["fixed"])
+                told = [s for s in said if "元の手と見比べられない" in s]
+                self.assertEqual(1, len(told), said)
+                self.assertIn(name, told[0])
 
     def look_alike(self, wrist):
         """線の絵でだけ手と読まれる物（マフラーの房。元の絵のその場所に手は無い）がある絵を最後まで描く。返すのは、線画と清書の検品が手の崩れと
