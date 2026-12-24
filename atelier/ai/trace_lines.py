@@ -78,6 +78,11 @@ LIGHT_NEAR = 6
 LIGHT_BACK = 12.0     # 背景: 各行の左右の端の色（行ごとに左右の間を補う）から Lab でこの内の、端につながる画素（私の推測）
 LIGHT_RUN = 12        # これより短い（画素）影の境の続きは切らない（線の中の測りのむら）。つなぐ距離（LINK_GAP、832 画素の絵で
                        # 10 画素）より長くし、切ったあとにつなぎ直しても、切った所を跨いではつながらないようにする（私の推測）
+# 人物の写らない場面（部屋・廊下・風景）の影の境（_cut_light の scene）。家具は、同じ木や同じ布の明るい面と暗い面の境がそのまま物の角なので、
+# 人物と同じに「同じ色相で明るさだけの段」を全部切ると、寝台の角・引き出し・カーテンの縁・棚の輪郭が線画から消えた（B-543）。
+# 場面では、日差しの溜まりや灯りのにじみのような、ゆっくり移るぼけた段だけを影と光の境として切る
+SOFT_NEAR, SOFT_WIDE = 2.0, 6.0   # 境の両脇の明るさの差を測る近い所と遠い所（境からの画素。私の推測）
+SOFT_SHARE = 0.45        # 近い所の差が遠い所の差のこの割合より小さい段を、ぼけた段とみる（まっすぐな坂なら 0.33、切り立った段なら 1。私の推測）
 # 迷いの無い線（2026-12-12、利用者の指摘「ナメクジが描いた絵」）。fit は画素の段だけを消し、元の線から 1.5 画素より離れないので、
 # 色の塊の縁の波打ち（10〜40 画素おきに曲がりの向きが変わる揺れ）がそのまま残った。人の線画は、真っ直ぐな縁を真っ直ぐに、
 # 曲がる所をなめらかな弧に引く。角（向きが短い間で大きく変わる所）で線を区切り、区切りの間を弧の長さに沿ってならし、
@@ -259,12 +264,13 @@ def _enlarged(reference, k):
     return Image.fromarray(np.clip(np.asarray(im.resize(size, Image.BICUBIC)), low, high))
 
 
-def paths(reference, figure=True, scale=None):
+def paths(reference, figure=True, scale=None, scene=False):
     """参照の絵の線を 1 本ずつなぞる道（元の大きさの (x, y) の点の列）と、主の線の数。主の線（長い線）を先に並べる。
     描かれた線（valley_lines）は、目・鼻・口・指先まで全部引き、色の境（描かれた線の無い所の補い）は影と光の境を除いて引く。
     線画と清書は同じ道をなぞる（形は線画で終え、清書は線の太さと色だけを変える）。
     figure が偽（人物の写らない絵）のときは、小さな目の補い（face_lines）を足さない。
-    scale は、もう大きくしてある絵の倍率（渡した絵は、小さくても重ねて大きくしない）"""
+    scale は、もう大きくしてある絵の倍率（渡した絵は、小さくても重ねて大きくしない）。
+    scene が真（人物の写らない場面）のときは、色の境のうち、ぼけた影の境だけを除く（SOFT_SHARE）"""
     from atelier.ai import figure_ink
 
     w, h = reference.size
@@ -272,7 +278,7 @@ def paths(reference, figure=True, scale=None):
     if scale is None and unit < SMALL:
         # 小さい絵は大きくしてからなぞり、道を元の大きさへ戻す（形の間が数画素しか無く、隣の輪郭どうしが 1 本につながった）
         k = math.ceil(SMALL / unit)
-        lines, major = paths(_enlarged(reference, k), figure, k)
+        lines, major = paths(_enlarged(reference, k), figure, k, scene)
         return [type(p)(((q[0] + 0.5) / k - 0.5, (q[1] + 0.5) / k - 0.5) for q in p) for p in lines], major
 
     scale = scale or 1
@@ -289,10 +295,10 @@ def paths(reference, figure=True, scale=None):
     along = CORE_ALONG if scale > 1 else None
     lines = _link(_trim_doubles(lines, (w, h), near=CORE_DOUBLE * scale, shortest=CORE_LEAST,
                                 along=along), CORE_GAP * unit, CORE_TURN)   # 1 本の線の脇を並んで走る 2 本目を切る
-    lines = _bridge(reference, lines)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
+    lines = _bridge(reference, lines, scene)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
     drawn = [fit(p) for p in _reach(lines, CORE_GAP * unit)]
     # 色の境は、描かれた線の無い所の補い。影と光の境は塗りの工程が描くので引かない
-    rest = _cut_light(reference, _link(list(pieces(edges)), LINK_GAP * unit))
+    rest = _cut_light(reference, _link(list(pieces(edges)), LINK_GAP * unit), scene=scene)
     rest = [fit(p) for p in _link(rest, min(LINK_GAP * unit, LIGHT_RUN - 1))]
     # 色の境は、続きの向きにある描かれた線の端まで延ばしてつなぐ（1 本の輪郭が、描かれた線と色の境に分かれて切れて見えた）
     rest = [p for p in rest if sum(math.dist(a, b) for a, b in zip(p, p[1:])) >= EDGE_LEAST * unit]   # 延ばす前の長さで選ぶ（頬の赤みの縁が残った）
@@ -988,13 +994,13 @@ def _clear_between(lines, size):
     return clear
 
 
-def _bridge(reference, lines):
+def _bridge(reference, lines, scene=False):
     """向きのよく揃った端どうしを、間が人の線（drawn_truth）の上にあるときだけ、BRIDGE_GAP まで離れていても 1 本につなぐ。
-    影と光の境で切った所は人の線に無いので跨がない"""
+    影と光の境で切った所は人の線に無いので跨がない。scene は drawn_truth と同じ"""
     import numpy as np
     from scipy.ndimage import distance_transform_edt
 
-    truth = drawn_truth(reference)
+    truth = drawn_truth(reference, scene)
     if not truth.any():
         return lines
     th, tw = truth.shape
@@ -1134,8 +1140,28 @@ def _figure(lab):
     return ~np.isin(parts, edge[edge > 0])
 
 
-def _cut_light(reference, lines, shortest=None):
-    """影と光の境の所（LIGHT_RUN 画素より長い続き）を線から切り、残りの shortest（既定は TRIM_MIN の割合）より長い所だけを線にする"""
+def _soft_points(lines, light):
+    """線ごとの、点（1 画素おき）がぼけた段（近い両脇の明るさの差が、遠い両脇の差よりずっと小さい所）かどうかの並び。light は明るさ（Lab の L）"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter1d, map_coordinates
+
+    out = []
+    for line in lines:
+        r = np.asarray(line, np.float64)
+        t = np.gradient(gaussian_filter1d(r, 2.0, axis=0, mode="nearest"), axis=0)   # 画素の段で向きが揺れないようにする
+        t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+        n = np.stack([-t[:, 1], t[:, 0]], 1)
+
+        def step(away):
+            a, b = (map_coordinates(light, [q[:, 1], q[:, 0]], order=1, mode="nearest") for q in (r + away * n, r - away * n))
+            return gaussian_filter1d(a - b, 3.0, mode="nearest")   # 1 点ずつの塗りのむらでなく、境に沿った続きで見る
+        out.append(np.abs(step(SOFT_NEAR)) < SOFT_SHARE * np.abs(step(SOFT_WIDE)))
+    return out
+
+
+def _cut_light(reference, lines, shortest=None, scene=False):
+    """影と光の境の所（LIGHT_RUN 画素より長い続き）を線から切り、残りの shortest（既定は TRIM_MIN の割合）より長い所だけを線にする。
+    scene が真なら、影と光の境のうち、ぼけた段だけを切る（切り立った段は、同じ材の面どうしが出会う物の角）"""
     import numpy as np
     from scipy.ndimage import gaussian_filter, median_filter, minimum_filter
     from skimage.color import rgb2lab
@@ -1145,6 +1171,7 @@ def _cut_light(reference, lines, shortest=None):
 
     rgb = reference.convert("RGB")
     lab = rgb2lab(np.asarray(rgb, np.float32) / 255.0)
+    sharp = lab[..., 0]
     lab = np.stack([gaussian_filter(lab[..., c], 1.0) for c in range(3)], -1)
     body = _figure(lab)
     labels = pt.parts_known(reference)
@@ -1158,7 +1185,11 @@ def _cut_light(reference, lines, shortest=None):
         return sum(math.dist(a, b) for a, b in zip(p, p[1:]))
     out = []
     spots = [sh.densify(line, 1.0) + [tuple(line[-1])] for line in lines]
-    lit = iter(_light_points([[p[:2] for p in dense] for dense in spots if len(dense) >= LIGHT_RUN], lab, body, labels, ink))
+    long = [[p[:2] for p in dense] for dense in spots if len(dense) >= LIGHT_RUN]
+    lit = _light_points(long, lab, body, labels, ink)
+    if scene:
+        lit = [light & soft for light, soft in zip(lit, _soft_points(long, sharp))]
+    lit = iter(lit)
     for line, dense in zip(lines, spots):
         if len(dense) < LIGHT_RUN:
             out.append(line)
@@ -1388,21 +1419,22 @@ def _loop(points, length, unit):
 _TRUTH = {}   # 同じ参照の絵の正解の線は 1 回だけ測る（清書のつなぎと足す線が同じ絵で 2 回測り、1 回 3〜5 秒かかった）
 
 
-def drawn_truth(reference):
+def drawn_truth(reference, scene=False):
     """人の線画が引く線（正解）: source の線から、影と光の境（同じ色相・同じ部位の明るさだけの段）の所を除いた物（測った大きさ）。
-    影の境も正解に数えると、影の境を引かない線画ほど再現率が下がり、影を塊の形に囲む線画を良いと測った"""
+    影の境も正解に数えると、影の境を引かない線画ほど再現率が下がり、影を塊の形に囲む線画を良いと測った。
+    scene は paths と同じ（人物の写らない場面では、ぼけた影の境だけを除く）"""
     from atelier.ai import phase_tools as pt
 
-    key = _key(reference), pt.parts_known(reference) is not None
+    key = _key(reference), pt.parts_known(reference) is not None, bool(scene)
     got = _TRUTH.get(key)
     if got is None:
-        got = _drawn_truth(reference.convert("RGB"))
+        got = _drawn_truth(reference.convert("RGB"), scene)
         _TRUTH.clear()   # 持つのは最後の 1 枚だけ（大きな絵の配列を溜めない）
         _TRUTH[key] = got
     return got.copy()
 
 
-def _drawn_truth(reference):
+def _drawn_truth(reference, scene=False):
     import numpy as np
 
     from atelier.ai import figure_ink
@@ -1414,7 +1446,7 @@ def _drawn_truth(reference):
     chains = [[(float(x), float(y)) for y, x in c] for c in figure_ink._chains(skeleton) if len(c) >= 2]
     keep = np.zeros_like(skeleton)
     h, w = keep.shape
-    for piece in _cut_light(work, chains, shortest=0.0):
+    for piece in _cut_light(work, chains, shortest=0.0, scene=scene):
         q = np.rint(np.asarray(piece)).astype(int)
         keep[q[:, 1].clip(0, h - 1), q[:, 0].clip(0, w - 1)] = True
     return core | (keep & skeleton)
@@ -1453,9 +1485,10 @@ MISSED_ALONE = 0.04   # どこにもつながらなくても足す長さ（割�
 MISSED_SIDE = 5       # 点の半分より多くが、置いた線のこの画素（測った大きさ）の内を並んで走る線は、2 本目として足さない
 
 
-def missed(reference, paths):
+def missed(reference, paths, scene=False):
     """人の線（drawn_truth）のうち、paths（元の大きさの道）から MISSED_NEAR 画素より離れた所を、1 本ずつの道（元の大きさ）にした物。
-    清書が線画の道に足して引く。長い物から置き、浮いた短い切れ端と、置いた線に並ぶ 2 本目は足さない"""
+    清書が線画の道に足して引く。長い物から置き、浮いた短い切れ端と、置いた線に並ぶ 2 本目は足さない。
+    scene は drawn_truth と同じ"""
     import numpy as np
     from PIL import Image, ImageDraw
     from scipy.ndimage import distance_transform_edt
@@ -1463,7 +1496,7 @@ def missed(reference, paths):
     from atelier.ai import figure_ink
     from atelier.ai import stroke_shapes as sh
 
-    truth = drawn_truth(reference)
+    truth = drawn_truth(reference, scene)
     if not truth.any():
         return []
     th, tw = truth.shape

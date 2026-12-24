@@ -2397,20 +2397,37 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return ink_source.ink(line)
 
     def scene_ink_paths(raw, size):
-        """場面の線画の道と主の線の数: 元絵（raw）の色の塊の境目だけから測り、size の大きさにそろえる（構図ラフ・アタリは読まない）"""
-        from atelier.ai import scene_strokes
-        layout = saved_scene_plan("scene_layout", raw)
-        structure, _, _ = layout if layout is not None else scene_strokes.composition(raw)
+        """場面の線画の道と主の線の数: 元絵（raw）の線だけから測り、size の大きさにそろえる（構図ラフ・アタリは読まない）。
+        前は構図ラフと同じ、256 画素に縮めた絵の大きな色の塊の境目（scene_strokes.composition。多くて 24 本）をなぞったので、
+        家具の輪郭が数画素ずれて角が落ち、引き出し・枕・布のひだ・小物は 1 本も引かれなかった（B-543）。
+        人物の線画と同じに、元の大きさの絵の線を 1 本ずつなぞる（trace_lines）"""
+        from atelier.ai import scene_strokes, trace_lines
         precise = still_forms(raw)
-        paths = precise[3] if precise else scene_strokes.composition(raw, detail=True)[0]
-        major = len(precise[0]) if precise else len(structure)
+        if precise:
+            paths, major = precise[3], len(precise[0])
+        else:
+            saved = memo.get("scene_ink_paths")
+            if saved is None or saved[0] is not raw:   # 線画と、清書の見張りの元の線で、同じ道を 2 回測らない
+                paths, major = trace_lines.paths(raw, figure=False, scene=True)
+                paths = paths + trace_lines.missed(raw, paths, scene=True)   # 道が落とした短い線（取っ手、小物の口）も線画で引き終える
+                layout = saved_scene_plan("scene_layout", raw)
+                structure = layout[0] if layout is not None else scene_strokes.composition(raw)[0]
+                # かすんだ遠い山のような薄い境目は、大きな色の塊の境目に沿う所だけを足す（元の絵の画素の上でなぞる）
+                faint = scene_strokes.faint_borders(raw, paths, scene_strokes.composition(raw, detail=True)[0])
+                paths, major = faint + paths, len(faint) + major
+                if paths:
+                    paths, major = scene_strokes.main_first(paths, major, structure, raw.size)
+                else:   # 線の無いぼけた絵は、色の塊の境目だけが元の絵の形を伝える
+                    paths, major = scene_strokes.composition(raw, detail=True)[0], len(structure)
+                saved = memo["scene_ink_paths"] = (raw, paths, major)
+            paths, major = saved[1:]
         if tuple(size) != raw.size:
             sx, sy = size[0] / raw.width, size[1] / raw.height
             paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
         return paths, major
 
     def scene_lines(reference, paths, size):
-        """場面の線画の元の線: 元絵の線（trace_lines）と、元絵から測った色の塊の境目の道（paths）を size の大きさで合わせた物。
+        """場面の線画の元の線: 元絵の線（trace_lines）と、元絵から測った線画の道（paths）を size の大きさで合わせた物。
         paths はこの工程で元絵（reference）だけから測った道で、構図ラフ・アタリの絵は読んでいない"""
         import numpy
         from PIL import Image as _Image, ImageDraw as _Draw
@@ -7138,6 +7155,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
                             changed = (dd["mean"] or 0) >= DIFF_MIN
+                            if not changed and _hit > 0:
+                                # 太らせるのは外の輪郭の線だけなので、輪郭の短い絵（廊下の柱）では、絵全体の平均の差は小さい。
+                                # 同じ検品の物差しで強弱が付いた直しは、差が小さくても採る（B-543）
+                                changed = pt.outline_strong(tried) and not pt.outline_strong(cur)
                         elif op == "join_lines":
                             say("外の輪郭の線の無い所にだけ線を引いて、途切れをつないでいます: " + "、".join(s.get("flaws", [])[:3]))
                             tried, _hit = pt.join_lines(cur, allowed=join_allowed(i, cur))
