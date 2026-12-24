@@ -1661,9 +1661,11 @@ class Player:
             return True
         return False
 
+    INTERRUPTED = "筆の表示が中断されました"   # 描き終える前に finish で終わらせたときに、Plus の工程（plus_finish）へ渡す理由
+
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
-        self._plus_terminal("筆の表示が中断されました")
+        self._plus_terminal(self.INTERRUPTED)
         if (self.active() and getattr(self, "_mandatory_pro_ack", None) is not None
                 and not getattr(self, "_advancing", False) and not self.failed):
             self._fail("筆の表示が途中で中断されました")

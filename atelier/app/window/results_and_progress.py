@@ -717,6 +717,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         import numpy as np
         from PIL import Image, ImageChops
         from PySide6.QtCore import QRectF
+        from atelier.ai.engine import STOP
         from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil, qimage_to_pil_rgba
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
@@ -959,6 +960,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if not (same and owned()):
                     receipt["reason"] = "作品かレイヤーが変更されました"
                     receipt["again"] = may_again()
+                    return
+                if why == player.INTERRUPTED and may_again() and not STOP.is_set():
+                    # 描いている間に、ほかの加工（背景を消す・透過・エフェクト）の結果が届き、置く前に筆を終わらせた。絵全体を
+                    # 止めず、置いたあとのキャンバスからこの工程を描き直す（B-708）。利用者が止めたときは描き直さない
+                    receipt["again"] = True
                     return
                 player.placing = True
                 try:
