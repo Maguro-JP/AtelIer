@@ -3826,3 +3826,10 @@
 - 原因: 面をまとめる上限（KEEP）が大きく、靴の甲が靴にまとまった。Plus は、もう固有色に分けた絵を、面に分け直していた
 - 直し: KEEP を 180 から 140 に下げる。Plus の塗りの手本は分け直さず、線だけを除く（layer_target の flat）
 - 試験: tests/test_plus_fill_gaps.py
+
+## B-627 Pro の下塗りで、線だけの絵の輪郭が塗られ、直しの回が直していない画素に薄い色を置く
+
+- 重さ: 軽い／状態: 直した（claude/FIX-undercoat-shape）／見つけた日: 2026-12-24
+- 原因: 両側が紙の太い線の輪を、線でも紙でもない物の面とみた。直しの筆は、まわりとならした差で塗る所を選ぶので、手本と今の見え方が同じ画素にも 1 段だけ色を置いた
+- 直し: 自分より広い所を囲む輪は線とみる（flat_shapes._rings）。直しの回は、手本と今の見え方が同じ画素に置かない（human_paint.plan の only_changed）
+- 試験: tests/test_reveal_human.py の test_worker_is_not_held_and_every_stage_is_shown_in_order、tests/test_pro_mend_no_white_seam.py

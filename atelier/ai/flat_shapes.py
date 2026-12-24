@@ -451,7 +451,9 @@ def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray, sheet: np.ndarray):
             for x, y in ((pair[:, 0], pair[:, 1]), (pair[:, 1], pair[:, 0])):
                 go = lock[x] & (dark[y] > LINE_BIT) & (area[y] < 40 * k * k) & (length >= 2) & (_off(mean[x] - mean[y]) < 40)
                 lock[y[go]] = True
-        line &= ~lock
+        ring = _rings(lab, lock)
+        lock &= ~ring
+        line = (line | (ring & (dark > LINE_SURE[0]))) & ~lock
     rims = _rims(mean, area, pair, length, white, k) & ~lock if on_paper else np.zeros(n, bool)
     if not line.any():
         return rims[lab], False
@@ -501,6 +503,19 @@ def _locks(lab: np.ndarray, sheet: np.ndarray, pale: np.ndarray, may: np.ndarray
         far = ndimage.distance_transform_edt(lab[box] != i)
         ring = (far > k - 2) & (far <= k)
         out[i] = ring.any() and pale[box][ring].mean() >= LOCK[0] and sheet[box][ring].mean() >= LOCK[1]
+    return out
+
+
+def _rings(lab: np.ndarray, lock: np.ndarray) -> np.ndarray:
+    """束とみた面のうち、つながった形が自分より広い所を囲む物（面ごとの bool）。まだ色の無い絵の輪郭も両側が紙で、
+    束とみると、線だけの絵の線を下塗りに塗った"""
+    from scipy import ndimage
+    out = np.zeros(len(lock), bool)
+    ids, _ = ndimage.label(lock[lab], structure=np.ones((3, 3), bool))
+    for i, box in enumerate(ndimage.find_objects(ids), 1):
+        here = ids[box] == i
+        if ndimage.binary_fill_holes(here).sum() > 2 * here.sum():
+            out[np.unique(lab[box][here])] = True
     return out
 
 

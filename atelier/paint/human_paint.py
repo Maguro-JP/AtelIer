@@ -94,7 +94,8 @@ def todo_of(cur, goal, allow_white=False, smooth=False):
 
 
 def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None, values=None, below=None,
-         exact: bool = False, cover: bool = False, smooth: bool | None = None, soft=None, rounds: list | None = None):
+         exact: bool = False, cover: bool = False, smooth: bool | None = None, soft=None, rounds: list | None = None,
+         only_changed: bool = False):
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
     ("lift",)  筆を上げる
     ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）。
@@ -107,6 +108,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     cover は塗りの工程の不透明な面。色の上にも白を置いてよい（白い面の下の線を覆う）。
     rounds を渡すと、回ごとの塗る画素の数を、その回の運びを出す前に足す（筆の進みを知らせるため。replay_job.ReplayJob.progress）。
     soft は smooth のなめらかな所で色を選ぶ、画素ごとの (R, G, B, A)（h, w, 4）。無ければ values をならした値。
+    only_changed は直しの回。今の見え方が手本と同じ画素には置かない（ならした差で選ぶと、直した所の隣の面に、直しの色が 1 段だけ付いた）。
 
     運びは人の塗り方にする（色を選んで、その色の面を塗る）:
     1. 色を選ぶ: 塗る所の values を、色の数を増やしながら k 平均で分け（PALETTE_ERR に収まるまで）、色ごとの面にする
@@ -133,6 +135,8 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     # （白い星・白い鎧）の下で清書の線が塗り残しになって透け、境がひび割れのように見えた（剣士 570×700 で 50 画素）。
     # 人物の外の線は、手本（layer_target）が下の見え方のままにするので塗らない
     todo = todo_of(cur, goal, allow_white or cover, smooth=smooth)
+    if only_changed:
+        todo &= (cur != goal).any(axis=2)
     if values is None:
         values = np.concatenate([np.clip(goal, 0, 255), np.full((h, w, 1), 255, np.int16)], axis=2)
     values = np.asarray(values, np.float32)

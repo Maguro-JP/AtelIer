@@ -62,7 +62,7 @@ class ReplayJob:
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
                  allow_white: bool = False, under=None, exact: bool = False, light: bool = False, pace_x=None,
-                 broad: bool = False, edge: bool = False):
+                 broad: bool = False, edge: bool = False, mend: bool = False):
         self.tool = tool
         # 筆の速さ（人の筆の何倍か。tool_motion.stage_speed の工程と回数の表から窓が入れる）。無ければ tool_motion.PRO_SPEED
         self.pace_x = pace_x
@@ -72,6 +72,7 @@ class ReplayJob:
         self.light = light              # 明度の効果だけを置くか（影・明暗。#449）。黒か白の膜の濃さだけで暗く・明るくする
         # 1 画素だけ周りと逆の向きに SHADE_EDGE より離れた所も塗るか（捨てた工程の上を 1 回で塗る筆。粒の揺れより大きい差は残さない）
         self.edge = edge
+        self.mend = mend                # 直しの回か（今の見え方が手本と同じ画素には置かない。human_paint.plan の only_changed）
         self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
         self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
         self.allow_white = allow_white  # 色の上に紙の白を置いてよいか（ハイライトの白い光だけ）
@@ -145,7 +146,7 @@ class ReplayJob:
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
                                              under=self.under, values=values, below=below, exact=self.exact,
                                              cover=self.opaque, smooth=self.exact or (self.light and not self.broad), soft=soft,
-                                             rounds=self._rounds):
+                                             rounds=self._rounds, only_changed=self.mend):
                 with self._room:
                     while not self._closed and len(self._events) - self._at >= self.AHEAD_MAX:
                         self._room.wait(1.0)
