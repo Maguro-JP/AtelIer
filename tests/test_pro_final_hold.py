@@ -133,13 +133,13 @@ class ProFinalHoldTest(TestCase):
 
         def strokes(*a, **kw):
             calls[0] += 1
-            if calls[0] == 1:
+            if calls[0] <= 2:   # アタリの工程が線を作るのは 2 回（裏の直しの前と後。B-563）。両方で作れない回を作る
                 raise RuntimeError("試験のための失敗")
             return real(*a, **kw)
 
         with patch.object(atari_strokes, "strokes", side_effect=strokes):
             got, said = self.run_draw(key="atari-retry")
-        self.assertGreater(calls[0], 1)
+        self.assertGreater(calls[0], 2)
         self.assertFalse(any("色鉛筆のアタリの線を作れなかった" in f for f in got["left"]), got["left"])
         self.assertTrue(any("アタリのレイヤーだけを描き直しました" in m for m in said))
 

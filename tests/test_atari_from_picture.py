@@ -219,7 +219,8 @@ class AtariStepTest(unittest.TestCase):
             got = phases.draw(Painter(), prompt, 7, (128, 192), Path(d) / "k", say=said.append, checks=Checks,
                               prefer_quality=True,
                               on_preview=lambda im: shown.append(im) if phases.PHASE_TAG in im.info else None)
-        atari = [im for im in shown if im.info[phases.PHASE_TAG]["layer"] == "アタリ"]
+        # wait_only は、先に渡した線を筆が引き終わるのを待つ印（B-563）。線を渡した回に数えない
+        atari = [im for im in shown if im.info[phases.PHASE_TAG]["layer"] == "アタリ" and not im.info[phases.PHASE_TAG].get("wait_only")]
         rows = [r for r in got["history"] if r["phase"] == "アタリ"]
         return got, atari, rows, said
 

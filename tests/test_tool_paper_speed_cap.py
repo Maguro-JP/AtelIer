@@ -159,7 +159,7 @@ def window_stub():
 
     class Queue:
         def __init__(self):
-            self.got = []
+            self.got, self.failures = [], []
 
         def add(self, name, make):
             self.got.append((name, make))

@@ -131,6 +131,31 @@ class ProColorStallTest(unittest.TestCase):
                 self.assertTrue(rows, "フィルターを使っていない（試せていない）")
                 self.assertLessEqual(max(rows), 64, "絵全体に 1 回で掛けた")
 
+    def test_reading_the_face_for_the_atari_does_not_hold_the_window(self):
+        """アタリで、肌の塊から顔を読む計算（拡張の atari_body._skin_head）が、裏のスレッドで動く間も画面のスレッドを止めない（B-552）。
+        前は 1024×1536 の絵で 1 回 3 秒の止まりを、合わせて 1 分より長く続けた（CharacterDesigner 0.5.53 で直した）"""
+        import threading
+        import time
+        try:
+            from atelier.person import atari_body
+        except ImportError:
+            self.skipTest("人物の拡張が無い")
+        with Image.open(SAMPLE) as im:
+            pic = im.convert("RGB").resize((1024, 1536), Image.LANCZOS)
+        body = np.abs(np.asarray(pic, int) - 255).sum(axis=2) > 30
+        rows = np.nonzero(body.any(axis=1))[0]
+        got = []
+        work = threading.Thread(target=lambda: got.append(atari_body._skin_head(pic, body, int(rows[0]), int(rows[-1]))))
+        gaps, last = [], time.monotonic()
+        work.start()
+        while work.is_alive():
+            time.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+        self.assertIsNotNone(got[0], "顔を読めなかった（試せていない）")
+        self.assertLessEqual(max(gaps), 0.5, f"計算の間に、ほかのスレッドが {max(gaps):.2f} 秒止まった")
+
 
 if __name__ == "__main__":
     unittest.main()
