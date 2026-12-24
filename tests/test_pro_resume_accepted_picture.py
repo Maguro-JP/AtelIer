@@ -123,6 +123,79 @@ class ProResumeAcceptedPictureTest(Flow):
     def test_live_resume_with_all_layers_says_nothing(self):
         self.assertEqual(self._paused_turn(("線画","清書","塗り"),lambda: None),[])
 
+    def _tool_turn(self,kinds,act):
+        """道具で描く本物の経路で工程のレイヤーを kinds まで置いて止め、act のあとに再開する。この経路は工程ごとに元に戻すを 1 手積む。
+        返すのは、止めたときの並び（名前・表示・画素）、レイヤーの実物、知らせの文"""
+        from types import SimpleNamespace
+        from atelier.ai import phases
+        from atelier.paint import pro_layers as pro
+        from tests.test_pro_draw_with_tools import drain
+        w=self.w
+        choose(w,PRECISE)
+        w.settings.set("result_place","キャンバスに置く")
+        w.pin_action.setChecked(False)
+        w.PRO_TOOL_THREADED=False
+        w.mode.setCurrentIndex(0)
+        w._pro_reset()
+        w.job=w._worker=SimpleNamespace(phased=True)
+        w.thread,w.job_kind=object(),"draw"
+        tools={"構図ラフ":"pencil","アタリ":"color_pencil","線画":"pen","清書":"gpen"}
+        for n,name in enumerate(kinds):
+            picture=Image.new("RGB",(64,80),"white")
+            ImageDraw.Draw(picture).line((5,10+12*n,58,10+12*n),fill="black",width=2)
+            if name in pro.COLOR_KINDS:
+                ImageDraw.Draw(picture).rectangle((8,30,50,70),fill=(230,180,160))
+            picture.info[phases.PHASE_TAG]={"phase":name,"no":n+1,"need":len(kinds),"total":n+1,"layer":name,"tool":tools.get(name,"brush")}
+            w.show_preview(picture)
+            drain(w)
+        w.thread=None
+        told=[]
+        with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)):
+            now=self._stages()[4]
+            pause_keep.save("held","phases","試験",{"text":"still life","seeds":[7],"size":[64,80]},{"st":{"image":now,"layers":{"線画":now,"清書":now}},"plan":{}})
+            w._pro_keep_paused("held")
+            layers=list(w.canvas.layers)
+            before=self._look()
+            act()
+            with patch.object(w,"notify",side_effect=lambda text,*_a,**_k: told.append(text)):
+                self._resume("held")
+        return before,layers,told
+
+    def _look(self):
+        return [(l.name,l.visible,bytes(l.image.constBits())) for l in self.w.canvas.layers]
+
+    def test_stage_layers_taken_away_by_undo_come_back_on_resume(self):
+        """B-690: 止めている間に元に戻すを押すと、後の工程のレイヤーだけが消えて前の工程は残る。続きは消えた工程を描き直さないので、
+        やり直すと同じ手で止めたときの並びへ戻してから続ける"""
+        for times in (1,2):
+            with self.subTest(times=times):
+                def undo():
+                    for _ in range(times):
+                        self.w.canvas.undo()
+                    self.assertTrue(self.w._pro_paused_live("held"),"前の工程のレイヤーが残っている場面になっていない")
+                    self.assertNotIn("清書",self.w._pro_live())
+                before,layers,told=self._tool_turn(("構図ラフ","アタリ","線画","清書"),undo)
+                self.assertEqual([(n,v) for n,v,_ in self._look()],[(n,v) for n,v,_ in before])
+                self.assertEqual(self._look(),before,"戻したレイヤーの画素が、止めたときと違う")
+                self.assertIs(self.w._pro_live().get("清書"),layers[-1])
+                self.assertFalse(any("無いまま" in t for t in told),told)
+
+    def test_layers_undone_then_drawn_over_are_rebuilt_from_the_record(self):
+        """B-690: 元に戻したあとに何か描くと、やり直すは残らない。途中保存の絵から工程のレイヤーを組み直し、描いた物は元に戻す 1 回で戻る"""
+        seen=[]
+        def undo_and_draw():
+            c=self.w.canvas
+            c.undo()
+            c.snapshot()
+            c.layers[c.current].image.fill(0xff3040c0)
+            c.rebuild()
+            seen.append(self._look())
+        _,_,told=self._tool_turn(("構図ラフ","アタリ","線画","清書"),undo_and_draw)
+        self.assertIn("清書",self._names())
+        self.assertFalse(any("無いまま" in t for t in told),told)
+        self.w.canvas.undo()
+        self.assertEqual(self._look(),seen[0])
+
     def test_a_mend_layer_added_after_the_pause_is_followed(self):
         """止めたあとに筆が順番待ちの残りを引いて足した直しのレイヤーも、再開した回が続きとして知っている"""
         added=[]
@@ -132,6 +205,23 @@ class ProResumeAcceptedPictureTest(Flow):
             self.w._set_layer_image(added[0],Image.new("RGBA",(64,80),(90,90,90,255)))
         self.assertEqual(self._paused_turn(("構図ラフ","線画"),brush_goes_on),[])
         self.assertIs(self.w._pro_live().get("線画（直し）"),added[0])
+
+    def test_the_next_record_is_offered_after_a_resumed_drawing_ends(self):
+        """B-691: 続きを描き終えたとき、ほかの続き（まだ描いていない枚）が残っていれば「再開」をもう一度出す"""
+        from atelier.app.settings import AI_MODE
+        from tests.test_draw import wait_bg, wait_idle
+        w=self.w
+        choose(w,AI_MODE)
+        with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)):
+            for key,seed in (("rest",8),("first",7)):
+                pause_keep.save(key,"draw",f"種 {seed} の続き",{"text":"still life","seeds":[seed],"size":[64,96]})
+            for left,shown in ((["rest"],True),([],False)):
+                self.assertTrue(w.resume_paused("first" if left else "rest"))
+                wait_idle(self.qapp,w)
+                self.assertIsNone(w.thread)
+                wait_bg(self.qapp,w)
+                self.assertEqual([r["key"] for r in pause_keep.listing()],left)
+                self.assertEqual(not w.activity.resume_tool.isHidden(),shown)
 
     def _stages(self,size=(64,80)):
         """工程が進むごとに 1 か所ずつ描き足した絵。工程の番号 → その工程を描き終えた絵"""

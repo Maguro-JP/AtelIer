@@ -1033,6 +1033,8 @@ class AiResultsMixin:
                      else placed),
                     on_click=lambda: (self.panels["history"][0].show(), self.activity.tabs.setCurrentIndex(0)))
         self._end("未完成" if undone or failed else "できました")
+        if getattr(job, "resume", False) and not undone:
+            self.offer_paused(quiet=True)   # 続きを描き終えても、ほかの続き（まだ描いていない枚など）が残っていれば「再開」を出し直す
 
     def make_chibi(self):
         """今の絵を、ちびキャラ（頭の大きなデフォルメ）に描き直して、新しいレイヤーに重ねる"""

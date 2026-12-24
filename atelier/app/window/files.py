@@ -524,7 +524,7 @@ class FilesMixin:
                 self.notify("Plus では再開できません", "warn",
                             f"{rec['label']}。記録は残しています。描き方を Pro か AI にすると、続きから描けます")
                 return False
-        live_resume = kind == "phases" and self._pro_paused_live(k)
+        live_resume = kind == "phases" and self._pro_paused_live(k) and self._pro_undone_back(k)
         keep_current = self.settings.get("result_place") == "別ファイル" or self.pin_action.isChecked()
         checkpoint = None
         if kind == "phases" and not live_resume:

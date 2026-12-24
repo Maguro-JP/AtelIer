@@ -169,6 +169,34 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         got = (getattr(self, "_pro_paused", None) or {}).get(k)
         return bool(got) and any(any(l is x for x in self.canvas.layers) for l in got[0].values())
 
+    def _pro_undone_back(self, k: str) -> bool:
+        """止めている間の「元に戻す」で、後の工程のレイヤーだけが消えていれば、やり直すと同じ手で戻す。道具で描く回は工程ごとに
+        1 手を積むので、1 回戻すと最後の工程だけが消えて前の工程は残る。続きは消えた工程を済んだ物として進むので、戻さないと欠けたままになった。
+        利用者が消した・結合したレイヤーは、消す前の並びが元に戻すに残っているので、ここでは戻さない（_pro_resume が知らせる）。
+        戻す手がもう無い（戻したあとに描いた）なら偽。呼び手は途中保存の絵から組み直す"""
+        canvas = self.canvas
+        got = (getattr(self, "_pro_paused", None) or {}).get(k)
+        mine = {layer.uid for layer in got[0].values()} if got else set()
+        if got and any(x is y for x in self._pro_live().values() for y in got[0].values()):   # 今の覚えが、この鍵の回の物
+            mine |= {layer.uid for layer, _src in self._pro_lost.values()}   # 止めたあとに筆が足した直しのレイヤーも戻す
+
+        def uids(entry):
+            return {layer.uid for layer in entry[1]} if entry[0] == "all" else set()
+        before = [uids(e) for e in canvas.undo_stack]
+        gone = mine - {layer.uid for layer in canvas.layers} - set().union(*before)
+        if not gone:
+            return True
+        ahead = list(reversed(canvas.redo_stack))   # 次にやり直す手から順
+        steps = next((n for n, e in enumerate(ahead, 1) if gone <= uids(e)), 0)
+        if steps and not any(e[0] == "all" and len(e) > 4 for e in ahead[:steps]):   # 絵が丸ごと替わる手は越えない
+            for _ in range(steps):
+                canvas.redo_picture()
+            self.notify("元に戻した工程のレイヤーを戻して続けます", "info")
+            return True
+        # 履歴がこの回の前まで残っていれば、消えた物は元に戻すで消えた物と言い切れる。古い手が押し出されていれば、
+        # 利用者が消した物と見分けられないので戻さない
+        return not any(e[0] == "all" and not (row & mine) for e, row in zip(canvas.undo_stack, before))
+
     def _pro_resume(self, k: str):
         """一時停止した回を再開するとき、その回の Pro のレイヤーがまだキャンバスにあれば、覚えを戻して続きをそこに描く"""
         got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)
