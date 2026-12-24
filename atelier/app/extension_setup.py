@@ -58,6 +58,8 @@ def _has_menu(package: str) -> bool:
     from atelier import extensions
     for root in extensions.dropin_roots(data_home()):
         for said in root.glob(f"*/{extensions.MANIFEST}"):
+            if said.parent.name.startswith(extensions.HIDDEN):
+                continue
             try:
                 if json.loads(said.read_text(encoding="utf-8")).get("module", "").startswith(package + "."):
                     return True

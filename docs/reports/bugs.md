@@ -3872,3 +3872,10 @@
 - 清書の線の下では、暗い服につながる線の一部が下塗りにも残る（線の上に線が重なるので、見え方は変わらない）
 - 残り: 口や鼻の細い線、床の目地、机の細い脚は薄い（線は線画と清書の物として塗りから外す）。床の光に段が残る絵がある
 - 試験: tests/test_pro_undercoat_shape.py、tests/test_pro_underpaint_keeps_objects.py。tests/test_fill_rim_no_black_dots.py は、縁を埋める前の絵の作り方を新しい手順にそろえた（数え方と基準は同じ）
+
+## B-630 拡張を入れている途中に描き始めると、部品が見つからず 1 枚も描けない
+- 重さ: 重い／状態: 直した（claude/DEV-20261224m）／見つけた日: 2026-12-24／知った所: 同じ置き場で窓を 2 つ動かした確かめ
+- 様子: 「cannot import name 'garment_finish' from 'atelier.garment'」で、やり直しの 3 回とも失敗した
+- 原因: 拡張は、仮の置き場（.getting-…）に取りそろえてから本当の置き場へ移す。もう 1 つの窓が、その仮の置き場を入った拡張と見て、そこから部品を読むと決めた。仮の置き場はすぐ消える
+- 直し: 「.」で始まるフォルダーは、拡張の置き場として見ない（specialties、extension_setup、extensions の 3 か所）
+- 試験: tests/test_extension_setup.py
