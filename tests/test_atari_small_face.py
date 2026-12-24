@@ -12,6 +12,7 @@ os.environ.setdefault("ATELIER_CHECK", "off")
 
 from PIL import Image, ImageDraw  # noqa: E402
 
+from atelier import without_parts  # noqa: E402
 from atelier.ai import phases  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
@@ -72,6 +73,8 @@ def run(spoil=None, points=FACE):
 
         @staticmethod
         def hands(image, prompt):
+            if spoil == "no extension":
+                return without_parts._unread_hands()
             shaken = ["左手: 指が 6 本ある"] if spoil == "hand reading" and new else []
             face = ["顔: 目を読めない"] if spoil == "face" and new else []
             return {**CLEAN_HAND, "readable": True, "bad": shaken + face, "hands": [{"box": (190, 60, 230, 100), "seen": True, "bad": shaken}],
@@ -110,6 +113,12 @@ class SmallFaceTest(unittest.TestCase):
         bases, masks, said = run("hand reading")
         self.assertTrue(drawn_at(bases[-1], 128, 90), said[-5:])
         self.assertEqual(masks[0].getpixel((200, 80)), 0, "直し終えた手まで描き直している")
+
+    def test_without_the_person_extension_the_better_face_is_still_taken(self):
+        """人物の拡張が無いと手・足・顔を読めないが、読めないことを「悪くなった」と数えない"""
+        bases, masks, said = run("no extension")
+        self.assertEqual(len(masks), 1, said[-5:])
+        self.assertTrue(drawn_at(bases[-1], 128, 90), said[-5:])
 
     def test_a_large_face_is_left_alone(self):
         """大きく写った顔は、模型が細部まで描けているので触らない"""

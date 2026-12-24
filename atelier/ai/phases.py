@@ -59,6 +59,7 @@ import sys
 import time
 from pathlib import Path
 
+from atelier import without_parts
 from atelier.figure import part as figure_part
 from atelier.ai import pro_design as _design   # 工程・順番・画材・レイヤーの設計の表（ここに書き写さない）
 from atelier.ai import phase_items as _items   # 線画で直す形・数の項目（LINE_SHAPE_ITEMS）を決める表
@@ -5254,7 +5255,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if not request.get("readable") or set(_missing(request)) - set(_missing(old_request)) \
                     or _severity(_people(request) + _extra(request)) > _severity(_people(old_request) + _extra(old_request)):
                 worse.append("頼んだ物")
-            if not parts.get("readable") or broken_parts(old_parts, parts, mask):
+            # 人物の拡張が無く、元の絵の手・足・顔も読めないときは、比べる物が無いだけで、悪くなったのではない。前はここで必ず捨て、
+            # 描き直しに 3 回分の時間を使って、Plus と同じ顔のまま仕上げた（B-545）。頼んだ物・顔の位置・汚れは、拡張が無くても比べる
+            blind = not old_parts.get("readable") and without_parts.CD in str(old_parts.get("reason") or "")
+            if not blind and (not parts.get("readable") or broken_parts(old_parts, parts, mask)):
                 worse.append("手・足・顔")
             if not _same_face(before, points(new)):
                 worse.append("顔の位置")
