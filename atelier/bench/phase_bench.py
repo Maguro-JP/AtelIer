@@ -421,6 +421,8 @@ def shown_summary(rows: list) -> dict:
 
 def run(out: Path):
     from atelier.ai.engine import Painter, Studio
+    from atelier.bench import continued
+    from atelier.files import pause_keep
     from atelier.person import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     from atelier.qc import parts as qcparts
@@ -474,15 +476,38 @@ def run(out: Path):
             result["runs"].append(run_draws(out, painter, prompt, seed, (w, h), way))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
             continue
-        studio = Studio(Words(), painter, out / way)
+        # 時間の上限の前で途中を残して止め、同じ置き場でもう一度流すと続きから描く（continued.py。工程に分けて描く回だけ）
+        was = continued.before(out) if way == "phases" else {}
+        paused = None
+        if way == "phases":
+            continued.keep_here(out)
+            paused = continued.key(was)
+        studio = Studio(Words(), continued.Timed(painter) if way == "phases" else painter, out / way)
         studio.way = way
         t = time.perf_counter()
         said = []
         # 窓と同じく途中の絵を受け取り、窓へ渡る絵の数と時刻を残す。受け取らないと、本物の回で筆が何分も動かなくても記録に残らない
         on_preview, shown = shown_log(t)
-        used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)), size=(w, h),
-                                 on_preview=on_preview)
+        def heard(m):
+            said.append(m)
+            print(f"[{way}] {m}", flush=True)
+        try:
+            if paused:
+                from atelier.bench.hires_bench import fetch_painter
+                fetch_painter(model)   # 再開は、手元に無い模型では始まらない
+                used, path = studio.resume_phases(paused, on_status=heard, on_preview=on_preview)
+            else:
+                used, path = studio.draw(prompt, seed, on_status=heard, size=(w, h), on_preview=on_preview)
+        except pause_keep.Paused as e:
+            if way != "phases" or not e.key:
+                raise
+            continued.note(out, was, "paused", time.perf_counter() - t, said, e.key)
+            print(f"PAUSED {e}", flush=True)
+            return
         secs = round(time.perf_counter() - t, 1)
+        if way == "phases":
+            continued.note(out, was, "done", secs, said)
+            secs, said = round(was["seconds"] + secs, 1), was["said"] + said
         shutil.copy(path, out / f"{way}-s{seed}.png")
         from PIL import Image
         from atelier.ai import phase_tools as phasetools

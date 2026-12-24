@@ -1,7 +1,8 @@
 """Pro の仕上げが、前の工程で手本から崩れた目・指・縁を手本に寄せて戻すことを、模型の描いた実寸の絵で確かめる試験。
 
 前の仕上げは 0 画素しか変えず（detail_strokes 0）、塗りで消えた瞳・まつ毛・輪郭がそのまま最後の絵に残った（帳簿 B-197）。
-崩れた絵は、Pro の塗りそのもの（scene_strokes.flat_color。手本を面ごとの 1 色で塗り直す）で作る。手本は縮めない。
+崩れた絵は、Pro の塗り（scene_strokes.flat_color）をにじませて作り、工程を通す試験ではハイライトの絵の縁を階段にする
+（_stepped）。前は塗りそのものを使ったが、塗りの縁が手本のとおりになって（B-540）、仕上げが戻す崩れが無くなった。手本は縮めない。
 
 数えるもの（手本と、どれかの色で 30 を超えて違う画素の割合）:
 - 絵全体、縁の近く（手本の明るさの勾配の強い所）、顔と指の囲み。仕上げのあとで、どれも塗りの 4 分の 1 より少なくなる
@@ -12,13 +13,14 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageFilter  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures"
 # 手本の絵と、測る囲み（x0, y0, x1, y1。絵を実寸で見て決めた）。顔は目・眉・口元、指は手の先が入る
@@ -36,6 +38,13 @@ def _edges(image):
     return np.hypot(nd.sobel(lum, 0), nd.sobel(lum, 1)) / 8.0 > 10
 
 
+def _stepped(image):
+    """縁が 2 画素の階段に崩れた絵（B-540 の直しの前の塗りの崩れ方）"""
+    w, h = image.size
+    near = Image.Resampling.NEAREST
+    return image.resize(((w + 1) // 2, (h + 1) // 2), near).resize((w, h), near)
+
+
 class ProDetailRestoreTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -45,6 +54,7 @@ class ProDetailRestoreTest(unittest.TestCase):
             with Image.open(FIXTURES / name) as im:
                 ref = im.convert("RGB")
             painted, _ = scene_strokes.flat_color(ref, ref.size, stop=lambda: None, figure=True)
+            painted = painted.filter(ImageFilter.GaussianBlur(1.0))   # 瞳・まつ毛・輪郭の細かさが消えた塗りの役
             fixed, changed = reference_restore.toward_reference(ref, painted)
             cls.rows[name] = (ref, painted, fixed, changed, boxes)
 
@@ -114,7 +124,7 @@ class ProDetailRestoreTest(unittest.TestCase):
         仕上げの絵が、ハイライトまでの絵より手本に近いことを見る。前は仕上げが 0 画素で、差が残った（手本へ寄せる戻しは、#453 で細部が
         下塗りの後へ移ったので、前のディテールから仕上げの工程へ移した）"""
         import tempfile
-        from atelier.ai import phases
+        from atelier.ai import light_steps, phases
         from tests.test_phase_tools import Clean
         sys.path.insert(0, str(ROOT / "tools"))
         import phase_accuracy as pa
@@ -125,7 +135,13 @@ class ProDetailRestoreTest(unittest.TestCase):
         def preview(img):
             tag = img.info.get(phases.PHASE_TAG) or {}
             last[tag.get("phase")] = img.convert("RGB").copy()
-        with tempfile.TemporaryDirectory() as folder:
+        # 塗りの縁が手本のとおりになり（B-540）、戻す崩れが無い。ハイライトの絵の縁を階段にして、仕上げに戻させる
+        shine = light_steps.from_reference
+
+        def stepped(image, reference, kind, *args, **kwargs):
+            out, hit = shine(image, reference, kind, *args, **kwargs)
+            return (_stepped(out), hit + 1) if kind == "ハイライト" else (out, hit)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(light_steps, "from_reference", stepped):
             got = phases.draw(pa.FakePainter(ref), "1girl, swordswoman, red scarf, armor", pa.SEED, ref.size, Path(folder),
                               checks=Clean, prefer_quality=True, original_request="1girl", on_preview=preview)
         # got["phases"] は工程ごとの最後の回の記録。検品できなかった所（透け・目の色）が残ると、崩れとして扱って仕上げの工程を足し、

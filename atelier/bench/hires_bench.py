@@ -10,6 +10,8 @@
   python -m atelier.bench.hires_bench --wait 出力の置き場 分   （裏で動かした台を、終わるか「分」が過ぎるまで待ち、記録を流す。Actions 用）
   環境変数: BENCH_MODEL（既定は目録のおすすめ。窓の初めの選びと同じ）、BENCH_PROMPT、BENCH_SEED、
             BENCH_FAKE=1（偽の模型と崩れを返さない偽の検品で流す。手元で経路と数え方を確かめるとき。数字は本物の絵の数字ではない）、
+            BENCH_PAUSE_MINUTES・BENCH_CUT_MINUTES（時間の上限の前で途中を残して止める。同じ置き場でもう一度流すと続きから描く。
+            atelier/bench/continued.py）、
             BENCH_TOOL_RATE（Pro の道具の再生の速さの倍率。既定 1 は利用者と同じ速さ。絵は変わらず、待つ時間だけが変わる）
 
 数える物（どれも、模型が初めに描いた 1 枚の絵（土台）を同じ大きさに置いた物と比べる。大きさに比例させた物差しで数える）:
@@ -216,7 +218,7 @@ class Recorder:
         self.__dict__["_p"] = painter
         self.__dict__["first"] = None
         self.__dict__["keep"] = None    # 裏の描き直しの絵を残す置き場
-        self.__dict__["redraws"] = 0
+        self.__dict__["redraws"] = 0    # 前の処理の続きなら、残した絵の数から
 
     def __getattr__(self, name):
         return getattr(self._p, name)
@@ -332,6 +334,28 @@ def wait(out: Path, minutes: float) -> bool:
     return not done.exists()
 
 
+def keep_window(w, key: str, folder: Path) -> None:
+    """止めた窓のキャンバスと、どのレイヤーがどの工程の物かを残す。別の処理で再開すると、窓は工程の絵からレイヤーを作り直す
+    （アプリを閉じて開き直したときの動き）。数えるのは筆で描いたキャンバスなので、同じ窓で再開したのと同じ形で続ける"""
+    import pickle
+    from atelier.files import project_file
+    live, src, _undo, left = (getattr(w, "_pro_paused", None) or {}).get(key) or ({}, {}, None, {})
+    at = {kind: next(i for i, x in enumerate(w.canvas.layers) if x is layer) for kind, layer in live.items()}
+    folder.mkdir(parents=True, exist_ok=True)
+    project_file.save(w.canvas, folder / "window.atelier")
+    (folder / "window.pickle").write_bytes(pickle.dumps((at, src, left)))
+
+
+def same_window(w, key: str, folder: Path) -> None:
+    """keep_window が残したキャンバスを開き、止めた窓でそのまま再開する形にする"""
+    import pickle
+    from atelier.files import project_file
+    at, src, left = pickle.loads((folder / "window.pickle").read_bytes())   # noqa: S301  前のジョブの同じ台が書いた物だけを読む
+    project_file.load(w.canvas, folder / "window.atelier")
+    if at:
+        w._pro_paused = {key: ({kind: w.canvas.layers[i] for kind, i in at.items()}, src, None, left)}
+
+
 def default_model() -> str:
     """窓の初めの選びと同じ、目録のおすすめ（動作を確かめた模型のうち点の一番高い物。first_setup の best_repo）"""
     from atelier.models.catalog import verified_images
@@ -356,14 +380,21 @@ def run(out: Path) -> dict:
     from atelier.ai import phases
     from atelier.ai.engine import Painter, Studio, Words
     from atelier.app.settings import PRECISE
+    from atelier.bench import continued
     from atelier.app.window.image_convert import qimage_to_pil
     from atelier.paint import pro_layers as pro
 
     if not fake:
         fetch_painter(model)
         fetch_checkers()
-    painter = Recorder(FakePainter() if fake else Painter(model))
+    was = continued.before(out)
+    continued.keep_here(out)
+    paused = continued.key(was)
+    painter = Recorder(continued.Timed(FakePainter() if fake else Painter(model)))
     painter.__dict__["keep"] = out / "redraws"
+    if paused:   # 数えの比べる相手（土台）と描き直しの番号も、前の処理から続ける
+        painter.__dict__["first"] = Image.open(out / "base.png").convert("RGB") if (out / "base.png").exists() else None
+        painter.__dict__["redraws"] = len(list((out / "redraws").glob("*.png")))
     studio = Studio(Words(Path("")), painter, out / "studio")
     from atelier import extensions, figure
     extensions.load_entry_points()   # 台に拡張を入れたときは、人物をその部品で描く（窓が付ける）
@@ -406,9 +437,14 @@ def run(out: Path) -> dict:
     try:
         if rate != 1:
             w._tool_queue().rate = rate
-        w._draw_now(prompt)
+        if paused:
+            same_window(w, paused, out / "paused")
+            w.resume_paused(paused)
+        else:
+            w._draw_now(prompt)
         if w.thread is None:
             raise RuntimeError("描くを押しても描き始めなかった: " + " / ".join(said[-3:]))
+        job = w.job
         last_note = t0
         last_keep = t0
         stage_seen: set = set()
@@ -444,6 +480,19 @@ def run(out: Path) -> dict:
         for p in patches:
             p.stop()
     secs = round(time.time() - t0, 1)
+    if painter.first is not None:
+        painter.first.save(out / "base.png")
+    if getattr(job, "paused", None):
+        qimage_to_pil(w.canvas.flatten()).convert("RGB").save(out / "midway.png")
+        keep_window(w, job.paused, out / "paused")
+        continued.note(out, was, "paused", secs, said, job.paused)
+        print(f"PAUSED {job.paused} {secs} 秒: {said[-1] if said else ''}", flush=True)
+        w.thread = None
+        w.dirty = False
+        w.close()
+        return {"paused": job.paused}
+    continued.note(out, was, "done", secs, said)
+    secs = round(was["seconds"] + secs, 1)
     final = qimage_to_pil(w.canvas.flatten()).convert("RGB")
     final.save(out / "final.png")
     base = painter.first
@@ -464,7 +513,7 @@ def run(out: Path) -> dict:
     got = defects(np.asarray(final), np.asarray(paper))
     got["canvas_vs_target"] = canvas_gap(w, final)
     Image.fromarray(marks(np.asarray(final), got.pop("masks"))).save(out / "marks.png")
-    passed = any("全部の工程が検品を通りました" in m for m in said)
+    passed = any("全部の工程が検品を通りました" in m for m in said)   # 描き終わりの知らせなので、この処理の分だけを見る
     result = {"model": model, "fake": fake, "prompt": prompt, "seed": seed, "draw_size": list(draw_size),
               "canvas_size": list(canvas_size), "tool_rate": rate, "seconds": secs, "passed_all_checks": passed,
               "defects": got, "layers": names, "said": said[-60:]}

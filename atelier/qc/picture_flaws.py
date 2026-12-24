@@ -28,6 +28,7 @@ TEXT_WORDS = ("text", "logo", "sign", "letter", "word", "title", "caption", "sig
 
 STREAK_BAND = 0.12         # 左右の端の帯の幅（絵の幅の割合）
 STREAK_TILES = 8           # 端の帯を縦にこの数の区画に分けて見る
+STREAK_SAME = 0.6          # 元の絵の同じ所と、縦の並びの出方がこの相関以上なら、描かれた物（柱、窓枠、手すり）とみる（私の推測）
 STREAK_SHARE = 0.4         # 区画の画素のうち、横には変わるのに縦にはほとんど変わらない画素がこの割合以上なら縦の筋
 # 本物の絵では、筋の区画が 0.44〜0.73、窓枠の区画が 0.31 まで、筋の無い絵が 0.26 までだった
 
@@ -164,9 +165,11 @@ def stray_text(image) -> dict:
     return {"readable": True, "boxes": boxes}
 
 
-def edge_streaks(image) -> dict:
+def edge_streaks(image, base=None) -> dict:
     """画面の左右の端の、縦に引き伸ばしたような筋。端の帯の中で、横には色が変わるのに縦にはほとんど変わらない画素が
-    多い区画を探す（本物の柱や窓枠は縁の数列だけが当たり、区画の割合は小さい）。返すのは {"readable", "boxes", "share"}"""
+    多い区画を探す（本物の柱や窓枠は縁の数列だけが当たり、区画の割合は小さい）。返すのは {"readable", "boxes", "share", "objects"}。
+    base は工程に入る前の元の絵。区画の縦の並びが元の絵の同じ所にもある物は、描かれた物なので boxes に入れず objects に数える。
+    前は窓枠と手すりを筋と読み、直しが横にならして消した（B-547）"""
     import numpy as np
     from scipy import ndimage
     g = np.asarray(image.convert("L"), dtype=np.float32)
@@ -174,20 +177,28 @@ def edge_streaks(image) -> dict:
     if min(h, w) < 64:
         return {"readable": False, "reason": "絵が小さすぎて筋を測れません"}
     g = ndimage.uniform_filter(g, 3)
-    dx = np.abs(np.diff(g, axis=1))[:-1, :]
+    ref = None if base is None else np.diff(ndimage.uniform_filter(np.asarray(base.convert("L").resize((w, h)), np.float32), 3), axis=1)[:-1, :]
+    slope = np.diff(g, axis=1)[:-1, :]
+    dx = np.abs(slope)
     dy = np.abs(np.diff(g, axis=0))[:, :-1]
     bw = max(4, int(w * STREAK_BAND))
     tile = max(4, (h - 1) // STREAK_TILES)
-    boxes, worst = [], 0.0
+    boxes, worst, objects = [], 0.0, 0
     for x0 in (0, w - 1 - bw):
         sx, sy = dx[:, x0:x0 + bw], dy[:, x0:x0 + bw]
         hit = (sx > 1.5) & (sy < 0.4 * sx) & (sy < 1.5)
         for t in range(STREAK_TILES):
             share = float(hit[t * tile:(t + 1) * tile].mean()) if hit[t * tile:(t + 1) * tile].size else 0.0
+            if share >= STREAK_SHARE and ref is not None:
+                at = (slice(t * tile, (t + 1) * tile), slice(x0, x0 + bw))
+                a, b = slope[at].mean(axis=0), ref[at].mean(axis=0)
+                if a.std() and b.std() and float(np.corrcoef(a, b)[0, 1]) >= STREAK_SAME:
+                    objects += 1
+                    continue
             worst = max(worst, share)
             if share >= STREAK_SHARE:
                 boxes.append((int(x0), int(t * tile), int(x0 + bw), int(min(h, (t + 1) * tile))))
-    return {"readable": True, "boxes": boxes, "share": round(worst, 3)}
+    return {"readable": True, "boxes": boxes, "share": round(worst, 3), "objects": objects}
 
 
 def eye_colors(image, points: dict, person: bool = False) -> dict:

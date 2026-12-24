@@ -469,6 +469,12 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
         flat = light_steps.base_split(Image.fromarray(calm), ink=below)["flat"]
         out = without_lines(np.asarray(flat.convert("RGB")))
+        k = max(2, min(a.shape[:2]) // 20)
+        if np.median(np.concatenate([a[y, x].reshape(-1, 3) for y in (slice(k), slice(-k, None)) for x in (slice(k), slice(-k, None))]),
+                     axis=0).min() < RIM_PAPER:
+            # 四隅が紙でない絵（背景まで色のある場面）には、塗らずに残す紙が無い。下の紙と人物の外の縁の決まりは当てない。
+            # 当てると、明るい窓を紙とみて清書の線をそのまま残し、下塗りの窓に黒い筋が並んだ（B-541）
+            return Image.fromarray(out)
         # 手本が紙でない（線や線の縁のぼけの）画素を、固有色の絵が紙の色にまとめた所は塗らない（下の見え方のまま）。
         # 塗りは不透明なので、そこに紙の色を置くと、描いた外の線の上に白い筋が現れた（B-363）。
         # 下の見え方が紙の所（線が描かれていない所）は固有色のまま塗る。白に近い固有色の面（白い肩当て）まで下の見え方にすると、
@@ -561,6 +567,8 @@ SHADE_EDGE = 32.0  # layer_target の影: 1 画素の明るさがこれより暗
 
 LINE_DEPTH = 40    # without_lines: 周りの面より暗さがこれを超える細い画素を線とみる（明るさ 0〜255。私の推測）
 LINE_DARK = 128    # without_lines: 線とみる画素の明るさの上限（0〜255。私の推測）
+DARK_LUM = 70      # without_lines: 黒に近いとみる明るさの上限（light_steps.LINE_DARK と同じ）
+DARK_FACE = 0.6    # without_lines: 線の太さの 9 倍の広さの中で、暗い画素がこの割合を超える所は暗い面とみる（私の推測）
 LINE_EDGE = 20     # without_lines: 線とみた画素に接し、周りより暗さがこれを超える画素は線の縁のにじみとみる（私の推測）
 
 
@@ -591,6 +599,7 @@ def without_lines(rgb: np.ndarray) -> np.ndarray:
     幅は絵の長い辺 600 画素ごとに 2 画素（832×1216 で 5 画素の窓。私の推測）。面の色は、明るさの閉じ（最大→最小）で
     線を消した明るさに一番近い、近くの線でない画素の色"""
     from PIL import ImageFilter
+    from atelier.ai.morphology import max_filter, min_filter
     a = np.asarray(rgb, np.uint8)
     h, w = a.shape[:2]
     k = 2 * max(2, round(max(h, w) / 600)) + 1
@@ -600,6 +609,14 @@ def without_lines(rgb: np.ndarray) -> np.ndarray:
     depth = closed - lum
     # 線は暗い色の細い画素だけ。明るい色の細い物（紙の上の淡い髪の毛先、薄い色の飾り）は物の色なので残す
     line = (depth > LINE_DEPTH) & (lum < LINE_DARK)
+    # 黒に近い画素が周りの半分を超える所は、線でなく暗い面（光の筋の間の黒い髪）。茶色や赤の面の中の線は、今まで通り線とみる。線とみて埋めると、光の色が髪に広がった（B-541）
+    # 暗い面には、線の太さの 5 倍より広い芯がある（1 画素の光の筋はふさいで見る）。割合だけで見ると、膝や靴の縁の太い線まで暗い面とみて残した
+    dark = lum < DARK_LUM
+    o = 5 * k | 1
+    # 広い窓は morphology で掛ける。Pillow の順位のフィルターは窓の幅の 2 乗で遅く、計算の間は画面のスレッドも止まる（B-549）
+    core = max_filter(min_filter(max_filter(dark.astype(np.uint8), 3), 3 + o - 1), o) > 0
+    r = 4 * k
+    line &= ~core | (_box_mean(dark.astype(np.float32), r) <= DARK_FACE * _box_mean(np.ones((h, w), np.float32), r))
     if not line.any():
         return a
     grown = line.copy()

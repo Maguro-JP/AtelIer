@@ -1223,6 +1223,11 @@ class Stopped(Exception):
     """利用者が「止める」を押した"""
 
 
+class StopAndKeep(Stopped):
+    """途中を残して止める（描き手の stop_and_keep が True の間）。時間の上限のある所（Actions の台）が、上限の前で止めて続きを後で描くための物。
+    Stopped と同じく、描く途中のどの受け口にも飲まれない。phases.draw が途中を残し、pause_keep.Paused に替えて返す"""
+
+
 # 止める旗は 1 つだけにする。前は Painter ごとの旗で、描く処理の頭で旗を戻していたため、
 # 模型の読み込み中・言葉の模型の答え待ちに押した「止める」が消え、最後まで描いてキャンバスに置いた。
 # おまかせで Painter を作り直したときと、直しの模型（別の Studio）でも、同じ旗を見る

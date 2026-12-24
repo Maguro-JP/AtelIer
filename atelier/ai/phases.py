@@ -47,6 +47,7 @@
 """
 from __future__ import annotations
 
+import copy
 import gc
 from hashlib import sha256
 import importlib
@@ -550,6 +551,46 @@ def abilities(painter) -> tuple[bool, bool]:
     from atelier.models.catalog import family, image_model
     f = family(image_model(getattr(painter, "model", "")).family)
     return bool(f.sketch), bool(f.inpaint)
+
+
+class _Replayed:
+    """描き手を包み、今の工程の中で模型が描いた絵を控える（made）。止めて続けた回は、工程を入り口からやり直すので、控えた絵（ready）を
+    同じ頼み（言葉・種・土台・囲み・強さ）に返し、模型には描かせない。前は、アタリの中の手の直し（1 か所 4 段）の途中で止まると、
+    済んだ段を全部描き直した。続きでない回は控えるだけで、呼び出しはそのまま描き手に渡る"""
+
+    def __init__(self, painter, ready=()):
+        self.__dict__.update(_painter=painter, made=[], ready=list(ready))
+
+    def __getattr__(self, name):
+        got = getattr(self._painter, name)
+        return self._kept(name, got) if name in ("paint", "refine", "redraw") else got
+
+    def __setattr__(self, name, value):
+        setattr(self._painter, name, value)
+
+    def _key(self, name, args, kw):
+        def plain(v):
+            if hasattr(v, "tobytes"):   # 絵と配列は中身で見分ける
+                return (getattr(v, "mode", ""), getattr(v, "size", None), sha256(v.tobytes()).hexdigest())
+            return repr(v)
+        return (name, repr(getattr(self._painter, "steps", None)), tuple(plain(v) for v in args),
+                tuple((k, plain(v)) for k, v in sorted(kw.items()) if k not in ("on_step", "on_preview")))
+
+    def _kept(self, name, call):
+        def run(*args, **kw):
+            from atelier.ai.engine import StopAndKeep
+            key = self._key(name, args, kw)
+            at = next((k for k, (known, _im) in enumerate(self.ready) if known == key), None)
+            if at is not None:
+                out = self.ready.pop(at)[1]
+            else:
+                if getattr(self._painter, "stop_and_keep", False) is True:
+                    raise StopAndKeep("途中を残して止めました")
+                out = call(*args, **kw)
+            if hasattr(out, "tobytes"):
+                self.made.append((key, out.copy()))
+            return out
+        return run
 
 
 def release() -> float:
@@ -1233,7 +1274,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     only_draw=True は測る台（phase_bench の draws）だけが使う。確かめる工程を計画に置かず（光源の測りだけは残す）、描く工程だけを 1 回ずつ流す
     （描く工程が絵を壊していないかを、検品と直しの繰り返し無しで速く見る）"""
     from PIL import Image
-    from atelier.ai.engine import Stopped, emphasize
+    from atelier.ai.engine import StopAndKeep, Stopped, emphasize
     from atelier.person import hand_check as handcheck
     from atelier.ai import phase_tools as pt
     from atelier.ai import phase_dirt as pd
@@ -1246,6 +1287,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     keep.mkdir(parents=True, exist_ok=True)
     can_line, can_fix = abilities(painter)
     can_refine = hasattr(painter, "refine")
+    painter = _Replayed(painter)
     checks = _Safe(checks)
     from atelier import figure
     if figure.summary() and not resume:   # 再開は、どの工程から続けるかを先に知らせる
@@ -1552,6 +1594,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def stop():
         if getattr(painter, "stop", False) is True:
             raise Stopped("止めました")
+        if getattr(painter, "stop_and_keep", False) is True:
+            raise StopAndKeep("途中を残して止めました")
 
     def _painter_steps():
         """今の描く工程の数（偽の模型など持たない物は None）。同じ計算かどうかの見分けに使う"""
@@ -3891,7 +3935,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"署名のような崩れた文字がある（{len(tx['boxes'])} 行）")
                 regions += [(b, "text") for b in tx["boxes"]]
                 numbers["text_rows"] = len(tx["boxes"])
-        sk = pf.edge_streaks(img)
+        sk = pf.edge_streaks(img, (st.get("base") or {}).get("image"))
         if sk.get("readable"):
             numbers["edge_streak"] = sk["share"]
             if sk["boxes"]:
@@ -4160,7 +4204,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             given = [answer]
             ask = lambda *_a: given.pop() if given else None   # noqa: E731
         j, nn = plan.number()
-        say(f"一時停止した工程 {j}/{nn}「{plan.label(plan.current())}」から続けます")
+        at_step = plan.current()   # 最後の検品の途中で残した件は、残りの工程が無い
+        say(f"一時停止した工程 {j}/{nn}「{plan.label(at_step) if at_step else '最終検品'}」から続けます")
+        painter.ready.extend(saved.get("drawn") or ())
     else:
         saved = None
         plan = Plan.initial(names, draws, HIDDEN, items_by_phase=items_by_phase, extra_by_phase=extra_by_phase)
@@ -4178,7 +4224,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if saved is None:
             plan.steps = [step_ for step_ in plan.steps if step_["phase"] not in (1, 2, 3)]
     asked = None
-    resumed = saved is not None
+    resumed = saved is not None and not saved.get("between")   # 途中で止めた工程の続きか（工程の区切りで止めた回は、次の工程に新しく入る）
     # 部品不足・例外で読めなかった検品の理由のうち、直しを 1 度試した物。同じ理由で
     # 読めないままなら、それ以上は絵を直さない（検品の故障は絵を直しても直らない）
     unreadable_hopeless: set = set()
@@ -4190,6 +4236,26 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 振り直すと清書した線まで壊れ、崩れの顔ぶれが変わり続けて直しが終わらない
     # （検証 #27 の監査）。アタリで直していない（初めて見つかった）欠けはこの限りではない
     composition_mended: set = set()
+    part_tried: list = []   # 手・足・顔を描き直した所と回数（[種類, 絵の大きさに対する割合の枠, 回数]）。アタリから仕上げまで通して数える
+    judged_hands: list = []   # 判定（Checks.hand_change）がはっきり良いと言って採った手の、絵の大きさに対する割合の枠
+    seen_left: set = set()      # 前の回までに最後の検品が出した、残った崩れ（測った数字を含む文）の組。同じ組がまた出たら進みが止まっている
+    stage_made: dict = {}   # 線の工程（アタリ・線画・清書）を描いたときに模型が返した絵。最後の検品のあとの描き直し（mend_layer）が使う
+    if saved:   # 直しの数えも続ける。空から数え直すと、手を尽くした崩れをもう一度始めの強さから描き直した
+        counts = saved.get("counts") or {}
+        stage_made.update(saved.get("stage_made") or {})
+        no_progress.update(counts.get("no_progress") or {})
+        best.update(counts.get("best") or {})
+        composition_mended.update(counts.get("composition_mended") or ())
+        unreadable_hopeless.update(counts.get("unreadable_hopeless") or ())
+        part_tried.extend(counts.get("part_tried") or ())
+        judged_hands.extend(counts.get("judged_hands") or ())
+        seen_left.update(counts.get("seen_left") or ())
+
+    def counts_now():
+        """直しの数えの控え。工程の途中で止めたら、工程に入ったときの数えを残す（続きはその工程を入り口からやり直す）"""
+        return copy.deepcopy({"no_progress": no_progress, "best": best, "composition_mended": composition_mended,
+                              "unreadable_hopeless": unreadable_hopeless, "part_tried": part_tried,
+                              "judged_hands": judged_hands, "seen_left": seen_left})
 
     def tkey(i, item):
         return f"{i}:{item}"
@@ -4405,7 +4471,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                        {"plan": plan.state(), "st": entry_step, "final": final, "history": history, "entry": entry, "visits": visits,
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
                         "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
-                        "need": plan.need(), **(extra or {})})
+                        "need": plan.need(), "drawn": [*painter.made, *painter.ready], "stage_made": stage_made, "counts": counts_now(), **(extra or {})})
 
     def phase_row(i):
         """今の工程（13 の工程の 1 つ）の記録。工程に入るたびに 1 つ作り、その中の確かめ・直しの結果を積む"""
@@ -4865,10 +4931,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         bad = [f"手 {k}: {x}" for k, h in enumerate(hands, 1) for x in h.get("bad") or []]
         return {**hr, "readable": True, "hands": hands, "on_base": on_base,
                 "bad": bad + [f for f in hr.get("bad", []) if not str(f).startswith("手 ")]}
-
-    part_tried = []   # 手・足・顔を描き直した所と回数（[種類, 絵の大きさに対する割合の枠, 回数]）。アタリから仕上げまで通して数える
-
-    judged_hands = []   # 判定（Checks.hand_change）がはっきり良いと言って採った手の、絵の大きさに対する割合の枠
 
     def note_part_try(size, regions):
         for box, kind in regions:
@@ -6394,7 +6456,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     judged: dict = {}         # again が完成と判定した結果。返すときに同じ絵を測り直さない（知らせも 2 度出さない）
     last_round: list = [None]   # 前の回に仕上げで直しを足したときの絵。絵が変わらないまま同じ直しを足し続けない
-    seen_left: set = set()      # 前の回までに最後の検品が出した、残った崩れ（測った数字を含む文）の組。同じ組がまた出たら進みが止まっている
 
     owners_of_layers: list = []   # again_from が欠陥の持ち主と決めた工程（決めかねて構図の工程に回した物は入れない）
 
@@ -6474,6 +6535,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             st.clear()
             st.update(snapshot)
             st["layers"] = dict(snapshot["layers"])
+            # 入り口の絵から描き直すと、模型への頼みは初めの回とまったく同じになる（手の 4 段など）。同じ絵しか返らないので、控えた絵を使う
+            painter.ready.extend(stage_made.get(k, ()))
             got = drawer[k](visits[k])
             drawn = got.get("lines") if k == 2 else got.get("image")   # アタリは色鉛筆の線（作れなければ None）
             # 描き直した工程の絵を、その工程の検品でもう一度測る（その工程の入口の状態のまま測る。工程の検品は工程の絵を測る物なので）。
@@ -6600,7 +6663,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         try:
             finish_phase(i, row)
         except Exception as e:   # noqa: BLE001
-            if not pause_key or isinstance(e, (Stopped, pausekeep.Paused)):
+            if not pause_key or (isinstance(e, (Stopped, pausekeep.Paused)) and not isinstance(e, StopAndKeep)):
                 raise
             nonlocal entry_step
             s["exit_pending"] = True   # 再開したら、この段の作業はやり直さず出口だけを通す
@@ -6620,9 +6683,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             entry_step = dict(st)   # 打ち切られたら、この工程に入ったときの土台から続ける
             step_mend_before = mend_before.copy()
             step_moved = moved.copy()
+            step_counts = counts_now()
             row = phase_row(i)
             if not row["steps"] and not resumed:
                 entry[i] = {**st, "layers": dict(st["layers"])}  # レイヤーも工程入口の状態として控える
+            painter.made.clear()
+            if not resumed:
+                painter.ready.clear()   # 控えを使うのは、途中で止めた工程をやり直す間だけ
             resumed = False
             j, nn = plan.number()
             said_no[0] = j
@@ -6662,6 +6729,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if i == 2 and not only_draw:
                         make_checklist(row)   # アタリを描き始める前に、アタリで確かめる物を一覧にする
                     got = drawer[i](visits[i])
+                    if i in LAYER_MEND_STAGES:
+                        stage_made[i] = list(painter.made)
                     before, img = st.get("image"), got.get("image")
                     img, _kept_lines = keep_guarded_lines(i, before, img)
                     gate_base = got.get("gate_base", before)
@@ -7559,7 +7628,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             asked["key"] = pause_key
                         break
             except Exception as e:   # noqa: BLE001  止めて捨てずに、この工程に入ったときの計画と土台を残す
-                if not pause_key or isinstance(e, (Stopped, pausekeep.Paused)):
+                if not pause_key or (isinstance(e, (Stopped, pausekeep.Paused)) and not isinstance(e, StopAndKeep)):
                     raise
                 if isinstance(e, pausekeep.PhaseInstallFailed):
                     s["status"] = "todo"
@@ -7571,7 +7640,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             entry_step[key] = st[key]
                 st.clear()
                 st.update(entry_step)
-                keep_pause(f"「{label}」で一時停止", {"mend_before": step_mend_before, "moved": step_moved})
+                keep_pause(f"「{label}」で一時停止", {"mend_before": step_mend_before, "moved": step_moved, "counts": step_counts})
                 progress("paused")
                 raise pausekeep.Paused(f"「{label}」で一時停止しました（{type(e).__name__}: {e}）。"
                                        "途中まで保存したので、「再開」でこの工程から続けます", pause_key) from e
@@ -7584,7 +7653,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if s["status"] in ("done", "listed", "skipped", "unchanged") and nxt != i and not row.get("closed"):
                 exit_phase(i, row, s, label)   # 描き直しを頼まれたら、計画は今の位置のあとに積み直してある
             plan.advance()
-    except Stopped:
+    except Stopped as e:
+        if isinstance(e, StopAndKeep) and pause_key:
+            # 工程と工程の間、または最後の検品（again）の途中。今の絵がそのまま、次の工程の入り口の絵
+            entry_step = dict(st)
+            if plan.done():
+                seen_left.discard(tuple(sorted(left_now)))   # 直しの工程を足す前なので、続きで「前と同じ崩れ」に数えない
+            keep_pause("工程の区切りで一時停止", {"between": True})
+            progress("paused", left_now)
+            raise pausekeep.Paused("工程の区切りで一時停止しました。途中まで保存したので、「再開」で続けます", pause_key) from e
         progress("stopped", left_now)
         (keep / "phases.json").write_text(json.dumps({"history": history, "plan": plan.rows(), "left": left_now, "stopped": True,
                                                       "total": total, "need": plan.need(), "backs": backs, "fixes": fixes}, ensure_ascii=False, indent=1, default=str),
