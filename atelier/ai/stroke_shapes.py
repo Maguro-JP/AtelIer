@@ -137,8 +137,16 @@ def rdp(pts, eps):
     return rdp(pts[:idx + 1], eps)[:-1] + rdp(pts[idx:], eps)
 
 
-def chaikin(pts, closed=True, times=2):
-    """角を落とす（Chaikin）。閉じた輪なら最後と最初の間も落とす"""
+def chaikin(pts, closed=True, times=2, keep=None):
+    """角を落とす（Chaikin）。閉じた輪なら最後と最初の間も落とす。
+    keep（画素）を渡すと、落とした角が元の角から keep より離れないようにする。辺の長さの 1/4 で落とすだけだと、長い辺どうしの
+    角（家具・壁・窓）ほど大きく切れ、元の絵に無い斜めの線になる"""
+    if keep is not None:
+        for _ in range(times):
+            if len(pts) < 3:
+                return pts
+            pts = _clip_corners(pts, closed, keep)
+        return pts
     for _ in range(times):
         if len(pts) < 3:
             return pts
@@ -151,6 +159,31 @@ def chaikin(pts, closed=True, times=2):
             out.append(pts[-1])
         pts = out
     return pts
+
+
+def _clip_corners(pts, closed, keep):
+    """chaikin の 1 回分。角ごとに、切る長さを辺の 1/4 と、切り口が角から keep 画素になる長さの短い方にする。
+    ゆるい曲がりは切っても角から離れないので、今までどおり辺の 1/4 で丸まる"""
+    n = len(pts)
+    out = [] if closed else [pts[0]]
+    if not closed:
+        out.append((pts[0][0] * 0.75 + pts[1][0] * 0.25, pts[0][1] * 0.75 + pts[1][1] * 0.25))
+    for i in range(0 if closed else 1, n if closed else n - 1):
+        a, b, c = pts[i - 1], pts[i], pts[(i + 1) % n]
+        la, lc = math.dist(a[:2], b[:2]), math.dist(b[:2], c[:2])
+        if not la or not lc:
+            out.extend([(b[0], b[1])] * 2)
+            continue
+        ua, uc = ((a[0] - b[0]) / la, (a[1] - b[1]) / la), ((c[0] - b[0]) / lc, (c[1] - b[1]) / lc)
+        half = math.hypot(ua[0] + uc[0], ua[1] + uc[1]) / 2   # 角の開きの半分の cos。両側を同じ長さ切った切り口は、角からその長さ × これだけ離れる
+        most = keep / half if half > 1e-9 else math.inf
+        ka, kc = min(la / 4, most), min(lc / 4, most)
+        out.append((b[0] + ua[0] * ka, b[1] + ua[1] * ka))
+        out.append((b[0] + uc[0] * kc, b[1] + uc[1] * kc))
+    if not closed:
+        out.append((pts[-2][0] * 0.25 + pts[-1][0] * 0.75, pts[-2][1] * 0.25 + pts[-1][1] * 0.75))
+        out.append(pts[-1])
+    return out
 
 
 def outline(mask, scale, eps, longest):
