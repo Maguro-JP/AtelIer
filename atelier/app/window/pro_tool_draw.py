@@ -7,10 +7,11 @@
 """
 from __future__ import annotations
 
+from atelier.app.window.pro_atari_lines import ProAtariLinesMixin
 from atelier.paint.pro_layers import KINDS as TOOL_KINDS   # 道具で描く工程（設計の表の工程のレイヤー全部）。Plus は今までの経路のまま
 
 
-class ProToolDrawMixin:
+class ProToolDrawMixin(ProAtariLinesMixin):
     PRO_TOOL_DRAW = True       # Pro モードの工程を道具で描く（設計。brush_reveal でなぞって見せる経路は Plus のための物）
     PRO_TOOL_THREADED = True   # 道具の計算を別のスレッドで行い、画面のタイマーで進める（試験は False にして step で進める）
 
@@ -105,12 +106,21 @@ class ProToolDrawMixin:
         queue = getattr(self, "_pro_tool_queue", None)
         return queue is not None and queue.active()
 
+    def _tool_behind(self, text: str):
+        """裏の描き直しの進みを状態の帯に出す。筆が動いている間は、筆の知らせを残す（動いているのは見れば分かる）"""
+        if self.thread is not None and not self._tool_drawing():
+            self.statusBar().showMessage(text, 0)
+
     def _tool_idle(self):
         self._drop_empty_mends()   # 確かめの途中で止めた回に、立てただけの直しのレイヤーを残さない
         self.sync_library_picture()   # 描き終えた絵をライブラリーに入れた絵にそろえる（待っている絵があれば）
         if self.thread is None:
             self.stop_button.setEnabled(False)
         queue = getattr(self, "_pro_tool_queue", None)
+        behind = getattr(self.activity, "behind", None)
+        if self.thread is not None and behind:
+            self.statusBar().showMessage(behind, 0)   # 秒は次の刻みで付く
+            return
         if queue is not None and queue.log and self.thread is not None:
             # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は止まるので、その理由を出す
             self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程の絵を模型が描いています"
@@ -175,14 +185,21 @@ class ProToolDrawMixin:
         parts_tag = tag if kind in pro.LINE_KINDS else None   # 線の工程は印のストロークの道具で受け持ちを分ける（pro.tool_parts）
         last = kind == pro.FINAL   # 最後の色の工程（仕上げ。KINDS の最後は仕上げから分けたトーン）。描き終えたあとの線の扱い（_tool_lines_to_sketch。線は隠さない）を後ろに積む
 
+        atari = kind == "アタリ" and any(x.get("points") for x in tag.get("strokes") or ())
+
         def draw():
+            if atari:   # 引き終えていない線だけを引く（pro_atari_lines）
+                return self._atari_draw(sample, tool, tag, previous=previous, rounds=n)
             return self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last, previous=previous, rounds=n)
         from atelier.paint import tool_motion
         over = self._take_left(kind, tag, sample)
         # 捨てた工程の上を塗るのは、その工程の直し。速さは、その工程の直しの回数で決める（後の工程の初回の速さにしない）
         speeds = {k: tool_motion.stage_speed(k, n if k == kind else rounds.get(k, 1)) for k in over}
         where = {}   # 捨てた工程の上に塗ったときの、確かめる工程のレイヤー（分けたレイヤーの上に塗った回は、分けたレイヤー）
+        failed = len(self._tool_queue().failures)
         self._tool_queue().add(kind, (lambda: self._tool_over(kind, speeds, sample, draw, where)) if over else draw)
+        if atari:
+            self._tool_queue().add("アタリの前の線を隠す", lambda: self._atari_hide_old(sample, tag, failed))
         if kind in pro.COLOR_KINDS:
             # 筆が工程を描き終えたら、キャンバスの見え方を工程の手本と塊ごとに比べ、違う所はこの工程の中で塗り直す（canvas_confirm）
             self._tool_queue().add(f"{kind}の確かめ", lambda: self._tool_confirm(where.get("kind", kind), sample))

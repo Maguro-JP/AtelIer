@@ -1,4 +1,4 @@
-"""背景の遠近の食い違いを、アタリで、線を引く前に元の絵の背景だけで直す"""
+"""背景の遠近の食い違いを、アタリで、裏で元の絵の背景だけで直す"""
 import os
 import unittest
 from pathlib import Path

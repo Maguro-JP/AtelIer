@@ -123,6 +123,16 @@ class ProResumeAcceptedPictureTest(Flow):
     def test_live_resume_with_all_layers_says_nothing(self):
         self.assertEqual(self._paused_turn(("線画","清書","塗り"),lambda: None),[])
 
+    def test_a_mend_layer_added_after_the_pause_is_followed(self):
+        """止めたあとに筆が順番待ちの残りを引いて足した直しのレイヤーも、再開した回が続きとして知っている"""
+        added=[]
+        def brush_goes_on():
+            live=self.w._run_layers()
+            added.append(self.w._tool_mend_layer("線画",live))
+            self.w._set_layer_image(added[0],Image.new("RGBA",(64,80),(90,90,90,255)))
+        self.assertEqual(self._paused_turn(("構図ラフ","線画"),brush_goes_on),[])
+        self.assertIs(self.w._pro_live().get("線画（直し）"),added[0])
+
     def _stages(self,size=(64,80)):
         """工程が進むごとに 1 か所ずつ描き足した絵。工程の番号 → その工程を描き終えた絵"""
         from atelier.ai import phases

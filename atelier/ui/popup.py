@@ -314,4 +314,4 @@ class ProgressPopup(QFrame):
             self.eta.setText(act.eta())
         # 経過時間と最後に進んだ時刻は小さく下に出す（残りの見込みは上に先に出している）
         took = act.time.text().split("　")[0] if act.time.text() else ""
-        self.alive.setText("\n".join(t for t in (took, act.alive.text()) if t))
+        self.alive.setText("\n".join(t for t in (act.detail.text() if getattr(act, "behind", None) else "", took, act.alive.text()) if t))

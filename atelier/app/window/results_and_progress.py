@@ -156,6 +156,14 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                        dict(getattr(self, "_pro_left", None) or {}))
             self._pro_paused = kept
 
+    def _pro_paused_more(self, k: str):
+        """止めたあとも筆が順番待ちの残りを引き、直しのレイヤーを足していることがある。再開で覚えを空にする前に、鍵 k の覚えへ足す
+        （足さないと、続きが直しのレイヤーを知らず、同じ線を同じ名前のレイヤーにもう一度引く）"""
+        got = (getattr(self, "_pro_paused", None) or {}).get(k)
+        live = self._pro_live()
+        if got and any(x is y for x in live.values() for y in got[0].values()):   # 今の覚えが、この鍵の回の物
+            got[0].update(live)
+
     def _pro_paused_live(self, k: str) -> bool:
         """一時停止の鍵 k で残した Pro のレイヤーが、まだキャンバスにあるか（元に戻すや新規で消えていれば偽）"""
         got = (getattr(self, "_pro_paused", None) or {}).get(k)
@@ -372,9 +380,15 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             queue = self._tool_queue()
             told = len(queue.failures)
             try:
-                self.show_phase_work(img, tag, require_install=True)
+                if not tag.get("wait_only"):   # 前に渡した絵のまま工程が終わった回は、筆の残りを待つだけ
+                    self.show_phase_work(img, tag, require_install=True)
             except Exception as e:  # noqa: BLE001
                 failed(f"{type(e).__name__}: {e}")
+                return
+            if tag.get("go_on"):
+                # 描き手は筆を待たずに、裏で続きを考える（アタリの線を引く間の、元の絵の直し）。筆は順番待ちの残りを引き続け、
+                # 次の印の無い工程の絵は、その全部を引き終わるまで今まで通り待つ
+                release()
                 return
 
             def wait_for_tool():
@@ -391,6 +405,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
                 release()
             wait_for_tool()
+            return
+        if tag.get("wait_only"):   # 筆の見せ方の回は、前の絵を渡したときに描き終わりまで待ってある
+            release()
             return
         try:
             if mandatory:
