@@ -457,7 +457,8 @@ def light_layer(picture: Image.Image, below: Image.Image) -> Image.Image:
     return Image.fromarray(out, "RGBA")
 
 
-def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_picture: Image.Image | None = None) -> Image.Image:
+def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_picture: Image.Image | None = None,
+                 by_edges: bool = True) -> Image.Image:
     """kind のレイヤーに描く手本（重ねたときにこう見えてほしい絵）。picture はその工程の絵、below はこのレイヤーの下の見え方、
     fill_picture は塗りの工程の絵（明暗で、塗りの工程の絵のハイライトを分けるのに使う）。どれも同じ大きさ。
     - 塗り: 物ごとの固有色だけの絵（light_steps.base_split の flat）。塗りの工程の絵の陰影とハイライトは入れない
@@ -478,9 +479,15 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         from atelier.ai.morphology import banded
         m = np.asarray(banded(rgb, ImageFilter.MedianFilter(3)), np.int16)
         calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
-        # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
-        flat = light_steps.base_split(Image.fromarray(calm), ink=below)["flat"]
-        out = without_lines(np.asarray(flat.convert("RGB")))
+        # 線は flat_shapes が面ごとに除く。ここで画素の太さだけを見て除くと、髪の細い房まで線とみて背景の色で埋めた
+        # by_edges=False は Plus。塗りの段の絵は、もう固有色に分け終えている。元の絵の縁で分け直すと、物の縁のぼけに
+        # 紙とも面とも違う色が残った
+        out = np.asarray(light_steps.base_split(Image.fromarray(calm), ink=below if by_edges else None)["flat"].convert("RGB"))
+        if not by_edges or np.asarray(below.convert("L")).min() >= light_steps.INK_CORE:
+            # 清書の線がまだ無い絵では、線と髪の房を分ける手がかりが無い。塗りに線が出ないよう、細い暗い画素は外す
+            out = without_lines(out)
+            if by_edges:
+                out = without_lines(out)   # 元の絵の縁で分けた面には、太い線の芯を外したあとに、線の縁だった細い面が残る
         k = max(2, min(a.shape[:2]) // 20)
         if np.median(np.concatenate([a[y, x].reshape(-1, 3) for y in (slice(k), slice(-k, None)) for x in (slice(k), slice(-k, None))]),
                      axis=0).min() < RIM_PAPER:

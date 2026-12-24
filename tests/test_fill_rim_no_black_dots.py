@@ -57,7 +57,7 @@ class FillRimNoBlackDotsTest(unittest.TestCase):
         a = np.asarray(pic, np.int16)
         m = np.asarray(pic.filter(ImageFilter.MedianFilter(3)), np.int16)
         calm = np.where((np.abs(m - a).max(axis=2) <= pro.GRAIN_MOST)[..., None], m, a).astype(np.uint8)
-        unfilled = pro.without_lines(np.asarray(light_steps.base_split(Image.fromarray(calm))["flat"].convert("RGB")))
+        unfilled = pro.without_lines(np.asarray(light_steps.base_split(Image.fromarray(calm), ink=paper)["flat"].convert("RGB")))
         self.assertGreater(int((got != unfilled).any(axis=-1).sum()), 0, "外の縁を埋めていない（試せていない）")
         self.assertEqual(black_dots(got, unfilled, pic), 0, "塗りの手本の外の縁に黒い点を置いた")
 

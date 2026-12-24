@@ -18,7 +18,7 @@ def _stage_layer_content(kind, fitted, below, fill, exact):
     """色の工程の絵から、その種類のレイヤーに置く中身を求める（重い。832×1216 で 3 秒ほど）。
     画面のスレッドの外でも呼べるように、レイヤーや窓には触らない（PIL と numpy だけ）"""
     from atelier.paint import pro_layers as pro
-    wanted = pro.layer_target(kind, fitted, below, fill)
+    wanted = pro.layer_target(kind, fitted, below, fill, by_edges=not exact)
     # 影・明暗は明度の効果だけ（黒か白の膜）。工程の絵の色相の違いは仕上げの側が持つ（#449）
     return (pro.light_layer(wanted, below) if kind in pro.LIGHT_KINDS
             else pro.paint_layer(wanted, below, exact=exact))
