@@ -427,6 +427,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         prog = QDockWidget("進み", self)
         prog.setWidget(self.activity.progress_view)
         self.activity.changed.connect(self.show_progress)
+        self.activity.behind_told.connect(self._tool_behind)
         prog.setObjectName("progress")
         prog.setFeatures(PANEL)
         self.addDockWidget(Qt.TopDockWidgetArea, prog)

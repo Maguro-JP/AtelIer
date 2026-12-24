@@ -377,6 +377,7 @@ def fix_words(regions, asked=""):
             seen.append(w)
     return ", ".join(seen)
 COMPLEMENT_NOTE = "AI の補完の指示: "   # 思考の模型が足した言葉。利用者の頼みの言葉とは別に、詳細にだけ出す
+BEHIND_NOTE = "裏で描き直しています: "   # 筆が止まっている間も、裏の模型がどの部位の何回目・何段目かを見せる知らせ。欄と状態の帯がこの頭で見分ける
 COUNT_NOTE = "工程の数: "   # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」の数だけを渡す知らせ。欄が読んで行を書き換え、文としては出さない
 
 
@@ -4322,7 +4323,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 振り直すと清書した線まで壊れ、崩れの顔ぶれが変わり続けて直しが終わらない
     # （検証 #27 の監査）。アタリで直していない（初めて見つかった）欠けはこの限りではない
     composition_mended: set = set()
-    part_tried: list = []   # 手・足・顔を描き直した所と回数（[種類, 絵の大きさに対する割合の枠, 回数]）。アタリから仕上げまで通して数える
+    part_tried: list = []   # 手・足・顔を描き直した所と回数（[種類, 絵の大きさに対する割合の枠, 回数, 元の絵で採らなかった強さ]）。アタリから仕上げまで通して数える
     atari_live: dict = {}   # 画面へ渡したアタリの線（raw: 測った元の絵、lines、rec）。止めて続けた回も、この線から続ける
     judged_hands: list = []   # 判定（Checks.hand_change）がはっきり良いと言って採った手の、絵の大きさに対する割合の枠
     seen_left: set = set()      # 前の回までに最後の検品が出した、残った崩れ（測った数字を含む文）の組。同じ組がまた出たら進みが止まっている
@@ -4376,6 +4377,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 工程の絵がまだ 1 枚も無いうちに止めたとき、止めた所までの絵として窓に渡すラフ画（d_thumbs がストロークで描いた絵を書く）。
     # ラフ画の線作りと検品を待つ間に止めると、止めた所までの絵が無くなり、隠したレイヤーも置かれなかった
     stop_under = [None]
+    brush_left = [False]   # 筆を待たない絵（go_on）を渡したあと、まだ筆の描き終わりを待っていない
     shown_last = [None]   # 前に窓へ渡した絵の (レイヤー, 大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
     shown_layers = set()   # この回で絵を渡したレイヤー。描く工程で絵がほとんど変わらなくても、その工程のレイヤーは 1 度立てる
     mend_shown: set = set()   # 確かめ直しで採った直しの絵を窓へ渡した工程。出口で戻したときに戻した絵を渡すのに使う
@@ -4407,6 +4409,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 同じ画素でもレイヤーが違えば渡す（清書が線画とほぼ同じ線でも、清書のレイヤーは立てる）
                 key = (lay, img.size, img.mode, img.tobytes())
                 if key == shown_last[0]:
+                    if go_on or not brush_left[0]:
+                        return
+                    # 筆を待たずに渡した絵のまま工程が終わった。描き直させずに、筆が引き終わるのだけを待つ
+                    # （待たないと、線を引いている途中で次の確かめる工程へ進む）
+                    done = img.copy()
+                    done.info[PHASE_TAG] = {"phase": names[i], "layer": lay, "draw_on_layer": True, "wait_only": True}
+                    brush_left[0] = False
+                    on_preview(done)
                     return
                 split = (st.get("splits") or {}).get(lay) if layer is None else None
                 if split is not None and split[0].shape == (img.height, img.width):
@@ -4446,6 +4456,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                          **({"draft_line": True} if pro_cleanup_follows and names[i] == "線画" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)
+                brush_left[0] = go_on
                 shown_last[0] = key
                 shown_layers.add(lay)
             except (Stopped, pausekeep.PhaseInstallFailed):
@@ -5025,14 +5036,41 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {**hr, "readable": True, "hands": hands, "on_base": on_base,
                 "bad": bad + [f for f in hr.get("bad", []) if not str(f).startswith("手 ")]}
 
-    def note_part_try(size, regions):
+    def tell_steps(what):
+        """裏の描き直しの、1 段ごとの知らせ（painter の on_step）。1 段目が済むまで何分も掛かるので、始めにも 1 回言う"""
+        say(BEHIND_NOTE + what)
+
+        def told(i, n):
+            if on_step is not None:
+                on_step(i, n)
+            say(f"{BEHIND_NOTE}{what}（{i}/{n}）")
+        return told
+
+    def tried_strengths(size, box, kind) -> set:
+        """この手・足・顔を元の絵で描き直して採らなかった強さ。同じ所を同じ強さで描き直しても、同じ指摘で捨てるだけだった（B-564）"""
+        share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
+        return {v for t in part_tried if t[0] == kind and len(t) > 3 and _same_place(t[1], share) for v in t[3]}
+
+    def forget_strengths(size, regions):
+        """直しを採った所は、絵が変わったので、どの強さももう一度試せる（回数の数えは残す）"""
+        for box, kind in regions:
+            share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
+            for t in part_tried:
+                if t[0] == kind and len(t) > 3 and _same_place(t[1], share):
+                    t[3].clear()
+
+    def note_part_try(size, regions, strength=None):
+        """描き直した所を数える。strength は元の絵を描き直した強さ（色の工程の絵の描き直しでは渡さない）"""
         for box, kind in regions:
             share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
             same = next((t for t in part_tried if t[0] == kind and _same_place(t[1], share)), None)
             if same is None:
-                part_tried.append([kind, share, 1])
-            else:
-                same[2] += 1
+                part_tried.append(same := [kind, share, 0, []])
+            same[2] += 1
+            if len(same) < 4:
+                same.append([])   # 前の版の途中保存は強さを持たない
+            if strength is not None and strength not in same[3]:
+                same[3].append(strength)
 
     def part_worn_out(size, box, kind):
         """この手・足・顔は、もう全部の強さで描き直したか。色の工程は元の絵を写して塗るので、元の絵で直らなかった手は、どの工程にも
@@ -5104,14 +5142,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return []
         return list(got.get("gains") or [])
 
-    def redraw_limb(raw, limb, words, seed, strength):
+    def redraw_limb(raw, limb, words, seed, strength, told):
         """骨の長さが食い違う腕か脚 limb（limb_check.broken の 1 つ）を、土台の、その骨に沿った帯の中だけ裏で描き直す。
         体の点を読み直し、骨の比が合い、ほかの腕・脚・手が悪くならないときだけ返す"""
         from atelier.person import limb_check
         mask = limb_check.mask(raw.size, limb)
         if _share(mask) > GROW_MOST:
             return None
-        fixed = _inside(painter.redraw(words, seed, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+        fixed = _inside(painter.redraw(words, seed, raw, mask, strength=strength, clean=True, on_step=told), raw, mask)
         now = points(fixed)
         if not limb_check.settled(limb, points(raw), now):
             say(f"裏で描き直した{limb['name']}は、骨の長さがまだ合わないので採りません")
@@ -5142,7 +5180,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 tried += 1
                 say(f"アタリ: 元の絵の{limb['name']}（{limb['why']}）を裏で描き直しています（強さ {strength}）")
                 tell(limb["words"])
-                fixed = redraw_limb(raw, limb, limb["words"], st["seed"] + 911 * tried, strength)
+                fixed = redraw_limb(raw, limb, limb["words"], st["seed"] + 911 * tried, strength,
+                                    tell_steps(f"元の絵の{limb['name']}の {FIXES.index(strength) + 1}/{len(FIXES)} 回目、強さ {strength}"))
                 stop()
                 if fixed is not None:
                     break
@@ -5188,7 +5227,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             stop()
             say(f"アタリ: 背景の遠近が合っていません（上の線は {upper} 行目、床の線は {lower} 行目へ集まる）。元の絵の{where}を裏で描き直しています（強さ {strength}）")
             tell(words)
-            fixed = _inside(painter.redraw(words, st["seed"] + 733 * tried, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+            fixed = _inside(painter.redraw(words, st["seed"] + 733 * tried, raw, mask, strength=strength, clean=True,
+                                           on_step=tell_steps(f"元の絵の{where}の {tried}/{len(FIXES)} 回目、強さ {strength}")), raw, mask)
             stop()
             if vanish_point.contradiction(fixed, pts or None, head) is None and vanish_point.measure(fixed, pts or None, head) is not None \
                     and _severity(hands_of(fixed, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
@@ -5241,7 +5281,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 tried += 1
                 say(f"アタリ: {thing['why']}。元の絵の{thing['name']}を裏で描き直しています（強さ {strength}）")
                 tell(words)
-                new = _inside(painter.redraw(words, st["seed"] + 577 * tried, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
+                new = _inside(painter.redraw(words, st["seed"] + 577 * tried, raw, mask, strength=strength, clean=True,
+                                             on_step=tell_steps(f"元の絵の{thing['name']}の {FIXES.index(strength) + 1}/{len(FIXES)} 回目、強さ {strength}")), raw, mask)
                 stop()
                 found, still = off(new)
                 there = [b for label, b in found or [] if label == thing["label"] and _same_place(b, mask.getbbox())]
@@ -5291,8 +5332,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if base.get("kind") not in ("person", "face") or base.get("image") is None or not hasattr(painter, "redraw") or not can_fix:
             return 0
         took, tried, first = 0, 0, base["image"]
-        part_tried.clear()   # 元の絵が新しくなったら、数え直す
-        judged_hands.clear()
+        if not base.get("parts_tried"):   # 元の絵が新しくなったときだけ、数え直す（同じ元の絵でアタリへ戻った回は、試した強さを覚えておく）
+            part_tried.clear()
+            judged_hands.clear()
+            st["base"] = {**base, "parts_tried": True}
         for kind in ("hand", "foot", "face") if base["kind"] == "person" else ("face",):
             name = BASE_PARTS[kind]
             for turn, strength in enumerate((*FIXES, None), 1):
@@ -5303,21 +5346,26 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if not spots:
                     break
                 if strength is None:
-                    say(f"アタリ: 元の絵の{name}は、強さを替えて描き直しても {len(spots)} か所残りました。線画の工程で直しを続けます")
+                    say(f"アタリ: 元の絵の{name}は、強さを替えて描き直しても {len(spots)} か所残りました。残った崩れとして数えます")
                     break
+                spots = [(b, k) for b, k in spots if strength not in tried_strengths(raw.size, b, k)]
+                if not spots:
+                    continue
                 tried += 1
                 words = fix_words(spots, st["prompt"])
                 say(f"アタリ: 元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{len(FIXES)} 回目、強さ {strength}）")
                 tell(words)
                 seed = st["seed"] + 733 * tried
-                drawn = painter.redraw(words, seed, raw, _mask(raw.size, spots), strength=strength, clean=True, on_step=on_step)
+                drawn = painter.redraw(words, seed, raw, _mask(raw.size, spots), strength=strength, clean=True,
+                                       on_step=tell_steps(f"元の絵の{name} {len(spots)} か所の {turn}/{len(FIXES)} 回目、強さ {strength}"))
                 stop()
-                note_part_try(raw.size, spots)
+                note_part_try(raw.size, spots, strength)
                 for spot in spots:
                     fixed = redraw_on_base(st["base"]["image"], [spot], words, seed, strength, on_step, name, drawn=drawn, first=first)
                     if fixed is not None:
                         took += 1
                         put_base(fixed)
+                        forget_strengths(raw.size, [spot])
                 follow_atari()   # 採った手の線だけを、次の強さを試す前に画面で直す
         if took:
             raw = st["base"]["image"]
@@ -5351,7 +5399,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         for k in range(LIFT_TRIES):
             say("アタリ: 小さく写った顔と髪を裏で描き込んでいます")
             tell(st["prompt"])
-            drawn = painter.redraw(st["prompt"], st["seed"] + 389 + 101 * k, raw, mask, strength=LIFT, clean=True, on_step=on_step)
+            drawn = painter.redraw(st["prompt"], st["seed"] + 389 + 101 * k, raw, mask, strength=LIFT, clean=True,
+                                   on_step=tell_steps(f"小さく写った顔と髪の {k + 1}/{LIFT_TRIES} 回目、強さ {LIFT}"))
             stop()
             new = _inside(keep_base_color(raw, drawn.resize(raw.size) if drawn.size != raw.size else drawn), raw, mask)
             parts, request = hands_of(new, tags), checks.request(new, st["prompt"])
@@ -5388,10 +5437,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         sx, sy = raw.width / cur.width, raw.height / cur.height
         spots = [((round(b[0] * sx), round(b[1] * sy), round(b[2] * sx), round(b[3] * sy)), "hand") for b in boxes]
         line_mask = _mask(cur.size, [(tuple(b), "hand") for b in boxes])
-        note_part_try(raw.size, spots)
+        note_part_try(raw.size, spots, strength)
         fixed = redraw_on_base(raw, spots, words, seed, strength, on_step, item)
         if fixed is None:
             return None, line_mask
+        forget_strengths(raw.size, spots)
         kept, trace = dict(st), st["line_trace"]
         untouched = cur.tobytes() == trace.tobytes()
         # 直しで崩れが増えたら、責任の判定が土台ごとここへ戻す
@@ -5514,7 +5564,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             on_base = [list(b) for b in res.get("on_base") or ()]
             for candidate in new:
                 if item == "手" and all(list(b) in on_base for b, _t in candidate["how"].get("regions") or [[None, None]]):
-                    candidate["how"]["on"] = "base"
+                    left_to_try = [(b, t) for b, t in candidate["how"]["regions"]
+                                   if set(FIXES) - tried_strengths(st["image"].size, b, "hand")]
+                    if not left_to_try:
+                        candidate["how"] = None
+                        continue
+                    candidate["how"].update(on="base", regions=left_to_try)
+            if why is None and new and not any(candidate["how"] for candidate in new):
+                why = "元の絵の同じ所を、アタリからここまでに全部の強さで描き直して、どれも採れませんでした"
+            new = [candidate for candidate in new if candidate["how"]]
         elif prefer_quality:
             # 色の工程のパーツの崩れは、その囲みだけを模型で描き直す（how の mask が regions。囲みの外は 1 画素も変えない。B-456）。
             # 清書は模型で描き直さない（形は線画で直しきる。清書の直しは線画の形へ戻す region_reference だけ）
@@ -7479,11 +7537,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             full = True
                             attempted = True
                         elif how.get("on") == "base":
-                            strength = FIXES[min(k, len(FIXES) - 1)]
+                            # アタリで試して採らなかった囲みと強さの組はやり直さない（queue_fix が、試していない強さのある囲みだけを渡す）
+                            left_of = {v: [(b, t) for b, t in how["regions"] if v not in tried_strengths(cur.size, b, "hand")] for v in FIXES}
+                            at = min(k, len(FIXES) - 1)
+                            strength = next((v for v in (*FIXES[at:], *FIXES[:at]) if left_of[v]), FIXES[at])
+                            how = {**how, "regions": left_of[strength] or how["regions"]}
                             words = fix_words(how["regions"])
                             say(f"線画の元の絵の手を、囲みの中だけ裏で描き直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
                             tell(words)
-                            line, m = mend_hand_on_base(i, item, [b for b, _t in how["regions"]], words, mseed, strength, on_step)
+                            line, m = mend_hand_on_base(i, item, [b for b, _t in how["regions"]], words, mseed, strength,
+                                                        tell_steps(f"線画の元の絵の手 {len(how['regions'])} か所、強さ {strength}"))
                             tried = cur if line is None else line
                             dd = diff(cur, tried, m)
                             if line is None:
@@ -7545,7 +7608,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 広げず、ステップ数も減らしていた）。途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
                                 if how.get("mask") == "regions" and i >= LATE_FROM:
                                     note_part_try(cur.size, how["regions"])
-                                raw = painter.redraw(sent, mseed, cur, m, strength=strength, clean=clean, on_step=on_step)
+                                raw = painter.redraw(sent, mseed, cur, m, strength=strength, clean=clean,
+                                                     on_step=tell_steps(f"「{names[i]}」の{item}の囲みの中、強さ {strength}"))
                                 if how.get("mask") == "wear":
                                     raw = keep_tone(raw, cur, "服・髪・持ち物", m)
                                 tried = _inside(raw, cur, m)

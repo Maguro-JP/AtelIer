@@ -369,7 +369,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             queue = self._tool_queue()
             told = len(queue.failures)
             try:
-                self.show_phase_work(img, tag, require_install=True)
+                if not tag.get("wait_only"):   # 前に渡した絵のまま工程が終わった回は、筆の残りを待つだけ
+                    self.show_phase_work(img, tag, require_install=True)
             except Exception as e:  # noqa: BLE001
                 failed(f"{type(e).__name__}: {e}")
                 return
@@ -393,6 +394,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
                 release()
             wait_for_tool()
+            return
+        if tag.get("wait_only"):   # 筆の見せ方の回は、前の絵を渡したときに描き終わりまで待ってある
+            release()
             return
         try:
             if mandatory:

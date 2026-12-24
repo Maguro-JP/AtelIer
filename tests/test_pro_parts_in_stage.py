@@ -84,11 +84,12 @@ class ProPartsInStageTest(unittest.TestCase):
                             for s in said), [s for s in said if ("線画" in s or "清書" in s) and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=(), change=0.0):
+    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=(), change=0.0, lighter=False):
         """線の手は読めず、土台の手は読める検品で最後まで描く。stubborn は、手が直るまでに空振りする色の絵の描き直しの数。
         bad は土台の手の指摘、mended は描き直した手に残る指摘。change は元の手と見比べた判定の答え（None なら、本物の検品に聞く）。
+        lighter は、描き直すたびに指摘が 1 つずつ減り、アタリの描き直しが毎回採られる筋。
         返すのは（線の絵の手の描き直し, 色の絵の手の描き直し, 結果, 知らせ）"""
-        state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": []}
+        state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": [], "strengths": []}
         blind = {"readable": True, "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"], "feet": [], "faces": [],
                  "hands": [{"box": [10, 10, 40, 50], "bad": ["手の形が読めない（指がくっついたか、ぼやけている）"], "seen": True,
                             "unreadable": True}]}
@@ -101,6 +102,7 @@ class ProPartsInStageTest(unittest.TestCase):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 line = pt.line_like(image)
                 state["line" if line else "color"] += 1
+                state["strengths"].append(kw.get("strength"))
                 if not line and state["color"] > stubborn:
                     state["fixed"] = True
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
@@ -108,7 +110,8 @@ class ProPartsInStageTest(unittest.TestCase):
         class Checks(Clean):
             @staticmethod
             def hands(image, prompt):
-                return dict(blind if pt.line_like(image) else sound if state["fixed"] else broken)
+                return dict(blind if pt.line_like(image) else sound if state["fixed"]
+                            else color_hand([*bad, *["爪が無い"] * (stubborn - state["color"])]) if lighter else broken)
 
             @staticmethod
             def hand_change(before, after, boxes):
@@ -230,7 +233,8 @@ class ProPartsInStageTest(unittest.TestCase):
 
     def test_broken_hand_in_the_source_is_mended_there_during_the_line_stage(self):
         """土台の手の崩れは、線画の工程の中で土台の側を直して線を引き直す（線だけを直すと、塗りの元に崩れが残る）"""
-        state, got, said = self.blind_line_hand(base_bad=True, stubborn=len(FIXES))
+        # アタリの描き直しは毎回少しずつ軽くなって採られ、絵が変わるので、線画の工程でもう一度試せる
+        state, got, said = self.blind_line_hand(base_bad=True, stubborn=len(FIXES), lighter=True)
         self.assertEqual((0, len(FIXES) + 1), (state["line"], state["color"]), [s for s in said if "手" in s])
         first, mended = state["lines"]
         outside = np.abs(first.astype(int) - mended.astype(int)).max(axis=2)
@@ -245,6 +249,15 @@ class ProPartsInStageTest(unittest.TestCase):
         直らなかった手は、残った崩れとして最後に出す"""
         state, got, said = self.blind_line_hand(base_bad=True, stubborn=999)
         self.assertLessEqual(state["line"] + state["color"], PART_TRIES, [s for s in said if "描き直し" in s])
+        self.assertTrue([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
+
+    def test_a_strength_that_failed_in_the_atari_is_not_tried_again_in_the_line_stage(self):
+        """アタリで全部の強さを試して採らなかった手は、線画の工程で同じ強さから描き直さない（1 回 27 分を 4 回、もう一度繰り返した）。
+        黙って捨てず、残った崩れに出す"""
+        state, got, said = self.blind_line_hand(base_bad=True, stubborn=999)
+        lines = [k for k, s in enumerate(said) if s.startswith("線画の元の絵の手を")]
+        self.assertEqual([], [said[k] for k in lines])
+        self.assertEqual(list(FIXES), state["strengths"][:len(FIXES)])
         self.assertTrue([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
     def two_hands(self, mended_by):

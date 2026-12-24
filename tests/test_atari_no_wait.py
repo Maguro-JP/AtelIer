@@ -93,7 +93,9 @@ def run(mended_by=None, stop_after=None, resume=False, folder=None, moved=0, res
 
     def shown(img):
         tag = img.info.get(phases.PHASE_TAG) or {}
-        if tag.get("layer") == "アタリ":
+        if tag.get("wait_only"):
+            log.append(("wait", time.monotonic(), tag))
+        elif tag.get("layer") == "アタリ":
             log.append(("show", time.monotonic(), tag))
 
     with patch.object(pause_keep, "ROOT", Path(folder) / "paused"), patch.object(atari_strokes, "strokes", strokes):
@@ -121,6 +123,9 @@ class AtariNoWaitTest(unittest.TestCase):
         self.assertLess(first[1], of(log, "redrawn")[0][1], "描き直しが終わるまで線を渡していない")
         self.assertTrue(first[2].get("go_on"), "描く側が筆を待つ印のまま")
         self.assertEqual(1, len(of(log, "show")), "元の絵が変わらないのに線を渡し直した")
+        # 工程の終わりでは、線を渡し直さずに筆の描き終わりだけを待つ（引いている途中で確かめる工程へ進まない）
+        self.assertEqual(1, len(of(log, "wait")))
+        self.assertGreater(of(log, "wait")[0][1], of(log, "redrawn")[-1][1])
 
     def test_only_the_line_of_the_mended_hand_changes(self):
         log = run(mended_by=1, moved=9, folder=self.d)
@@ -141,6 +146,56 @@ class AtariNoWaitTest(unittest.TestCase):
         for row in of(after, "show"):
             self.assertEqual(mended, row[2]["strokes"])
         self.assertEqual(len(phases.FIXES) - 1, len(of(after, "redrawn")), "済んだ描き直しをやり直した")
+
+
+class TellTest(unittest.TestCase):
+    """裏の描き直しの間、進み具合の欄と状態の帯が 5 秒より短い間に変わる（B-563）"""
+    setUp = T.ProWindowDrawsWithToolsTest.setUp
+    _close = T.ProWindowDrawsWithToolsTest._close
+    begin_run = T.ProWindowDrawsWithToolsTest.begin_run
+
+    def test_every_redraw_says_the_part_the_try_and_the_step(self):
+        with TemporaryDirectory() as d:
+            said = [m for _n, _t, m in of(run(folder=d), "say") if m.startswith(phases.BEHIND_NOTE)]
+        for k, strength in enumerate(phases.FIXES, 1):
+            for tail in ("", "（1/2）", "（2/2）"):
+                self.assertIn(f"{phases.BEHIND_NOTE}元の絵の手 1 か所の {k}/{len(phases.FIXES)} 回目、強さ {strength}{tail}", said)
+
+    def test_the_window_changes_while_one_step_runs(self):
+        self.begin_run()
+        w = self.w
+        act = w.activity
+        act.begin("描いています", "新規")
+        act.quiet = True
+        note = phases.BEHIND_NOTE + "元の絵の手 1 か所の 2/4 回目、強さ 0.5"
+        for title in ("アタリ", "線画／直す 手"):   # 描く工程でも、直す工程でも隠さない
+            w.on_status(f"工程 5/60「{title}」")
+            self.assertEqual(title, act.phase[2])
+            w.on_status(note + "（3/20）")
+            seen = []
+            for ago in (0, 4, 80):
+                act.behind_at = time.time() - ago
+                act.last_step = time.time() - ago
+                act._show_time()
+                seen.append((act.detail.text(), w.statusBar().currentMessage()))
+            self.assertEqual(3, len(set(seen)), seen)
+            for detail, bar in seen:
+                self.assertIn("2/4 回目", detail)
+                self.assertIn("（3/20）", detail)
+                self.assertEqual(detail, bar)
+            self.assertNotIn("長く進んでいません", act.alive.text(), "1 段が 80 秒の模型で、進んでいるのに止まったと言った")
+        # 1 段の長さが分かったあと、その 3 倍を過ぎたら言う
+        act.behind_at = time.time() - 80
+        w.on_status(note + "（4/20）")
+        act.last_step = time.time() - 200
+        act._show_time()
+        self.assertNotIn("長く進んでいません", act.alive.text())
+        act.last_step = time.time() - 300
+        act._show_time()
+        self.assertIn("長く進んでいません", act.alive.text())
+        # 裏の描き直しが終わったら、秒を足し続けない
+        w.on_status("アタリ: 元の絵を 1 か所直しました")
+        self.assertIsNone(act.behind)
 
 
 class WindowTest(unittest.TestCase):
@@ -176,6 +231,12 @@ class WindowTest(unittest.TestCase):
         self.assertTrue(ack.event.is_set(), "筆が引き終わるまで描き手を待たせた")
         T.drain(w)
         before, rough_before = self.pixels("アタリ"), self.pixels("構図ラフ")
+        # 工程の終わりの合図は、線を足さずに筆の描き終わりだけを待つ
+        steps = len(w._pro_tool_queue.log)
+        _img, ack = self.give(old, wait_only=True)
+        self.assertEqual(steps, len(w._pro_tool_queue.log))
+        self.assertFalse(w._tool_drawing())
+        self.assertTrue(ack.event.is_set())
         now, ack = self.give(old[:3] + new[3:], go_on=True, line_mend={"gone": old[3:], "new": new[3:]})
         self.assertTrue(ack.event.is_set())
         T.drain(w)

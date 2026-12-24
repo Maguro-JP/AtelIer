@@ -84,11 +84,20 @@ class ProToolDrawMixin:
         queue = getattr(self, "_pro_tool_queue", None)
         return queue is not None and queue.active()
 
+    def _tool_behind(self, text: str):
+        """裏の描き直しの進みを状態の帯に出す。筆が動いている間は、筆の知らせを残す（動いているのは見れば分かる）"""
+        if self.thread is not None and not self._tool_drawing():
+            self.statusBar().showMessage(text, 0)
+
     def _tool_idle(self):
         self.sync_library_picture()   # 描き終えた絵をライブラリーに入れた絵にそろえる（待っている絵があれば）
         if self.thread is None:
             self.stop_button.setEnabled(False)
         queue = getattr(self, "_pro_tool_queue", None)
+        behind = getattr(self.activity, "behind", None)
+        if self.thread is not None and behind:
+            self.statusBar().showMessage(behind, 0)   # 秒は次の刻みで付く
+            return
         if queue is not None and queue.log and self.thread is not None:
             # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は止まるので、その理由を出す
             self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程の絵を模型が描いています"
