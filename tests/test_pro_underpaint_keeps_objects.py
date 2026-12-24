@@ -71,6 +71,60 @@ class UnderpaintKeepsObjectsTest(unittest.TestCase):
             off = int(np.abs(got[y, x] - np.array(want)).max())
             self.assertLessEqual(off, 16, f"{name}の下塗りの色 {tuple(got[y, x])} が、物の色 {want} と違う")
 
+    def test_pleats_sock_and_mouth_keep_their_own_color(self):
+        """暗い折り目で上着にじかに続くスカートのひだ、灰の壁の前の紺の靴下、壁と同じ色相の顔の中の口が、隣の面の色に塗られない。
+        なだらかに暗くなる壁は、段のある別の面に割れない（B-551）"""
+        from atelier.paint import pro_layers as pro
+        coat, pleat, sock, mouth, face = (62, 68, 106), (112, 110, 143), (26, 36, 59), (240, 150, 135), (249, 238, 220)
+        w, h = 480, 640
+        a = np.zeros((h, w, 3), np.float32)
+        a[:] = (216, 196, 190)
+        a[400:] = (118, 108, 119)
+        a[:, 400:] -= np.linspace(0, 14, 80)[None, :, None]   # 右へなだらかに暗くなる壁
+        im = Image.fromarray(a.astype(np.uint8))
+        d = ImageDraw.Draw(im)
+        for y in (0, h - 32):   # 四隅の色は紙とみるので、壁とは別の色にする
+            d.rectangle((0, y, w, y + 32), fill=(70, 84, 60))
+        d.rectangle((120, 180, 320, 380), fill=coat)
+        for x in (130, 178, 226, 274):   # ひだの間は、上着と同じ暗さの折り目
+            d.rectangle((x, 300, x + 38, 379), fill=pleat)
+        d.rectangle((200, 381, 250, 430), fill=face)
+        d.rectangle((200, 431, 250, h - 32), fill=sock)
+        d.ellipse((170, 70, 270, 170), fill=face)
+        d.ellipse((200, 130, 240, 152), fill=mouth)
+        im = im.filter(ImageFilter.GaussianBlur(1.2))
+        ink = Image.new("RGB", (w, h), "white")
+        p = ImageDraw.Draw(ink)
+        p.arc((170, 70, 270, 170), 20, 300, fill=(20, 20, 20), width=3)   # 線の切れ目で、顔が壁に続く
+        p.arc((200, 130, 240, 152), 0, 200, fill=(20, 20, 20), width=2)
+        p.line((200, 430, 200, 600), fill=(20, 20, 20), width=3)
+        got = np.asarray(pro.layer_target("塗り", im, ink), np.int16)
+        for name, (x, y), want in (("上着", (220, 240), coat), ("ひだ 1", (149, 340), pleat), ("ひだ 2", (197, 340), pleat),
+                                   ("ひだ 3", (245, 340), pleat), ("ひだ 4", (293, 340), pleat), ("靴下", (225, 520), sock),
+                                   ("顔", (190, 110), face), ("口", (220, 141), mouth), ("壁", (60, 200), (216, 196, 190))):
+            off = int(np.abs(got[y, x] - np.array(want)).max())
+            self.assertLessEqual(off, 16, f"{name}の下塗りの色 {tuple(got[y, x])} が、物の色 {want} と違う")
+        steps = np.abs(np.diff(got[200, 340:], axis=0)).max(axis=1)
+        self.assertLessEqual(int(steps.max()), 8, "なだらかな壁が、段のある面に割れた")
+
+    def test_gray_cloth_beside_a_red_belt_is_not_its_shine(self):
+        """赤い帯の隣の小さな灰の布は、ほかの物とも接するので帯の光ではない。帯の中の光は、今まで通り帯の色にまとめる（B-551）"""
+        from atelier.ai import light_steps
+        belt, cloth, dark, shine = (222, 80, 80), (192, 188, 189), (45, 34, 42), (240, 180, 180)
+        im = Image.new("RGB", (400, 400), dark)
+        d = ImageDraw.Draw(im)
+        for y in (0, 368):   # 四隅の色は紙とみるので、物とは別の色にする
+            d.rectangle((0, y, 399, y + 31), fill=(70, 84, 160))
+        d.rectangle((0, 300, 399, 340), fill=belt)
+        d.rectangle((180, 270, 220, 299), fill=cloth)
+        d.rectangle((60, 315, 90, 322), fill=shine)
+        ink = np.zeros((400, 400), bool)
+        ink[10, 10:14] = True
+        got = np.asarray(light_steps.base_colors(im, ink=ink)).astype(int)
+        self.assertLessEqual(int(np.abs(got[285, 200] - cloth).max()), 8, f"灰の布が {tuple(got[285, 200])} になった")
+        self.assertLessEqual(int(np.abs(got[320, 200] - belt).max()), 12, f"赤い帯が {tuple(got[320, 200])} になった")
+        self.assertLessEqual(int(np.abs(got[318, 75] - belt).max()), 12, f"帯の光が {tuple(got[318, 75])} のまま残った")
+
     def test_a_pale_face_is_not_a_shine_on_the_scarf(self):
         """赤い面とまとまった、明るく淡い塊のうち、分けないのは小さな光だけ。顔の大きさの塊は、その色に分ける（B-541）"""
         from skimage.color import rgb2lab
