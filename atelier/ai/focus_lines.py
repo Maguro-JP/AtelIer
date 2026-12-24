@@ -23,7 +23,10 @@ def widths(reference, paths):
     from skimage.color import rgb2lab
 
     from atelier.ai import stroke_shapes as sh
-    scale = min(reference.size) / 832
+    # 1 画素より細かく刻まない。短い辺 512 の絵を 0.6 画素ずつ測ると、くっきりした縁も幅が 4 から 7 に広がり、
+    # 瓶の首・棚の縁・胸の布の境・下まぶたの線まで、ぼけた縁として外れた（B-660）
+    scale = max(1.0, min(reference.size) / 832)
+    long = 832 / min(reference.size)
     lab = rgb2lab(np.asarray(reference.convert("RGB")))
     lab = np.stack([gaussian_filter(lab[..., c], 0.7) for c in range(3)], -1)
     off = np.arange(-REACH, REACH + 1) * scale
@@ -51,7 +54,7 @@ def widths(reference, paths):
             wide.append(b - a + 1)
         light = color[..., 0]
         valley = np.minimum(light[:, REACH - NEAR], light[:, REACH + NEAR]) - light[:, REACH - 1:REACH + 2].min(1)
-        out.append((float(np.median(wide)), float(np.median(peak)), 2.0 * len(q), float(np.median(valley))))
+        out.append((float(np.median(wide)), float(np.median(peak)), 2.0 * scale * long * len(q), float(np.median(valley))))
     return out
 
 

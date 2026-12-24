@@ -1994,15 +1994,22 @@ def horizon(image) -> dict:
     band[:-1] |= edge[1:]
     he = band.shape[0]
     xs = np.arange(w)
-    left, right = xs < w // 3, xs >= w - w // 3
+    l_end, r_start = w // 3, w - w // 3   # 左右の 3 分の 1 の区切りの列
+    # 行ごとの段の累計（上下に傾きの分の空の行を足す）。直線の高さが同じ列の並びは差で一度に数える。
+    # 画素を 1 つずつ拾うと、傾きの候補の数だけ絵全体を読み直し、アタリの時間の 3 割を占めていた
+    pad = int(np.ceil(np.tan(np.radians(HORIZON_SPAN + HORIZON_STEP)) * w / 2)) + 1
+    total = np.zeros((w + 1, he + 2 * pad), dtype=np.int32)
+    np.cumsum(band.T, axis=0, out=total[1:, pad:pad + he])
     found = []   # (幅を渡る割合, 傾き, 真ん中の高さ)
     for a in np.arange(-HORIZON_SPAN, HORIZON_SPAN + HORIZON_STEP / 2, HORIZON_STEP):
         dy = np.round(np.tan(np.radians(a)) * (xs - w / 2)).astype(int)
-        rows = np.arange(he)[:, None] + dy[None, :]
-        inside = (rows >= 0) & (rows < he)
-        on = inside & band[np.clip(rows, 0, he - 1), xs[None, :]]
-        cover = on.mean(axis=1)
-        ok = (cover >= HORIZON_COVER) & (on[:, left].mean(axis=1) >= HORIZON_SIDE) & (on[:, right].mean(axis=1) >= HORIZON_SIDE)
+        cuts = np.unique(np.concatenate([[0, l_end, r_start, w], np.nonzero(np.diff(dy))[0] + 1]))
+        count = np.zeros((3, he), dtype=np.int32)   # 左・真ん中・右で、段のある列の数
+        for c0, c1 in zip(cuts[:-1], cuts[1:]):
+            top = pad + dy[c0]
+            count[0 if c0 < l_end else 2 if c0 >= r_start else 1] += total[c1, top:top + he] - total[c0, top:top + he]
+        cover = count.sum(axis=0) / w
+        ok = (cover >= HORIZON_COVER) & (count[0] / l_end >= HORIZON_SIDE) & (count[2] / l_end >= HORIZON_SIDE)
         found += [(float(cover[r]), float(a), int(r)) for r in np.nonzero(ok)[0]]
     if not found:
         return {"readable": False}
