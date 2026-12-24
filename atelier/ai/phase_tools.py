@@ -28,6 +28,7 @@ LINE_GAP_GAIN_SHARE = 0.08   # 線の端点どうしをつないで新しく囲�
 LINE_GAP_SPAN = 0.9          # つなぐ端点どうしの距離は、形の枠の対角のこの割合まで（私の推測）
 # 穴埋めで確かめる端点の組の数には上限を置かない（前は測る速さのため 24 組で打ち切り、それより短い途切れを見落としていた）
 LINE_GAP_BRIDGES = 4         # 輪郭の欠けとしてつなぐ本数の上限（私の推測）
+OUTLINE_LEAST = 0.04      # 線画で太らせる線の長さの下限（短い辺の割合。私の推測）
 OUTLINE_GROW = 0.0015      # 外の輪郭を太らせる幅（短い辺の割合。64 画素なら 1 画素、768 画素なら 1 画素、1216 画素なら 2 画素。私の推測）。0.004（768 画素で 3 画素）では線が 8 画素になり、顔の幅 130 画素の全身の絵で輪郭が潰れて見えた（検証 46127844791）
 DUST_MAX_PIXELS = 64       # ゴミ: 塊の画素数がこれ以下ならゴミ（私の推測）
 DUST_SIZE_MOST = 0.05      # ゴミ: 塊の長い辺が短い辺のこの割合以下（ただし 3 画素以上）ならゴミ（私の推測）
@@ -557,7 +558,11 @@ def weight_lines(image, r=None):
         same = outer & m & (lum <= paper - LINE_CONTRAST_LEAST)
         lab, n = ndimage.label(same, structure=np.ones((3, 3), bool))
         if n:
-            hit = np.isin(lab, np.unique(lab[hit & (lab > 0)])) & (lab > 0)
+            # 外の輪郭の帯に短く触れただけの線（耳の外の毛先など）は太らせない。そこだけが太ると、体から離れた太い切れ端に見える（B-661）
+            least = OUTLINE_LEAST * min(hit.shape)
+            grown = np.array([False] + [max(p.stop - p.start for p in box) >= least for box in ndimage.find_objects(lab)])
+            grown[np.setdiff1d(np.arange(n + 1), lab[hit])] = False
+            hit = grown[lab]
     r = outline_radius(image) if r is None else max(1, int(r))
     if not hit.any():
         return image, 0

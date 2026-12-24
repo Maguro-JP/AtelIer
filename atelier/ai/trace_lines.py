@@ -85,7 +85,9 @@ SOFT_NEAR, SOFT_WIDE = 2.0, 6.0   # 境の両脇の明るさの差を測る近�
 SOFT_SHARE = 0.45        # 近い所の差が遠い所の差のこの割合より小さい段を、ぼけた段とみる（まっすぐな坂なら 0.33、切り立った段なら 1。私の推測）
 # 物のまわりの光の縁（後光）。輪郭を強めた絵では、暗い物のまわりに白い帯が付く。帯の外側の縁は、背景の色と違うので物と背景の境
 # （_figure）に数えられ、物から離れた太い輪郭の切れ端として清書に残った（B-661）。縁から明るい側へ進むと、明るさが上がりきったまま
-# 暗い物の縁へ急に落ちる所を、光の縁とみる
+# 暗い物の縁へ急に落ちる所を、光の縁とみる。白い体の縁の近くに黒い目やぶちがある所も、縁の近くだけを見ると同じ並びになり、
+# 白い猫の輪郭が切れた。光の縁は暗い本体をぐるりと囲む細い帯なので、白い面ごとに、中の暗い所の広さと囲み方も見る（_halo_faces）。
+# 見分けられない物は線を残す（本当の輪郭が消える方が、光の縁が残るより悪い）
 HALO_REACH = 0.07     # 光の縁から物の縁までの距離の上限（割合、短い辺。私の推測）
 HALO_FALL = 40.0      # 物の縁とみる、明るい帯からの明るさの落ち（Lab の L。私の推測）
 HALO_LIGHT = 90.0     # 光の帯とみる明るさ（Lab の L）の下限（私の推測）
@@ -93,6 +95,11 @@ HALO_RISE = 5.0       # 光の帯が、縁の外の背景（HALO_WIDE 画素先�
 HALO_WIDE = 12.0      # 縁の外の背景の明るさを測る距離（画素。私の推測）
 HALO_SOFT = 4.0       # 光の縁とみる、縁の明るさの変わり方の上限（Lab の L、1 画素あたり。物の縁や紙の縁はもっと急に変わる。私の推測）
 HALO_GRAY = 10.0      # 光の縁とみる、縁の彩度（Lab の a・b の長さ）の上限。色の違う頬や布の中の境を、光の縁とみない（私の推測）
+HALO_DARK = 2.0       # 光の縁とみる、白い面の中の暗い所の広さ（白い面の広さとの比）の下限。測った値は、光の縁が 2.3〜3.4、
+                      # 白い猫とパンダが 0.8 まで、写真のカップの縁が 0.5、白い皿に広く載った黒い料理が 1.6（私の推測）
+HALO_ROUND = 0.8      # 光の縁とみる、左・右・上から見た暗い所の外側のうち、白い面が接する割合の下限（一番低い側で見る。地面に着く下の側は
+                      # 光の縁でも途切れるので見ない）。測った値は、光の縁が 0.95 以上、背中と尾の上だけが白い動物が 0.62 まで（私の推測）
+HALO_JOIN = 2         # 毛先で途切れた白い帯を 1 つの面とみる、すき間の半分（画素。私の推測）
 HALO_REST = 0.04      # 光の縁を切った残りが、この割合（短い辺）より短ければ一緒に外す（私の推測）
 # 迷いの無い線（2026-12-12、利用者の指摘「ナメクジが描いた絵」）。fit は画素の段だけを消し、元の線から 1.5 画素より離れないので、
 # 色の塊の縁の波打ち（10〜40 画素おきに曲がりの向きが変わる揺れ）がそのまま残った。人の線画は、真っ直ぐな縁を真っ直ぐに、
@@ -1235,6 +1242,35 @@ def _soft_points(lines, light):
     return out
 
 
+def _halo_faces(light):
+    """白い面の番号の並び（0 は白くない所）と、番号ごとの、暗い物を囲む光の縁かどうか"""
+    import numpy as np
+    from scipy.ndimage import binary_dilation, find_objects, label
+    from skimage.morphology import convex_hull_image
+
+    h, w = light.shape
+    white, dark = light >= HALO_LIGHT, light < HALO_LIGHT - HALO_FALL
+    reach = round(HALO_REACH * min(h, w))
+    faces, count = label(binary_dilation(white, iterations=HALO_JOIN))
+    faces[~white] = 0
+    ring = np.zeros(count + 1, bool)
+    for k, box in enumerate(find_objects(faces, count), 1):
+        if box is None or min(s.stop - s.start for s in box) <= reach:
+            continue
+        face = faces[box] == k
+        inside = dark[box] & convex_hull_image(face)
+        if inside.sum() < HALO_DARK * face.sum():
+            continue
+        sides = []
+        for thing, band in ((inside, face), (inside[:, ::-1], face[:, ::-1]), (inside.T, face.T)):   # 左、右、上
+            rows = np.flatnonzero(thing.any(1))   # 並びごとに、外から来て最初に着く暗い所と、その手前の白
+            first, at = thing[rows].argmax(1), np.arange(len(rows))
+            sums = np.pad(np.cumsum(band[rows], axis=1), ((0, 0), (1, 0)))
+            sides.append((sums[at, first] > sums[at, np.maximum(first - reach, 0)]).mean())
+        ring[k] = min(sides) >= HALO_ROUND
+    return faces, ring
+
+
 def _halo_points(lines, lab):
     """線ごとの、点（1 画素おき）が物のまわりの白い光の縁かどうかの並び"""
     import numpy as np
@@ -1242,7 +1278,11 @@ def _halo_points(lines, lab):
 
     light, gray = lab[..., 0], np.hypot(lab[..., 1], lab[..., 2])
     h, w = light.shape
-    away = np.arange(0.0, round(HALO_REACH * min(h, w)) + 1)
+    faces, ring = _halo_faces(light)
+    if not ring.any():
+        return [np.zeros(len(line), bool) for line in lines]
+    reach = round(HALO_REACH * min(h, w))
+    away = np.arange(0.0, max(reach, int(HALO_WIDE)) + 1)   # 小さい絵では、物の縁までの上限が背景を測る距離より短い
     out = []
     for line in lines:
         r = np.asarray(line, np.float64)
@@ -1252,18 +1292,22 @@ def _halo_points(lines, lab):
         sides = []
         for sign in (1, -1):
             q = r[:, None] + sign * n[:, None] * away[None, :, None]
-            sides.append(map_coordinates(light, [q[..., 1], q[..., 0]], order=1, mode="nearest"))
+            cell = np.rint(q[..., 1]).astype(int).clip(0, h - 1), np.rint(q[..., 0]).astype(int).clip(0, w - 1)
+            sides.append((map_coordinates(light, [q[..., 1], q[..., 0]], order=1, mode="nearest"), ring[faces[cell]]))
         found = np.zeros(len(r), bool)
-        for inner, outer in (sides, sides[::-1]):
+        at = np.arange(len(r))
+        for (inner, glow), (outer, _) in (sides, sides[::-1]):
             top = np.maximum.accumulate(inner, axis=1)
             fall = top - inner > HALO_FALL
+            fall[:, reach + 1:] = False
             thing = np.where(fall.any(1), fall.argmax(1), 0)          # 物の縁に着く所
-            band = top[np.arange(len(r)), thing]
+            band = top[at, thing]
             peak = (inner >= band[:, None] - 1.0).argmax(1)           # 帯の明るさに上がりきる所
             climb = np.where(away[None] <= peak[:, None], top - inner, 0.0).max(1)   # 上がりきるまでの落ち込み（間に別の線がある）
             back = outer[:, int(HALO_WIDE)]
             step = np.abs(np.diff(np.concatenate([outer[:, 3:0:-1], inner[:, :4]], 1), axis=1)).max(1)
-            found |= (thing > 0) & (band >= HALO_LIGHT) & (climb < HALO_RISE) & (band - back >= HALO_RISE) & (step < HALO_SOFT)
+            found |= ((thing > 0) & glow[at, peak] & (climb < HALO_RISE) & (band - back >= HALO_RISE) & (band - back <= HALO_FALL)
+                      & (step < HALO_SOFT))
         found &= map_coordinates(gray, [r[:, 1], r[:, 0]], order=1, mode="nearest") < HALO_GRAY
         runs = np.split(np.arange(len(r)), np.flatnonzero(np.diff(median_filter(found.astype(np.uint8), 5, mode="nearest")) != 0) + 1)
         if any(found[k].mean() > 0.5 and len(k) >= LIGHT_RUN for k in runs):
