@@ -1,0 +1,228 @@
+"""アタリの線は、裏の描き直し（元の絵の手・顔の直し）が終わる前に画面へ渡る（B-563）。
+
+前は、描き直しが全部済むまでアタリの線を 1 本も渡さず、手 1 か所と顔で画面の筆が 2 時間近く止まって見えた。
+直しを採ったら、直した所に掛かって形の変わった線だけを替える。元の絵が変わらなければ線は 1 本も変えない。
+"""
+import os
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+
+from atelier.ai import atari_follow, atari_strokes, phases  # noqa: E402
+from atelier.files import pause_keep  # noqa: E402
+from tests import pro_stop  # noqa: E402
+from tests import test_pro_draw_with_tools as T  # noqa: E402
+from tests.test_phase_tools import CLEAN_HAND, Clean, Rec  # noqa: E402
+
+SIZE = (256, 384)
+HAND = (180, 180, 220, 220)
+SLOW = 1.0   # 遅い模型の、描き直し 1 回の秒
+
+
+def line(what, *points, width=3.0):
+    return {"what": what, "tool": atari_strokes.TOOL, "color": atari_strokes.COLOR, "width": width,
+            "points": [(float(x), float(y), 0.9) for x, y in points]}
+
+
+def figure_lines(hand_at):
+    return [line("頭の丸", (100, 40), (150, 40), (150, 90), (100, 90), (100, 40)),
+            line("体の中心線", (128, 90), (128, 300)),
+            line("手の軸", (128, 130), (190, 200)),
+            line("指の骨", (190, 200), (190 + hand_at, 215))]
+
+
+def run(mended_by=None, stop_after=None, resume=False, folder=None, moved=0, rest=()):
+    """アタリが済むまで Pro を流す。mended_by は手が直るまでの描き直しの回数（None は直らない）。stop_after 回目の描き直しで模型を落とす。
+    moved は直した手で動く指の先、rest は直した手に残る軽い指摘。返すのは出来事の並び [(名前, 時刻, 中身)]"""
+    log = []
+    state = {"calls": 0}
+
+    class Painter(Rec):
+        def paint(self, prompt, seed, on_step=None, **kw):
+            super().paint(prompt, seed, on_step=on_step, **kw)
+            img = Image.new("RGB", SIZE, (238, 236, 230))
+            draw = ImageDraw.Draw(img)
+            draw.ellipse((90, 30, 166, 110), fill=(240, 200, 180), outline=(60, 40, 40), width=3)
+            draw.rectangle((95, 110, 161, 380), fill=(90, 120, 190), outline=(40, 40, 60), width=3)
+            draw.ellipse(HAND, fill=(240, 200, 180))
+            return img
+
+        def redraw(self, prompt, seed, image, mask, on_step=None, strength=None, **kw):
+            state["calls"] += 1
+            log.append(("redraw", time.monotonic(), strength))
+            for i in (1, 2):
+                time.sleep(SLOW / 2)
+                if on_step is not None:
+                    on_step(i, 2)
+            if state["calls"] == stop_after:
+                raise MemoryError("途中で止めた")
+            out = image.convert("RGB")
+            ImageDraw.Draw(out).ellipse((185, 185, 215, 215), fill=(200 + state["calls"], 160, 140))
+            log.append(("redrawn", time.monotonic(), strength))
+            return out
+
+    def fixed(image):
+        r = image.convert("RGB").getpixel((200, 200))[0]
+        return mended_by is not None and 200 + mended_by <= r < 240
+
+    class Checks(Clean):
+        @staticmethod
+        def hands(image, prompt):
+            bad = list(rest) if fixed(image) else ["指が 6 本", "爪が無い"]
+            return {**CLEAN_HAND, "readable": True, "hands": [{"box": list(HAND), "seen": True, "bad": bad}],
+                    "bad": [f"手: {x}" for x in bad]}
+
+    def strokes(base, frame, **kw):
+        lines = figure_lines(12 + (moved if fixed(base) else 0))
+        return lines, {"drawn": [x["what"] for x in lines], "unread": {}, "assumed": [], "count": len(lines), "perspective": {}}
+
+    painter = Painter()
+
+    def say(message):
+        log.append(("say", time.monotonic(), message))
+        if message.startswith("構図ラフ（種"):
+            painter.stop = True
+
+    def shown(img):
+        tag = img.info.get(phases.PHASE_TAG) or {}
+        if tag.get("layer") == "アタリ":
+            log.append(("show", time.monotonic(), tag))
+
+    with patch.object(pause_keep, "ROOT", Path(folder) / "paused"), patch.object(atari_strokes, "strokes", strokes):
+        try:
+            pro_stop.draw(painter, "1girl, red scarf", 7, SIZE, Path(folder) / "s", checks=Checks, prefer_quality=True, say=say,
+                          on_preview=shown, pause_key="no-wait", resume=resume)
+        except pause_keep.Paused:
+            log.append(("paused", time.monotonic(), None))
+    return log
+
+
+def of(log, name):
+    return [row for row in log if row[0] == name]
+
+
+class AtariNoWaitTest(unittest.TestCase):
+    def setUp(self):
+        self.d = self.enterContext(TemporaryDirectory())
+
+    def test_lines_reach_the_screen_before_the_first_redraw(self):
+        """直らない手でも、線は 1 回目の描き直しの前に渡り、元の絵が変わらないので 2 度と渡らない"""
+        log = run(folder=self.d)
+        self.assertEqual(len(phases.FIXES), len(of(log, "redrawn")))
+        first = of(log, "show")[0]
+        self.assertLess(first[1], of(log, "redrawn")[0][1], "描き直しが終わるまで線を渡していない")
+        self.assertTrue(first[2].get("go_on"), "描く側が筆を待つ印のまま")
+        self.assertEqual(1, len(of(log, "show")), "元の絵が変わらないのに線を渡し直した")
+
+    def test_only_the_line_of_the_mended_hand_changes(self):
+        log = run(mended_by=1, moved=9, folder=self.d)
+        first, second = [row[2] for row in of(log, "show")]
+        self.assertEqual({"gone": first["strokes"][3:], "new": second["strokes"][3:]}, second.get("line_mend"))
+        same = [a == b for a, b in zip(first["strokes"], second["strokes"])]
+        self.assertEqual([True, True, True, False], same)
+
+    def test_a_resumed_run_keeps_the_mended_lines(self):
+        """直しを採ったあとに止まった回は、続きの初めから直した線を渡す（前の線へ戻して見せない）"""
+        more = dict(mended_by=1, moved=9, rest=["爪が無い"], folder=self.d)
+        before = run(stop_after=2, **more)
+        self.assertTrue(of(before, "paused"))
+        self.assertEqual(2, len(of(before, "show")))
+        after = run(resume=True, **more)
+        mended = of(before, "show")[-1][2]["strokes"]
+        self.assertNotEqual(of(before, "show")[0][2]["strokes"], mended)
+        for row in of(after, "show"):
+            self.assertEqual(mended, row[2]["strokes"])
+        self.assertEqual(len(phases.FIXES) - 1, len(of(after, "redrawn")), "済んだ描き直しをやり直した")
+
+
+class WindowTest(unittest.TestCase):
+    """本物の窓の受け取り。go_on の印の絵では描き手を待たせず、直した線の絵では変わった線だけを引き直す"""
+    setUp = T.ProWindowDrawsWithToolsTest.setUp
+    _close = T.ProWindowDrawsWithToolsTest._close
+    begin_run = T.ProWindowDrawsWithToolsTest.begin_run
+
+    def give(self, lines, layer="アタリ", tool="color_pencil", **marks):
+        from atelier.app.window.jobs import DraftAck
+        from atelier.paint import stroke_render
+        img = stroke_render.render(lines, SIZE)
+        img.info[phases.PHASE_TAG] = {"phase": layer, "no": 1, "need": 5, "total": 1, "layer": layer, "tool": tool, "strokes": lines,
+                                      "draw_on_layer": True, **marks}
+        ack = DraftAck()
+        self.w.show_draft_preview(self.w._worker, img, ack)
+        return img, ack
+
+    def pixels(self, name):
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        layer = next((x for x in self.w.canvas.layers if x.name == name), None)
+        return None if layer is None else np.asarray(qimage_to_pil_rgba(layer.image)).copy()
+
+    def test_the_painter_is_not_held_and_only_the_changed_line_is_redrawn(self):
+        self.begin_run()
+        w = self.w
+        w._worker.phase_document_epoch = w.canvas.document_epoch
+        rough = [dict(line("頭の丸", (60, 60), (200, 60)), tool="pencil", color=(90, 90, 90))]
+        self.give(rough, layer="構図ラフ", tool="pencil", go_on=True)
+        old, new = figure_lines(12), figure_lines(30)
+        _img, ack = self.give(old, go_on=True)
+        self.assertTrue(w._tool_drawing())
+        self.assertTrue(ack.event.is_set(), "筆が引き終わるまで描き手を待たせた")
+        T.drain(w)
+        before, rough_before = self.pixels("アタリ"), self.pixels("構図ラフ")
+        now, ack = self.give(old[:3] + new[3:], go_on=True, line_mend={"gone": old[3:], "new": new[3:]})
+        self.assertTrue(ack.event.is_set())
+        T.drain(w)
+        self.assertTrue((before == self.pixels("アタリ")).all(), "描いた線のレイヤーを書き換えた")
+        self.assertTrue((rough_before == self.pixels("構図ラフ")).all())
+        mend = self.pixels("アタリ（直し）")
+        self.assertIsNotNone(mend, "直した線が 2 重になった")
+        ys, xs = np.nonzero(mend[..., 3])
+        self.assertGreaterEqual(ys.min(), 190, "直していない線の所まで触った")
+        self.assertGreaterEqual(xs.min(), 180)
+        self.assertFalse(w._pro_tool_queue.failures)
+        # 印の無い次の工程の絵は、前の筆が全部済むまで今まで通り待つ
+        _img, ack = self.give(rough, layer="描き込みラフ", tool="pencil")
+        self.assertFalse(ack.event.is_set())
+
+
+class MergeTest(unittest.TestCase):
+    def area(self):
+        a = np.zeros((SIZE[1], SIZE[0]), bool)
+        a[180:220, 180:220] = True
+        return a
+
+    def test_unchanged_lines_are_the_same_objects(self):
+        old = figure_lines(12)
+        new = [dict(x, points=[(p[0] + 1, p[1], p[2]) for p in x["points"]]) for x in figure_lines(12)]
+        got, gone, fresh = atari_follow.merge(old, new, self.area())
+        self.assertEqual(([], []), (gone, fresh), "測り直しの 1 画素の揺れで線を替えた")
+        self.assertTrue(all(a is b for a, b in zip(old, got)))
+
+    def test_lines_away_from_the_mend_stay_even_if_measured_differently(self):
+        old, new = figure_lines(12), figure_lines(25)
+        new[0] = line("頭の丸", (80, 30), (160, 30), (160, 95), (80, 95), (80, 30))
+        got, gone, fresh = atari_follow.merge(old, new, self.area())
+        self.assertEqual(([old[3]], [new[3]]), (gone, fresh))
+        self.assertIs(got[0], old[0])
+        self.assertIs(got[3], new[3])
+
+    def test_lines_added_or_gone_in_the_mend_follow(self):
+        old = figure_lines(12)
+        got, *_ = atari_follow.merge(old, old[:3], self.area())
+        self.assertEqual(old[:3], got)
+        got, *_ = atari_follow.merge(old[:3], old, self.area())
+        self.assertEqual(old, got)
+
+    def test_a_long_two_point_line_is_seen_between_its_ends(self):
+        self.assertTrue(atari_follow.touches(line("地面", (0, 200), (255, 200)), self.area()))
+
+
+if __name__ == "__main__":
+    unittest.main()

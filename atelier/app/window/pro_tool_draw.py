@@ -129,6 +129,9 @@ class ProToolDrawMixin:
             self.stop_button.setEnabled(True)
             return
         previous = src.get(kind)   # 同じ工程の前の絵（確かめのあとの直しの絵なら、直した所を前の絵との違いで知る）
+        if kind == "アタリ" and tag.get("go_on") and not tag.get("line_mend") and previous is not None \
+                and any(k.startswith("アタリ（直し") for k in live) and previous.size == img.size and previous.tobytes() == img.tobytes():
+            return   # 止めて続けた回が、直しのレイヤーに引き終えた線をもう一度渡した。元のレイヤーに重ねて引かない
         # この回で同じ工程の絵が届いた数（0 が初回、1 が直しの 1 回目、2 から直しの n 回目）。描く様子の速さを工程と回数の表
         # （tool_motion.stage_speed）から決める。直しは回数が多くなるので、回を重ねるほど速く見せる
         rounds = getattr(self, "_pro_rounds", None)
@@ -250,6 +253,55 @@ class ProToolDrawMixin:
         box = np.abs(_blur(a, 1) - _blur(b, 1)).max(axis=2) > self.MEND_DIFF
         return _blur(box.astype(np.float32), self.MEND_GROW) > 0
 
+    def _tool_line_mend(self, img, kind: str, tool: str, live: dict, tag: dict, mend: dict, pace_x, rounds):
+        """描く側が測り直して変わった線だけを直す（アタリを引いたあとに、裏で元の絵の手などが直ったとき）。返りは _tool_prepare と同じ。
+        消えた線（mend の gone）は、描いたレイヤーのマスクで隠すだけで画素は残し、新しい線（new）だけを直しのレイヤーに引く。
+        線画・清書の直しと違い、紙の色で覆わない。アタリの下には構図ラフが見えていて、覆うと下のラフの線まで白く欠けた。
+        ほかの線は触らない（色鉛筆は薄く重なるので、同じ線をなぞり直すと、そこだけ濃くなった）"""
+        import numpy as np
+        from PIL import Image
+        from PySide6.QtGui import QImage, QPainter
+        from atelier.paint import layer_mask, stroke_render, tool_motion
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.stroke_marks import dilate
+        from atelier.paint.tool_player import ToolJob
+        canvas = self.canvas
+        size = canvas.size_px()
+
+        def ink(lines):
+            pic = pro.fit(stroke_render.render(lines, img.size), size)
+            seen = Image.new("RGB", size, "white")
+            seen.paste(pic, (0, 0), pic if pic.mode == "RGBA" else None)
+            return np.asarray(seen).min(axis=2) < 250
+
+        if mend["gone"]:
+            kept = [line for line in tag["strokes"] if not any(line is x or line == x for x in mend["new"])]
+            hide = dilate(ink(mend["gone"]), 1) & ~(ink(kept) if kept else False)
+            rgba = np.zeros((size[1], size[0], 4), np.uint8)
+            rgba[..., 3] = hide * 255
+            over = QImage(rgba.tobytes(), size[0], size[1], size[0] * 4, QImage.Format_RGBA8888)
+            for name in [k for k in live if k == kind or k.startswith(f"{kind}（直し")]:
+                layer = live[name]
+                mask = layer.mask.copy() if layer.mask is not None else layer_mask.reveal_all(*size)
+                p = QPainter(mask)
+                p.drawImage(0, 0, over)   # マスクが見るのは透明度だけ（_hold_mended と同じ）
+                p.end()
+                layer.mask = mask
+        layer = self._tool_mend_layer(kind, live) if mend["new"] else None
+        if layer is not None:
+            layer.opacity = live[kind].opacity
+        canvas.rebuild()
+        if hasattr(self, "_refresh_layers"):
+            self._refresh_layers()
+        if layer is None:
+            return None   # 消えた線だけ。引く線は無い
+        only = {**tag, "strokes": mend["new"]}
+        sample = pro.fit(stroke_render.render(mend["new"], img.size), size)
+        job = ToolJob(sample, "line", tool, erase=False, parts=pro.tool_parts(only, img.size, size),
+                      plan=pro.stroke_ops(only, img.size, size, tool), pace_x=pace_x)
+        job.line_x = None if rounds is None else tool_motion.line_ratio(kind, rounds)
+        return next(i for i, x in enumerate(canvas.layers) if x is layer), job
+
     LINE_MEND_GROW = 3   # _line_mend_area: 線の違う所を広げる幅（画素。線の縁の揺れ。私の推測）
 
     def _line_mend_area(self, kind: str, previous, sample, existing):
@@ -337,6 +389,9 @@ class ProToolDrawMixin:
             # すぐ上の新しいレイヤーに、直す所だけを下の見え方を残す半透明の画素で重ねて塗る。前は描いたレイヤーを使い回して
             # 新しい手本に塗り替え、確かめのあとで下塗りの色が消えたり変わったりした
             layer = self._tool_mend_layer(kind, live)
+        lines_mend = None if fresh else (parts_tag or {}).get("line_mend")
+        if lines_mend:
+            return self._tool_line_mend(img, kind, tool, live, parts_tag, lines_mend, pace_x, rounds)
         index = next(i for i, x in enumerate(canvas.layers) if x is layer)
         # 選択は動かさない。道具は index のレイヤーを指して描く（tool_work_begin）。前はここで工程のレイヤーを選び、
         # 利用者の選んだレイヤーが工程ごとに勝手に替わった

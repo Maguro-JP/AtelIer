@@ -1963,6 +1963,66 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     ATARI_MISSING = "アタリ／色鉛筆の線"   # 色鉛筆のアタリの線を作れなかった回の、残った崩れの項目（#402）
 
+    def measure_atari(raw):
+        """元の絵 raw から測ったアタリの線と内訳。作れなければ ([], None)。拡散の模型は使わない"""
+        from atelier.ai import atari_strokes
+        frame = stroke_frame(raw)
+        if frame is None:
+            return [], None
+        try:
+            # 部位分けはラフ画と同じ物（同じ土台なので part_labels が覚えた結果を使い回し、模型は呼び直さない）。
+            # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
+            people = draws_people(raw)
+            return atari_strokes.strokes(raw, frame, labels=pt.parts(raw), person=people,
+                                         **({"hands": finger_bones(raw)} if people else {}))
+        except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
+            say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
+            return [], None
+
+    def atari_told(lines, rec):
+        # 並べるのは、絵の中に在るのに測れなかった物だけ（絵に無い物は引く物にも数えない。atari_strokes の冒頭）
+        return (f"アタリを色鉛筆で引いています（{len(lines)} 本: {'・'.join(rec['drawn'][:8])}"
+                + (f"。在るのに測れなかった物: {'・'.join(rec['unread'])}" if rec["unread"] else "") + "）")
+
+    def follow_atari(first=False, show=True):
+        """画面のアタリの線を、今の元の絵に合わせる。返すのは (線, 内訳, 直し)。
+        直しは {"gone": 消えた線, "new": 新しく引く線} で、線が変わらなければ None。
+        元の絵が前に測った時と同じなら、測り直さず線を 1 本も変えない。直した所があれば、そこに掛かって形の変わった線だけを替える
+        （atari_follow.merge）。渡す絵には go_on の印を付け、窓は筆が引き終わるのを待たせずに返すので、裏の直しは筆の間も進む。
+        止めて続けた回は、控えた絵（painter.ready）で直しをたどり直す間は線を動かさない（止める前の線が、一度前の形へ戻って見える）"""
+        from atelier.ai import atari_follow
+        raw = (st.get("base") or {}).get("image")
+        if raw is None or (atari_live.get("lines") and painter.ready and show and not first):
+            return atari_live.get("lines") or [], atari_live.get("rec"), None
+        was, lines, rec, mend = atari_live.get("raw"), atari_live.get("lines") or [], atari_live.get("rec"), None
+        going_on = first and bool(lines) and bool(painter.ready)
+        if not lines or not going_on and (was.size != raw.size or was.tobytes() != raw.tobytes()):
+            known = memo.get("base_parts")
+            if (st["base"].get("kind") == "person") and (known is None or known[0] is not raw):
+                # 手・足の枠と頼んだ物を先に読む（読む前に測ると、骨組みの目印に手の枠が入らず、直しの無い絵でも後で線がずれる）
+                memo["base_parts"] = (raw, st["prompt"], checks.request(raw, st["prompt"]), hands_of(raw, st.get("base_tags")))
+            now, now_rec = measure_atari(raw)
+            if not now:
+                return lines, rec, None   # 測り直せない回は、前の線のまま進む
+            if lines:
+                now, gone, fresh = atari_follow.merge(lines, now, atari_follow.changed(was, raw))
+                mend = {"gone": gone, "new": fresh} if gone or fresh else None
+                now_rec = {**now_rec, "count": len(now), "drawn": list(dict.fromkeys(line["what"] for line in now))}
+            lines, rec = now, now_rec
+            atari_live.update(raw=raw, lines=lines, rec=rec)
+        if not show or not (first or mend):
+            return lines, rec, mend
+        guides = pencil_picture(lines, raw.size)
+        if guides is not None:
+            say(atari_told(lines, rec) if first else f"アタリの線を、直した所だけ引き直しています（{max(len(mend['gone']), len(mend['new']))} 本）")
+            size = (st.get("thumb") or raw).size
+            if guides.size != size:
+                guides = guides.resize(size)
+            st["layers"] = {**st["layers"], "アタリ": guides}
+            keep_atari_strokes(guides, lines)
+            show_phase(guides, names.index("アタリ"), layer="アタリ", strokes=lines, pending_save=True, go_on=True, line_mend=mend)
+        return lines, rec, mend
+
     def d_atari(v):
         # アタリは構図の調整と下描きを 1 つの工程にする。ラフ画（線のラフ）を土台に、体の形・顔と手と足・服と髪と持ち物の
         # 下描きを描き重ねる。線の工程なので色は付けない。返す前に st["image"] を描く前の土台に戻す（描く工程の前後比較が働くように）
@@ -1976,7 +2036,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tool_atari = prefer_quality
         retry = st.pop("atari_retry", False) and base is not None
         hand_repairs = mend_atari_guide() if tool_atari and not only_draw and not retry else 0
-        base_repairs = settle_background() + settle_limbs() + settle_things() + settle_base() + settle_face() if tool_atari and not only_draw and not retry else 0   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ進み、最後に小さい顔を描き込む
+        base_repairs = 0
+        if tool_atari and not only_draw and not retry:
+            # 今の元の絵から測った線を先に画面へ渡し、筆が引いている間に、裏で元の絵を直す。直した所の線は follow_atari が引き直す。
+            # 前は裏の直しが全部済むまで 1 本も引かず、手 1 か所と顔で画面の筆が 2 時間近く止まった（B-563）
+            follow_atari(first=True)
+            for settle in (settle_background, settle_limbs, settle_things, settle_base, settle_face):   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ進み、最後に小さい顔を描き込む
+                base_repairs += settle()
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
             say("今のアタリを土台に描き直します")
@@ -2000,39 +2066,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 表示用の合成を分ける、この工程の既存の分離と同じ）
         # アタリの色鉛筆の線は、土台の体の点から作った骨組みの線と、土台を測ったパースの線（F97）。部位の輪郭の色分けの絵
         # （derived_atari の絵）はレイヤーに出さず、内訳（部位分けの道と部位）だけを記録に残す
-        guides, ginfo, persp, atari_list, atari_rec = None, None, None, [], None
+        guides, ginfo, persp, atari_list, atari_rec, atari_mend = None, None, None, [], None, None
         base_img = (st.get("base") or {}).get("image")
         if base_img is not None:
             try:
                 ginfo = ag.atari_info(base_img)   # 内訳だけ（部位の輪郭の色分けの絵はレイヤーに出さないので描かない）
             except Exception:   # noqa: BLE001  部位分けが取れなくても、アタリの工程は土台とラフで続ける
                 ginfo = None
-            frame = stroke_frame(base_img)
-            if frame is not None:
-                from atelier.ai import atari_strokes
-                try:
-                    # 部位分けはラフ画と同じ物（同じ土台なので part_labels が覚えた結果を使い回し、模型は呼び直さない）。
-                    # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
-                    people = draws_people(base_img)
-                    atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img), person=people,
-                                                                  **({"hands": finger_bones(base_img)} if people else {}))
-                except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
-                    say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
-                    atari_list, atari_rec = [], None
+            drawn_first = tool_atari and not only_draw and not retry and bool(atari_live.get("lines"))
+            atari_list, atari_rec, atari_mend = follow_atari(show=False) if drawn_first else (*measure_atari(base_img), None)
             memo["atari_parts"] = bool(atari_rec and (atari_rec.get("skeleton") or {}).get("source") == "parts")   # 土台で部位の骨組みを引いたか（直しのあとの引き直しで見る）
             if atari_list:
                 persp = atari_rec["perspective"]
-                say(f"アタリを色鉛筆で引いています（{len(atari_list)} 本: {'・'.join(atari_rec['drawn'][:8])}"
-                    # 並べるのは、絵の中に在るのに測れなかった物だけ（絵に無い物は引く物にも数えない。atari_strokes の冒頭）
-                    + (f"。在るのに測れなかった物: {'・'.join(atari_rec['unread'])}" if atari_rec["unread"] else "") + "）")
+                if not drawn_first:
+                    say(atari_told(atari_list, atari_rec))
                 guides = pencil_picture(atari_list, base_img.size)
                 if guides is not None:
                     if guides.size != img.size:
                         guides = guides.resize(img.size)
                     st["layers"]["アタリ"] = guides
                     keep_atari_strokes(guides, atari_list)
-                    if "アタリ" not in shown_layers:
-                        show_phase(guides, 2, layer="アタリ", strokes=atari_list, pending_save=True)
+                    if drawn_first or "アタリ" not in shown_layers:   # 先に渡した線と同じ画素なら show_phase が渡さない
+                        show_phase(guides, 2, layer="アタリ", strokes=atari_list, pending_save=True, line_mend=atari_mend)
         st["atari_mended"] = retry and st.get("atari_mended", False)
         if not retry:
             st.pop("removed", None)   # 描き直したアタリには、前のアタリで消した物の囲みは当てはまらない
@@ -4268,6 +4323,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # （検証 #27 の監査）。アタリで直していない（初めて見つかった）欠けはこの限りではない
     composition_mended: set = set()
     part_tried: list = []   # 手・足・顔を描き直した所と回数（[種類, 絵の大きさに対する割合の枠, 回数]）。アタリから仕上げまで通して数える
+    atari_live: dict = {}   # 画面へ渡したアタリの線（raw: 測った元の絵、lines、rec）。止めて続けた回も、この線から続ける
     judged_hands: list = []   # 判定（Checks.hand_change）がはっきり良いと言って採った手の、絵の大きさに対する割合の枠
     seen_left: set = set()      # 前の回までに最後の検品が出した、残った崩れ（測った数字を含む文）の組。同じ組がまた出たら進みが止まっている
     stage_made: dict = {}   # 線の工程（アタリ・線画・清書）を描いたときに模型が返した絵。最後の検品のあとの描き直し（mend_layer）が使う
@@ -4280,6 +4336,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         unreadable_hopeless.update(counts.get("unreadable_hopeless") or ())
         part_tried.extend(counts.get("part_tried") or ())
         judged_hands.extend(counts.get("judged_hands") or ())
+        atari_live.update(saved.get("atari_live") or {})
         seen_left.update(counts.get("seen_left") or ())
 
     def counts_now():
@@ -4332,7 +4389,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = line_drop(i)
         return got is None or got[1] >= got[0] - LINE_KEPT_DROP
 
-    def show_phase(img, i, layer=None, strokes=None, *, pending_save=False, back=False, split_next=False):
+    def show_phase(img, i, layer=None, strokes=None, *, pending_save=False, back=False, split_next=False, go_on=False, line_mend=None):
         """構図ラフ・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（構図ラフ・アタリ・線画・清書・塗り）、
         tool は窓の筆の画材（tool_of）。渡すのは工程の絵そのもの（線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵は渡さない。
         アタリのレイヤーには色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡し、アタリの工程の鉛筆の下描き
@@ -4381,6 +4438,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                          **({"back": True} if back else {}),
                                          # 分けたレイヤー（落ち影・トーン）の絵が、この絵に続けて届く
                                          **({"split": True} if split_next else {}),
+                                         # 窓は筆が引き終わるのを待たせない（描く側は裏で次を考え続ける）
+                                         **({"go_on": True} if go_on else {}),
+                                         # 前に渡したアタリの線から消えた線と、新しく引く線（窓はこの線だけを直す）
+                                         **({"line_mend": line_mend} if line_mend else {}),
                                          # あとに清書が来る線画: 窓は初めの描き込みだけで終え、描き足しの回は清書に任せる（draft_line_job）
                                          **({"draft_line": True} if pro_cleanup_follows and names[i] == "線画" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
@@ -4502,7 +4563,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                        {"plan": plan.state(), "st": entry_step, "final": final, "history": history, "entry": entry, "visits": visits,
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
                         "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
-                        "need": plan.need(), "drawn": [*painter.made, *painter.ready], "stage_made": stage_made, "counts": counts_now(), **(extra or {})})
+                        "need": plan.need(), "drawn": [*painter.made, *painter.ready], "stage_made": stage_made, "counts": counts_now(),
+                        "atari_live": dict(atari_live), **(extra or {})})
 
     def phase_row(i):
         """今の工程（13 の工程の 1 つ）の記録。工程に入るたびに 1 つ作り、その中の確かめ・直しの結果を積む"""
@@ -5061,7 +5123,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return fixed
 
     def settle_limbs():
-        """アタリの仕事: 元の絵の腕・脚の骨の長さの食い違い（前腕が上腕の 2 倍より長い、3 本目の腕をまたいだ骨）を、線を引く前に直す。
+        """アタリの仕事: 元の絵の腕・脚の骨の長さの食い違い（前腕が上腕の 2 倍より長い、3 本目の腕をまたいだ骨）を、裏で直す。
         前は食い違いを数えるだけで「直す手がありません」と残し、その骨のまま線画へ進んだ。返すのは採った直しの数"""
         from atelier.person import limb_check
         base = st.get("base") or {}
@@ -5078,7 +5140,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             fixed = None
             for strength in FIXES:
                 tried += 1
-                say(f"アタリ: 線を引く前に、元の絵の{limb['name']}（{limb['why']}）を裏で描き直しています（強さ {strength}）")
+                say(f"アタリ: 元の絵の{limb['name']}（{limb['why']}）を裏で描き直しています（強さ {strength}）")
                 tell(limb["words"])
                 fixed = redraw_limb(raw, limb, limb["words"], st["seed"] + 911 * tried, strength)
                 stop()
@@ -5090,9 +5152,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 continue
             took += 1
             put_base(fixed)
+            follow_atari()
 
     def settle_background():
-        """アタリの仕事: 床の線と、壁や天井の線の集まる高さが食い違う背景を、線を引く前に元の絵で直す（vanish_point.contradiction）。
+        """アタリの仕事: 床の線と、壁や天井の線の集まる高さが食い違う背景を、裏で元の絵で直す（vanish_point.contradiction）。
         人物は 1 画素も変えない。食い違いが消え、手・足・顔が重くならないときだけ採る。返すのは採った直しの数"""
         import numpy as np
         from PIL import Image
@@ -5123,7 +5186,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words, tags = "background, consistent one-point perspective, straight lines, same vanishing point", st.get("base_tags")
         for tried, strength in enumerate(FIXES, 1):
             stop()
-            say(f"アタリ: 背景の遠近が合っていません（上の線は {upper} 行目、床の線は {lower} 行目へ集まる）。線を引く前に、元の絵の{where}を裏で描き直しています（強さ {strength}）")
+            say(f"アタリ: 背景の遠近が合っていません（上の線は {upper} 行目、床の線は {lower} 行目へ集まる）。元の絵の{where}を裏で描き直しています（強さ {strength}）")
             tell(words)
             fixed = _inside(painter.redraw(words, st["seed"] + 733 * tried, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
             stop()
@@ -5131,6 +5194,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     and _severity(hands_of(fixed, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
                     and pd.spots_added(raw, fixed) <= SPECKS_MOST and admit(raw, fixed, "「背景の遠近」の土台の直し") is not raw:
                 put_base(fixed)
+                follow_atari()
                 return 1
             say("裏で描き直した背景は、遠近がまだ合わないか、ほかの所が崩れたので採りません")
         say("アタリ: 背景の遠近は、強さを替えても合わなかったので、元の絵のまま進みます")
@@ -5148,7 +5212,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return got["row"] if got.get("readable") and hips and got["row"] < min(hips) else None
 
     def settle_things():
-        """アタリの仕事: 人物と比べて、物の大きさが本物とあり得ないほど違う所を、線を引く前に元の絵で直す。返すのは採った直しの数。
+        """アタリの仕事: 人物と比べて、物の大きさが本物とあり得ないほど違う所を、裏で元の絵で直す。返すのは採った直しの数。
         本物の大きさは object_scale の表。直した絵で同じ物が見つかり、大きさが合い、手の崩れが増えないときだけ採る"""
         from atelier.ai import object_scale
         base = st.get("base") or {}
@@ -5175,7 +5239,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             fixed = None
             for strength in FIXES if _share(mask) <= GROW_MOST else ():
                 tried += 1
-                say(f"アタリ: {thing['why']}。線を引く前に、元の絵の{thing['name']}を裏で描き直しています（強さ {strength}）")
+                say(f"アタリ: {thing['why']}。元の絵の{thing['name']}を裏で描き直しています（強さ {strength}）")
                 tell(words)
                 new = _inside(painter.redraw(words, st["seed"] + 577 * tried, raw, mask, strength=strength, clean=True, on_step=on_step), raw, mask)
                 stop()
@@ -5193,6 +5257,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 continue
             took += 1
             put_base(fixed)
+            follow_atari()
 
     def put_base(fixed):
         """直した土台を、これから先の全部の工程（線・色・後の描き直し）の元にする"""
@@ -5214,7 +5279,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     BASE_PARTS = {"hand": "手", "foot": "足", "face": "顔"}
 
     def settle_base():
-        """アタリの仕事の 1 つ目: 線を引く前に、元の絵の手・足・顔の崩れを直しきる。返すのは採った直しの数。
+        """アタリの仕事の 1 つ目: 裏で、元の絵の手・足・顔の崩れを直しきる。返すのは採った直しの数。
         前は崩れを知らせるだけで、アタリは崩れた絵の上に目安の線を引き、線画に入ってから同じ手を直した。線になった手は検品が
         読めず、線の上の描き直しは指のある手を指の無い塊に変えた。色の絵の間なら、測れて、模型も手の形を描ける。
         同じ種類の崩れ（手、足、顔）は、全部を 1 回の描き直しにまとめ、良くなった所だけを 1 か所ずつ採る。残った所だけを次の強さで描き直す。
@@ -5242,7 +5307,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     break
                 tried += 1
                 words = fix_words(spots, st["prompt"])
-                say(f"アタリ: 線を引く前に、元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{len(FIXES)} 回目、強さ {strength}）")
+                say(f"アタリ: 元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{len(FIXES)} 回目、強さ {strength}）")
                 tell(words)
                 seed = st["seed"] + 733 * tried
                 drawn = painter.redraw(words, seed, raw, _mask(raw.size, spots), strength=strength, clean=True, on_step=on_step)
@@ -5253,17 +5318,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if fixed is not None:
                         took += 1
                         put_base(fixed)
+                follow_atari()   # 採った手の線だけを、次の強さを試す前に画面で直す
         if took:
             raw = st["base"]["image"]
             request = checks.request(raw, st["prompt"])
             memo["base_parts"] = (raw, st["prompt"], request, hands_of(raw, st.get("base_tags")))
             if on_base is not None:
                 on_base(raw.copy())
-            say(f"アタリ: 線を引く前に、元の絵を {took} か所直しました")
+            say(f"アタリ: 元の絵を {took} か所直しました")
         return took
 
     def settle_face():
-        """アタリの仕事: 全身の絵のように小さく写った顔の、溶けた瞳・二重のまぶた・途切れた髪を、線を引く前に描き直す。返すのは採った数。
+        """アタリの仕事: 全身の絵のように小さく写った顔の、溶けた瞳・二重のまぶた・途切れた髪を、裏で描き直す。返すのは採った数。
         小さい顔は模型の升目に目が入りきらず、検品が崩れと読まなくても形が決まっていない。前の Pro はそのまま写したので、うまく写せても
         一発の絵（Plus）と同じ止まりだった（F183）。絵を広げて顔の囲みの中だけを弱く描き直し、色は元の絵に戻す（keep_base_color）。
         囲みの外は 1 画素も変えない。体・服・背景まで描き込むと、折り目やしわが 5〜14% 薄くなり、正しかった所が悪くなった"""
@@ -5283,7 +5349,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         hands = [(tuple(h["box"]), "hand") for h in old_parts.get("hands") or [] if h.get("box") and h.get("seen", True)]
         mask = ImageChops.subtract(_mask(raw.size, [(box, "face")]), _mask(raw.size, hands))   # 顔の脇の手は、形を直し終えた物なので触らない
         for k in range(LIFT_TRIES):
-            say("アタリ: 線を引く前に、小さく写った顔と髪を裏で描き込んでいます")
+            say("アタリ: 小さく写った顔と髪を裏で描き込んでいます")
             tell(st["prompt"])
             drawn = painter.redraw(st["prompt"], st["seed"] + 389 + 101 * k, raw, mask, strength=LIFT, clean=True, on_step=on_step)
             stop()
@@ -5309,7 +5375,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             memo["base_parts"] = (new, st["prompt"], request, parts)
             if on_base is not None:
                 on_base(new.copy())
-            say("アタリ: 線を引く前に、小さく写った顔と髪を元の絵より良く描き込みました")
+            say("アタリ: 小さく写った顔と髪を、裏で元の絵より良く描き込みました")
+            follow_atari()
             return 1
         return 0
 

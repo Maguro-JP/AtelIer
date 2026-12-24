@@ -373,6 +373,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             except Exception as e:  # noqa: BLE001
                 failed(f"{type(e).__name__}: {e}")
                 return
+            if tag.get("go_on"):
+                # 描き手は筆を待たずに、裏で続きを考える（アタリの線を引く間の、元の絵の直し）。筆は順番待ちの残りを引き続け、
+                # 次の印の無い工程の絵は、その全部を引き終わるまで今まで通り待つ
+                release()
+                return
 
             def wait_for_tool():
                 if owned() and self._tool_drawing():
