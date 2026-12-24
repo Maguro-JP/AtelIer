@@ -22,6 +22,7 @@
 | Qwen/Qwen2.5-3B-Instruct-GGUF | 同上（大きい方） | Qwen Research License（ライセンスの種類は other。商用の利用に制限がある） | 確かめた（HF の種類）。条文は読んでいない |
 | Real-ESRGAN（x4plus_anime_6B、x4plus） | AI で拡大する | BSD-3-Clause と記憶 | 確かめていない |
 | RTMPose（mmpose の rtmpose-m-body7） | 体の関節を読む | Apache-2.0 と記憶 | 確かめていない |
+| onnx-community/dinov2-small（元は facebook/dinov2-small） | 描き直した手を元の手と見比べる | Apache-2.0（元の模型の配布の頁。変換した配布の頁には書かれていない） | 確かめた（HF） |
 | MediaPipe の手の模型 | 手を読む | Apache-2.0 と記憶 | 確かめていない |
 | U2-Net（rembg 経由） | 背景を外す | Apache-2.0 と記憶（rembg は MIT、確かめた） | 模型は確かめていない |
 | Blender、MPFB（MakeHuman） | 人体と立体の形 | Blender は GPL-2.0 以降、MPFB は GPL-3.0、MakeHuman の基本素材は CC0 と記憶 | 確かめていない |
