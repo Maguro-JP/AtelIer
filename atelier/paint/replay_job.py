@@ -62,7 +62,7 @@ class ReplayJob:
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
                  allow_white: bool = False, under=None, exact: bool = False, light: bool = False, pace_x=None,
-                 broad: bool = False):
+                 broad: bool = False, edge: bool = False):
         self.tool = tool
         # 筆の速さ（人の筆の何倍か。tool_motion.stage_speed の工程と回数の表から窓が入れる）。無ければ tool_motion.PRO_SPEED
         self.pace_x = pace_x
@@ -70,6 +70,8 @@ class ReplayJob:
         # 影・明暗・仕上げのどれも同じ所を SMOOTH_FIT まで合わせた（832×1216 で影と明暗の合計 7,184 秒が 2,979 秒。B-514、B-515）
         self.broad = bool(broad)
         self.light = light              # 明度の効果だけを置くか（影・明暗。#449）。黒か白の膜の濃さだけで暗く・明るくする
+        # 1 画素だけ周りと逆の向きに SHADE_EDGE より離れた所も塗るか（捨てた工程の上を 1 回で塗る筆。粒の揺れより大きい差は残さない）
+        self.edge = edge
         self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
         self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
         self.allow_white = allow_white  # 色の上に紙の白を置いてよいか（ハイライトの白い光だけ）
@@ -169,7 +171,11 @@ class ReplayJob:
         # 仕上げは描き終わりの絵なので、粒の 1 画素も手本に合わせる（向きをそろえると 9〜11 違う点が残った）
         if not self.exact:
             sm = _blur(d, 1)
-            d = np.where(sm < 0, np.minimum(d, 0.0), np.maximum(d, 0.0))
+            one = np.where(sm < 0, np.minimum(d, 0.0), np.maximum(d, 0.0))
+            if self.edge:
+                from atelier.paint.pro_layers import SHADE_EDGE
+                one = np.where(np.abs(d).max(axis=2, keepdims=True) > SHADE_EDGE, d, one)
+            d = one
         # 色ごとに要る不透明度: 暗くする色は b / b（色 0 まで下げてよい）、明るくする色は 255 - b まで上げてよい
         need = np.where(d < 0, -d / np.maximum(b, 1.0), d / np.maximum(255.0 - b, 1.0)).max(axis=2)
         a8 = np.clip(np.ceil(need * 255.0), 1, 255)

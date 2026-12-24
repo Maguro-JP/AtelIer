@@ -80,6 +80,7 @@ class AiResultsMixin:
                         # 道具で工程を描いた回（既定の経路）も同じ。検品の写しを手本に道具で描き直すと（_put_pro_final →
                         # tool_draw_final）、清書で止まった回に写しの色の「塗り」が足され、描いた絵が崩れて終わった。
                         # 名前だけを、まだ描いている工程を描き終えたあとに足す
+                        self._tool_settle_left()
                         self._tool_queue().add("名前", lambda: self._tool_note("（検品を通っていない）"))
                     elif live:
                         # The review PNG is a worker snapshot, not a command to

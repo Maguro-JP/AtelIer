@@ -4215,7 +4215,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = line_drop(i)
         return got is None or got[1] >= got[0] - LINE_KEPT_DROP
 
-    def show_phase(img, i, layer=None, strokes=None, *, pending_save=False, back=False):
+    def show_phase(img, i, layer=None, strokes=None, *, pending_save=False, back=False, split_next=False):
         """構図ラフ・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（構図ラフ・アタリ・線画・清書・塗り）、
         tool は窓の筆の画材（tool_of）。渡すのは工程の絵そのもの（線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵は渡さない。
         アタリのレイヤーには色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡し、アタリの工程の鉛筆の下描き
@@ -4239,7 +4239,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # 工程の絵から分けたレイヤーの分（落ち影・トーン）を外した絵を工程のレイヤーに渡し、続けて工程の絵そのものを
                     # 分けたレイヤーに渡す。分けたレイヤーは工程のレイヤーの上にあり、手本との違いの所だけを持つ
                     from atelier.paint import pro_layers as _pl
-                    show_phase(_pl.split_off(img, split[0], split[1]), i, layer=lay, strokes=strokes, pending_save=pending_save, back=back)
+                    show_phase(_pl.split_off(img, split[0], split[1]), i, layer=lay, strokes=strokes, pending_save=pending_save, back=back, split_next=True)
                     show_phase(img, i, layer=_pl.SPLITS[lay], pending_save=pending_save, back=back)
                     shown_last[0] = key   # 同じ工程の絵がもう一度来ても、分けた 2 枚を描き直さない
                     return
@@ -4259,9 +4259,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total + int(pending_save), "layer": lay, "tool": tool,
                                          **({"draw_on_layer": True} if prefer_quality else {}),
                                          **({"keep_ink": strong_lines} if lay == "塗り" else {}),
-                                         # 見張りが捨てた工程の出力の代わりの、工程の入り口の絵。窓はこの工程のレイヤーを描き直さずに外す
-                                         # （捨てた出力の膜をキャンバスに残さない。B-455）
+                                         # 見張りが捨てた工程の出力の代わりの、工程の入り口の絵。窓は描いた所を塗り戻さず、次に届く絵と
+                                         # 違う所だけを上から塗る（B-532）
                                          **({"back": True} if back else {}),
+                                         # 分けたレイヤー（落ち影・トーン）の絵が、この絵に続けて届く
+                                         **({"split": True} if split_next else {}),
                                          # あとに清書が来る線画: 窓は初めの描き込みだけで終え、描き足しの回は清書に任せる（draft_line_job）
                                          **({"draft_line": True} if pro_cleanup_follows and names[i] == "線画" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
