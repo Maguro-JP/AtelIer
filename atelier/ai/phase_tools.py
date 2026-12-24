@@ -1084,13 +1084,12 @@ def _dust_labels(image, base=None, origin=None):
         return (max(cxs) - min(cxs) >= w * DUST_PATTERN_SPAN
                 and max(cys) - min(cys) >= h * DUST_PATTERN_SPAN)
 
-    cand = lonely(dots)
-    if dots and scattered([k for k in cand if k not in dots] + sorted(rounds)):
-        # 大きい丸い点は、小さい粒や主役のそばの丸い点と合わせて散らばっていれば、模様（大きさの混ざった雪など）とみて残す
-        dots = set()
-        cand = lonely(dots)
-    # 小さい粒が模様かどうかは、大きい点を混ぜずに決める（混ぜると真ん中の大きさがずれて、模様の粒がゴミになる）
-    large, cand = [k for k in cand if k in dots], [k for k in cand if k not in dots]
+    # 64 画素までの塊は、大きい点があっても無くても同じに数える。大きい点を線・主役から外したり混ぜたりすると、
+    # 近くの小さい塊が孤立して見えたり、模様の真ん中の大きさがずれたりして、初めからある小さい粒までゴミになる
+    cand = lonely(set())
+    large = [k for k in lonely(dots) if k in dots] if dots else []
+    if large and scattered(cand + sorted(rounds)):
+        large = []   # 小さい粒や主役のそばの丸い点と合わせて散らばっていれば、模様（大きさの混ざった雪など）とみて残す
     if scattered(cand):
         # 同じくらいの大きさの小さい塊が、画面に広く散らばってたくさんあるのは、
         # ゴミではなく模様（星・雪・雨・背景の質感）。模様と同じ大きさの帯にある塊は
@@ -1163,7 +1162,7 @@ def _base_scene_mask(base):
         from scipy import ndimage
     except Exception:   # noqa: BLE001  scipy が無ければ出どころは見られない
         return None
-    got = _dust_labels(base, origin=base)   # 土台の大きい点は初めからあった物。そのそばの小さい塊も、線のそばの塊と同じに守る
+    got = _dust_labels(base, origin=base)   # 土台自身の大きい点は測らない（64 画素までの塊だけを見る）
     comps = _components(base)
     if got is None or comps is None:
         return None
@@ -1172,10 +1171,8 @@ def _base_scene_mask(base):
     if big == 0 or len(sizes) == 0:
         return None
     cand = set(cand)
-    # 大きな絵の丸い印（汗・遠くの球など）は、清書で 64 画素以下に縮んでも守る
-    rounds, _far = _dust_dots(lab, sizes, big)
     keep = {k for k in range(1, len(sizes) + 1)
-            if k != big and sizes[k - 1] <= DUST_MAX_PIXELS and k not in cand} | rounds
+            if k != big and sizes[k - 1] <= DUST_MAX_PIXELS and k not in cand}
     anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
     if anchor.any():
         filled = ndimage.binary_fill_holes(anchor)

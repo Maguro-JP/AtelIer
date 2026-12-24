@@ -230,6 +230,22 @@ class BigDotTest(unittest.TestCase):
                     dot(d, size, (0.09 + 0.09 * i, 0.1 + 0.12 * (i % 3)), share=5 / 256, fill=(120, 150, 200))
                 self.assertEqual(pt.dust(im)["count"], 0)
 
+    def test_big_dots_of_the_base_do_not_change_how_small_specks_are_counted(self):
+        """散らばる小さい粒を模様とみる真ん中の大きさは、土台に大きい点があっても変わらない。土台の大きい点と重なる粒を先に外すと
+        真ん中がずれ、直す前は残していた粒（42 画素）を清書がゴミとして消した"""
+        for size in SIZES:
+            with self.subTest(size=size):
+                w, h = size
+                base, im = hills(size), hills(size)
+                d = ImageDraw.Draw(im)
+                specks = [(4, 5)] * 6 + [(5, 8), (6, 7)] + [(7, 7)] * 5   # 終わりの 5 つは、土台の大きい点と重なる粒
+                for i, (a, b) in enumerate(specks):
+                    x, y = round(w * (0.08 + 0.065 * i)), round(h * (0.06 + 0.13 * (i % 3)))
+                    d.rectangle([x, y, x + a - 1, y + b - 1], fill=(0, 0, 0))
+                    if (a, b) == (7, 7):
+                        dot(ImageDraw.Draw(base), size, ((x + 3) / w, (y + 3) / h), share=5 / 256)
+                self.assertEqual(pt.dust(im, base=base)["count"], 0)
+
     def test_part_near_the_mask_is_not_a_leftover(self):
         """囲みの中の線とつながっていた瞳は、線を描き直して離れても、後始末で消さない"""
         for size in SIZES:
