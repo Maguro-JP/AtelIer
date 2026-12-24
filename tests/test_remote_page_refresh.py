@@ -61,6 +61,46 @@ class RemotePageRefresh(unittest.TestCase):
         self.assertEqual(self.hits["now"], 1, self.hits)   # 絵が替わっていなければ読み直さない（前は取り直しのたびに読んだ）
         self.assertIn('id="updated">最終更新', d)
 
+    def test_stuck_picture_is_given_up_and_the_newest_one_is_shown(self):
+        """今の絵の 1 枚の応答が来ないままでも、しばらくで見切って一番新しい絵を読む（#640）。見切るまでは最後の絵を
+        出したままにし、待ち行列を作らず、見切った絵が遅れて届いても巻き戻さない"""
+        from unittest import mock
+
+        from atelier.app import phone_server
+        # 画像の読み込みだけを、1 枚目は届く・2 枚目は 40 秒後にやっと届く・3 枚目からは届く形に差し替える（取り直しは本物のまま）
+        fake = """<script>
+window.asked = [];
+window.Image = function () {
+  const img = document.createElement("img");
+  Object.defineProperty(img, "src", {set(url) {
+    const n = window.asked.push(new URL(url, location.href).searchParams.get("rev"));
+    document.documentElement.dataset.asked = window.asked.join(",");
+    const kept = document.getElementById("now").dataset.rev || "";
+    document.documentElement.dataset.before = (document.documentElement.dataset.before || "") + kept + ",";
+    img.dataset.rev = window.asked[n - 1];
+    setTimeout(() => { if (img.onload) img.onload(); }, n === 2 ? 40000 : 50);
+  }});
+  return img;
+};
+</script></head>"""
+        snapshot, n = self.server._snapshot, [0]
+
+        def moving():
+            n[0] += 1
+            self.server.put_status("描いています", "", True, [], now=str(self.pic), current="海", now_rev=n[0])
+            return snapshot()
+        self.server._snapshot = moving
+        with mock.patch.object(phone_server, "PAGE", phone_server.PAGE.replace("</head>", fake, 1)):
+            d = self.dom(60)
+        asked = [int(r) for r in re.search(r'data-asked="([^"]*)"', d).group(1).split(",")]
+        before = re.search(r'data-before="([^"]*)"', d).group(1).split(",")
+        shown = int(re.search(r'<img[^>]*id="now"[^>]*data-rev="(\d+)"|<img[^>]*data-rev="(\d+)"[^>]*id="now"', d).group(1) or 0)
+        self.assertGreater(len(asked), 10, asked)            # 見切ったあとは、また絵が替わるたびに読む
+        self.assertEqual(asked[:2], [1, 2])
+        self.assertTrue(8 < asked[2] < 30, asked)            # 待つ間に来た版は溜めずに飛ばし、一番新しい版を読む
+        self.assertEqual(before[2], "1", before)             # 待つ間も、最後に出せた絵は残っている
+        self.assertGreaterEqual(shown, asked[-2], (shown, asked))   # 40 秒後に届いた 2 枚目に巻き戻らない
+
     def test_idle_polls_slowly(self):
         self.server.put_status("", "", False, [])
         self.dom(10)

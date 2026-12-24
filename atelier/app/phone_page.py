@@ -284,6 +284,10 @@ const POLL_BUSY_MS = 1000, POLL_IDLE_MS = 3000, FETCH_TIMEOUT_MS = 8000;
 let pollTimer = 0, polling = null, again = false, lastOk = 0;
 let nowImg = document.getElementById("now");
 let nowRev = "", nowWant = "", nowLoading = false;
+// 今の絵の 1 枚にも期限を付ける。応答の来ない 1 枚を待ち続けると、あとの絵が 1 枚も出なかった（#640）。
+// 遅い Wi-Fi で毎回打ち切ると絵が替わらなくなるので、見切るたびに倍まで待ち、届いたらかかった時間の倍を次の期限にする
+const NOW_LIMIT_MS = 15000, NOW_LIMIT_MAX_MS = 120000;
+let nowLimit = NOW_LIMIT_MS;
 // 待つ間に入ったら、持っている絵は前の作品の物。次の作品の絵を読み終えるまでは出さない（#582）。
 // nowGen は待つ間に入るたびに進め、前の作品の読み込みが遅れて届いても、今の作品の絵として扱わない
 let nowFresh = false, nowGen = 0;
@@ -294,11 +298,14 @@ function loadNow(rev, force) {
   nowWant = force ? rev + "#" + Date.now() : rev;
   if (nowLoading) return;   // 読み終えたら、待っている一番新しい物を読む
   nowLoading = true;
-  const want = nowWant, gen = nowGen;
+  const want = nowWant, gen = nowGen, began = Date.now();
   const img = new Image();
   img.id = "now"; img.alt = "今描いている絵";
   const done = (ok) => {
+    clearTimeout(cut);
+    img.onload = img.onerror = null;   // 見切った絵が遅れて届いても、新しい絵から巻き戻さない
     nowLoading = false;
+    if (ok) nowLimit = Math.min(NOW_LIMIT_MAX_MS, Math.max(NOW_LIMIT_MS, (Date.now() - began) * 2));
     if (ok && gen === nowGen) {
       nowFresh = true;
       img.hidden = !busy;
@@ -308,6 +315,11 @@ function loadNow(rev, force) {
     }
     if (nowWant !== want) loadNow(nowWant.split("#")[0], nowWant.includes("#"));
   };
+  const cut = setTimeout(() => {   // 前の絵は出したまま見切り、待つ間に替わっていれば一番新しい物だけを読む
+    nowLimit = Math.min(NOW_LIMIT_MAX_MS, nowLimit * 2);
+    img.removeAttribute("src");
+    done(false);
+  }, nowLimit);
   img.onload = () => done(true);
   img.onerror = () => done(false);   // 読めなかった回は前の絵のまま。次の取り直しでまた読む
   img.src = "/now" + q + "&rev=" + encodeURIComponent(want) + "&t=" + Date.now();
