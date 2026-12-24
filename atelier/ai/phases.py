@@ -655,6 +655,13 @@ def _severity(flaws) -> float:
         if off is not None:
             total += off
             continue
+        angle = re.search(r"遠近の収束が無い（線の角度の差 (\d+(?:\.\d+)?)", str(f))
+        if angle:
+            from atelier.ai import phase_tools as pt
+            # 差が大きいほど遠近が付いている（pt.VANISH_ANGLE_LEAST 度から崩れではない）。足りない分を重さにする。前は差をそのまま足し、
+            # 良くなった絵を「重くなった」と読んだ（B-680 の確かめで見つけた）
+            total += max(0.0, pt.VANISH_ANGLE_LEAST - float(angle.group(1)))
+            continue
         for n in re.findall(r"（[^）]*?(\d+(?:\.\d+)?)", str(f)):
             if float(n) >= 1:
                 total += float(n)
@@ -701,11 +708,6 @@ def _round_weight(flaws) -> float:
     """仕上げを 1 回り足す前後で比べる、残った崩れ全部の重さ。_severity は 1 未満の数を数えないので、線の途切れ（0〜1。小さいほど良い）は
     10 倍して足し、0.05 縮むと PROGRESS_MIN だけ軽くなるようにする。測るたびの揺れ（0.278 と 0.281 など）は進みに数えない"""
     return sum(_severity([f]) + 10 * sum(float(x) for x in re.findall(r"0\.\d+", str(f)) if "途切れ" in str(f)) for f in flaws)
-
-
-def _flaw_kinds(flaws) -> set:
-    """崩れの文から測った数字を除いた物。数字が揺れても同じ崩れを同じ物として数える"""
-    return {re.sub(r"\d+(?:\.\d+)?", "#", str(f)) for f in flaws}
 
 
 PART_TRIES = len(FIXES) + NO_PROGRESS   # 1 つの手・足・顔を、1 枚の絵の全部の工程で描き直す回数。アタリの強さの段と、後の工程の 1 回分
@@ -4338,7 +4340,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     atari_live: dict = {}   # 画面へ渡したアタリの線（raw: 測った元の絵、lines、rec）。止めて続けた回も、この線から続ける
     judged_hands: list = []   # 判定（Checks.hand_change）がはっきり良いと言って採った手の、絵の大きさに対する割合の枠
     round_low: list = []        # 仕上げの直しを足すと決めた回ごとの、残った崩れの重さの基準（_round_weight）。PROGRESS_MIN 以上軽くなった回だけ下げる
-    round_kinds: set = set()    # その回までに残っていた崩れの種類（_flaw_kinds）。初めて出た種類は、まだ直しを試していない
+    round_seen: set = set()     # その回までに残っていた崩れ（測った数字を含む文）の組。同じ組がまた出たら、次の回も同じになる
+    cleared: dict = {}          # 直って消えたと測ったあとの数え（工程と項目の組ごと）。消えては戻る検品の揺れで、直しを終わりなく足さない
     round_open = [None]         # again が重さを足したあと、直しの工程をまだ足し終えていない（この間に止めたら、足した重さを取り消す）
     round_best: dict = {}       # 一番軽かった回の絵と残った崩れ。直しを足して重くなったら、この絵に戻して終える
     stage_made: dict = {}   # 線の工程（アタリ・線画・清書）を描いたときに模型が返した絵。最後の検品のあとの描き直し（mend_layer）が使う
@@ -4353,14 +4356,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         judged_hands.extend(counts.get("judged_hands") or ())
         atari_live.update(saved.get("atari_live") or {})
         round_low.extend(counts.get("round_low") or ())
-        round_kinds.update(counts.get("round_kinds") or ())
+        round_seen.update(counts.get("round_seen") or ())
+        cleared.update(counts.get("cleared") or {})
+        round_best.update(saved.get("round_best") or {})
 
     def counts_now():
         """直しの数えの控え。工程の途中で止めたら、工程に入ったときの数えを残す（続きはその工程を入り口からやり直す）"""
         return copy.deepcopy({"no_progress": no_progress, "best": best, "composition_mended": composition_mended,
                               "unreadable_hopeless": unreadable_hopeless, "part_tried": part_tried,
                               "judged_hands": judged_hands, "round_low": round_low,
-                              "round_kinds": round_kinds})
+                              "round_seen": round_seen, "cleared": cleared})
 
     def tkey(i, item):
         return f"{i}:{item}"
@@ -4591,7 +4596,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
                         "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
                         "need": plan.need(), "drawn": [*painter.made, *painter.ready], "stage_made": stage_made, "counts": counts_now(),
-                        "atari_live": dict(atari_live), **(extra or {})})
+                        "atari_live": dict(atari_live), "round_best": dict(round_best), **(extra or {})})
 
     def phase_row(i):
         """今の工程（13 の工程の 1 つ）の記録。工程に入るたびに 1 つ作り、その中の確かめ・直しの結果を積む"""
@@ -4604,7 +4609,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             final[i] = row
             history.append(row)
             phase_left[str(i)] = {}
-            for counts in (no_progress, best):   # 直しの数えは工程ごと。前の工程（同じ工程の前の回も）の数えを持ち込まない
+            for counts in (no_progress, best, cleared):   # 直しの数えは工程ごと。前の工程（同じ工程の前の回も）の数えを持ち込まない
                 for key in [x for x in counts if x.startswith(f"{i}:")]:
                     counts.pop(key, None)
             moved.difference_update({x for x in moved if x.startswith(f"{i}:")})
@@ -5542,6 +5547,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             why = "構成の直しはアタリで終えているので、ここでは描き直しません"
         if why is None and no_progress.get(tkey(i, item), 0) >= NO_PROGRESS:
             why = f"この工程で {NO_PROGRESS} 回続けて手を替えても、崩れの重さが変わりませんでした"
+        if why is None and cleared.get(tkey(i, item), 0) >= NO_PROGRESS:
+            why = f"直ったと測ったあとに、同じ崩れが {NO_PROGRESS} 回戻りました"
         if why is None and item in REPORT_ONLY:
             why = REPORT_ONLY[item]
         part_box = (prefer_quality and item in items.REGION_ITEMS and item in covers[i] and names[i] != "仕上げ"
@@ -6341,16 +6348,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # その段で前より軽くならない崩れは、何度戻っても同じ。前はここに止める条件が無く、見張りが捨てるたびに仕上げの初めへ戻り、
             # 同じ筆と同じ直しを終わりなく繰り返した（B-680）。絵はもう工程の入り口（崩れの出る前）に戻してあるので、
             # 崩れた出力だけを捨て、その絵で先へ進む
+            import hashlib
             how = min(attempt, 2)
             nums = [f for f in failures if isinstance(f, (int, float))]
             weight = (nums[0] - nums[1]) * 10 if len(nums) == 2 == len(failures) else _round_weight(failures)
-            low = memo.setdefault("recovery_low", {}).setdefault(stage, {})
-            if how in low and weight > low[how] - PROGRESS_MIN:
-                remaining.pop(failure_key, None)
+            low = memo.setdefault("recovery_low", {}).setdefault(stage, {"seen": set(), "idle": 0})
+            key = (hashlib.md5(rejected.tobytes()).hexdigest(), tuple(sorted(str(f) for f in failures)), how)
+            low["idle"] = low["idle"] + 1 if how in low and weight > low[how] - PROGRESS_MIN else 0
+            if key in low["seen"] or low["idle"] >= NO_PROGRESS:
+                # 描いた物を捨てたことを黙って「完成」にしない。残った崩れとして出す
+                flaw = f"「{failure_stage}」で描いた物が入っていません（どの直し方でも同じ所が崩れるので使いませんでした）"
+                remaining[failure_key] = [flaw]
+                row["recovery_stalled"] = True
                 gate_log.append({"where": f"「{stage}」の出口", "why": [str(f) for f in failures][:5], "stalled": True})
                 say(f"「{stage}」をどの直し方で描き直しても同じ崩れが出るので、崩れた出力は使わず、「{stage}」に入る前の絵で先へ進みます")
                 return False
-            low[how] = weight
+            low["seen"].add(key)
+            low[how] = min(weight, low.get(how, weight))
         if snapshot is not None:
             # 直し方の数で打ち切らない。用意した直し方を使い切ったら初めの直し方に戻り、崩れが軽くなる間は続ける
             method = choices[attempt % len(choices)]
@@ -6822,16 +6836,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return False
         left_now = list(own)   # ここで止めたら、窓と記録（phases.json）にこの崩れを出す
         weight = _round_weight(own)
-        fresh = _flaw_kinds(own) - round_kinds
         lighter = not round_low or weight <= round_low[-1] - PROGRESS_MIN
-        # 軽くならないまま足した回の数。崩れの文が毎回違う（物の名前の読みが揺れる）と fresh はずっと空にならないので、
-        # 直しの中の「進まなかった」と同じく NO_PROGRESS 回続いたら終える
-        idle = round_low.count(round_low[-1]) - 1 if round_low else 0
-        if not lighter and (not fresh or idle >= NO_PROGRESS):
-            # 仕上げの直しを 1 回り足しても、残った崩れが軽くならず、初めて見つかった崩れ（まだ直しを試していない）も無い。
-            # 回数ではなくここで描き終え、通っていない崩れは
-            # 残った崩れとして返す（完成にはしない）。前は崩れの文が 1 字も違わないときだけ止めていた。直しの中の「進まなかった」の数えは
-            # 回り直すたびに 0 へ戻るので、測った数字が 0.01 揺れるだけで、同じ直しを終わりなく足し続けた（B-680）
+        idle = round_low.count(round_low[-1]) if round_low else 0   # 軽くならないまま足した回の数（今の回を含む）
+        left_key = tuple(sorted(own))
+        if left_key in round_seen or (not lighter and idle >= NO_PROGRESS):
+            # 仕上げの直しを足しても、残った崩れが前の回とまったく同じか、NO_PROGRESS 回続けて軽くならなかった（直しの中の
+            # 「進まなかった」と同じ数え方）。通っていない崩れは残った崩れとして返す（完成にはしない）。
+            # 前は崩れの文が 1 字も違わないときだけ止めていた。直しの中の数えは回り直すたびに 0 へ戻るので、
+            # 測った数字が 0.01 揺れるだけで、同じ直しを終わりなく足し続けた（B-680）
             if weight > round_best.get("weight", weight) + PROGRESS_MIN:
                 say("足した直しで崩れが増えたので、一番良かった絵に戻します")
                 st.clear()
@@ -6840,14 +6852,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 remaining.update(copy.deepcopy(round_best["remaining"]))
                 own = left_now = list(round_best["own"])
                 show_phase(st["image"], n - 1)
+                last_row = final.get(n - 1)
+                if last_row is not None:   # 工程の記録も、返す絵とその崩れに合わせる
+                    last_row["image"] = save_img(st["image"], n - 1, f"{names[n - 1]}-一番良い絵")
+                    last_row["after"] = list(own)
             say("直しの工程を足しても、残った崩れが軽くなりません。進みが止まったので、残った崩れを付けて描き終えます: "
                 + "、".join(own[:4]))
             return False
         if weight < round_best.get("weight", float("inf")):
             round_best.update(weight=weight, st={**st, "layers": dict(st["layers"])}, remaining=copy.deepcopy(remaining), own=list(own))
         round_low.append(weight if lighter else round_low[-1])
-        round_kinds.update(fresh)
-        round_open[0] = fresh
+        round_seen.add(left_key)
+        round_open[0] = left_key
         target = again_from(v)
         for k in sorted(set(owners_of_layers)):
             if k in LAYER_MEND_STAGES and k < n - 1:
@@ -7110,6 +7126,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         kk = tkey(i, item)
                         was_moved = kk in moved
                         moved.discard(kk)
+                        if prev and not got_flaws and was_moved:
+                            cleared[kk] = cleared.get(kk, 0) + 1
                         # 責任の判定: この直しで別の項目の崩れが増えていたら、それは新しい
                         # 仕事ではなく、この直しが壊した物。直す前の絵に戻し、この直しの
                         # 失敗として数える（壊した分を別の直しに回して「直った」ことに
@@ -7900,7 +7918,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 工程と工程の間、または最後の検品（again）の途中。今の絵がそのまま、次の工程の入り口の絵
             entry_step = dict(st)
             if round_open[0] is not None:
-                round_kinds.difference_update(round_open[0])
+                round_seen.discard(round_open[0])
                 round_low.pop()   # 直しの工程を足す前なので、続きで「前の回から軽くならなかった」に数えない
             keep_pause("工程の区切りで一時停止", {"between": True})
             progress("paused", left_now)

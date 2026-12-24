@@ -47,7 +47,7 @@ class ProductionRecoveryTest(unittest.TestCase):
         def say(message):
             # 偽の模型の絵は、ほかの検品（色の散り・線の途切れ）を通らない。全部の工程が済んで直しの工程を足し始めたら、
             # 利用者が「止める」を押す（止めのボタンのほかに描き終える道は無い。tests/test_no_step_cap.py）
-            if "直しの工程を足して続けます" in message:
+            if "直しの工程を足して続けます" in message and limit is None:
                 painter.stop = True
 
         with TemporaryDirectory() as d, patch.object(finish_recipes, "render_pass", side_effect=finish), \
@@ -57,6 +57,7 @@ class ProductionRecoveryTest(unittest.TestCase):
                                   checks=Checks, prefer_quality=True, pause_key="pro-recovery")
             except Exception as e:   # noqa: BLE001
                 self.assertEqual(type(e).__name__, "Stopped", e)
+                self.assertTrue(limit is None or len(seen) < limit, "終わらずに、試験の止めで止まった")
                 got = json.loads((Path(d) / "stage" / "phases.json").read_text(encoding="utf-8"))
             saved = pause_keep.state("pro-recovery")
         return got, seen, saved
@@ -88,9 +89,13 @@ class ProductionRecoveryTest(unittest.TestCase):
         limit = 12
         got, seen, _saved = self.draw_job(10 ** 6, limit=limit)
         self.assertLess(len(seen), limit, "同じ崩れのまま仕上げへ戻り続けた")
+        self.assertIsNotNone(got.get("image"))
         self.assertEqual(seen[:3], [0, 1, 2])   # 控えめにする直し方は全部試す
         rows = [r for r in got["history"] if r["phase"] == "仕上げ"]
         self.assertTrue(rows)
+        # 仕上げの筆が入っていないことを、残った崩れとして出す（黙って「完成」にしない）
+        self.assertFalse(got.get("complete"))
+        self.assertTrue(any("描いた物が入っていません" in f for f in got["left"]), got["left"])
 
     def test_engine_describes_blocked_underpaint_as_unfinished(self):
         from atelier.ai.engine import Studio

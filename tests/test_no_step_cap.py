@@ -103,7 +103,7 @@ class NoStepCapTest(TestCase):
         self.assertFalse(got["complete"])
         self.assertTrue(got["left"])   # 直っていない崩れは隠さずに残った崩れとして返す
         self.assertTrue(any("進みが止まった" in m for m in said), said[-5:])
-        self.assertLessEqual(len(rounds), 2, rounds)
+        self.assertLessEqual(len(rounds), phases.NO_PROGRESS + 1, rounds)
 
     def test_unchanged_measure_ends_the_run(self):
         """直しを足しても測った数字が 1 つも変わらない（進みが止まった）なら、回数ではなくそこで描き終える。
