@@ -1,7 +1,7 @@
 {
  "person": {
   "LICENSE": "6ed468e232e17d2a0e89dabdd31e34fd3b3139ccb0c4a8bad76ba1aed063b6a9",
-  "VERSION": "d314528c4dc3accc32e5ccd927a0fb9b9d87b98e5ae0cbd6194923ff5ecbc2bc",
+  "VERSION": "aedbad6d03e77fcba6ad602d1123a703ad744e9ddb3beb874ccc95ee10695de2",
   "casts/body-plans.json": "5b47abd1955a13703b946cefac3fac290f6c8fe1161081f08e7c77eaa1146340",
   "casts/body-types.json": "8ca236a56bf853a4c02f077d8ce2d71002c8b330fa4abcfa898056c948ddb180",
   "casts/brushes.json": "43915409a57cd1be07be41bd83f9370f8e0ff682d1eb2860272e49c24317b35c",
@@ -12,8 +12,8 @@
   "casts/poses.json": "626c27347808465cae1cdc98a12b673b56ed8996dd99e2f7063f7e1ad05b0787",
   "casts/rom.json": "ee358c5107895b56ff80730fc6013d1d8acf6bb016cd6a02be219faa55af977d",
   "character_designer/__init__.py": "b223ce03400a0c26862f74076210cf1f67774a0adb969bc1868b0846ae734dbd",
-  "character_designer/atelier_parts/__init__.py": "e7fba97342174da0cf3c5feaa127a080493e560db408da9c47f961ee6d711b4f",
-  "character_designer/atelier_parts/atari_body.py": "106e48c1983ef43484c9e06ea627e3715b8686cab18095957761191c956184b7",
+  "character_designer/atelier_parts/__init__.py": "713bdf581e78f0ace52102fa6cb28d91b8831b5bc8978edf43160c0737c9e729",
+  "character_designer/atelier_parts/atari_body.py": "ff728e5f53dca7ca8215be3128710dedaedb664bb61370646a16931754a1ff6c",
   "character_designer/atelier_parts/bangs_lines.py": "e27ab01a16d3e4da9014624e09306ebad6aff181c06a9061c133f30fde58ecb8",
   "character_designer/atelier_parts/body_check.py": "1099a462c8339096d54c62a1b6be2ca7ec4241a5349be5c4bbc46bf0f53ddfdd",
   "character_designer/atelier_parts/body_frame.py": "3a044873285fa9f2007154da04c5ad7c50bda0638877eefa871055edc1940625",

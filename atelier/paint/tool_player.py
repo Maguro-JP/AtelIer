@@ -49,7 +49,7 @@ class ToolJob:
     """1 つの工程を道具で描く頼み。kind は line（線の工程）か fill（塗りの工程）、tool は工程の画材（tool_motion.TOOLS の鍵）、
     sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）。
     parts は線の工程で道具を使い分けるときの [(道具, 受け持ちの画素の bool の配列), ...]（清書の G ペンと細いペン）。
-    並びの順に描く。無ければ全部を tool で描く。工程の目安の秒と丁寧さは tool（工程の画材）で決める"""
+    並びの順に描く。無ければ全部を tool で描く。求めるのが重いときは、その並びを返す関数で渡す（裏のスレッドで呼ぶ）。工程の目安の秒と丁寧さは tool（工程の画材）で決める"""
 
     def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None, erase: bool = True, parts=None,
                  plan=None, pace_x=None):
@@ -66,7 +66,9 @@ class ToolJob:
         self.kind, self.tool, self.color = kind, tool, color
         # 消しゴムを使うか。ラフ画は鉛筆で描き重ねるだけで、消しゴムで消して直さない
         self.erase = erase
-        self.parts = [(t, np.asarray(m, bool)) for t, m in parts] if parts and kind == "line" else None
+        # 受け持ちを返す関数でもよい（pro_layers.tool_parts は印の線を全部描いて決め、実寸で 1.5 秒かかる。裏の _prepare で呼ぶ。B-552）
+        self._make_parts = parts if callable(parts) and kind == "line" else None
+        self.parts = None if self._make_parts else self._parts_of(parts)
         h, w = self.sample.shape[:2]
         self.below = rgb_on_white(below) if below is not None else np.full((h, w, 3), 255, np.uint8)
         self.region = None
@@ -81,9 +83,15 @@ class ToolJob:
         # 塗りのレイヤーは固有色だけ、影は暗い所だけを持たせる（atelier/paint/pro_layers.py の layer_target）
         self.aim = aim
 
+    def _parts_of(self, parts):
+        return [(t, np.asarray(m, bool)) for t, m in parts] if parts and self.kind == "line" else None
+
     def _prepare(self):
-        """塗りの手本を、筆で出せない 1〜2 画素のざらつきをならした物にし（fill_ops.smooth_colors）、塗る所を決める。近さもこの手本で測る
-        （ならさずに追うと、ざらつきの 1 画素ごとに別の色で点を打ち、何千色も持ち替えた）。裏のスレッドで 1 回だけ行う"""
+        """重い用意を裏のスレッドで 1 回だけ行う。線の工程は、道具ごとの受け持ち（関数で渡された parts）を求める。
+        塗りの手本を、筆で出せない 1〜2 画素のざらつきをならした物にし（fill_ops.smooth_colors）、塗る所を決める。近さもこの手本で測る
+        （ならさずに追うと、ざらつきの 1 画素ごとに別の色で点を打ち、何千色も持ち替えた）"""
+        if self._make_parts is not None:
+            self.parts, self._make_parts = self._parts_of(self._make_parts()), None
         if self._prepared:
             return
         from atelier.paint.fill_ops import smooth_colors

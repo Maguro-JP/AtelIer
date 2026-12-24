@@ -264,7 +264,7 @@ class ProFinishCompositeTest(unittest.TestCase):
         self.assertEqual(0, int(bad.sum()), "仕上げを重ねた見え方が手本から外れた画素")
 
     def test_finish_ends_the_color_picking_rounds_with_per_value_colors(self):
-        """B-425: 模型の絵の粒（ばらばらの値）のある仕上げで、色を選ぶ回（k 平均）は PASSES_MAX 回までにし、残りは値ごとの色で
+        """B-425: 模型の絵の粒（ばらばらの値）のある仕上げで、色を選ぶ回（_film_faces）は PASSES_MAX 回までにし、残りは値ごとの色で
         合わせ切る。前は残りが 1 画素でも減る間は色を選ぶ回を続け、1 回に数画素しか減らず、768×512 の仕上げが終わらなかった"""
         from atelier.paint import human_paint as hp
         from atelier.paint.refine_ops import FINISH_TOL
@@ -277,14 +277,15 @@ class ProFinishCompositeTest(unittest.TestCase):
         goal[box] = b[box] * 0.85 + 18 + rng.normal(0, 6, b[box].shape)
         goal = Image.fromarray(np.clip(goal, 0, 255).astype(np.uint8))
         calls = []
-        real = hp._palette
+        real = hp._film_faces
 
-        def spy(values, *args, **kw):
-            calls.append(len(values))
-            return real(values, *args, **kw)
+        def spy(goal_px, base, pending, *args, **kw):
+            calls.append(len(pending))
+            return real(goal_px, base, pending, *args, **kw)
         job = ReplayJob(below, goal, np.zeros((H, W, 4), np.uint8), below=below, allow_white=True, exact=True)
-        with mock.patch.object(hp, "_palette", spy):
+        with mock.patch.object(hp, "_film_faces", spy):
             _run(job)
+        self.assertGreater(len(calls), 0, "色を選ぶ回を通っていない（試せていない）")
         self.assertLessEqual(len(calls), hp.PASSES_MAX, f"色を選ぶ回が {len(calls)} 回続いた（残り {calls[-6:]}）")
         L = job.layer_rgba().astype(np.float32)
         a = L[..., 3:4] / 255.0

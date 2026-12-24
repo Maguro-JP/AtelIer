@@ -7,6 +7,7 @@
 """
 import os
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -69,6 +70,15 @@ class ProPaintWindowResponsiveTest(unittest.TestCase):
         # 手本作り（1024×1536 のぼかしと粒で 0.14 秒）まで画面の止まりに数え、アプリの止まりと見分けられなかった
         second = _picture(2, (230, 180, 150))
 
+        # 線の芯の計算も、手本と同じく裏のスレッドで行う（工程の用意の CPU 時間の半分だった。B-552）
+        from unittest import mock
+        from atelier.paint import pro_layers as pro
+        cores, real = [], pro.ink_core
+        watch = mock.patch.object(pro, "ink_core",
+                                  lambda *a: (cores.append(threading.current_thread() is threading.main_thread()), real(*a))[1])
+        watch.start()
+        self.addCleanup(watch.stop)
+
         def begin():
             index, job = w._tool_prepare(second, "塗り", "brush", previous=first)
             got["name"], got["job"] = w.canvas.layers[index].name, job
@@ -100,9 +110,40 @@ class ProPaintWindowResponsiveTest(unittest.TestCase):
         self.assertEqual("塗り（直し）", got.get("name"))
         self.assertTrue(got["job"]._started, "120 秒で塗り始めなかった")
         self.assertIsNone(player.error)
+        self.assertEqual([False], cores, "線の芯を画面のスレッドで求めた（または 1 回でない）")
         worst = max(gaps)
         print(f"\n画面のスレッドが止まった一番長い秒: {worst:.2f}（時計 {len(gaps)} 回）", file=sys.stderr)
         self.assertLessEqual(worst, MOST, f"画面のスレッドが {worst:.2f} 秒止まった（Windows では「応答なし」になる）")
+
+    def test_ink_parts_are_measured_off_the_window_thread(self):
+        """清書の道具ごとの受け持ち（印の線を全部描いて決める。実寸で 1.5 秒）を、画面のスレッドで求めない（B-552）"""
+        from unittest import mock
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.stroke_render import render
+        w = self.w
+        w.canvas.new_canvas(400, 600)
+        w.PRO_TOOL_THREADED = True   # 窓と同じく、道具の計算を別のスレッドで行う（setUp は step で進める試験のために切っている）
+        w._pro_tool_queue = None
+        strokes = [{"tool": t, "width": wide, "color": (20, 20, 20), "points": [(40.0 + k, y, 1.0) for k in range(0, 300, 3)]}
+                   for t, wide, y in (("gpen", 5.0, 100.0), ("pen", 2.0, 200.0), ("gpen", 5.0, 300.0))]
+        img = render(strokes, (400, 600))
+        tag = {"layer": "清書", "phase": "清書", "tool": "gpen", "strokes": strokes}
+        asked = []
+        real = pro.tool_parts
+        with mock.patch.object(pro, "tool_parts",
+                               lambda *a: (asked.append(threading.current_thread() is threading.main_thread()), real(*a))[1]):
+            w.tool_draw_phase(img, tag)
+            queue = w._tool_queue()
+            end = time.monotonic() + 60
+            while queue.player.ops_given == 0 and time.monotonic() < end:   # 初めの線が届くまで（受け持ちはその前に決まる）
+                self.qapp.processEvents()
+                time.sleep(0.005)
+            given = queue.player.ops_given
+            queue.finish()
+        self.assertEqual(len(strokes), given, "清書を引き始めなかった")
+        self.assertEqual([], w._tool_queue().failures)
+        self.assertEqual([False], asked, "道具の受け持ちを、画面のスレッドで求めた（または 1 回でない）")
+        self.assertEqual(["gpen", "pen"], [t for t, _ in real(tag, img.size, (400, 600))])
 
 
 if __name__ == "__main__":
