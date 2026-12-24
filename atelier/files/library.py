@@ -296,7 +296,7 @@ class Library:
     # ---- 保存先と合わせる（ファイルの側を正とする） ----
     def scan(self, root) -> dict:
         """保存先のファイルと索引を比べる（裏の糸で呼ぶ。索引は読むだけで変えない）。
-        返すのは、索引に無いファイルの新しい行（new）と、ファイルの無い作品の行の id（gone）"""
+        返すのは、索引に無いファイルの新しい行（new）と、ファイルの無い作品の行（gone。id と、そのとき見た道）"""
         from atelier.files import storage
         from atelier.ai.finishers import embedded
         rows = list(self.items)
@@ -340,12 +340,17 @@ class Library:
                         "seed": meta.get("seed"), "rating": NONE, "flags": [], "tags": [],
                         "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "",
                         "seen": True, "unfinished": storage.is_unfinished(f, meta)})
-        gone = [i["id"] for i in rows if i["kind"] == "work" and not exists(i) and _folder_reachable(i)]
+        gone = {i["id"]: i["path"] for i in rows if i["kind"] == "work" and not exists(i) and _folder_reachable(i)}
         return {"new": new, "gone": gone}
 
     def apply(self, found: dict) -> bool:
-        """scan の結果を索引に映す（画面の糸で呼ぶ）。変わったら True"""
-        gone = set(found.get("gone") or [])
+        """scan の結果を索引に映す（画面の糸で呼ぶ）。変わったら True。
+        裏の走査から映すまでの間に、絵が元の場所に戻る・行が別の場所に付け替わることがある。id だけで外すと、
+        絵があるのに評価・タグ・メモ・作品 ID が消えた（#637）。外す行は、同じ道のまま今も無いかをもう一度見る。
+        フォルダーごと見えない行（外付けを外している間など）は、どこから呼ばれても外さない（#573）"""
+        seen = found.get("gone") or {}
+        gone = {i["id"] for i in self.items if i["id"] in seen and i["path"] == seen[i["id"]]
+                and not exists(i) and _folder_reachable(i)}
         new = list(found.get("new") or [])
         if not gone and not new:
             return False

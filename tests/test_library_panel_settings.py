@@ -37,6 +37,58 @@ class LibraryPanelSettings(Flow):
         row = next(i for i in range(view.count()) if view.item(i).data(Qt.UserRole) == item_id)
         return self.panel._menu(view, view.visualItemRect(view.item(row)).center(), run=False)
 
+    def test_refresh_keeps_the_rows_of_a_detached_folder(self):
+        """外付けを外している間に一覧を並べ直しても、そこの作品の評価とタグを索引から消さない（#573、#637）。
+        ファイルが無い間は並べず、つなぎ直したら同じ行がまた並ぶ"""
+        from atelier.files.library import LIKE, Library
+        ext = self.d / "external"
+        ext.mkdir()
+        entry = self.work("external/kept.png", "sea")
+        self.w.library.rate(entry["id"], LIKE)
+        self.w.library.set_tags(entry["id"], ["blue"])
+        deleted = self.work("deleted.png", "sky")
+        shown = lambda: [self.panel.works.item(i).data(Qt.UserRole) for i in range(self.panel.works.count())]  # noqa: E731
+        ext.rename(self.d / "parked")
+        (self.d / "deleted.png").unlink()
+        self.panel.refresh()
+        self.assertNotIn(entry["id"], shown())
+        rows = {i["id"]: i for i in Library(self.w.library.root).items}
+        self.assertNotIn(deleted["id"], rows)   # 同じ場所でファイルだけ消した絵は、前と同じく外す
+        self.assertEqual((rows[entry["id"]]["rating"], rows[entry["id"]]["tags"]), (LIKE, ["blue"]))
+        (self.d / "parked").rename(ext)
+        self.panel.refresh()
+        self.assertIn(entry["id"], shown())
+
+    def test_late_translation_does_not_overwrite_a_later_edit(self):
+        """遅い翻訳が、同じ作品の後の編集を上書きしない（#620）。別の作品の編集はそれぞれ残る"""
+        from atelier.files.library import Library
+        a, b = self.work("a.png", "sea"), self.work("b.png", "sky")
+        jobs = []
+        words = mock.Mock(ask=True)
+        words.to_prompt.side_effect = lambda t: {"赤い髪": "red hair", "水彩": "watercolor", "海": "sea"}[t]
+        tags = lambda e: next(i for i in Library(self.w.library.root).items if i["id"] == e["id"])["tags"]  # noqa: E731
+
+        def finish(i):
+            work, done = jobs[i]
+            done(work())
+        with mock.patch.object(self.w.studio, "words", words), \
+             mock.patch.object(self.w, "in_background", lambda work, done: jobs.append((work, done))):
+            self.panel.tag(a["id"], "赤い髪")       # 0: 訳し終わる前に
+            self.panel.tag(b["id"], "海")           # 1: 別の作品
+            self.panel.tag(a["id"], "blue eyes")    # 同じ作品を英語で直した（すぐ残る）
+            self.assertEqual(tags(a), ["blue eyes"])
+            finish(0)
+            finish(1)
+            self.assertEqual((tags(a), tags(b)), (["blue eyes"], ["sea"]))
+            self.panel.tag(a["id"], "赤い髪")       # 2
+            self.panel.tag(a["id"], "水彩")         # 3: 後の頼みが先に返る
+            finish(3)
+            jobs[2][1](RuntimeError("訳せない"))    # 古い頼みの失敗も、元の言葉で上書きしない
+            self.assertEqual(tags(a), ["watercolor"])
+            self.panel.tag(a["id"], "赤い髪")       # 4: 後の編集が無ければ、前と同じく残る
+            finish(4)
+            self.assertEqual(tags(a), ["red hair"])
+
     def test_taste_tab_is_gone_and_taste_is_counted_behind(self):
         from atelier.app.settings import SettingsDialog
         from atelier.files.library import DISLIKE, LIKE

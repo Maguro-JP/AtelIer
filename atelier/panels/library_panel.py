@@ -300,6 +300,7 @@ class LibraryPanel(QWidget):
         super().__init__()
         self.w = w
         self._icons: dict = {}   # 絵の道 → ((時刻, 大きさ), 小さな絵)
+        self._tag_turn: dict = {}   # 作品の id → 言葉を付けた回（遅い訳が後の編集を上書きしないように）
         self.refresh_hooks: list = []   # 拡張が tabs に足したタブを、並べ直すたびに作り直す関数
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 4, 6, 6)
@@ -742,9 +743,11 @@ class LibraryPanel(QWidget):
         from atelier.ai.own_style import favorites
         self._favs = set(favorites())   # 1 回だけ読み、並べる絵ごとに読み直さない
         lib = self.w.library
-        # 保存先のファイルを正とする。ファイルの無くなった作品の行は索引から外す（「ファイルが無い」で並べて残さない）
-        lib.apply({"gone": [i["id"] for i in lib.listing() if not exists(i)]})
-        rows = lib.listing()
+        # 保存先のファイルを正とする。ファイルの無くなった作品の行は索引から外す（「ファイルが無い」で並べて残さない）。
+        # 外付けを外している間などフォルダーごと見えない作品は、並べないだけで索引には残る（外すかは apply が決める）
+        gone = {i["id"]: i["path"] for i in lib.listing() if not exists(i)}
+        lib.apply({"gone": gone})
+        rows = [i for i in lib.listing() if i["id"] not in gone]
         shown = visible_works(rows, self.period_key(), self.hidden_folders())
         for view, got in ((self.works, shown), (self.docs, lib.docs())):
             view.clear()
@@ -1051,11 +1054,15 @@ class LibraryPanel(QWidget):
                 return
         words = [t for t in text.replace("、", ",").split(",")]
         tr = self.w.studio.words
+        # 作品ごとに、最後に確かめた編集だけを残す。訳し終わる前に同じ作品を直すと、遅れて返った訳が後の編集を上書きした（#620）
+        turn = self._tag_turn[item_id] = self._tag_turn.get(item_id, 0) + 1
 
         def work():
             return [tr.to_prompt(t) if _has_ja(t) else t for t in words]
 
         def done(tags):
+            if self._tag_turn.get(item_id) != turn:
+                return
             if isinstance(tags, BaseException):
                 tags = words   # 訳せなければ書いた言葉のまま残す
             self.w.library.set_tags(item_id, tags)
