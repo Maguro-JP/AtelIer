@@ -141,6 +141,46 @@ class DetailInsetTest(unittest.TestCase):
         self.assertGreater(fine, 50)
         self.assertGreater(seen / fine, 0.95, f"細い筆のコマ {fine} のうち、枠が出たのは {seen}")
 
+    def test_plus_brush_tells_strokes_apart(self):
+        """Plus の塗りの筆（ColorReplay）が、離れた細かい所を次々と塗る間も枠と小窓が出る。前は、離れた短い線が 1 本の長い線に
+        数えられ、枠がほとんど出なかった（B-591）"""
+        from atelier.paint import brush_reveal
+        from atelier.paint.plus_reveal import ColorReplay
+        size = (900, 900)
+        pic = Image.new("RGB", size, "white")
+        p = ImageDraw.Draw(pic)
+        for k in range(60):   # 絵の全体に散らばった小さな点
+            x, y = 40 + (k * 337) % 820, 40 + (k * 211) % 820
+            p.ellipse((x, y, x + 5, y + 5), fill=(200, 60, 60))
+        c = make_canvas(*size)
+        d = self.detail(c)
+        player = brush_reveal.Player(c)
+        player.final, player._replay = pic, ColorReplay(Image.new("RGB", size, "white"), pic)
+        player._pace_last, player._pace_from, player._pace_budget = None, None, 0.0   # _start が始めに置く値
+        player._replay.pace_px_s, player._replay.travel_px_s = 400.0, 2000.0
+        player.timer.start(60000)   # 描いている間と同じ（止まっていると、筆を上げるたびに消す）。コマは下で進める
+        self.addCleanup(player.timer.stop)
+        now, fine, seen = [10.0], 0, 0
+        from unittest.mock import patch
+        with patch("time.monotonic", lambda: now[0]):
+            for _ in range(20000):
+                now[0] += 1 / 60
+                d.clock.t += 1 / 60
+                try:
+                    got = player._paced_step(400.0)
+                except StopIteration:
+                    break
+                if got is None:
+                    continue
+                player._tip(got[1])
+                if got[1] is not None and 2 * got[1][2] * c.zoom() <= 6.0:
+                    fine += 1
+                    seen += d.visible()
+            else:
+                self.fail("描き終えない")
+        self.assertGreater(fine, 50)
+        self.assertGreater(seen / fine, 0.95, f"細い筆のコマ {fine} のうち、枠が出たのは {seen}")
+
     def test_medium_brush_in_small_area_shows(self):
         c = make_canvas(1200, 1200)
         d = self.detail(c)
