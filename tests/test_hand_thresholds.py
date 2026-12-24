@@ -116,5 +116,39 @@ class FingerCountAgreementTest(unittest.TestCase):
         self.assertTrue(any(b.startswith("指を数えられない（切った線ごとに数が揺れる") for b in bad), bad)
 
 
+class PaleGround(unittest.TestCase):
+    """手の色に近い淡い壁の前の手。指の間から見える壁を指と数えない。足りない指も、壁で埋めて数えない（B-548）"""
+
+    PALM = np.array([252.0, 235.0, 215.0])
+    WALL = np.array([250.0, 205.0, 180.0])     # 手のひらとの RGB の差の和は 67。手の色とみる幅の中にある
+    LINE = np.array([110.0, 70.0, 60.0])
+
+    def fan(self, fingers):
+        """指を fingers 本立てた手の絵と、模型が置く 4 本の点（指が何本でも 4 本に置く）"""
+        a = np.empty((448, 448, 3))
+        a[:] = self.WALL
+        xs = np.linspace(130, 300, fingers)
+        a[260:400, 116:314] = self.PALM
+        for x in xs:
+            a[100:262, int(x) - 14:int(x) + 14] = self.LINE
+            a[103:262, int(x) - 12:int(x) + 12] = self.PALM
+        lm = np.zeros((21, 2))
+        lm[0] = (215, 400)
+        for k, i in zip((5, 9, 13, 17), np.linspace(0, fingers - 1, 4).round().astype(int)):
+            for j in range(4):
+                lm[k + j] = (xs[i], 260 - 48 * j)
+        return a, lm
+
+    def test_wall_between_the_fingers_is_not_a_finger(self):
+        a, lm = self.fan(4)
+        got = hands.count_fingers(a, lm, self.PALM)
+        self.assertEqual(4, got["count"], got)
+
+    def test_an_extra_finger_before_the_same_wall_is_still_counted(self):
+        a, lm = self.fan(5)
+        got = hands.count_fingers(a, lm, self.PALM)
+        self.assertEqual(5, got["count"], got)
+
+
 if __name__ == "__main__":
     unittest.main()

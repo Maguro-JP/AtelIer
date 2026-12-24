@@ -102,6 +102,36 @@ class SmallEyesTest(unittest.TestCase):
         self.assertIs(same, self.before)
         self.assertEqual(major, self.major)
 
+    def test_lines_around_a_small_face_stay_apart(self):
+        """全身の絵の小さな顔で、3 画素おきの前髪の線の間に紙の白が残り、開いた口が閉じた輪になる。
+        道の点は変えず（画面の筆も同じ道をなぞる）、体の線と、大きく写った顔の線は元の太さのまま（B-544）"""
+        from atelier.ai import scene_strokes
+        from atelier.paint import stroke_render
+        close = trace_lines.close_up(EYES, None, SIZE)
+        hair = [[(380.0 + 3 * k, 150.0), (380.0 + 3 * k, 200.0)] for k in range(10)]
+        body = [(300.0, 600.0), (300.0, 900.0)]
+        before = scene_strokes.ink(Image.new("RGB", SIZE, "white"), hair + [body], "pen", major_count=11)
+        after = scene_strokes.fit_close(before, close)
+        self.assertEqual([[p[:2] for p in s["points"]] for s in after], [[p[:2] for p in s["points"]] for s in before])
+        self.assertEqual(after[-1], before[-1])
+
+        def white(strokes):
+            sheet = np.asarray(stroke_render.render(strokes, SIZE).convert("L"))
+            return float(np.mean(sheet[165:185, [381 + 3 * k for k in range(9)]] > 200))
+        self.assertLess(white(before), 0.1)
+        self.assertGreater(white(after), 0.9)
+        self.assertIsNone(trace_lines.close_up({"left_eye": (600, 300), "right_eye": (300, 300)}, None, SIZE))
+
+        # 口の中と肌の境は色が近く、なぞりは下の縁を落とす。縁が見えるときだけ閉じる
+        picture = Image.new("RGB", (120, 80), (250, 228, 216))
+        ImageDraw.Draw(picture).ellipse((40, 30, 70, 50), fill=(236, 150, 150))
+        arc = ring(55, 40, 15, 10, 150, 390)
+        closed = trace_lines._closed_rings(picture, [[list(arc), False, False]], (30, 20, 80, 60))[0][0]
+        self.assertEqual(closed[0], closed[-1])
+        self.assertGreater(covered([closed], ring(55, 40, 15, 10)), 0.95)
+        plain = trace_lines._closed_rings(Image.new("RGB", (120, 80), (250, 228, 216)), [[list(arc), False, False]], (30, 20, 80, 60))
+        self.assertEqual(plain[0][0], list(arc))
+
 
 if __name__ == "__main__":
     unittest.main()

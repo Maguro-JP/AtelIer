@@ -220,6 +220,87 @@ def composition(image, *, detail=False):
     return paths[:24 - len(focal) - len(floor_paths)] + focal + floor_paths, masses, 0
 
 
+MAIN_NEAR = 0.02     # 構図の大きな形の境目とみる、境目からの距離（割合、短い辺。境目は縮めた絵で測り、角を落としてあるので数画素ずれる。私の推測）
+MAIN_SHARE = 0.5     # 点のこの割合より多くが大きな形の境目に乗る線を、主の線とみる（私の推測）
+MAIN_LONG = 0.4      # 端から端の広がりがこれより大きい線（割合、短い辺）は、大きな形の境目に乗らなくても主の線とみる（柱・天井の角・棚板。私の推測）
+
+
+def main_first(paths, major, structure, size):
+    """元絵からなぞった線（paths。前から major 本が長い線）を、構図の大きな形（structure。composition の道）の輪郭から先に並べ、
+    その本数と一緒に返す。長さだけで主の線を決めると、部屋の小物や布のひだまで外の輪郭と同じ太さになり、何が大きな形か読めない"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy.ndimage import distance_transform_edt
+
+    w, h = size
+    sheet = Image.new("L", (w, h), 0)
+    pen = ImageDraw.Draw(sheet)
+    for path in structure:
+        if len(path) >= 2:
+            pen.line([tuple(p[:2]) for p in path], fill=255, width=1)
+    marks = np.asarray(sheet) > 0
+    unit = min(w, h)
+    near = distance_transform_edt(~marks) <= MAIN_NEAR * unit if marks.any() else marks
+    main, fine = [], []
+    for path in paths[:major]:
+        dots = np.asarray(sh.densify([tuple(p[:2]) for p in path], 1.0))
+        x, y = np.rint(dots).astype(int).T
+        reach = math.hypot(*np.ptp(dots, axis=0))   # 広がり。道のりで見ると、小さな箱の一周が柱と同じ長さになる
+        on = near[y.clip(0, h - 1), x.clip(0, w - 1)].mean() > MAIN_SHARE
+        (main if on or reach >= MAIN_LONG * unit else fine).append(path)
+    if not main:   # 大きな形が読めない絵は、長さで決めた主の線のまま
+        return list(paths), major
+    return main + fine + list(paths[major:]), len(main)
+
+
+FAINT_SIGMA = 2.0    # 薄い境目を測るぼかしの幅（画素。薄い色の差は、紙の目やノイズに埋もれるので広めにならす。私の推測）
+FAINT_LOW, FAINT_HIGH = 0.012, 0.03   # 薄い境目の強さ（0〜1 の色の差。trace_lines の EDGE_LOW・EDGE_HIGH より弱い段まで見る。私の推測）
+FAINT_LEAST = 0.15   # 足す薄い境目の長さの下限（割合、短い辺。0.1 では、部屋の床の影と布のむらが短い線になった。私の推測）
+
+
+def faint_borders(reference, paths, structure):
+    """かすんだ遠い山の稜線のような、色の差が薄くて trace_lines が線とみない境目を、元の絵の画素の上でなぞった道。
+    薄い境目を絵全体で拾うと壁の濃淡や雲のむらまで線になるので、大きな色の塊の境目（structure。composition の道）に沿う所だけを見る。
+    structure は縮めた絵の粗い道なので、それ自体は引かず、近くにある元の絵の境目を引く。引いた線（paths）のそばは足さない"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy.ndimage import binary_dilation, distance_transform_edt
+    from skimage.feature import canny
+    from skimage.morphology import skeletonize
+
+    from atelier.ai import figure_ink, trace_lines
+
+    w, h = reference.size
+    unit = min(w, h)
+
+    def away(lines):
+        sheet = Image.new("L", (w, h), 0)
+        pen = ImageDraw.Draw(sheet)
+        for line in lines:
+            if len(line) >= 2:
+                pen.line([tuple(p[:2]) for p in line], fill=255, width=1)
+        marks = np.asarray(sheet) > 0
+        return distance_transform_edt(~marks) if marks.any() else np.full((h, w), np.inf)
+
+    rgb = np.asarray(reference.convert("RGB"), np.float32) / 255.0
+    edges = np.logical_or.reduce([canny(rgb[..., c], sigma=FAINT_SIGMA, low_threshold=FAINT_LOW, high_threshold=FAINT_HIGH)
+                                  for c in range(3)])
+    # 赤・緑・青の境目は 1〜2 画素ずれて梯子になり、稜線が短く切れるので、太らせて 1 本の芯にする（薄い所は線がまばらで、隣の線とはくっつかない）
+    edges = figure_ink._prune_spurs(skeletonize(binary_dilation(edges, np.ones((3, 3), bool))), trace_lines.SPUR * unit)
+    edges &= away(paths) > trace_lines.MISSED_TOUCH
+    along = away(structure) <= MAIN_NEAR * unit
+    chains = []
+    for c in figure_ink._chains(edges):
+        y, x = np.asarray(c).T
+        if len(c) >= 2 and along[y, x].mean() > MAIN_SHARE:   # 線ごとに選ぶ（粗い道が離れた所で稜線を切ると、点々の線になる）
+            chains.append([(float(x), float(y)) for y, x in figure_ink._smooth(c, trace_lines.SMOOTH)])
+    linked = trace_lines._link(chains, trace_lines.LINK_GAP * unit)
+    least = FAINT_LEAST * unit
+    kept = trace_lines._trim_doubles([p for p in trace_lines._cut_light(reference, linked, scene=True)
+                                      if sum(math.dist(a, b) for a, b in zip(p, p[1:])) >= least], (w, h), shortest=least)
+    return [trace_lines.fit(p) for p in kept]
+
+
 def _drawing_order(points, *, closed):
     """Start at the upper end, or at the left end of a nearly level line."""
     if closed:
@@ -342,6 +423,10 @@ GPEN_KEEP = 1.2        # ならした道が線画の道から離れてよい距�
 GPEN_BODY = (0.7, 0.16)   # 線の胴の筆圧（両端の間の一番細い所と、真ん中の膨らみ）。胴を一番太い所より細くし、重なりの所だけを太らせる（私の推測）
 GPEN_SWELL = 0.3       # 重なりの所（ほかの線の端が触れる所）で足す筆圧。G ペンは線が合わさる所で筆圧が掛かりインクが溜まる（私の推測）
 GPEN_SWELL_REACH = 2.5  # 太らせる範囲（その線の太さの何倍の距離か）（私の推測）
+CLOSE_POWER = 0.7      # 小さく写った顔の周りで線を細くする割合（close_up の大きさの比の何乗か）。比のまま（1 乗）では 1 画素を切り、線が灰色に薄れる（私の推測）
+CLOSE_REACH = (1.3, 2.5)   # 細くする広さ（2 つの目の間の倍）。内側まで一番細く、外側で元の太さに戻る。前髪まで入り、頭の外の縁と肩では体の線の太さへ戻る（私の推測）
+CLOSE_BOLD = 0.6       # 清書の上まぶたと G ペンの線（顔・髪・服の形の輪郭）の細り方（割合の何乗か）。ほかの線と同じだけ細くすると、全身を見たとき顔だけが薄く抜けた（私の推測）
+CLOSE_LEAST = 1.0      # 細くした線の下限（画素）。これより細いと縁の薄い画素だけになり、途切れて見える（私の推測）
 # 入り抜きと強弱（2026-12-13、利用者の指摘「線画のクオリティが低すぎる」「全然魅力が見せれてない」）。実寸の剣士の絵で、清書の
 # 細いペンの線（105 本、全体の 6 割）が筆圧一定で両端まで同じ太さの管になり、開いた線のうち入り抜きのある線は 16% だった。
 # 線画の鉛筆も全部が 1.8 画素の 1 つの太さで、紙の目で点線に割れた。人のペン入れは、離れた端を払って細くし、外の輪郭を太く、
@@ -549,7 +634,7 @@ def _joints(paths, reach):
     return out
 
 
-def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=None, light=None, reference=None):
+def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=None, light=None, reference=None, close=None):
     """清書の G ペンのストローク。道は線画の道をならした物（線画から GPEN_KEEP 画素の内）、太さは外の輪郭・中の長い線・細部の
     3 段、筆圧は入り抜きのある形（gpen_pressure）。線の色は墨 1 色"""
     from atelier.paint import tool_motion
@@ -640,7 +725,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
                  "lower": max(GPEN_TIP_PX * 2, 0.5 * max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)),
                  "iris": max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)}
         # 顔の中の線なので細いペンで引く（太さの段はそのまま）
-        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "pen", width_of=lambda tier: round(tiers[tier], 2))
+        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "pen", width_of=lambda tier: _eye_width(tiers[tier], close, CLOSE_BOLD if tier == "lid" else 1.0))
     return strokes
 
 
@@ -785,17 +870,60 @@ def _close_width(w, h):
     return round(max(CLOSE_WIDTH, CLOSE_WIDTH * min(w, h) / 832), 2)
 
 
-def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None, even=False):
+def close_scale(close):
+    """小さく写った顔の周りの線の太さの割合（1 以下）。close は trace_lines.close_up の (中心の横, 縦, 目の間, 大きさの比) か None"""
+    return 1.0 if close is None else min(1.0, close[3] ** CLOSE_POWER)
+
+
+def _eye_width(width, close, keep=1.0):
+    """目の線の太さ（画素）。小さく写った顔では、顔の大きさに合わせて CLOSE_LEAST まで細くする。keep を 1 より小さくすると細り方を弱める"""
+    return round(max(width * close_scale(close) ** keep, min(width, CLOSE_LEAST)), 2)
+
+
+def fit_close(strokes, close, bold=None):
+    """小さく写った顔の周りを、顔の大きさに合う細さで引く。太さは紙の大きさから決めるので、全身の絵の 9 画素の瞳や
+    数画素おきの前髪にも、顔が大きい絵と同じ 3〜6 画素の線が引かれ、隣の線とくっついて塊になった（B-544）。
+    bold は、細り方を弱める道具の名前（清書の G ペン）。点の並びは変えず筆圧だけを下げる（画面の筆も同じ道と筆圧をなぞる）。
+    中心から離れるほど元の太さへなめらかに戻す。筆圧で濃さが変わる画材（鉛筆・木炭）は、下げると薄れて消えるので変えない。
+    目の線は、線どうしの間を太さから決める部品（eye_strokes）が受け持つので、ink で初めから細く引いてある"""
+    least = close_scale(close)
+    if least >= 1.0:
+        return strokes
+    from atelier.paint import stroke_render
+    from atelier.paint.brush import pressure_width
+    cx, cy, gap, _ratio = close
+    inner, outer = (r * gap for r in CLOSE_REACH)
+    out = []
+    for st in strokes:
+        brush = stroke_render.brush_for(st["tool"])
+        if (st["what"].startswith("目・") or not brush.size_pressure or brush.opacity_pressure
+                or all(math.dist(p[:2], (cx, cy)) >= outer for p in st["points"])):
+            out.append(st)
+            continue
+        most = least ** (CLOSE_BOLD if bold == st["tool"] else 1.0)
+        points = []
+        for x, y, p in st["points"]:
+            t = min(1.0, max(0.0, (math.dist((x, y), (cx, cy)) - inner) / (outer - inner)))
+            share = most + (1.0 - most) * t * t * (3 - 2 * t)
+            now = pressure_width(brush, p)
+            want = max(now * share, min(now, CLOSE_LEAST / st["width"]))
+            points.append((x, y, round(min(p, want ** (1.0 / brush.size_curve)), 3)))
+        out.append(dict(st, points=points))
+    return out
+
+
+def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None, even=False, close=None):
     """Trace the measured silhouettes with the app pen and explicit pressure.
     hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる。
     eyes（eye_strokes.find の目の見当、image と同じ大きさの座標）を渡すと、目の所のなぞった道を、上まぶた（太い）・まつ毛の束・
     下まぶた（細い）・瞳の線に替える。None なら前と同じ線。even（Pro の線画）は目の線も主の線と同じ太さで引く（まぶたの強弱は清書の役目）。light（phase_tools.light の光の向き）は G ペンの外の輪郭で
-    影の側を太くする向きで、None なら左上からの光とみる。reference（元の絵）を渡すと、縁の内側に絵の影が落ちている所も太くする"""
+    影の側を太くする向きで、None なら左上からの光とみる。reference（元の絵）を渡すと、縁の内側に絵の影が落ちている所も太くする。
+    close（trace_lines.close_up）を渡すと、目の線を顔の大きさに合う細さにする（ほかの線は fit_close が細くする）"""
     eyes = eye_strokes.for_ink(eyes)
     if eyes:
         paths, major_count = eye_strokes.cut_paths(paths, major_count, eyes, image.size)
     if tool == "gpen":
-        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes, light=light, reference=reference)
+        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes, light=light, reference=reference, close=close)
     is_hair, root = _hair_of(paths, hair)
     w, h = image.size
     width = max(1.8, min(w, h) * 0.003)
@@ -846,7 +974,7 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
         tiers = {"lid": width * 1.4, "lash": width * 1.1, "lower": max(1.2, width * 0.6), "iris": max(width * 0.68, MINOR_WIDTH * 0.75)}
         if even:
             tiers = dict.fromkeys(tiers, width)   # Pro の線画は太さのそろったペンの線まで。強弱は清書が G ペンで付ける
-        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), tool, width_of=lambda tier: round(tiers[tier], 2))
+        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), tool, width_of=lambda tier: _eye_width(tiers[tier], close))
     return strokes
 
 
