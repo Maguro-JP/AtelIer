@@ -1016,6 +1016,8 @@ class Player:
     CATCH_UP_MAX = 8.0   # 待ちがたまったときに筆を速める倍率の上限
     MAX_LAG = 0.25       # 1 コマで進める実の秒の上限。画面が長く止まったあと、筆が絵の半分を一気に跳ばないように
     SUB_STEP = 0.004     # 1 コマの中で筆の道筋を刻む秒。コマが遅れても、道筋を飛ばさずに点を並べる
+    _detail_stroke, _detail_down = 0, False   # 今のストロークの番号と、筆が紙に付いているか（_detail）
+    SLIDE_APART = 4.0    # 画素を置かずにこれより長く（絵の画素）滑らせたら、細かい所の判定では別のストロークとみる（私の推測）
     DAB_LEAD = 0.04     # 穂先の縁は、その画素を通る時刻の少し手前から描ける
     BRUSH = {"line": "ペン", "fill": "筆", "erase": "消しゴム"}   # 動きの種類ごとに使う本物の筆（工程の画材の無い移り）
     STYLES = TOOL_STYLES   # 工程の画材（Pro モードの工程の絵の印の tool）ごとの筆の見せ方
@@ -1335,6 +1337,9 @@ class Player:
             if self._pace_from is not None:
                 gap = math.dist(self._pace_from, here)
                 self._pace_budget -= gap if painted else gap * pace / air
+                if not painted and gap > self.SLIDE_APART:
+                    # 筆を付けたまま、何も置かずに次のかけらへ滑らせた。描いた線は続いていないので、細かい所の判定では別のストロークにする
+                    self._detail_stroke += 1
             elif getattr(self, "_pace_lift", None) is not None:
                 # 上げたコマの間に貯まった分（_pace_air）から先に払う。余りは描く所に回さない（上げたあとに筆が速く走らない）
                 cost = math.dist(self._pace_lift, here) * pace / air
@@ -1711,6 +1716,13 @@ class Player:
         if show is None:
             return
         try:
+            # ストロークの番号は、筆を紙から上げるたびに 1 つ進める。渡さないと、離れた所に置いた短い線が 1 本の長い線に数えられ、
+            # Plus の細かい所で枠と小窓が出なかった（B-591）
+            if pos is None or not drawing:
+                if self._detail_down:
+                    self._detail_stroke, self._detail_down = self._detail_stroke + 1, False
+            else:
+                self._detail_down = True
             if pos is None:
                 if not self.timer.isActive():
                     self.canvas.hide_detail()
@@ -1725,7 +1737,7 @@ class Player:
             # 出し、塗りの工程（筆の半径が絵の短い辺の 15 分の 1）では円が出なかった
             ring = getattr(self._replay, "pace_px_s", None) is not None
             show(x * w / max(1, fw), y * h / max(1, fh), r * w / max(1, fw), drawing, **({"ring": True} if ring else {}),
-                 color=self._stroke_color(x, y, kind))
+                 color=self._stroke_color(x, y, kind), stroke=self._detail_stroke)
         except Exception:   # noqa: BLE001  見せ方の添え物の失敗で、筆の再生を止めない
             pass
 
