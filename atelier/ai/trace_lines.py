@@ -83,6 +83,17 @@ LIGHT_RUN = 12        # これより短い（画素）影の境の続きは切�
 # 場面では、日差しの溜まりや灯りのにじみのような、ゆっくり移るぼけた段だけを影と光の境として切る
 SOFT_NEAR, SOFT_WIDE = 2.0, 6.0   # 境の両脇の明るさの差を測る近い所と遠い所（境からの画素。私の推測）
 SOFT_SHARE = 0.45        # 近い所の差が遠い所の差のこの割合より小さい段を、ぼけた段とみる（まっすぐな坂なら 0.33、切り立った段なら 1。私の推測）
+# 物のまわりの光の縁（後光）。輪郭を強めた絵では、暗い物のまわりに白い帯が付く。帯の外側の縁は、背景の色と違うので物と背景の境
+# （_figure）に数えられ、物から離れた太い輪郭の切れ端として清書に残った（B-661）。縁から明るい側へ進むと、明るさが上がりきったまま
+# 暗い物の縁へ急に落ちる所を、光の縁とみる
+HALO_REACH = 0.07     # 光の縁から物の縁までの距離の上限（割合、短い辺。私の推測）
+HALO_FALL = 40.0      # 物の縁とみる、明るい帯からの明るさの落ち（Lab の L。私の推測）
+HALO_LIGHT = 90.0     # 光の帯とみる明るさ（Lab の L）の下限（私の推測）
+HALO_RISE = 5.0       # 光の帯が、縁の外の背景（HALO_WIDE 画素先）より明るい量の下限（Lab の L。私の推測）
+HALO_WIDE = 12.0      # 縁の外の背景の明るさを測る距離（画素。私の推測）
+HALO_SOFT = 4.0       # 光の縁とみる、縁の明るさの変わり方の上限（Lab の L、1 画素あたり。物の縁や紙の縁はもっと急に変わる。私の推測）
+HALO_GRAY = 10.0      # 光の縁とみる、縁の彩度（Lab の a・b の長さ）の上限。色の違う頬や布の中の境を、光の縁とみない（私の推測）
+HALO_REST = 0.04      # 光の縁を切った残りが、この割合（短い辺）より短ければ一緒に外す（私の推測）
 # 迷いの無い線（2026-12-12、利用者の指摘「ナメクジが描いた絵」）。fit は画素の段だけを消し、元の線から 1.5 画素より離れないので、
 # 色の塊の縁の波打ち（10〜40 画素おきに曲がりの向きが変わる揺れ）がそのまま残った。人の線画は、真っ直ぐな縁を真っ直ぐに、
 # 曲がる所をなめらかな弧に引く。角（向きが短い間で大きく変わる所）で線を区切り、区切りの間を弧の長さに沿ってならし、
@@ -1224,6 +1235,45 @@ def _soft_points(lines, light):
     return out
 
 
+def _halo_points(lines, lab):
+    """線ごとの、点（1 画素おき）が物のまわりの白い光の縁かどうかの並び"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter1d, map_coordinates, median_filter
+
+    light, gray = lab[..., 0], np.hypot(lab[..., 1], lab[..., 2])
+    h, w = light.shape
+    away = np.arange(0.0, round(HALO_REACH * min(h, w)) + 1)
+    out = []
+    for line in lines:
+        r = np.asarray(line, np.float64)
+        t = np.gradient(gaussian_filter1d(r, 2.0, axis=0, mode="nearest"), axis=0)
+        t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+        n = np.stack([-t[:, 1], t[:, 0]], 1)
+        sides = []
+        for sign in (1, -1):
+            q = r[:, None] + sign * n[:, None] * away[None, :, None]
+            sides.append(map_coordinates(light, [q[..., 1], q[..., 0]], order=1, mode="nearest"))
+        found = np.zeros(len(r), bool)
+        for inner, outer in (sides, sides[::-1]):
+            top = np.maximum.accumulate(inner, axis=1)
+            fall = top - inner > HALO_FALL
+            thing = np.where(fall.any(1), fall.argmax(1), 0)          # 物の縁に着く所
+            band = top[np.arange(len(r)), thing]
+            peak = (inner >= band[:, None] - 1.0).argmax(1)           # 帯の明るさに上がりきる所
+            climb = np.where(away[None] <= peak[:, None], top - inner, 0.0).max(1)   # 上がりきるまでの落ち込み（間に別の線がある）
+            back = outer[:, int(HALO_WIDE)]
+            step = np.abs(np.diff(np.concatenate([outer[:, 3:0:-1], inner[:, :4]], 1), axis=1)).max(1)
+            found |= (thing > 0) & (band >= HALO_LIGHT) & (climb < HALO_RISE) & (band - back >= HALO_RISE) & (step < HALO_SOFT)
+        found &= map_coordinates(gray, [r[:, 1], r[:, 0]], order=1, mode="nearest") < HALO_GRAY
+        runs = np.split(np.arange(len(r)), np.flatnonzero(np.diff(median_filter(found.astype(np.uint8), 5, mode="nearest")) != 0) + 1)
+        if any(found[k].mean() > 0.5 and len(k) >= LIGHT_RUN for k in runs):
+            for k in runs:   # 光の縁に続く短い残りは、物から離れて浮いた切れ端になる
+                if len(k) < HALO_REST * min(h, w):
+                    found[k] = True
+        out.append(found)
+    return out
+
+
 def _cut_light(reference, lines, shortest=None, scene=False):
     """影と光の境の所（LIGHT_RUN 画素より長い続き）を線から切り、残りの shortest（既定は TRIM_MIN の割合）より長い所だけを線にする。
     scene が真なら、影と光の境のうち、ぼけた段だけを切る（切り立った段は、同じ材の面どうしが出会う物の角）"""
@@ -1253,7 +1303,8 @@ def _cut_light(reference, lines, shortest=None, scene=False):
     long = [[p[:2] for p in dense] for dense in spots if len(dense) >= LIGHT_RUN]
     lit = _light_points(long, lab, body, labels, ink)
     if scene:
-        lit = [light & soft for light, soft in zip(lit, _soft_points(long, sharp))]
+        halo = _halo_points(long, lab)
+        lit = [(light & soft) | ring for light, soft, ring in zip(lit, _soft_points(long, sharp), halo)]
     lit = iter(lit)
     for line, dense in zip(lines, spots):
         if len(dense) < LIGHT_RUN:
