@@ -27,6 +27,8 @@ HIGH_MIX = 0.4        # ハイライト: 白へ寄せる割合
 SPLIT_SHADE = 12      # split: 固有色の塗りよりこれだけ暗い所を影、明るい所をハイライトとみる（0〜255）
 PAPER_NEAR = 24       # split: 紙の色との差がこれ以下の所は紙（どの工程でも変えない）
 BAND_REACH = 3        # base_colors: 境目の画素の色を探す近さ（画素。境目のぼけの幅より少し広く。私の推測）
+BAND_WIDE = 15           # base_colors: 近くに合う色が無い境目の画素の、色を探す広さ（画素。私の推測）
+BAND_OFF = 40.0          # base_colors: 近くの色がこれより元の色と違えば、広く探す（各色の差の最大。私の推測）
 BAND_WIDTH = 2        # base_colors: 紙と線の芯の際から、境目のぼけとみる幅（画素。私の推測）
 
 
@@ -625,7 +627,9 @@ def base_colors(picture, *, with_parts: bool = False, ink=None):
         colors[gs[s]] = np.clip(np.round(rgb[order[lo:hi]].mean(axis=0)), 0, 255).astype(np.uint8)
     flat[face] = colors[glab[face]]
     if ink is not None:   # Plus の段の分け（split）は、離れた色の小さな物を細部の段で塗り分けるので、ここでは分けない
-        glab, flat = _split_apart(a, lab3, lum, face, glab, flat, max(APART_LEAST, APART_SHARE * paint_n))
+        least = max(APART_LEAST, APART_SHARE * paint_n)
+        glab, flat = _split_apart(a, lab3, lum, face, glab, flat, least, HIGH_AREA * paint_n)
+        glab, flat = _walled(a, lab3, lum, face, glab, flat, least)
     if band.any():
         settled = face | (~paint & ~core & ~ndimage.binary_dilation(paint, iterations=1))
         flat[band] = _band_colors(a, flat, band, settled, face, core)   # 清書の線は絵の境目と 1〜2 画素ずれるので、越えた先の色も比べる
@@ -639,6 +643,8 @@ ACROSS_AB = 8.0       # base_colors: 清書の線をまたいで同じ固有色�
 APART_LOOSE = 1.5     # _split_apart: 画素の色と面の色が別の物とみる差の、面どうしの差（BASE_AB・BASE_ANGLE・BASE_CHROMA_RATIO）に掛ける倍率（私の推測）
 APART_LEAST = 24      # _split_apart: 分ける塊の画素の下限
 APART_SHARE = 2e-4    # _split_apart: 同じく、塗る所の画素に対する割合（832×1216 で 200 画素ほど。私の推測）
+LINED_L = 9.0         # _walled: 面の色と別の物とみる明るさ（Lab の L）の差（私の推測）
+LINED_SHARE = 0.5     # _walled: 縁のうち、線（線の際のぼけも）に接する割合の下限（私の推測）
 APART_ROUNDS = 6      # _split_apart: 分けた面の中をもう一度見る回数の上限（分ける物が無くなれば終わる）
 
 
@@ -654,12 +660,62 @@ def _off_color(px: np.ndarray, fc: np.ndarray) -> np.ndarray:
     same = (ab <= BASE_AB * APART_LOOSE) & ~(pale & (dl > BASE_GRAY_L))
     same |= (cp >= BASE_CHROMA) & (cf >= BASE_CHROMA) & (ang <= BASE_ANGLE * APART_LOOSE) & (ratio <= BASE_CHROMA_RATIO * APART_LOOSE)
     same |= (px[..., 0] < BASE_DARK_L) & (fc[..., 0] < BASE_DARK_L)
-    # 白へ寄せた光（面より明るく淡い所）はハイライトで、別の物ではない
-    same |= (px[..., 0] > fc[..., 0] + HIGH_LIFT) & (cp < HIGH_PALE * cf) & (dl <= HIGH_MAX_L)
     return ~same
 
 
-def _split_apart(a, lab3, lum, face, glab, flat, least):
+def _shine(px, fc) -> bool:
+    """塊の色 px が、面の色 fc（どちらも Lab）を白へ寄せた光（明るく淡い所）とみられるか"""
+    return bool(px[0] > fc[0] + HIGH_LIFT and np.hypot(px[1], px[2]) < HIGH_PALE * np.hypot(fc[1], fc[2])
+                and px[0] - fc[0] <= HIGH_MAX_L)
+
+
+def _walled(a, lab3, lum, face, glab, flat, least):
+    """まとめた面の中の、面の色と明るさが LINED_L より違い、縁の LINED_SHARE 以上が線に接する塊を、その塊の色の面に分ける。
+    返すのは (面の番号, 絵)。色相の近い物どうし（肌と木の壁）は、線の切れ目を伝って「同じ物の明るさ違い」として 1 つの面になり、
+    足と手が壁の色で塗られた。同じ物の中のなめらかな明るさの変化と影は、縁が線に接しないので分けない"""
+    from scipy import ndimage
+    from skimage.color import rgb2lab
+    glab, flat = glab.copy(), flat.copy()
+    top = int(glab.max())
+    cross = ndimage.generate_binary_structure(2, 1)
+    inner = np.zeros_like(face)
+    inner[1:-1, 1:-1] = True   # 絵の端は線に数えない
+    for _ in range(APART_ROUNDS):
+        dl = lab3[..., 0] - rgb2lab(flat.astype(np.float32) / 255.0)[..., 0]
+        found = False
+        for way in (1, -1):
+            off = face & (way * dl > LINED_L)
+            # 塊は、まとめた面ごとに数える（隣の面の塊とつなぐと、暗い上着がマフラーの赤になる）
+            same = np.ones_like(face)
+            for q, r in (((slice(1, None),), (slice(None, -1),)), ((slice(None), slice(1, None)), (slice(None), slice(None, -1)))):
+                same[q] &= glab[q] == glab[r]
+            sub, m = ndimage.label(ndimage.binary_opening(off & same, structure=np.ones((3, 3), bool)))
+            if not m:
+                continue
+            size = np.bincount(sub.ravel(), minlength=m + 1)
+            for i, box in enumerate(ndimage.find_objects(sub), 1):
+                if size[i] < least:
+                    continue
+                y0, y1, x0, x1 = (max(0, box[0].start - 2), box[0].stop + 2, max(0, box[1].start - 2), box[1].stop + 2)
+                cut = (slice(y0, y1), slice(x0, x1))
+                here = sub[cut] == i
+                here = ndimage.binary_dilation(here, cross) & off[cut] & (glab[cut] == glab[cut][here][0])
+                ring = ndimage.binary_dilation(here, cross) & ~here & inner[cut]
+                if not ring.any() or (ring & ~face[cut]).sum() < LINED_SHARE * ring.sum():
+                    continue
+                v = lum[cut][here]
+                lo, hi = np.quantile(v, BASE_MID)
+                mid = (lum[cut] >= lo) & (lum[cut] <= hi) & here
+                top += 1
+                glab[cut][here] = top
+                flat[cut][here] = np.clip(np.round(a[cut][mid].mean(axis=0)), 0, 255).astype(np.uint8)
+                found = True
+        if not found:
+            break
+    return glab, flat
+
+
+def _split_apart(a, lab3, lum, face, glab, flat, least, shine_most):
     """まとめた面の中の、面の色と別の物とみるほど色の離れた塊を、その塊の色の面に分ける。返すのは (面の番号, 絵)。
     面は隣どうしの平均の差でまとめるので、線の無い境目のぼけを伝って、色の離れた物まで 1 つの面になる。前はまとめた色が画素の色と
     合うかを見ず、赤いマフラーが顔と同じ肌色に、背景の木が壁の色になり、つぶれた物を影の工程が細い筆で描き直した（B-514）"""
@@ -678,6 +734,7 @@ def _split_apart(a, lab3, lum, face, glab, flat, least):
         step = np.floor((lab3 + (0.0, 128.0, 128.0)) / (BASE_GRAY_L, 2 * BASE_AB, 2 * BASE_AB)).astype(np.int64)
         code = (step[..., 0] * 64 + step[..., 1]) * 64 + step[..., 2]
         look = np.zeros_like(face)
+        before = flat.copy()
         for c in np.unique(code[thick]):
             sub, m = ndimage.label(off & (code == c))
             if not m:
@@ -686,6 +743,11 @@ def _split_apart(a, lab3, lum, face, glab, flat, least):
             for i in np.flatnonzero(size[1:] >= least) + 1:
                 here = sub == i
                 if not (here & thick).any():
+                    continue
+                # 白へ寄せた小さな光はハイライトで、別の物ではない。大きさを見ないと、赤いマフラーとまとまった顔まで
+                # マフラーの光とみて、顔が赤いまま残った
+                if size[i] < shine_most and _shine(np.median(lab3[here], axis=0),
+                                                   rgb2lab(np.median(before[here], axis=0)[None, None] / 255.0)[0, 0]):
                     continue
                 v = lum[here]
                 lo, hi = np.quantile(v, BASE_MID)
@@ -726,6 +788,22 @@ def _band_colors(a: np.ndarray, flat: np.ndarray, band: np.ndarray, settled: np.
             idx = np.nonzero(ok)[0][take]
             best[idx] = cost[take]
             got[idx] = cand[take]
+    # 近くに面の無い所（線が込み入った髪のてっぺん）と、近くの色がどれも元の色と違う所は、広く探して元の色に近い色にする。
+    # いちばん近い面の色にすると、線の間に残った小さな光の色が、髪のてっぺんに広がった
+    far = np.flatnonzero(best > BAND_OFF)
+    for dy in range(-BAND_WIDE, BAND_WIDE + 1, BAND_REACH):
+        for dx in range(-BAND_WIDE, BAND_WIDE + 1, BAND_REACH):
+            if not len(far):
+                break
+            yy, xx = ys[far] + dy, xs[far] + dx
+            ok = (yy >= 0) & (yy < h) & (xx >= 0) & (xx < w)
+            ok[ok] = face[yy[ok], xx[ok]]
+            cand = flat[yy[ok], xx[ok]]
+            at = far[ok]
+            cost = np.abs(cand.astype(np.float32) - src[at]).max(axis=1) + 0.5 * np.hypot(dy, dx)
+            take = cost < best[at]
+            best[at[take]] = cost[take]
+            got[at[take]] = cand[take]
     left = ~np.isfinite(best)
     if left.any():
         _, (iy, ix) = ndimage.distance_transform_edt(~face, return_indices=True)

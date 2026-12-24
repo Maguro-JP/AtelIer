@@ -50,6 +50,45 @@ class UnderpaintKeepsObjectsTest(unittest.TestCase):
             off = int(np.abs(got[y, x] - np.array(want)).max())
             self.assertLessEqual(off, 32, f"{name}の下塗りの色 {tuple(got[y, x])} が、物の色 {want} と違う")
 
+    def test_skin_next_to_a_wall_of_the_same_hue(self):
+        """色相が壁と同じで明るさだけ違う足が、線の切れ目を伝って壁の色に塗られない（B-541）"""
+        from atelier.paint import pro_layers as pro
+        wall, skin = (196, 141, 119), (238, 178, 152)
+        im = Image.new("RGB", (W, H), wall)
+        d = ImageDraw.Draw(im)
+        for y in (0, H - 20):   # 四隅の色は紙とみるので、壁とは別の色にする
+            d.rectangle((0, y, W, y + 20), fill=(70, 84, 104))
+        d.rectangle((70, 60, 130, H - 20), fill=skin)
+        im = im.filter(ImageFilter.GaussianBlur(2))
+        ink = Image.new("RGB", (W, H), "white")
+        p = ImageDraw.Draw(ink)
+        p.line((70, 60, 130, 60), fill=(20, 20, 20), width=3)
+        for x in (70, 130):
+            p.line((x, 60, x, 319), fill=(20, 20, 20), width=3)
+            p.line((x, 200, x, 270), fill="white", width=5)
+        got = np.asarray(pro.layer_target("塗り", im, ink), np.int16)
+        for name, (x, y), want in (("足", (100, 150), skin), ("壁", (30, 150), wall)):
+            off = int(np.abs(got[y, x] - np.array(want)).max())
+            self.assertLessEqual(off, 16, f"{name}の下塗りの色 {tuple(got[y, x])} が、物の色 {want} と違う")
+
+    def test_a_pale_face_is_not_a_shine_on_the_scarf(self):
+        """赤い面とまとまった、明るく淡い塊のうち、分けないのは小さな光だけ。顔の大きさの塊は、その色に分ける（B-541）"""
+        from skimage.color import rgb2lab
+        from atelier.ai import light_steps
+        red, pale = (200, 60, 66), (240, 200, 188)
+        im = Image.new("RGB", (200, 200), red)
+        d = ImageDraw.Draw(im)
+        d.ellipse((60, 60, 140, 140), fill=pale)
+        d.ellipse((10, 10, 20, 20), fill=pale)
+        a = np.asarray(im, np.float32)
+        face = np.ones((200, 200), bool)
+        flat = np.zeros((200, 200, 3), np.uint8)
+        flat[:] = red
+        _lab, got = light_steps._split_apart(a, rgb2lab(a / 255.0), a @ np.array([0.299, 0.587, 0.114], np.float32), face,
+                                             face.astype(np.int64), flat, 24, light_steps.HIGH_AREA * face.size)
+        self.assertLessEqual(int(np.abs(got[100, 100].astype(int) - pale).max()), 4, "顔の大きさの塊が、赤いまま残った")
+        self.assertEqual(tuple(got[15, 15]), red, "小さな光を、別の物として分けた")
+
 
 class BroadShadowTest(unittest.TestCase):
     def _run(self, broad):
