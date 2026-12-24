@@ -3978,17 +3978,18 @@
 - 重さ: 重い／状態: 直した（claude/FIX-resume-loss）／知った所: Issue #703 の 14（B-554 の直しの残り）
 - 起きること: Pro を清書まで描いて止め、元に戻すを 1 回押すと清書だけが、2 回押すと線画と清書が消える。再開すると「無いまま続けます」と出て、欠けたまま次の工程へ進む。続きは、済んだ工程を描き直さない
 - 原因: B-554 は「元に戻すと全部のレイヤーが別の物に替わり、途中保存から組み直す」ことを当てにしていた。B-672（0.2.7）で元に戻すが同じ実物に戻すようになり、工程ごとに 1 手を積む道具の経路では、後の工程だけが消えて前の工程が残るようになった
-- 直し: 消えたレイヤーが元に戻すの履歴のどこにも無ければ、元に戻すで消えた物とみて、やり直すと同じ手で戻してから続ける（名前・表示・画素とも止めたときと同じ）。戻したあとに何か描いてやり直すが無ければ、途中保存の絵から組み直す。利用者が消した・結合したレイヤーは、今まで通り戻さずに知らせる
-- 残り: 戻したあとに描いた物は、組み直すと見えなくなる（元に戻す 1 回で戻る）。元に戻すで、レイヤーは残ったまま中の線だけが戻った回は、そのまま続ける。履歴の古い手がメモリの上限で押し出されていると、消した物と見分けられないので、今まで通り知らせて続ける
-- 試験: tests/test_pro_resume_accepted_picture.py の test_stage_layers_taken_away_by_undo_come_back_on_resume、test_layers_undone_then_drawn_over_are_rebuilt_from_the_record（直す前のコードで落ちる）
+- 直し: 止めている間に消えたレイヤーが元に戻すの履歴のどこにも無ければ、元に戻すで消えた物とみて、やり直すと同じ手で戻してから続ける（名前・表示・画素とも止めたときと同じ）。戻したあとに何か描いてやり直すが無ければ、消えた工程のレイヤーだけを元の位置に、止めたときの画素で足す。利用者のレイヤーは画素も表示もそのまま残り、足したことを知らせる（元に戻す 1 回で足す前に戻る）。「表示する絵を固定」と「別ファイル」の回も同じ。止める前に利用者が戻した工程と、利用者が消した・結合したレイヤーは戻さない（後の 2 つは知らせる）
+- 途中の直しでの取りこぼし: 初めの直しは、やり直すが無い回をキャンバスごと途中保存の絵に置き換え、利用者のレイヤーが知らせずに画面から消えた。止める前に戻した工程まで「止めている間に消えた」と数え、何もしていない回も置き換えた。出す前に、消えた物だけを足す形に替えた
+- 残り: 元に戻すで、レイヤーは残ったまま中の線だけが戻った回は、そのまま続ける。戻したあとに絵の大きさを変えた回と、履歴の古い手がメモリの上限で押し出されて消した物と見分けられない回は、今まで通り「無いまま続けます」と知らせて続ける
+- 試験: tests/test_pro_resume_accepted_picture.py の test_stage_layers_taken_away_by_undo_come_back_on_resume、test_undone_stage_is_added_back_and_the_users_layer_stays、test_a_stage_deleted_after_the_undo_stays_deleted、test_undo_while_drawing_does_not_replace_the_canvas_on_resume、test_undone_back_to_an_older_stage_picture_uses_the_paused_picture
 
 ## B-691 Pro で複数枚を描く途中で止まると、まだ描いていない枚が続きの記録に残らない
 
 - 重さ: 重い／状態: 直した（claude/FIX-resume-loss）／知った所: Issue #703 の 13 の確かめ
 - 起きること: 4 枚を頼んで 2 枚目の工程の途中で一時停止すると、残る記録は 2 枚目だけで、3 枚目と 4 枚目が知らせずに消える
 - 原因: 止まった枚の工程の記録があると、その鍵だけを返し、残りの種を残していなかった
-- 直し: 残りの種を別の記録に残す。「再開」は止まった枚を先に出し、描き終えたら残りの枚の「再開」を出し直す
-- 試験: tests/test_pause_resume_range.py の test_pro_pause_keeps_the_images_not_started_yet、tests/test_pro_resume_accepted_picture.py の test_the_next_record_is_offered_after_a_resumed_drawing_ends（直す前のコードで落ちる）
+- 直し: 残りの種を別の記録に残す。「再開」は止まった枚を先に出し、続きが終わったら（描き終えた・未完成・失敗のどれでも）残りの枚の「再開」を出し直す。聞いて止まった枚の「再開」には、ほかに残っている件数も出す
+- 試験: tests/test_pause_resume_range.py の test_pro_pause_keeps_the_images_not_started_yet、tests/test_pro_resume_accepted_picture.py の test_the_next_record_is_offered_after_a_resumed_drawing_ends、test_the_next_record_is_offered_when_the_resumed_drawing_fails_or_is_unfinished（直す前のコードで落ちる）
 
 ## B-692 工程に入る前に止まった回は、Pro で「再開」を押しても断られ続け、続きを描けない
 
@@ -3997,5 +3998,13 @@
 - 原因: 工程の記録の無い枚にも、工程の続きから描く印（resume）を渡していた
 - 直し: 工程の記録の無い枚は、Pro では工程の始めから描く。また止まれば、その枚の工程の記録と残りの枚の記録に置き換える
 - 確かめ: 0.1.518 のコードで作った途中保存（構図ラフ・アタリ・線画・清書・下塗りで止めた 5 件、偽の模型）は、窓の再開も工程の続きも落ちずに通り、13 の工程が済んだ。本物の模型では確かめていない
-- 残り: ラフや参考画像を元にした回を 1 回で描く途中で止めると、記録に元の絵が無いので、再開は元の絵なしで描く（直す前から同じ）
 - 試験: tests/test_pause_resume_range.py の test_pro_resumes_images_that_have_no_stage_record（直す前のコードで落ちる）
+
+## B-693 ラフや参考画像を元にした回を止めて再開すると、元の絵を無視した別の絵になる
+
+- 重さ: 重い／状態: 直した（claude/FIX-resume-loss）／知った所: Issue #703 の 13 の確かめ
+- 起きること: ラフから・参考画像に寄せる回を途中で止めると、残した記録に元の絵も強さも無く、再開した枚は頼みの言葉だけで描かれる。1 回で描く回、Pro のまだ描いていない枚、Pro で土台を描く前に止まった枚の 3 つとも同じ
+- 原因: 記録に頼みの言葉・種・大きさだけを書き、元の絵を書いていなかった
+- 直し: 元の絵と強さを記録に残し、再開はそれを渡す。控えが読めなければ、別の絵を描かずに知らせ、記録は残す
+- 残り: 直す前の版が残した記録には元の絵が無く、印も無いので、今まで通り元の絵なしで描く
+- 試験: tests/test_pause_resume_range.py の test_the_kept_images_remember_the_rough_and_the_reference、tests/test_pro_resume_accepted_picture.py の test_resume_draws_from_the_kept_rough、tests/test_pause.py の test_foundation_paused_before_it_was_drawn_still_follows_the_rough（直す前のコードで落ちる）

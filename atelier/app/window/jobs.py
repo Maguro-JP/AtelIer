@@ -218,8 +218,7 @@ class Job(QObject):
         k = getattr(e, "key", None) or getattr(e.__cause__, "key", None)
         # 止まった枚の位置から先だけを残す。描けた枚数から数えると、先に描けずに飛ばした枚があるとき、保存済みの枚まで再開の範囲に入った（#524）
         left = self.seeds[getattr(self, "at", getattr(self, "drawn", 0)):] or self.seeds
-        job = {"text": self.text, "seeds": left, "style": self.style, "size": list(self.size) if self.size else None,
-               "meta": self.meta, "model": getattr(self.studio.painter, "model", "")}
+        job, given = self._pause_job(left)
         failed = list(getattr(self, "failed_seeds", None) or [])
         if failed:
             job["failed"] = failed   # 先に描けなかった枚は、再開の範囲（seeds）とも保存済みの枚とも分けて残す
@@ -230,10 +229,19 @@ class Job(QObject):
         if k != self.resume_key:   # 自分が再開した記録でなければ、同じ頼みの別の回の記録を上書きしない
             k = pausekeep.fresh_key("draw", self.text, left[0], self.style)
         lost = f"。描けなかった種 {'、'.join(map(str, failed))}" if failed else ""
-        pausekeep.save(k, "draw", f"「{self.text[:30]}」を描く途中で一時停止（種 {left[0]} から{lost}）", job)
+        pausekeep.save(k, "draw", f"「{self.text[:30]}」を描く途中で一時停止（種 {left[0]} から{lost}）", job, given)
         if self.resume_key != k:
             self._drop_resumed()   # 再開した前の記録は、新しく残した記録に置き換える（同じ件を 2 つ並べない）
         return k
+
+    def _pause_job(self, seeds: list) -> tuple[dict, dict | None]:
+        """seeds を描く続きの記録に要る値と、元にするラフ・参考画像。元の絵を残さないと、再開した枚がラフを無視した別の絵になった"""
+        job = {"text": self.text, "seeds": seeds, "style": self.style, "size": list(self.size) if self.size else None,
+               "meta": self.meta, "model": getattr(self.studio.painter, "model", "")}
+        given = {name: x.copy() for name, x in (("base", self.base), ("reference", self.reference)) if x is not None}
+        if given:
+            job.update(given=list(given), strength=self.strength, ref_scale=self.ref_scale)
+        return job, given or None
 
     def _keep_rest(self, k: str, failed: list):
         """止まった枚は工程の記録 k が持つ。まだ描いていない枚を別の記録に残す（前は k だけを残し、残りの枚が消えた）"""
@@ -243,13 +251,12 @@ class Job(QObject):
         if not rest:
             self._drop_resumed()   # 再開した記録の枚は、全部描いたか k に移った
             return
-        job = {"text": self.text, "seeds": rest, "style": self.style, "size": list(self.size) if self.size else None,
-               "meta": self.meta, "model": getattr(self.studio.painter, "model", "")}
+        job, given = self._pause_job(rest)
         if failed:
             job["failed"] = failed
         own = self.resume_key or pausekeep.fresh_key("draw", self.text, rest[0], self.style)
         try:
-            path = pausekeep.save(own, "draw", f"「{self.text[:30]}」のまだ描いていない {len(rest)} 枚（種 {rest[0]} から）", job)
+            path = pausekeep.save(own, "draw", f"「{self.text[:30]}」のまだ描いていない {len(rest)} 枚（種 {rest[0]} から）", job, given)
             at = (pausekeep.root() / f"{k}.json").stat().st_mtime - 1
             os.utime(path, (at, at))   # 一覧は新しい順。止まった枚の続きを先に出す
         except OSError as e:   # 残りを書けなくても、止まった枚の一時停止は窓へ知らせる

@@ -92,6 +92,18 @@ class PauseRangeTest(unittest.TestCase):
         self.assertEqual([(r["kind"], r["job"]["seeds"]) for r in rows], [("phases", [102]), ("draw", [103, 104])],
                          "止まった枚を先に出し、残りの枚も続きに残す")
 
+    def test_the_kept_images_remember_the_rough_and_the_reference(self):
+        """B-693: ラフ・参考画像を元にした回の続きの記録に元の絵が入らず、再開した枚がラフを無視した別の絵になった"""
+        from atelier.files import pause_keep as pausekeep
+        from PIL import Image
+        rough, look = Image.new("RGB", (64, 96), "red"), Image.new("RGB", (32, 32), "blue")
+        self.pro_job([1, 2, 3], {1: "ok", 2: "pause"}, base=rough, strength=0.5, reference=look, ref_scale=0.3)
+        rest = next(r for r in pausekeep.listing() if r["kind"] == "draw")
+        self.assertEqual(rest["job"]["seeds"], [3])
+        self.assertEqual((rest["job"]["given"], rest["job"]["strength"], rest["job"]["ref_scale"]), (["base", "reference"], 0.5, 0.3))
+        kept = pausekeep.state(rest["key"])
+        self.assertEqual((kept["base"].tobytes(), kept["reference"].tobytes()), (rough.tobytes(), look.tobytes()))
+
     def test_pro_resumes_images_that_have_no_stage_record(self):
         """B-692: 工程に入る前に止まった回・残りの枚の記録は、Pro で再開しても「工程が読めない」と断られ、いつまでも描けなかった"""
         from atelier.files import pause_keep as pausekeep

@@ -473,7 +473,7 @@ class FilesMixin:
             if (not record or record.get("kind") != "phases" or not record.get("has_state")
                     or not (pausekeep.root() / f"{key}.pickle").is_file()):
                 return False
-            got = [record]
+            got = [record] + [r for r in pausekeep.listing() if r["key"] != key]
         else:
             # 描いている途中で止めた件を先に出す。利用者が未完成にした絵（image）は後ろに回し、止めた描画の再開を隠さない
             got = sorted(pausekeep.listing(), key=lambda r: r.get("kind") == "image")
@@ -524,7 +524,7 @@ class FilesMixin:
                 self.notify("Plus では再開できません", "warn",
                             f"{rec['label']}。記録は残しています。描き方を Pro か AI にすると、続きから描けます")
                 return False
-        live_resume = kind == "phases" and self._pro_paused_live(k) and self._pro_undone_back(k)
+        live_resume = kind == "phases" and self._pro_paused_live(k)
         keep_current = self.settings.get("result_place") == "別ファイル" or self.pin_action.isChecked()
         checkpoint = None
         if kind == "phases" and not live_resume:
@@ -536,6 +536,15 @@ class FilesMixin:
             if checkpoint is None and saved.get("asked"):
                 self.say("修正前の画像を確認できないため、今の絵をそのまま残しました")
                 return False
+        given = {}
+        if kind == "draw" and job.get("given"):
+            given = pausekeep.state(k)
+            if not isinstance(given, dict) or not all(given.get(name) is not None for name in job["given"]):
+                self.notify("再開できません", "warn", f"{rec['label']}。元にするラフか参考画像の控えが読めません。記録は残しています")
+                return False
+            given = {**given, "strength": job.get("strength", 0.6), "ref_scale": job.get("ref_scale", 0.6)}
+        if live_resume:
+            self._pro_undone_back(k)
         self.say(f"続きから始めます: {rec['label']}")
         self.activity.begin(job.get("text", ""), "再開")
         self.activity.quiet = kind == "phases"   # 再開した Pro の回も、確かめは進み具合の欄に出さない
@@ -560,7 +569,7 @@ class FilesMixin:
             self._pro_restore_snapshot(checkpoint, self._pro_color_stages(saved, checkpoint))
         self.thread = QThread()
         self.job = Job(self.studio, job.get("text", ""), job.get("seeds") or [0], style=job.get("style", ""),
-                       meta=job.get("meta") or {}, size=size,
+                       meta=job.get("meta") or {}, size=size, **given,
                        resume=True, phase_resume=k if kind == "phases" else None)
         if kind == "draw":
             self.job.resume_key = k   # 1 回で描く回の記録は、描き終えてから消す（受け付けられずに落ちたら残る）
