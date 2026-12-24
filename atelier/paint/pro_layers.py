@@ -75,9 +75,14 @@ def rank(name: str) -> float | None:
     if base in KINDS:
         if not _sep:
             return float(KINDS.index(base))
-        n = rest.rstrip("）")
-        return KINDS.index(base) + 0.5 - 0.5 / (1 + (int(n) if n.isdigit() else 1))
+        return KINDS.index(base) + 0.5 - 0.5 / (1 + mend_no(name))
     return None
+
+
+def mend_no(name: str) -> int:
+    """直しのレイヤーの名前の番号（「塗り（直し）」は 1、「塗り（直し2）」は 2）"""
+    n = name.partition("（直し")[2].rstrip("）")
+    return int(n) if n.isdigit() else 1
 
 
 def insert_at(layers, live, name: str) -> int:
@@ -255,17 +260,23 @@ def stroke_ops(tag: dict, size, canvas_size, tool: str, color=None) -> list | No
     return ops
 
 
-def kind_of(tag: dict) -> str:
-    """工程の絵の印から、描くレイヤーの種類（設計の表の工程のレイヤー）。印に layer が無い前の版の絵は工程の名前で決める"""
+def known_kind(tag: dict) -> str | None:
+    """工程の絵の印から、描くレイヤーの種類（設計の表の工程のレイヤー）。印に layer が無い前の版の絵は工程の名前で決める。
+    layer も工程の名前も設計の表に無ければ None"""
     got = (tag or {}).get("layer")
     if got in KINDS:
         return got
     phase = (tag or {}).get("phase", "")
     if phase in KINDS:   # 工程の名前がそのままレイヤーの種類の名前（清書など）
         return phase
-    from atelier.ai.phases import layer_of
-    got = layer_of(phase)
-    return got if got in KINDS else "塗り"
+    from atelier.ai.phases import LAYER_OF, phase_name   # phases.layer_of は知らない名前にも「塗り」を返すので、表をじかに引く
+    got = LAYER_OF.get(phase_name(phase))
+    return got if got in KINDS else None
+
+
+def kind_of(tag: dict) -> str:
+    """known_kind と同じ。種類の引けない印の絵も捨てずに「塗り」に置く（窓が知らせる。pro_tool_draw の _tell_unknown_phase）"""
+    return known_kind(tag) or "塗り"
 
 
 def paper_color(rgb: np.ndarray, given: np.ndarray | None = None) -> np.ndarray:
