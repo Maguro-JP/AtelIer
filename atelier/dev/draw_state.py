@@ -20,12 +20,22 @@ class Target:
 
 def state_id(canvas) -> str:
     digest = hashlib.sha256()
-    digest.update(repr((canvas.current, len(canvas.layers), _rect(canvas.selection))).encode())
+    digest.update(repr((canvas.current, len(canvas.layers), _rect(canvas.selection), canvas.editing_mask())).encode())
     for layer in canvas.layers:
         digest.update(repr((layer.name, layer.visible, layer.locked, round(layer.opacity, 4))).encode())
         image = layer.image
         digest.update(repr((image.width(), image.height(), image.format().value)).encode())
         digest.update(bytes(image.constBits()))
+        # 見え方は、マスク・トーンの設定・グループでも変わる。画素だけを見ると、マスクを描き替えたあとに前の提案を当てる
+        digest.update(repr((layer.mask_on, layer.mask is not None)).encode())
+        if layer.mask is not None:
+            digest.update(bytes(layer.mask.constBits()))
+        tone = layer.tone or {}
+        digest.update(repr((layer.tone is not None, sorted((k, v) for k, v in tone.items() if k != "region"))).encode())
+        if tone.get("region") is not None:   # 置く場所は画素の並び（repr は途中を略すので、中身で見る）
+            digest.update(tone["region"].tobytes())
+        group = layer.group
+        digest.update(repr(group and (group.id, group.visible, group.locked, round(group.opacity, 4))).encode())
     return digest.hexdigest()[:32]
 
 

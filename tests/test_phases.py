@@ -1056,6 +1056,24 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         self.assertTrue(any("round tire" in w for r in got["history"] for m in r.get("mends", [])
                             if m.get("item") == "タイヤの丸み" for w in m.get("words", [])), got["history"])
 
+    def test_unmeasured_tires_are_told(self):
+        """タイヤの検品の部品が無い・車輪が見つからないときは、見ていないことを知らせと記録に出す。
+        「崩れは見つかりませんでした」とは言わない。絵の崩れではないので、残った崩れにはしない"""
+        from atelier import without_parts
+        from atelier.machine import wheels
+        for check, why in ((without_parts.ANSWERS["wheels"]["check"], "MechanicalDesigner の拡張が入っていません"),
+                           (lambda _light, front=False: {"readable": False, "tires": [], "worst": None, "flaws": []}, "車輪が見つかりません")):
+            said = []
+            with self.subTest(why), TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                    mock.patch.object(wheels, "check", check):
+                got = phases.draw(Painter(), "car", 5, (64, 96), Path(d) / "k", checks=_scene_checks(), say=said.append)
+                self.assertTrue(got["complete"], got.get("left"))
+                self.assertTrue(any("タイヤの丸み" in u and why in u for u in got["history"][-1]["unread"]), got["history"][-1]["unread"])
+                told = [s for s in said if s.startswith("「仕上げ／確かめる タイヤの丸み」")]
+                self.assertTrue(told, said)
+                self.assertIn(why, told[-1])
+                self.assertNotIn("崩れは見つかりませんでした", told[-1])
+
     def test_symmetry_mirror_flagged_then_mirrored(self):
         """左右対称: 片側が潰れた車を崩れとし、鏡写しで直し、確かめ直しで通る。鏡写しは模型で描き直さない"""
         class FP(ScenePainter):

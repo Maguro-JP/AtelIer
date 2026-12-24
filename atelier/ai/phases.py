@@ -427,9 +427,11 @@ class Checks:
         try:
             judge = importlib.import_module("atelier.person.hand_judge")
         except ImportError:
-            return {"readable": False}
+            return {"readable": False, "reason": "CharacterDesigner の拡張に、手の見比べの部品がありません"}
         gains = judge.compare(before, after, boxes)
-        return {"readable": gains is not None, "gains": gains or []}
+        if gains is None:
+            return {"readable": False, "gains": [], "reason": "手の見比べの模型か、それを読む部品がありません"}
+        return {"readable": True, "gains": gains}
 
     @staticmethod
     def points_lacking(image, kp) -> str:
@@ -4018,6 +4020,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"縮めると主役が目立たない（{sv['contrast']}）")
             # 車・物の検品（タイヤの丸み・左右対称・遠近の収束）。車の言葉があればタイヤと対称、遠近は線があれば見る
             low = st["prompt"].lower()
+            unmeasured = {}
             if _has_word(low, CAR_WORDS):
                 from atelier.machine import wheels
                 tr = wheels.check(pt.luminance(img), front=_has_word(low, FRONT_WORDS))
@@ -4025,6 +4028,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     numbers["tire_round"] = tr["worst"]
                     flaws += [said for said, _box in tr["flaws"]]
                     regions += [(box, "tire") for _said, box in tr["flaws"]]
+                else:   # 部品が無い・車輪が絵に見つからない。絵の崩れではないので、見ていないことだけを知らせる
+                    unmeasured["タイヤの丸み"] = tr.get("reason") or "絵に車輪が見つかりません"
                 sy = pt.mirror_symmetry(img)
                 if sy.get("readable"):
                     numbers["sym_iou"] = sy["iou"]
@@ -4052,7 +4057,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 題材の検品が絵から読めない・部品が無いときだけ読めないにする（理由は checks.failures に入り、工程が扱いを分ける）
             return {"flaws": flaws, "regions": regions, "numbers": numbers, "missing": req_missing, "fictional": req_fictional,
                     "readable": not _subject_unreadable(sc) and bool(req.get("readable")), "unread": {**su, **req_unread},
-                    "unmeasured": sq}
+                    "unmeasured": {**unmeasured, **sq}}
         res = hands_of(img, st.get("base_tags"))
         body = checks.body(img, st["prompt"], tags=st.get("base_tags")) if _is_person() else {"readable": True, "bad": []}
         if not body.get("readable") and body.get("reason"):
@@ -5022,12 +5027,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             judged_hands.extend(shares)
         return fixed
 
+    hand_change_told = []
+
     def hand_change(raw, fixed, spots) -> list:
-        """手の囲みごとの判定（Checks.hand_change）。手でない・判定が無い・検品の側が判定を持たないときは空"""
+        """手の囲みごとの判定（Checks.hand_change）。手でない・判定が無い・検品の側が判定を持たないときは空。
+        判定が使えないときは、指の点の測りだけで採ることを 1 枚の絵で 1 回知らせる（黙って粗い採り方に戻さない）"""
         if any(kind != "hand" for _box, kind in spots) or getattr(getattr(checks, "inner", checks), "hand_change", None) is None:
             return []
         got = checks.hand_change(raw, fixed, [box for box, _kind in spots])
-        return list(got.get("gains") or []) if got.get("readable") else []
+        if not got.get("readable"):
+            if not hand_change_told:
+                hand_change_told.append(True)
+                say(f"描き直した手を元の手と見比べられないので、指の点の測りだけで採るかを決めます（{got.get('reason') or '訳は分かりません'}）")
+            return []
+        return list(got.get("gains") or [])
 
     def redraw_limb(raw, limb, words, seed, strength):
         """骨の長さが食い違う腕か脚 limb（limb_check.broken の 1 つ）を、土台の、その骨に沿った帯の中だけ裏で描き直す。
@@ -6997,7 +7010,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         phase_left.setdefault(str(i), {})[item] = got_flaws
                     if not (unread_why and not got_flaws):
                         left_now = got_flaws
-                        say(f"「{label}」: " + ("崩れは見つかりませんでした" if not got_flaws else "崩れ " + "、".join(got_flaws[:4])))
+                        skipped = (res.get("unmeasured") or {}).get(item)
+                        if skipped and not got_flaws:   # 見ていないので、崩れが無いとは言わない
+                            say(f"「{label}」: 測っていません（{skipped}）")
+                        else:
+                            say(f"「{label}」: " + ("崩れは見つかりませんでした" if not got_flaws else "崩れ " + "、".join(got_flaws[:4])))
                     if got_flaws:
                         hopeless = [r for _n, r in (res.get("unreadable") or [])]   # 部品が無い・例外で読めない検品（描き直しても読めない）
                         if i <= 1:
