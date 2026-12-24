@@ -156,6 +156,14 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                        dict(getattr(self, "_pro_left", None) or {}))
             self._pro_paused = kept
 
+    def _pro_paused_more(self, k: str):
+        """止めたあとも筆が順番待ちの残りを引き、直しのレイヤーを足していることがある。再開で覚えを空にする前に、鍵 k の覚えへ足す
+        （足さないと、続きが直しのレイヤーを知らず、同じ線を同じ名前のレイヤーにもう一度引く）"""
+        got = (getattr(self, "_pro_paused", None) or {}).get(k)
+        live = self._pro_live()
+        if got and any(x is y for x in live.values() for y in got[0].values()):   # 今の覚えが、この鍵の回の物
+            got[0].update(live)
+
     def _pro_paused_live(self, k: str) -> bool:
         """一時停止の鍵 k で残した Pro のレイヤーが、まだキャンバスにあるか（元に戻すや新規で消えていれば偽）"""
         got = (getattr(self, "_pro_paused", None) or {}).get(k)

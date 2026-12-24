@@ -252,6 +252,86 @@ class WindowTest(unittest.TestCase):
         _img, ack = self.give(rough, layer="描き込みラフ", tool="pencil")
         self.assertFalse(ack.event.is_set())
 
+    def shows(self, one, beside=()):
+        """線 one の点のうち、アタリのレイヤーのどれかに見えている割合（マスクで隠した所は見えていない）。
+        beside の線のすぐ隣の点は、どちらの線か見分けられないので数えない"""
+        from atelier.paint.stroke_marks import dilate
+        w = self.w
+        seen = dilate(w._atari_seen([x for x in w.canvas.layers if x.name == "アタリ" or x.name.startswith("アタリ（直し")]), 2)
+        ys, xs = w._atari_points(one, SIZE)
+        alone = ~w._atari_area(beside, SIZE, 3)[ys, xs]
+        ys, xs = ys[alone], xs[alone]
+        self.assertGreater(len(ys), 5)
+        return float(seen[ys, xs].mean())
+
+    def start_with(self, lines):
+        self.begin_run()
+        self.w._worker.phase_document_epoch = self.w.canvas.document_epoch
+        self.give(lines, go_on=True)
+        T.drain(self.w)
+
+    def test_a_cut_brush_never_leaves_the_hand_without_a_line(self):
+        """直しの線を引く前・引く途中で筆を切っても、前の線は見えたまま残り、続きで新しい線を引き終えてから前の線を隠す"""
+        old, new = figure_lines(12), figure_lines(30)
+        want = old[:3] + new[3:]
+        cut = set()
+        for steps in (0, 40, 44):   # 直しの線を引き始める前と、引いている途中（1 倍の速さのコマ）
+            with self.subTest(steps=steps):
+                if steps:
+                    self._close()
+                    self.setUp()
+                self.start_with(old)
+                queue = self.w._pro_tool_queue
+                queue.rate = 1
+                self.give(want, go_on=True, line_mend={"gone": old[3:], "new": new[3:]})
+                for _ in range(steps):
+                    queue.step(T.DT)
+                queue.finish()
+                cut.add(0 < self.shows(new[3], beside=old) < 0.95)
+                self.assertGreater(self.shows(old[3]), 0.95, "新しい線を引き終える前に、前の線を隠した")
+                self.give(want, go_on=True)   # 続きの初めは、直した線を印なしで渡す
+                T.drain(self.w)
+                for one in want:
+                    self.assertGreater(self.shows(one), 0.95, one["what"])
+                self.assertEqual(0, self.shows(old[3], beside=want), "引き終えたあとも前の線が残った")
+                self.assertEqual(1, sum(x.name.startswith("アタリ（直し") for x in self.w.canvas.layers), "直しのレイヤーが増えた")
+                self.assertFalse(queue.failures)
+        self.assertIn(True, cut, "引いている途中で切れていない")
+
+    def test_a_finger_moved_a_few_pixels_is_drawn_before_the_old_one_hides(self):
+        """指の先が数画素だけ動いた線も、引けている線と見誤らない（見誤ると、新しい線を引かずに前の指だけを隠す）"""
+        for at in (15, 18, 21, 24):
+            with self.subTest(at=at):
+                if at != 15:
+                    self._close()
+                    self.setUp()
+                old, new = figure_lines(12), figure_lines(at)
+                self.start_with(old)
+                self.give(new, go_on=True)
+                T.drain(self.w)
+                mend = next((x for x in self.w.canvas.layers if x.name == "アタリ（直し）"), None)
+                self.assertIsNotNone(mend, "新しい指の線を引いていない")
+                ys, xs = self.w._atari_points(new[3], SIZE)
+                self.assertTrue(self.w._atari_seen([mend])[ys, xs].mean() > 0.9)
+
+    def test_a_redraw_without_the_mend_mark_leaves_one_set_of_lines(self):
+        """手の線を替えたあとに、替わった線の印の無い引き直し（確かめのあとの直し）が来ても、今の線だけが見える"""
+        old, new = figure_lines(12), figure_lines(30)
+        self.start_with(old)
+        self.give(old[:3] + new[3:], go_on=True, line_mend={"gone": old[3:], "new": new[3:]})
+        T.drain(self.w)
+        self.give(old)
+        T.drain(self.w)
+        for one in old:
+            self.assertGreater(self.shows(one), 0.95, one["what"])
+        self.assertEqual(0, self.shows(new[3], beside=old), "替わる前の手の線が残った")
+        # 同じ線がもう一度来ても、何も描かず、レイヤーも元に戻すの 1 手も増やさない
+        w = self.w
+        before = [(x.name, x.image.copy()) for x in w.canvas.layers], len(w.canvas.undo_stack)
+        self.give(old, go_on=True)
+        T.drain(w)
+        self.assertEqual(before, ([(x.name, x.image) for x in w.canvas.layers], len(w.canvas.undo_stack)))
+
 
 class MergeTest(unittest.TestCase):
     def area(self):

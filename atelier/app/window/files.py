@@ -551,6 +551,8 @@ class FilesMixin:
         self.batch, self.batch_items = [], []
         self.job_kind = "draw"
         self.job_studio = self.studio
+        if live_resume:
+            self._pro_paused_more(k)
         self._pro_reset()
         if live_resume:
             self._pro_resume(k)

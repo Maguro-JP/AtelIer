@@ -61,6 +61,12 @@ def _apart(a, b):
     return best
 
 
+def same(a, b) -> bool:
+    """測り直しの揺れのほかは同じ線か（同じ物の線で、いちばん離れた所でも線の太さの SAME_WIDTHS 倍まで）"""
+    return a["what"] == b["what"] and \
+        _apart(_path(a, SAMPLES), _path(b, SAMPLES))[1] <= SAME_WIDTHS * float(a.get("width") or 1.0)
+
+
 def merge(old, new, area):
     """前に引いた線 old と、直した元の絵から測り直した線 new から、これからの線を作る。返すのは (線, 消えた線, 新しく引く線)。
     同じ物の線（what）どうしを近い順に組にし、直した所 area に掛かって形も変わった組だけを新しい線にする。

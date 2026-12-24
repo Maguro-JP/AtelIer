@@ -90,6 +90,7 @@ class Layer:
     # レイヤーマスク（atelier/paint/layer_mask.py）。隠す量を透明度に持つ絵。None はマスクの無いレイヤー
     mask: QImage | None = None
     mask_on: bool = True   # False は一時的に無効（マスクは残したまま、全部見せる）
+    lines: tuple = field(default=(), compare=False, repr=False)   # Pro のアタリで、このレイヤーに引くと決めた線（pro_atari_lines）
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
