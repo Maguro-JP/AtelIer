@@ -24,6 +24,7 @@ class ProToolDrawMixin:
             queue.on_change = self._tool_phase_changed
             queue.on_idle = self._tool_idle
             queue.on_wait = self._tool_wait
+            queue.on_progress = self._tool_painted
         return queue
 
     def _pro_tool_way(self) -> bool:
@@ -68,6 +69,26 @@ class ProToolDrawMixin:
         self.statusBar().showMessage(f"「{name}」を{tool.name if tool else '道具'}で描いています"
                                      + (f"（あと {left} 工程）" if left else ""), 0)
         self.stop_button.setEnabled(True)
+
+    PAINT_SAY_S = 60.0   # 筆の進みを進み具合の欄の「知らせ」に残す間（秒）。帯には 1% ごとに出す（私の推測）
+
+    def _tool_painted(self, name: str, turn: int, percent: int):
+        """色の工程の筆が何割まで塗ったかを、状態の帯に 1% ごとに出し、進み具合の欄の知らせには間を空けて残す"""
+        import time
+        if name.endswith("の確かめ"):
+            return   # 確かめの塗り直しは小さく、すぐ終わる
+        text = f"「{name}」を筆で塗っています: " + (f"全体の {percent}% を塗りました" if turn == 1 else
+                                           f"全体を塗り終え、手本と違う所を合わせています（{turn - 1} 回目の {percent}%）")
+        left = self._pro_tool_queue.waiting()
+        text += f"（あと {left} 工程）" if left else ""
+        now = time.monotonic()
+        last = getattr(self, "_paint_said", None)
+        if last is None or last[0] != name:
+            last = self._paint_said = (name, now)   # 短い工程は知らせに残さない
+        if now - last[1] >= self.PAINT_SAY_S:
+            self._paint_said = (name, now)
+            self.say(text)
+        self.statusBar().showMessage(text, 0)
 
     def _tool_wait(self, why):
         """筆が止まっている間は、止まっている理由を状態の帯に出す（黙って止まると、止まった・壊れたに見えた）。動き出したら戻す"""
