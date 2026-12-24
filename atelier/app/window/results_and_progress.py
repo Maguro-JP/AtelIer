@@ -665,6 +665,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         rounds[key] = rounds.get(key, 0) + 1
         return rounds[key]
 
+    PLUS_RECOMPUTE = 2   # Plus の色の工程を仮に置くとき、下の見え方が変わっていたら裏で求め直す回数の上限（私の推測）
+
     def _show_guarded_plus_stage(self, image, tag, kind, live):
         """Reveal to an overlay first; commit only positively presented pixels."""
         import numpy as np
@@ -693,44 +695,66 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         # 色の工程の中身（pro.layer_target と塗りの膜）は重く、832×1216 で 1 回 3〜3.5 秒、混んだ機械で 20 秒を超える。
         # 前は筆を始める前と確定の 2 回、画面のスレッドで求め、窓が止まって Windows で「応答なし」になった（B-462。Pro は B-204）。
         # 下見で計算に渡す物だけを受け取って戻し、裏の糸で 1 回だけ求める。待つ間も窓は動かす。
-        # 置くときは、渡す物が画素まで同じなら求めた物を使う（違えば今まで通りその場で求める。絵は変わらない）
+        # 置くときは、いつも求めた物を使う。前は渡す物が画素まで同じでないと、その場（画面のスレッド）で 3 秒以上求め直した（B-552）。
+        # 仮に置くとき（筆を始める前）に違えば、置かずに戻し、裏の糸で求め直す。確定のときに違っても、筆が見せた物をそのまま
+        # 置く（確定は、置いた見え方が筆の見せた絵と画素まで同じときだけ採る。plus_finish）
         computed = {}
-        if kind in pro.COLOR_KINDS:
-            computed = self._plus_stage_content(image, kind, tag, job, epoch, player)
-            if computed is None:
+
+        def compute():
+            got = self._plus_stage_content(image, kind, tag, job, epoch, player) if kind in pro.COLOR_KINDS else {}
+            if got is None:
                 if not receipt.get("reason"):
                     receipt["reason"] = "作品かレイヤーが変更されました"
-                return
+                return False
+            computed.clear()
+            computed.update(got)
+            return True
+        if not compute():
+            return
+        presenting = [False]   # 筆が見せ始めたか（ここから先は、求めた中身を替えない）
 
         def content_of(*args):
-            if computed and _same_inputs(args, computed["args"]):
-                return computed["content"]
-            return _stage_layer_content(*args)
-
-        rollback, _ = self._before_mandatory_pro_install(clear_overlay=False)
+            if not presenting[0] and not _same_inputs(args, computed["args"]):
+                raise _StageInputs(args)
+            return computed["content"]
 
         def install():
             self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
                           exact_color=kind in pro.COLOR_KINDS, line_overlay=False,   # Plus は線の重ねを置かない（B-211）
                           content_of=content_of)
 
-        player.placing = True
-        existing = list(canvas.layers)
-        try:
-            install()
-            after = qimage_to_pil(canvas.flatten()).convert("RGB")
-            # 影・明暗は、確定で置く膜そのもの（明度の膜）を、筆が置いた画素だけ筆の途中のレイヤーに写す（#449）。
-            # 筆の途中で膜を求め直すと、確定の膜と丸めが 1 ずつ違い、筆を上げている間に画素が変わった
-            placed = getattr(self, "_pro_layers", {}).get(kind) if kind in pro.LIGHT_KINDS else None
-            film = np.asarray(qimage_to_pil_rgba(placed.image)).copy() if placed is not None else None
-            # 工程を置くと下のレイヤーが薄くなる・隠れる（清書で線画を 0.3 に、塗りで線画を隠す）。
-            # 前は筆の間ずっと下の線画が元の濃さのまま残り、新しい線と少しずれて 2 本に見えた
-            settled = {id(item): (item.visible, item.opacity) for item in existing}
-        finally:
+        def preview():
+            """仮に置いた見え方を読み、元に戻す。返りは (置いた見え方, 影・明暗の膜, 下のレイヤーの見え方)"""
+            rollback, _ = self._before_mandatory_pro_install(clear_overlay=False)
+            player.placing = True
+            existing = list(canvas.layers)
             try:
-                rollback()
+                install()
+                after = qimage_to_pil(canvas.flatten()).convert("RGB")
+                # 影・明暗は、確定で置く膜そのもの（明度の膜）を、筆が置いた画素だけ筆の途中のレイヤーに写す（#449）。
+                # 筆の途中で膜を求め直すと、確定の膜と丸めが 1 ずつ違い、筆を上げている間に画素が変わった
+                placed = getattr(self, "_pro_layers", {}).get(kind) if kind in pro.LIGHT_KINDS else None
+                film = np.asarray(qimage_to_pil_rgba(placed.image)).copy() if placed is not None else None
+                # 工程を置くと下のレイヤーが薄くなる・隠れる（清書で線画を 0.3 に、塗りで線画を隠す）。
+                # 前は筆の間ずっと下の線画が元の濃さのまま残り、新しい線と少しずれて 2 本に見えた
+                return after, film, {id(item): (item.visible, item.opacity) for item in existing}
             finally:
-                player.placing = False
+                try:
+                    rollback()
+                finally:
+                    player.placing = False
+
+        for left in range(self.PLUS_RECOMPUTE, -1, -1):
+            try:
+                after, film, settled = preview()
+                break
+            except _StageInputs:
+                if not left:
+                    receipt["reason"] = "下のレイヤーの見え方が、工程を置くたびに変わりました"
+                    return
+                if not compute():
+                    return
+        presenting[0] = True
         original = qimage_to_pil(canvas.flatten()).convert("RGB")
         # 人が清書の前に下描きを薄くするのと同じく、筆を入れる前に下のレイヤーの見え方だけを先に合わせる。
         # 確定と途中で止めた回は、元の見え方に戻してから扱う（install が同じ見え方を付け直す）

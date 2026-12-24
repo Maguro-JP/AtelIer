@@ -90,6 +90,47 @@ class ProColorStallTest(unittest.TestCase):
         self.assertTrue(job._started, "運びが貯まっても、全部を作り終えるまで塗り始めない（工程の始めに画面が止まる）")
         self.assertTrue(job._placed.any(), "描き始めたコマで画素を置いていない")
 
+    def test_filling_line_art_looks_only_near_the_last_step(self):
+        """線を除いた所を隣の色で埋める計算（pro_layers._fill_from_one_neighbour）が、1 画素進むたびに絵全体を見直さない（B-552）。
+        前は 832×1216 の清書で 607 回、絵全体の紙の色を調べ直し、1 回の計算に CPU で 58 秒かかった"""
+        from unittest import mock
+        from atelier.paint import pro_layers as pro
+        a = np.full((240, 200, 3), 250, np.uint8)
+        a[:, 150:] = (200, 60, 40)          # 右は赤い面、左は紙
+        todo = np.zeros((240, 200), bool)
+        todo[20:220, 20:150] = True         # 赤い面の側から 130 回かけて埋まる
+        seen = []
+        real = pro._paper_like
+        with mock.patch.object(pro, "_paper_like", lambda x: (seen.append(int(np.prod(np.shape(x)[:-1]))), real(x))[1]):
+            out = pro._fill_from_one_neighbour(a, todo)
+        self.assertTrue((out[todo] == (200, 60, 40)).all(), "色のある隣があるのに、紙の側から埋めた")
+        self.assertTrue((out[~todo] == a[~todo]).all(), "埋める所の外が変わった")
+        self.assertLess(sum(seen), 5 * todo.size, f"絵の {sum(seen) / todo.size:.0f} 枚ぶんの画素を調べた")
+
+    def test_rank_filters_are_run_in_short_bands(self):
+        """裏のスレッドの汚れの検品と下塗りのならしが、Pillow の順位のフィルターを絵全体に 1 回で掛けない（掛けると GIL を離さず、
+        画面のスレッドが 0.4〜1.2 秒止まる。B-552）。帯に分けた結果は、絵全体に掛けた物と画素まで同じ"""
+        from unittest import mock
+        from PIL import ImageFilter
+        from atelier.ai import edit_tools, phase_dirt, phase_tools
+        from atelier.ai.morphology import banded
+        with Image.open(SAMPLE) as im:
+            pic = im.convert("RGB").resize((416, 608))
+        for f in (ImageFilter.MedianFilter(3), ImageFilter.MedianFilter(7), ImageFilter.ModeFilter(5), ImageFilter.MaxFilter(9)):
+            self.assertEqual(banded(pic, f).tobytes(), pic.filter(f).tobytes(), (f.name, f.size))
+        for what, run in (("斑点", phase_dirt.speck_mask), ("下塗り", phase_tools.flatten_base), ("ゴミ", edit_tools.despeckle)):
+            rows = []
+            real = Image.Image.filter
+
+            def watched(im, f, rows=rows):
+                if getattr(f, "size", 0) >= 5:
+                    rows.append(im.height)
+                return real(im, f)
+            with self.subTest(what), mock.patch.object(Image.Image, "filter", watched):
+                run(pic)
+                self.assertTrue(rows, "フィルターを使っていない（試せていない）")
+                self.assertLessEqual(max(rows), 64, "絵全体に 1 回で掛けた")
+
 
 if __name__ == "__main__":
     unittest.main()
