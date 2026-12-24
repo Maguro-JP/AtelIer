@@ -467,7 +467,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
       除いた所はハイライトのレイヤーが描く
     - ハイライト: 工程の絵のうち、下の見え方より明るい所だけ（暗い所は下の見え方のまま）
     - 仕上げ・ほか: 工程の絵そのもの（上に重ねて、見え方を工程の絵に合わせる）"""
-    from atelier.ai import light_steps
+    from atelier.ai import flat_shapes, light_steps
     if kind == "塗り":
         # 固有色は、粒を 3×3 の中央値でならした絵から求める。模型の絵の粒のまま求めると、陰のある暗い面（茶色の髪の影の側）の
         # 粒が細い暗い画素（線）とみなされて元の色のまま残り、塗りの手本が水玉のような点の集まりになった（256×384 の試しの絵）
@@ -516,6 +516,13 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
             gap &= _rim_closer(face, out, a)
             out = out.copy()
             out[gap] = face[gap]
+            # 暗い物の切れ端の隣で細い暗い筋になった所は、明るい面の色で埋める。暗いままだと、塗りの筆が輪郭の線を描いた
+            thin = gap & flat_shapes.thin_dark(out)
+            light = ~blank & (out @ np.array([0.299, 0.587, 0.114], np.float32) >= flat_shapes.LINE_LUM)
+            if thin.any() and light.any():
+                far, near = ndimage.distance_transform_edt(~light, return_indices=True)
+                thin &= far <= 2 * RIM_REACH
+                out[thin] = out[near[0][thin], near[1][thin]]
             blank = _paper_like(out)
         # 人物の外（外の紙につながる紙の色の所）で、手本が紙でなく下に線のある所には、何も置かない（下の見え方のまま）。
         # 塗りは不透明なので、外の紙の色を置くと、清書の外の線の外寄りの半分が紙の白で消えた。手本が紙の所（清書の線が手本の

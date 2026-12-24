@@ -63,6 +63,9 @@ SIDE_SHARE = 0.0015   # 線の両側の物とみる面の大きさの下限（�
 STRAND_L = 55.0       # 房をつなぐ暗い面の明るさの上限
 STRAND_GAPS = (2, 5, 8)   # 房の切れ目とみる間（画素。房は途中で明るさが変わって、面が切れる）
 STRAND_HOPS = 12      # 髪からたどる房の数の上限
+OUTLINED = 3.0        # 紙の上の太い主線の絵とみる、房の候補が髪より明るい差（面積で重みを付けた中央値）の上限（塗りで描いた絵の多くは 3〜22 明るい）
+LINE_SURE = (0.8, 0.25)   # 太い主線の絵で、太い線とみる、暗い筋の画素の割合と、縁の画素の割合の下限
+LINE_BIT = 0.3        # 太い主線の絵で、線の切れ端がまざる面とみる、暗い筋の画素の割合の下限
 
 
 def _off(d: np.ndarray) -> np.ndarray:
@@ -196,7 +199,7 @@ def flat_shapes(rgb: np.ndarray, ink: np.ndarray):
     ink = np.asarray(ink, bool)
     lab = regions(a, lab3, ink)
     sheet, paper = _sheet(a, lab)
-    lines = _lines(a, lab3, lab)
+    lines, bits = _lines(a, lab3, lab, bool(sheet.any()))
     lab, shaded = _one_object(a, lab3, lab, ink)
     out = _level(_tones(a, lab, shaded), lab3)
     lab = lab + 1
@@ -209,6 +212,13 @@ def flat_shapes(rgb: np.ndarray, ink: np.ndarray):
             near = lines & ((off <= reach) | (not sheet.any()))
             out[near], lab[near] = out[iy[near], ix[near]], lab[iy[near], ix[near]]
             lines &= ~near
+            # 太い主線の絵の線の切れ端と、暗い物の隣で暗い色に埋まった所は、明るい側の色にする。前は線の跡が黒い筋で残った
+            rest = thin_dark(out) & (near | bits) & bits.any()
+            light = ~lines & ~sheet & (out @ np.array([0.299, 0.587, 0.114], np.float32) >= LINE_LUM)
+            if rest.any() and light.any():
+                off, (iy, ix) = ndimage.distance_transform_edt(~light, return_indices=True)
+                rest &= off <= reach
+                out[rest], lab[rest] = out[iy[rest], ix[rest]], lab[iy[rest], ix[rest]]
         if sheet.any():
             out[lines], lab[lines] = np.round(paper).astype(np.uint8), 0
     same = np.abs(a - paper).max(axis=2) <= SHEET_NEAR
@@ -245,7 +255,7 @@ def _one_object(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray, ink: np.ndarra
     from scipy import ndimage
     if not ink.any():
         return lab, np.zeros(int(lab.max()) + 1, bool)
-    wall = ndimage.binary_dilation(ink, iterations=2) & ndimage.binary_dilation(_deep(a), iterations=2)
+    wall = ndimage.binary_dilation(ink, iterations=2) & ndimage.binary_dilation(thin_dark(a), iterations=2)
     border = np.zeros(lab.shape)
     border[0] = border[-1] = 1
     border[:, 0] += 1
@@ -370,19 +380,20 @@ def _line_width(shape) -> int:
     return 2 * max(2, round(max(shape) / 600)) + 1
 
 
-def _deep(a: np.ndarray) -> np.ndarray:
+def thin_dark(rgb: np.ndarray) -> np.ndarray:
     """周りより暗い細い画素（線の太さの内で、両側が明るい。bool）"""
     from scipy import ndimage
-    k = _line_width(a.shape[:2]) + 2
-    lum = a @ np.array([0.299, 0.587, 0.114], np.float32)
+    k = _line_width(rgb.shape[:2]) + 2
+    lum = np.asarray(rgb, np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
     return (ndimage.grey_closing(lum, size=(k, k)) - lum > LINE_DEPTH) & (lum < LINE_LUM)
 
 
-def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray) -> np.ndarray:
-    """線（線画・清書の物）だけでできた面の画素（bool）。髪の細い房は線にしない。前は房まで線とみて、髪の外の房が背景の色になった"""
+def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray, on_paper: bool):
+    """線（線画・清書の物）だけでできた面の画素と、紙の上の太い主線の絵なら線の切れ端がまざる面の画素（どちらも bool）。
+    髪の細い房は線にしない。前は房まで線とみて、髪の外の房が背景の色になった"""
     h, w = lab.shape
     k = _line_width(lab.shape)
-    deep = _deep(a)
+    deep = thin_dark(a)
     li = lab.ravel()
     n = int(lab.max()) + 1
     area = np.bincount(li, minlength=n)
@@ -392,9 +403,10 @@ def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray) -> np.ndarray:
     rim[:-1] |= down
     rim[:, 1:] |= right
     rim[:, :-1] |= right
-    line = (np.bincount(li, deep.ravel(), n) > 0.6 * area) & (np.bincount(li, rim.ravel(), n) > 0.5 * area)
+    dark, thin = np.bincount(li, deep.ravel(), n) / area, np.bincount(li, rim.ravel(), n) / area
+    line = (dark > 0.6) & (thin > 0.5)
     if not line.any():
-        return line[lab]
+        return line[lab], line[lab]
     mean = np.stack([np.bincount(li, lab3[..., c].ravel(), n) for c in range(3)], 1) / area[:, None]
     pair, length = _touching(lab)
     # 両側が違う物の線（帽子と背景の間、足と床の間）は、物の輪郭の線
@@ -420,4 +432,13 @@ def _lines(a: np.ndarray, lab3: np.ndarray, lab: np.ndarray) -> np.ndarray:
             far = mean[root[x[go]]] - mean[y[go]]
             go[go] = (_off(far) < 40) & (np.hypot(far[:, 1], far[:, 2]) < 20) & (_off(mean[x[go]] - mean[y[go]]) < 22)
             root[y[go]] = root[x[go]]
-    return (line & (root < 0))[lab]
+    strand = np.nonzero(line & (root >= 0))[0]
+    if on_paper and len(strand):
+        # 外の房は、周りの光で髪より明るい。紙の上の絵（設定画）で、房の候補が髪と同じか暗ければ、候補は太い主線。
+        # 背景まで塗った絵に当てると、目と細い房まで消えた
+        lift = mean[strand, 0] - mean[root[strand], 0]
+        order = np.argsort(lift)
+        share = np.cumsum(area[strand][order])
+        if lift[order][np.searchsorted(share, share[-1] / 2)] < OUTLINED:
+            return (line | ((dark > LINE_SURE[0]) & (thin > LINE_SURE[1])))[lab], (dark > LINE_BIT)[lab]
+    return (line & (root < 0))[lab], np.zeros(lab.shape, bool)
