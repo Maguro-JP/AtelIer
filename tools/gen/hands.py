@@ -331,7 +331,8 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0, *, ghost_paths=None) -> d
                 ch["at"].append((xy, w))
             else:
                 chains.append({"c": c, "w": [w], "last": r, "at": [(xy, w)]})
-    opened = [ch["c"] for ch in chains if _gap(a, ch, palm_col, perp, lm)]
+    ground = _ground(a, lm, palm_col)
+    opened = [ch["c"] for ch in chains if _gap(a, ch, palm_col, perp, lm) or _is_ground(a, ch, palm_col, ground, perp)]
     gaps = {id(xy) for ch in chains if ch["c"] in opened for xy, _w in ch["at"]}
     chains = [ch for ch in chains if id(ch["at"][0][0]) not in gaps]
     rows = [[(c, w) for c, w, xy in r if id(xy) not in gaps] for r in rows]
@@ -371,6 +372,39 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0, *, ghost_paths=None) -> d
 WARM_LEAST = 24.0   # 手のひらの赤みの強さ（赤と青の差）がこれより弱い手（青い光、灰色の肌、線の絵）は、赤みで隙間を見分けない
 WARM_SHARE = 0.6    # 指の筋の赤みの強さが手のひらのこの割合に満たない筋だけを、指の間に見える背景かどうか調べる
 TIP_STEP = 60.0     # 筋の先で色（6 画素の間の RGB の差の和）がこれより急に変われば、そこで指先が終わったとみる。指先は 200 以上、ぼけた背景の中は 47 まで
+
+
+GROUND_NEAR = 0.35  # 筋の色と背景の色の差が、手のひらと背景の差のこの割合より小さければ、筋は背景とみる（私の推測）
+GROUND_LEAST = 45.0 # 手のひらと背景の色の差（RGB の差の和）がこれより小さい絵では、背景の色で隙間を見分けない（私の推測）
+
+
+def _ground(a, lm, palm_col):
+    """指先の外に見える背景の色。4 本の指先の先と、指先どうしの間の先の色のうち、多い方の 1 色。そろわなければ None
+    （別の物や体が重なり、背景を 1 色と言えない）"""
+    h, w = a.shape[:2]
+    tips = [lm[k + 3] + (lm[k + 3] - lm[k]) * 0.35 for k in FAN]
+    pts = np.array(tips + [(p + q) / 2 for p, q in zip(tips, tips[1:])])
+    pts = pts[(pts[:, 0] >= 1) & (pts[:, 1] >= 1) & (pts[:, 0] < w - 2) & (pts[:, 1] < h - 2)]
+    if len(pts) < 4:
+        return None
+    col = _sample(a, pts)
+    col = col[np.abs(col - a[0, 0]).sum(1) >= 2.0] if len(col) and np.abs(a[0, 0]).sum() < 6 else col   # 回した枠の外の黒
+    if len(col) < 4:
+        return None
+    mid = np.median(col, axis=0)
+    if (np.abs(col - mid).sum(1) < 40).mean() < 0.7 or np.abs(mid - palm_col).sum() < GROUND_LEAST:
+        return None
+    return mid
+
+
+def _is_ground(a, chain, palm_col, ground, perp) -> bool:
+    """指として続いた筋が、指先の外と同じ背景の色か。淡い桃色の壁の前の手は、手の色との差（tol）が壁まで届き、4 本の指と
+    隙間 3 つを 7 本と読んで、5 本指の正しい手を描き直させ、4 本指の手に替えた（B-548）"""
+    if ground is None:
+        return False
+    apart = float(np.abs(palm_col - ground).sum())
+    near = [float(np.abs(np.median(_sample(a, np.linspace(-0.3 * w, 0.3 * w, 15)[:, None] * perp + xy), axis=0) - ground).sum()) for xy, w in chain["at"]]
+    return max(near) < GROUND_NEAR * apart
 
 
 def _gap(a, chain, palm_col, perp, lm) -> bool:
