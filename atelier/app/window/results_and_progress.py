@@ -288,7 +288,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if had:
             canvas.snapshot_all(whole=True)
         canvas._reset(list(live.values()),len(live)-1,keep_undo=had)
-        if not same_line:
+        # ラフの工程で止めた回の絵は、次の工程へ渡す鉛筆の下描きで、色の絵ではない。色の工程の絵も線画も無ければ「塗り」に置かない
+        # （置くと、描き終わりまで線画の上に鉛筆の絵が重なり、描いていない塗りのレイヤーが残った。B-611）
+        sketch=not stages and top in pro.SKETCH_KINDS
+        if not same_line and not sketch:
             below=qimage_to_pil(canvas.flatten())
             # どの工程のレイヤーも、下の見え方と違う画素だけを持つ。重ねると、その工程を描き終えた絵と画素まで同じになる
             for name,image in (stages or {"塗り":picture}).items():
