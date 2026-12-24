@@ -156,6 +156,14 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                        dict(getattr(self, "_pro_left", None) or {}))
             self._pro_paused = kept
 
+    def _pro_paused_more(self, k: str):
+        """止めたあとも筆が順番待ちの残りを引き、直しのレイヤーを足していることがある。再開で覚えを空にする前に、鍵 k の覚えへ足す
+        （足さないと、続きが直しのレイヤーを知らず、同じ線を同じ名前のレイヤーにもう一度引く）"""
+        got = (getattr(self, "_pro_paused", None) or {}).get(k)
+        live = self._pro_live()
+        if got and any(x is y for x in live.values() for y in got[0].values()):   # 今の覚えが、この鍵の回の物
+            got[0].update(live)
+
     def _pro_paused_live(self, k: str) -> bool:
         """一時停止の鍵 k で残した Pro のレイヤーが、まだキャンバスにあるか（元に戻すや新規で消えていれば偽）"""
         got = (getattr(self, "_pro_paused", None) or {}).get(k)
@@ -288,7 +296,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if had:
             canvas.snapshot_all(whole=True)
         canvas._reset(list(live.values()),len(live)-1,keep_undo=had)
-        if not same_line:
+        # ラフの工程で止めた回の絵は、次の工程へ渡す鉛筆の下描きで、色の絵ではない。色の工程の絵も線画も無ければ「塗り」に置かない
+        # （置くと、描き終わりまで線画の上に鉛筆の絵が重なり、描いていない塗りのレイヤーが残った。B-611）
+        sketch=not stages and top in pro.SKETCH_KINDS
+        if not same_line and not sketch:
             below=qimage_to_pil(canvas.flatten())
             # どの工程のレイヤーも、下の見え方と違う画素だけを持つ。重ねると、その工程を描き終えた絵と画素まで同じになる
             for name,image in (stages or {"塗り":picture}).items():
@@ -369,9 +380,15 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             queue = self._tool_queue()
             told = len(queue.failures)
             try:
-                self.show_phase_work(img, tag, require_install=True)
+                if not tag.get("wait_only"):   # 前に渡した絵のまま工程が終わった回は、筆の残りを待つだけ
+                    self.show_phase_work(img, tag, require_install=True)
             except Exception as e:  # noqa: BLE001
                 failed(f"{type(e).__name__}: {e}")
+                return
+            if tag.get("go_on"):
+                # 描き手は筆を待たずに、裏で続きを考える（アタリの線を引く間の、元の絵の直し）。筆は順番待ちの残りを引き続け、
+                # 次の印の無い工程の絵は、その全部を引き終わるまで今まで通り待つ
+                release()
                 return
 
             def wait_for_tool():
@@ -388,6 +405,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
                 release()
             wait_for_tool()
+            return
+        if tag.get("wait_only"):   # 筆の見せ方の回は、前の絵を渡したときに描き終わりまで待ってある
+            release()
             return
         try:
             if mandatory:
@@ -792,7 +812,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
         def undim():
             for item, visible, opacity in dimmed:
-                item.visible, item.opacity = visible, opacity
+                # 筆の間に利用者が変えた表示と不透明度は、元に戻さない（戻すと、隠したレイヤーがまた出た）
+                if item.visible == settled[id(item)][0]:
+                    item.visible = visible
+                if item.opacity == settled[id(item)][1]:
+                    item.opacity = opacity
             dimmed.clear()
 
         def unbrush():
@@ -918,8 +942,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
                 self.terminal = True
                 receipt["reason"] = why
+                same = owned()   # 筆の間だけの見え方を戻す前に比べる。戻したあとでは、利用者が隠したことが分からない
                 unbrush()
-                if not owned():
+                if not (same and owned()):
                     receipt["reason"] = "作品かレイヤーが変更されました"
                     receipt["again"] = may_again()
                     return
@@ -976,6 +1001,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         replay.step = guard.step
         replay.plus_presented = guard.plus_presented
         replay.plus_finish = guard.plus_finish
+        replay.plus_owned = owned   # 範囲を選ぶなど、絵の変わらない知らせで筆を切らない（B-600）
         player.show(before, after, keep=False, tool=tool, ordered=True, replay=replay, skip_on_input=False,
                     paint_into=paint_into)
         if player.active() and self.activity.started is not None:

@@ -60,10 +60,10 @@ def _found(package: str) -> list[Path]:
     except (ImportError, ValueError):   # 読み込みの途中や、壊れた置き場
         pass
     try:
-        from atelier.extensions import dropin_roots
+        from atelier.extensions import HIDDEN, dropin_roots
         from atelier.files.paths import data_home
         for root in dropin_roots(data_home()):
-            out += sorted(root.glob(f"*/{package}/{PARTS_FOLDER}"))
+            out += sorted(p for p in root.glob(f"*/{package}/{PARTS_FOLDER}") if not p.relative_to(root).parts[0].startswith(HIDDEN))
     except OSError:
         pass
     return [p for p in dict.fromkeys(out) if (p / "__init__.py").is_file()]

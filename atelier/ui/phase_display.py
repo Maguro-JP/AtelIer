@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from atelier.ai.phases import HIDDEN, NAMES   # 描かない工程（目的・光源）。利用者に見せる番号と名前から外す（描く側と同じ表）
+from atelier.ai.phases import BEHIND_NOTE, HIDDEN, NAMES   # 描かない工程（目的・光源）。利用者に見せる番号と名前から外す（描く側と同じ表）
 
 SHOWN = [n for n in NAMES if n not in HIDDEN]
 _PHASE = re.compile(r"工程 (\d+)/(\d+)「([^」]+)」")
@@ -78,6 +78,8 @@ def quiet(text: str, label: str, header: bool) -> str | None:
     if name is not None:
         from atelier.ai.plus_pipeline import stage_label
         return f"{FIX_LINE}（{stage_label(name)}）"
+    if head.startswith(BEHIND_NOTE):
+        return text   # 裏の描き直しは 1 段に 1 分以上掛かり、その間は筆が止まる。「直す」工程でも、何回目の何段目かを隠さない（B-563）
     if head.startswith(PLUS_CHECKS):
         return None
     if kind == FIX_KIND:

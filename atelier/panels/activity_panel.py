@@ -32,6 +32,7 @@ class ActivityPanel(QWidget):
     changed = Signal(str, int)
     begun = Signal()   # 新しい 1 回分が始まった（ポップアップの「閉じた」を戻す）
     fitted = Signal(int)   # 進みの欄の中身の高さが変わった（窓の側で欄の高さを合わせる）
+    behind_told = Signal(str)   # 裏の描き直しの今（1 秒ごと。窓が状態の帯に出す）
 
     def __init__(self):
         super().__init__()
@@ -62,6 +63,7 @@ class ActivityPanel(QWidget):
         # Pro と Plus で描く回は、確かめ（検品）を裏で行い、詳細の行に出さない（atelier/ui/phase_display.py の quiet）。
         # 窓が描き始めに立て、begin が下ろす
         self.quiet = False
+        self.behind, self.behind_at, self.behind_step = None, 0.0, None   # 裏の描き直しの文、今の段に入った時刻、前の段の長さ
         self.step_label = ""
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
@@ -228,7 +230,21 @@ class ActivityPanel(QWidget):
         left = per * (self.steps_total - self.steps_done) + per * self.steps_total * (n - i)   # 残りの枚の分も足す
         return "残り約 " + fmt(left)
 
+    BEHIND_FIRST = 300   # 裏の描き直しの 1 段目が済む前に「長く進んでいません」と出すまでの秒（1 段の長さがまだ分からない。私の推測）
+    BEHIND_LATE = 3      # 前の段の長さの何倍を過ぎたら「長く進んでいません」と出すか（私の推測）
+
+    def _tell_behind(self):
+        """裏の描き直しの文に、今の段に入ってからの秒を添えて、欄と状態の帯に出す。1 段に 1 分以上掛かる模型では、段の数だけだと
+        その間は何も変わらず、固まって見えた（B-563）"""
+        if self.behind is None:
+            return
+        text = f"{self.behind}　今の段 {fmt(time.time() - self.behind_at)}"
+        self.detail.setText(text)
+        self._fit()
+        self.behind_told.emit(text)
+
     def begin(self, text: str, mode: str):
+        self.behind, self.behind_step = None, None
         self.stop_tool.show()
         self.sheet = (1, 1)
         self.phase, self.phase_last, self.words_log = None, None, []
@@ -252,7 +268,7 @@ class ActivityPanel(QWidget):
 
     def status(self, msg: str, step: int | None = None, total: int | None = None):
         import re
-        from atelier.ai.phases import COMPLEMENT_NOTE, COUNT_NOTE, WORDS_NOTE
+        from atelier.ai.phases import BEHIND_NOTE, COMPLEMENT_NOTE, COUNT_NOTE, WORDS_NOTE
         from atelier.ui.phase_display import relabel
         shown = relabel(msg)
         if shown is None:   # 描かない工程（目的）は見せない。番号は描く工程だけで数える
@@ -288,6 +304,8 @@ class ActivityPanel(QWidget):
                     self.phase_last = (i, n)
                     self.changed.emit(f"{self.mode}: {self.state.text()}", min(pct, 99))
             return
+        if self.behind is not None:
+            self.detail.setText(self.behind)   # 添えた秒を外す（この知らせを隠す回は、前の文がそのまま残る）
         text = msg   # 詳細に出す文
         p = re.match(r"工程 (\d+)/(\d+)「([^」]+)」[:：]?\s*", msg)
         if p:   # 工程に分けて描く（atelier/ai/phases.py）。どの工程かを覚え、帯は全体の進みで出す
@@ -355,6 +373,12 @@ class ActivityPanel(QWidget):
             self.state.setText(n + (waiting or STAGE_TITLE.get(self.stage, "準備中"))
                                + (f"  {step}/{total}" if step is not None and total else ""))
         self.last_step = time.time()
+        if msg.startswith(BEHIND_NOTE):
+            if step is not None and self.behind is not None:
+                self.behind_step = time.time() - self.behind_at   # 1 段の長さ
+            self.behind, self.behind_at = msg, time.time()
+        elif not msg.startswith("描いています（"):   # 同じ段の知らせ（模型の i/n）が先に届く。裏の描き直しは続いている
+            self.behind = None
         self.detail.setText(text)   # 今している事を文でも出す（帯だけでは止まって見える）
         self.changed.emit(f"{self.mode}: {self.state.text()}", pct)
         self.progress_view.setToolTip(f"{text}\n{self.mode}\n{self.text}")
@@ -373,6 +397,7 @@ class ActivityPanel(QWidget):
 
     def _show_time(self):
         self._show_alive()
+        self._tell_behind()
         if self.started is None:
             self.time.setText("")
             return
@@ -385,13 +410,19 @@ class ActivityPanel(QWidget):
             line += "　残りの目安: 測っています"
         self.time.setText(line)
 
+    def _late_after(self) -> float:
+        """進みの知らせがこの秒より途切れたら「長く進んでいません」と出す。裏の描き直しは 1 段が 60 秒を超える機械があるので、段の長さに合わせる"""
+        if self.behind is None:
+            return 60
+        return self.BEHIND_FIRST if self.behind_step is None else max(60, self.BEHIND_LATE * self.behind_step)
+
     def _show_alive(self):
         """最後に進んだ時刻と、裏の処理を出す。何も動いていなければ「待機中」"""
         parts = []
         if self.started is not None and self.last_step is not None:
             ago = time.time() - self.last_step
             parts.append(f"最後に進んだ時刻 {time.strftime('%H:%M:%S', time.localtime(self.last_step))}（{fmt(ago)}前）"
-                         + ("　長く進んでいません。止めるときは「緊急停止」" if ago >= 60 else ""))
+                         + ("　長く進んでいません。止めるときは「緊急停止」" if ago >= self._late_after() else ""))
         if self.background:
             names = list(dict.fromkeys(self.background.values()))
             parts.append("裏で動いています: " + "、".join(names))
@@ -459,6 +490,7 @@ class ActivityPanel(QWidget):
             item.setToolTip(f"{stamp}　{result}" + (f"\n{self.text}" if self.text else ""))
             self.list.insertItem(0, item)
         self._busy(False)
+        self.behind = None
         self.started = None
         self.last_step = None
         if not self.background:

@@ -1090,6 +1090,8 @@ class Player:
         重ね絵は置いたときの絵の写しなので、そのままだと消したレイヤーの絵が見せ終えるまで画面に残った"""
         if self.active() and not self.keep and not self.placing:
             valid = getattr(self, "_mandatory_pro_ownership", None)
+            if valid is None:
+                valid = getattr(self._replay, "plus_owned", None)   # Plus の工程（results_and_progress の owned）
             if valid is not None and valid():
                 return  # selection or refresh did not edit the drawing state
             self.finish()

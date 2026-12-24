@@ -123,6 +123,16 @@ class ProResumeAcceptedPictureTest(Flow):
     def test_live_resume_with_all_layers_says_nothing(self):
         self.assertEqual(self._paused_turn(("線画","清書","塗り"),lambda: None),[])
 
+    def test_a_mend_layer_added_after_the_pause_is_followed(self):
+        """止めたあとに筆が順番待ちの残りを引いて足した直しのレイヤーも、再開した回が続きとして知っている"""
+        added=[]
+        def brush_goes_on():
+            live=self.w._run_layers()
+            added.append(self.w._tool_mend_layer("線画",live))
+            self.w._set_layer_image(added[0],Image.new("RGBA",(64,80),(90,90,90,255)))
+        self.assertEqual(self._paused_turn(("構図ラフ","線画"),brush_goes_on),[])
+        self.assertIs(self.w._pro_live().get("線画（直し）"),added[0])
+
     def _stages(self,size=(64,80)):
         """工程が進むごとに 1 か所ずつ描き足した絵。工程の番号 → その工程を描き終えた絵"""
         from atelier.ai import phases
@@ -171,6 +181,37 @@ class ProResumeAcceptedPictureTest(Flow):
         for hide,left in (("明暗","影"),("影","細部"),("細部","下塗り")):
             next(l for l in self.w.canvas.layers if l.name==hide).visible=False
             self.assertEqual(self._seen().tobytes(),out[phases.NAMES.index(left)].tobytes(),left)
+
+    def test_restored_sketch_is_not_put_as_paint_and_keeps_the_selection(self):
+        """B-611: アタリの区切りで止めた回を開き直して再開すると、次の工程の下描きの絵を「塗り」のレイヤーに置いた。その下に線画を
+        差し込むと選択が線画へずれ、見張り（pro_guard）が止めて、再開してもすぐ一時停止した"""
+        from atelier.paint import pro_guard
+        size=(64,80)
+        rough,guide,base=(Image.new("RGB",size,"white") for _ in range(3))
+        ImageDraw.Draw(rough).line((5,10,60,70),fill="#777777",width=2)
+        ImageDraw.Draw(guide).line((5,40,60,40),fill="#4488cc",width=2)
+        ImageDraw.Draw(base).line((8,12,58,66),fill="#777777",width=2)
+        saved={"st":{"image":base,"layers":{"ラフ":rough,"アタリ":guide}},"entry":{},"final":{},
+               "plan":{"steps":[{"kind":"draw","phase":3,"item":"","status":"todo"}],"pos":0}}
+        self.assertEqual(self._restore(saved),["紙","構図ラフ","アタリ"])
+        ink=Image.new("RGB",size,"white")
+        ImageDraw.Draw(ink).line((10,5,10,75),fill="black",width=2)
+        with pro_guard.drawing(self.w.canvas):
+            self.w._tool_prepare(ink,"線画","pen",rounds=0)
+        self.assertEqual(self._names(),["紙","構図ラフ","アタリ","線画"])
+
+    def test_stage_layer_put_under_the_selected_one_keeps_the_selection(self):
+        """B-611: 選んだレイヤーの下に工程のレイヤーを差し込んでも、選択は同じレイヤーのまま"""
+        from atelier.paint import pro_guard
+        _now,saved=self._saved("check","明暗")
+        saved["st"]["layers"]={"線画":saved["st"]["layers"]["線画"]}
+        self._restore(saved)
+        chosen=self.w.canvas.layers[self.w.canvas.current]
+        with pro_guard.drawing(self.w.canvas):
+            self.w._tool_prepare(self._stages()[0].copy(),"清書","pen",rounds=0)
+            self.w._tool_mend_layer("塗り",self.w._pro_live())
+        self.assertIn("清書",self._names())
+        self.assertIs(self.w.canvas.layers[self.w.canvas.current],chosen)
 
     def test_restored_stage_not_yet_drawn_has_no_layer(self):
         now,saved=self._saved("draw","影")
