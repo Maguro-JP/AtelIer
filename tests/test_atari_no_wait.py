@@ -15,6 +15,8 @@ os.environ.setdefault("ATELIER_CHECK", "off")
 
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
+from PySide6.QtCore import QRect  # noqa: E402
+from PySide6.QtGui import QColor, QPainter  # noqa: E402
 
 from atelier.ai import atari_follow, atari_strokes, phases  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
@@ -542,6 +544,111 @@ class WindowTest(unittest.TestCase):
         self.mend_while(lambda: None)
         self.assertEqual(["アタリ"], self.atari_names())
         self.assertTrue((self.pixels("アタリ")[200:216, 192:204, 3] == 255).all(), "描き足した所が欠けた")
+
+    def atari(self):
+        return next(x for x in self.w.canvas.layers if x.name == "アタリ")
+
+    def seen_ink(self):
+        return self.w._atari_seen([x for x in self.w.canvas.layers if x.name.startswith("アタリ")])
+
+    def test_paint_of_any_color_the_user_added_stays(self):
+        """描き足した色が、筆の線と同じ色・近い色・重なりの色でも、直しのあとに 1 画素も見えなくならない"""
+        for name, color in {"筆の色": atari_strokes.COLOR, "紺": (0, 0, 128), "水色": (135, 206, 235), "薄い青": (173, 216, 230),
+                            "赤": (220, 40, 40)}.items():
+            with self.subTest(name):
+                self._close()
+                self.setUp()
+                self.start_with(figure_lines(12))
+                canvas = self.w.canvas
+                canvas.select(next(i for i, x in enumerate(canvas.layers) if x.name == "アタリ"))
+                canvas.color = QColor(*color)
+                canvas.set_selection(QRect(192, 200, 12, 16))
+                self.assertTrue(canvas.fill_selection())
+                canvas.set_selection(None)
+                self.mend_while(lambda: None)
+                self.assertEqual(0, int((~self.seen_ink()[200:216, 192:204]).sum()), "描き足した所が欠けた")
+
+    def test_the_users_stroke_over_the_old_line_stays(self):
+        """筆と同じ色鉛筆・同じ色で前の線をなぞった線も、なぞった所が 1 画素も欠けない。描いている途中の直しでも同じ"""
+        for during in (False, True):
+            with self.subTest(during=during):
+                self._close()
+                self.setUp()
+                self.start_with(figure_lines(12))
+                canvas = self.w.canvas
+                canvas.select(next(i for i, x in enumerate(canvas.layers) if x.name == "アタリ"))
+                drawn = []
+
+                def trace():
+                    was = self.pixels("アタリ")
+                    canvas.draw_stroke([(192, 202), (202, 214)], color="#2878d2", size=5, brush="色鉛筆")
+                    drawn.append((was != self.pixels("アタリ")).any(axis=2))
+                if not during:
+                    trace()
+                self.mend_while(trace if during else lambda: None)
+                self.assertGreater(int(drawn[0].sum()), 30)
+                self.assertEqual(0, int((drawn[0] & ~self.seen_ink()).sum()), "なぞった線が欠けた")
+
+    def test_the_memory_of_the_users_paint_follows_undo_and_redo(self):
+        """描き足しを元に戻すと前の線は今まで通り隠れ、やり直すと描き足した所は残る。消しゴムで薄くした線は描き足しとみない"""
+        old, new = figure_lines(12), figure_lines(30)
+        for act, kept in (("戻す", False), ("やり直す", True), ("消しゴム", False)):
+            with self.subTest(act):
+                self._close()
+                self.setUp()
+                self.start_with(old)
+                canvas = self.w.canvas
+                canvas.select(next(i for i, x in enumerate(canvas.layers) if x.name == "アタリ"))
+                was = self.pixels("アタリ")
+                if act == "消しゴム":
+                    canvas.snapshot()
+                    p = QPainter(self.atari().image)
+                    p.setCompositionMode(QPainter.CompositionMode_DestinationOut)
+                    p.setOpacity(0.3)
+                    p.fillRect(QRect(190, 196, 20, 24), QColor("black"))
+                    p.end()
+                else:
+                    canvas.draw_stroke([(192, 204), (203, 212)], color="#2878d2", size=9)
+                    canvas.undo()
+                    self.assertTrue((was == self.pixels("アタリ")).all())
+                    if kept:
+                        canvas.redo()
+                mine = (was != self.pixels("アタリ")).any(axis=2)
+                self.mend_while(lambda: None)
+                if kept:
+                    self.assertGreater(int(mine.sum()), 50)
+                    self.assertEqual(0, int((mine & ~self.seen_ink()).sum()), "やり直した線が欠けた")
+                else:
+                    self.assertEqual(0, self.shows(old[3], beside=old[:3] + new[3:]), "前の線が残った")
+                self.assertEqual(["アタリ"], self.atari_names())
+
+    def test_a_full_figure_mended_three_times_leaves_one_layer(self):
+        """35 本の人物を 3 回直しても、前の線が 1 画素も残らず、直しのレイヤーも残らない（描き足しが無いとき）"""
+        from tests import test_atari_no_shapes as shapes
+        from atelier.paint import stroke_render
+        from atelier.paint.stroke_marks import dilate
+        size = (832, 1216)
+        k = min(size[0] / shapes.W, size[1] / shapes.Hh)
+        wide = max(atari_strokes.MIN_WIDTH, min(size) * atari_strokes.WIDTH_SHARE)
+        got, _ = atari_strokes.strokes(Image.new("RGB", (shapes.W, shapes.Hh), "white"), shapes.figure_frame())
+        lines = [dict(x, width=wide, points=[(p[0] * k, p[1] * k, *p[2:]) for p in x["points"]]) for x in got]
+        self.begin_run()
+        with patch(f"{__name__}.SIZE", size):
+            self.w._worker.phase_document_epoch = self.w.canvas.document_epoch
+            self.give(lines, go_on=True)
+            T.drain(self.w)
+            for turn in range(3):
+                at = (3 + turn, 9 + turn, 20 + turn, 30 + turn)
+                now = [dict(x, points=[(p[0] + 8, p[1] + 8, *p[2:]) for p in x["points"]]) if i in at else x
+                       for i, x in enumerate(lines)]
+                self.give(now, go_on=True, line_mend={"gone": [lines[i] for i in at], "new": [now[i] for i in at]})
+                T.drain(self.w)
+                lines = now
+            ink = np.asarray(stroke_render.render(lines, size).convert("L")) < 250
+        seen = self.seen_ink()
+        self.assertEqual(["アタリ"], self.atari_names())
+        self.assertEqual(0, int((seen & ~dilate(ink, 2)).sum()), "前の線が残った")
+        self.assertEqual(0, int((ink & ~dilate(seen, 2)).sum()), "今の線が欠けた")
 
     def test_a_mend_layer_the_user_renamed_is_kept(self):
         """筆の途中で利用者が名前を変えた直しのレイヤーは、まとめて消さない"""
