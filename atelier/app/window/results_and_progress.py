@@ -131,7 +131,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         """新しい回を始める。Pro モードのレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）と元の工程の絵の覚えを空にする（回ごとに新しく足す）。
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
-        self._pro_layers, self._pro_src = {}, {}
+        self._pro_layers, self._pro_src, self._pro_lost = {}, {}, {}
         self._pro_left = {}   # 見張りが捨てて、まだ上から塗っていない工程（種類 → 工程の入り口の絵。pro_tool_draw）
         self._pro_rounds = {}   # 工程ごとの、この絵で描いた回数（描く様子の速さの表 tool_motion.stage_speed の初回・直しの見分け）
         self._pro_keep_lines = False   # 線を強調する画風の回だけ True（工程の印の keep_ink。pro_tool_draw）
@@ -173,7 +173,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         """一時停止した回を再開するとき、その回の Pro のレイヤーがまだキャンバスにあれば、覚えを戻して続きをそこに描く"""
         got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)
         if got:
-            self._pro_layers, self._pro_src = dict(got[0]), dict(got[1])
+            self._pro_layers, self._pro_src, self._pro_lost = dict(got[0]), dict(got[1]), {}
             self._pro_left = dict(got[3]) if len(got) > 3 else {}
             from atelier.paint import pro_guard
             pro_guard.adopt(self.canvas, [x for x in got[0].values() if any(x is y for y in self.canvas.layers)])
@@ -324,10 +324,21 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
         got = getattr(self, "_pro_layers", None) or {}
+        lost = getattr(self, "_pro_lost", None) or {}   # 消えた工程のレイヤー（種類 → レイヤーと工程の絵）。元に戻すで戻れば覚えに戻す
         live = {k: l for k, l in got.items() if any(l is x for x in self.canvas.layers)}
-        if len(live) != len(got):
-            self._pro_layers = live
-            self._pro_src = {k: v for k, v in (getattr(self, "_pro_src", None) or {}).items() if k in live}
+        src = {k: v for k, v in (getattr(self, "_pro_src", None) or {}).items() if k in live}
+        lost = {**lost, **{k: (l, (getattr(self, "_pro_src", None) or {}).get(k)) for k, l in got.items() if k not in live}}
+        for k, (l, image) in list(lost.items()):
+            if k in live:
+                del lost[k]   # 消えている間に、同じ工程のレイヤーを新しく立てた
+            elif any(l is x for x in self.canvas.layers):
+                live[k] = l
+                if image is not None:
+                    src[k] = image
+                del lost[k]
+        self._pro_lost = lost
+        if len(live) != len(got) or any(k not in got for k in live):
+            self._pro_layers, self._pro_src = live, src
         return live
 
     def show_draft_preview(self, job, img, drawn):
@@ -1071,11 +1082,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
         canvas = self.canvas
         under = None
+        begun = layer.put_backs
 
         def write(ink, *, replace=False):
             nonlocal under
             index = next((i for i, item in enumerate(canvas.layers) if item is layer), None)
-            if index is None:
+            if index is None or layer.put_backs != begun:   # 見せている間に元に戻された。戻した絵の上に書かない
                 return
             if replace:
                 layer.image = ink.copy()
@@ -1517,7 +1529,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             layer = canvas.layers[shown[-1]] if shown else None
             if layer is None:
                 return
-            settled, was = layer.image.copy(), (layer.opacity, layer.visible)
+            settled, was, begun = layer.image.copy(), (layer.opacity, layer.visible), layer.put_backs
             from atelier.app.window.image_convert import qimage_from_pil
             from PySide6.QtGui import QImage
             layer.image = qimage_from_pil(before.convert("RGB")).convertToFormat(QImage.Format_ARGB32_Premultiplied)
@@ -1534,7 +1546,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     canvas.replay_finished.disconnect(settle)
                 except (RuntimeError, TypeError):
                     pass
-                if any(x is layer for x in canvas.layers):
+                if layer.put_backs == begun and any(x is layer for x in canvas.layers):   # 見せている間に元に戻されたら書かない
                     layer.image = settled
                     layer.opacity, layer.visible = was
                     canvas.rebuild()

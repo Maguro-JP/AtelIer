@@ -3950,5 +3950,7 @@
 - 起きること: 直しの筆の途中で、何も描かずに「元に戻す」を 1 回押すと、次の直しで白い「紙」が一番上に足され、前からの絵が 675 画素から 0 になる。場面によっては「Pro の設計に反します」で止まる
 - 原因: 元に戻すが、並びのレイヤーを全部別の物（控え）に入れ替えていた。窓の工程の覚え、見張り、一時停止の覚えはレイヤーを実物で見分けるので、そろって見失った
 - 直し: 同じ番号のレイヤーは入れ替えず、中身だけを控えの物に戻す（`Layer.put_back`）。引くと決めた線（`lines`）も控えに持つ。絵が丸ごと替わる手は、窓がほかの絵の覚えに実物を持つので前のまま入れ替える
+- 直し（続き）: 工程のレイヤーを消す・結合する・立てる前まで戻すと、窓が消えたと見て覚えを捨て、元に戻すで戻っても見失っていた。キャンバスが番号ごとに実物を弱い参照で控えて同じ実物に戻し、窓は消えた工程を別に覚えて、戻れば覚えに戻す
+- 直し（続き）: 実物が残るようになったので、描き終わりの絵を筆で見せている途中に戻すと、戻した絵の上に置いた絵を書いた（確かめで見つけ、Release の前に直した）。戻した回数（`put_backs`）が変わっていれば書かない
 - 残り: 直しの線を引いている途中のレイヤーを戻すと、その回の残りの線は引かれない（次の直しでそろう）
-- 試験: tests/test_atari_no_wait.py の test_undoing_the_mend_itself_does_not_hide_the_users_picture（直す前のコードで落ちる）
+- 試験: tests/test_atari_no_wait.py の test_undoing_the_mend_itself_does_not_hide_the_users_picture と test_a_deleted_stage_layer_brought_back_by_undo_is_still_the_stage_layer、tests/test_pro_final_live.py の test_undo_while_the_final_is_being_drawn_goes_back_to_the_picture_before（どれも直す前のコードで落ちる）

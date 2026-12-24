@@ -505,6 +505,30 @@ class WindowTest(unittest.TestCase):
         self.assertNotIn("紙", [x.name for x in canvas.layers], "描いている途中に白い紙を足した")
         self.assertEqual((0, 0, 255), canvas.flatten().pixelColor(30, 320).getRgb()[:3], "利用者の絵が隠れた")
 
+    def test_a_deleted_stage_layer_brought_back_by_undo_is_still_the_stage_layer(self):
+        """工程のレイヤーを消し、窓が消えたと見たあとに元に戻す。次の直しで、同じ工程のレイヤーを 2 枚にせず、白い紙も足さない"""
+        lines = [figure_lines(k) for k in (12, 30)]
+        self.start_with(lines[0])
+        canvas = self.w.canvas
+        canvas.add_layer()
+        mine = canvas.layers[canvas.current].uid
+        canvas.draw_stroke([(20, 300), (60, 320)], color="#0000ff", size=12)
+        for name in ("構図ラフ", "アタリ"):
+            at = next((i for i, x in enumerate(canvas.layers) if x.name == name), None)
+            if at is None:
+                continue
+            canvas.select(at)
+            canvas.delete_layer()
+            self.w._pro_live()
+        while not any(x.name == "アタリ" for x in canvas.layers):
+            canvas.undo()
+        before = [x.name for x in canvas.layers]
+        self.give(lines[0][:3] + lines[1][3:], go_on=True, line_mend={"gone": lines[0][3:], "new": lines[1][3:]})
+        T.drain(self.w)
+        self.assertEqual(before, [x.name for x in canvas.layers])
+        self.assertIn(mine, [x.uid for x in canvas.layers])
+        self.assertEqual((0, 0, 255), canvas.flatten().pixelColor(40, 310).getRgb()[:3], "利用者の絵が隠れた")
+
     def test_paint_the_user_added_to_the_atari_layer_stays(self):
         """利用者がアタリのレイヤーに描き足した物は、前の線に重なる所も消えず、隠れない"""
         from PySide6.QtCore import QRect

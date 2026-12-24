@@ -106,6 +106,28 @@ class ProFinalLiveTest(unittest.TestCase):
         top = np.asarray(qimage_to_pil_rgba(c.layers[-1].image))
         self.assertLess(int((top[..., 3] == 255).sum()), W * H, "一番上のレイヤーに筆の途中の絵（白い紙ごと）が残った")
 
+    def test_undo_while_the_final_is_being_drawn_goes_back_to_the_picture_before(self):
+        """前からある「塗り」に描き終わりの絵を筆で見せている途中に、元に戻す。戻した絵の上に、置いた絵を書き直さない"""
+        from atelier.paint.brush_reveal import Player
+        w, c = self.w, self.w.canvas
+        w.new_blank(W, H)
+        w._pro_reset()
+        w._pro_put(_lines(), "塗り")
+        before = self.visible()
+        path = self.d / "final.png"
+        _final().save(path)
+        with mock.patch.object(Player, "PHASE_RATE", 1.0):
+            self.assertTrue(w._put_pro_final(str(path), replace=False, reveal=True))
+            player = w._phase_player
+            self.assertTrue(player.active(), "筆で見せていない")
+            c.undo()
+            t = time.time()
+            while player.active() and time.time() - t < 60:
+                self.qapp.processEvents()
+                time.sleep(0.01)
+            self.qapp.processEvents()
+        self.assertEqual(0, int(np.abs(self.visible() - before).max()), "元に戻した絵の上に、置いた絵を書いた")
+
 
 if __name__ == "__main__":
     unittest.main()
