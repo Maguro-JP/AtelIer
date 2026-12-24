@@ -169,9 +169,9 @@ class SceneRoughTest(unittest.TestCase):
         self.assertGreater((distance_transform_edt(~ink)[true] <= 2).mean(), 0.9)
         self.assertLess((distance_transform_edt(~true)[ink & border] > 4).mean(), 0.05)
 
-    def test_room_line_art_closes_a_dim_corner_and_leaves_sunlight_out(self):
-        """寝台の台の下の角のように、縁が角の近くで弱くなる所でも線画と清書の輪郭がつながり、布の上の日だまりの縁は線にならないこと（B-550）。
-        色の境のしきい値は絵全体で 1 つなので、弱い所で輪郭が途切れ、日だまりの丸い坂は物の縁と同じ強さに読まれた"""
+    def test_room_line_art_closes_a_dim_corner(self):
+        """寝台の台の下の角のように、縁が角の近くで弱くなる所でも線画と清書の輪郭がつながること（B-550）。
+        色の境のしきい値は絵全体で 1 つなので、弱い所で輪郭が途切れた"""
         from scipy.ndimage import distance_transform_edt
 
         size = (512, 512)
@@ -183,8 +183,6 @@ class SceneRoughTest(unittest.TestCase):
         picture[base] += (np.array((-60, -58, -50), np.float32) * fade)[base]
         cloth = (xx >= 150) & (xx < 390) & (yy >= 110) & (yy < 340)
         picture[cloth] = (176, 138, 120)
-        glow = np.exp(-(((xx - 270) / 32) ** 2 + ((yy - 220) / 20) ** 2) ** 3)[..., None]
-        picture += np.array((65, 71, 66), np.float32) * glow               # 布の上の日だまり
         base_image = Image.fromarray(picture.clip(0, 255).astype(np.uint8))
 
         class Painter:
@@ -203,7 +201,52 @@ class SceneRoughTest(unittest.TestCase):
                 near = distance_transform_edt(~ink) <= 4
                 with self.subTest(phase=phase):
                     self.assertGreater(np.r_[near[300:397, 120], near[400, 123:240]].mean(), 0.97)   # 角の両側の辺
-                    self.assertEqual(int(ink[185:255, 215:325].sum()), 0)                            # 日だまりの周り
+
+    def test_real_scenes_keep_object_lines_and_do_not_join_different_objects(self):
+        """本物の部屋と広間の絵で、淡い物の線（戸棚の板の下の辺、壁の絵の地平線）が線画と清書に残り、切れた線の端が
+        別の物の縁へ乗り移らないこと（B-550）。日だまりを外す処理は明るい板と空まで光と読んで辺を消し、縁の強さだけを
+        たどるつなぎは、窓の先を奥のアーチへ、シャンデリアの腕を遠近の線へ、壁飾りを板の継ぎ目へつないだ"""
+        from scipy.ndimage import distance_transform_edt
+
+        root = Path(__file__).resolve().parent
+        rooms = root / "fixtures" / "room-lines"
+        hall = root.parent / "library/feedback/kakou/2026-10-31/perspective/perspective-hall-s0.jpg"
+        # 絵、残る物の線、別の物の間に引かない道（元の絵の画素）
+        scenes = (
+            (rooms / "library.jpg", {"戸棚の板の下の辺": ((594, 184), (640, 196))}, {}),
+            (rooms / "bedroom.jpg", {"壁の絵の地平線": ((480, 261), (503, 257), (526, 251))},
+             {"壁飾りから板の継ぎ目": ((502, 162), (495, 158), (494, 146), (493, 120))}),
+            (hall, {}, {"窓の先から奥のアーチ": ((371, 21), (366, 25), (364, 31), (366, 36)),
+                        "シャンデリアの腕から遠近の線": ((460, 148), (466, 151), (473, 151))}),
+        )
+        for path, kept, apart in scenes:
+            picture = Image.open(path).convert("RGB")
+
+            class Painter:
+                def paint(self, prompt, seed, picture=picture, **kwargs):
+                    return picture.copy()
+
+                def refine(self, prompt, seed, image, picture=picture, **kwargs):
+                    return picture.copy()
+
+            with tempfile.TemporaryDirectory() as tmp:
+                result = phases.draw(Painter(), "no humans, room, indoors", 7, picture.size, Path(tmp), checks=DrawChecks,
+                                     only_draw=True, prefer_quality=True)
+                for phase in ("線画", "清書"):
+                    row = next(row for row in result["phases"] if row["phase"] == phase)
+                    ink = np.asarray(Image.open(row["image"]).convert("L").resize(picture.size)) < 170
+                    away = distance_transform_edt(~ink)
+
+                    def drawn(points, within, away=away):
+                        at = np.concatenate([np.linspace(a, b, 40) for a, b in zip(points, points[1:])]).round().astype(int)
+                        return float((away[at[:, 1], at[:, 0]] <= within).mean())
+
+                    for name, points in kept.items():
+                        with self.subTest(phase=phase, kept=name):
+                            self.assertGreater(drawn(points, 2), 0.9)
+                    for name, points in apart.items():
+                        with self.subTest(phase=phase, apart=name):
+                            self.assertLess(drawn(points, 1), 0.6)   # つながっていれば 1.0。間を横切る斜線（調子）の分だけ許す
 
     def test_scene_cleanup_uses_the_edited_pen_layer(self):
         from atelier.ai import figure_ink
