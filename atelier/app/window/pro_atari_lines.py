@@ -3,6 +3,7 @@
 アタリの線は、裏で直した元の絵に合わせて何度か替わり、引いている途中で止めて続けることもある。何が引けているかを、届いた絵の
 順番や直しのレイヤーの有無で決めると、筆を途中で切った回に、手の線が無いまま引き終えたとみた。レイヤーに見えている画素で決める。
 替わる前の線を先に隠すと、新しい線を引く前に筆を切った回に、どちらの線も見えなくなる。隠すのは、引き終えたあとにする。
+引き終えて前の線を隠したら、直しのレイヤーは「アタリ」にまとめる。残すと、手を直すたびにレイヤーの欄に 1 枚ずつ増えた。
 """
 from __future__ import annotations
 
@@ -18,9 +19,12 @@ def line_key(line: dict):
 
 class ProAtariLinesMixin:
     def _atari_layers(self, live: dict) -> list:
-        """アタリの線を持つレイヤー（引いたレイヤーと、直しのレイヤー）。下から"""
+        """アタリの線を見せているレイヤー（引いたレイヤーと、直しのレイヤー）。下から。
+        隠れたレイヤーの線は画面に無いので数えない（数えると、利用者が隠した直しの線を見えているとみて、新しく引いた手の線を隠した）。
+        隠してロックした「アタリ」だけは、_tool_prepare と同じく、今までのレイヤーのまま使う"""
         from atelier.paint import pro_layers as pro
-        return [live[k] for k in sorted((k for k in live if k == "アタリ" or k.startswith("アタリ（直し")), key=pro.rank)]
+        return [live[k] for k in sorted((k for k in live if k == "アタリ" or k.startswith("アタリ（直し")), key=pro.rank)
+                if live[k].visible or (k == "アタリ" and live[k].locked)]
 
     def _atari_seen(self, layers):
         """layers のどれかに見えている画素（マスクで隠した所を除く bool の配列）"""
@@ -136,6 +140,7 @@ class ProAtariLinesMixin:
         if rest:
             todo.append((None, rest))
         self.canvas.snapshot_all()
+        self._atari_undo = self.canvas.undo_stack[-1]
         for layer, group in reversed(todo[1:]):
             self._tool_queue().items.appendleft(
                 ("アタリ", lambda layer=layer, group=group: self._atari_job(layer, group, img, tool, tag, rounds)))
@@ -170,7 +175,8 @@ class ProAtariLinesMixin:
         return next(i for i, x in enumerate(canvas.layers) if x is layer), job
 
     def _atari_hide_old(self, img, tag: dict, failed: int):
-        """ToolQueue の prepare（描く物は返さない）。今の線を引き終えたあとに、今の線に無い前の線をレイヤーマスクで隠す（画素は残す）。
+        """ToolQueue の prepare（描く物は返さない）。今の線を引き終えたあとに、今の線に無い前の線をレイヤーマスクで隠し、直しのレイヤーを
+        「アタリ」にまとめる。
         順番待ちの中で筆のあとに置くので、筆を途中で切った回はここへ来ず、前の線は見えたまま残る。
         failed は届いたときの失敗の数。筆が失敗した回は、替わりの線が引けていないので隠さない"""
         import numpy as np
@@ -187,6 +193,7 @@ class ProAtariLinesMixin:
             return None   # 初めの線を引いただけの回
         held = self._atari_held(lines, img, layers)
         size, hidden = self.canvas.size_px(), False
+        foreign = any(layer.mask is not None and layer.mask.cacheKey() not in getattr(self, "_atari_masks", ()) for layer in layers)
         for layer in layers:
             # このレイヤーに残す線は、今の線と同じ線のうち、上の直しのレイヤーに引き直していない物
             above = [x for x, at, _like in held if at is not layer]
@@ -206,9 +213,53 @@ class ProAtariLinesMixin:
             p.drawImage(0, 0, over)   # マスクが見るのは透明度だけ（_hold_mended と同じ）
             p.end()
             layer.mask = mask
+            self._atari_masks = {*getattr(self, "_atari_masks", ()), layer.mask.cacheKey()}
             hidden = True
         if hidden:
             self.canvas.rebuild()
             if hasattr(self, "_refresh_layers"):
                 self._refresh_layers()
+        if not foreign:
+            self._atari_fold(lines, layers, held)
         return None
+
+    def _atari_fold(self, lines, layers, held):
+        """見えている直しのレイヤーを「アタリ」にまとめる（筆が置いた画素だけを写し、隠した前の線は落とす）。
+        利用者が直しのレイヤーを選んだ・ロックした・濃さやグループを変えたときは、そのレイヤーを消さずに残す。
+        利用者の付けたマスクがある回は呼ばれない（焼き込むと、利用者が外して戻せなくなる）"""
+        from PySide6.QtGui import QPainter
+        from atelier.paint import layer_mask
+        canvas = self.canvas
+        base = layers[0] if layers else None
+        if base is None or base.name != "アタリ" or base.locked or not base.visible:
+            return
+        now = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
+        ups = layers[1:]
+        if any(x is now or x.locked or x.opacity != base.opacity or x.group is not base.group for x in ups):
+            return
+        if base.mask is None and not ups:
+            return
+        if now is base and canvas.editing_mask():
+            return
+        stack = canvas.undo_stack
+        if not stack or stack[-1] is not getattr(self, "_atari_undo", None):
+            canvas.snapshot_all()   # あとから積まれた手はレイヤーの番号で戻すので、番号の変わる前の並びを積む
+        p = QPainter(base.image)
+        try:
+            hide = layer_mask.active(base)
+            if hide is not None:
+                p.setCompositionMode(QPainter.CompositionMode_DestinationOut)
+                p.drawImage(0, 0, hide)
+                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            for up in ups:
+                p.drawImage(0, 0, layer_mask.baked(up))
+        finally:
+            p.end()
+        base.mask = None
+        drawn = [like for _x, _at, like in held]
+        left = [x for x in lines if not any(x is y for y, *_ in held) and any(line_key(x) == line_key(y) for at in layers for y in at.lines)]
+        base.lines = tuple(drawn + left)   # 引き終えていない線も、このレイヤーに続きを引く
+        for up in ups:
+            self._drop_layer(up)
+        if not ups:
+            canvas.rebuild()

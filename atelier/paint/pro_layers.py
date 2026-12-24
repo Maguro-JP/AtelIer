@@ -125,12 +125,18 @@ def has_color(live) -> bool:
     return any(k in live for k in COLOR_KINDS)
 
 
+def with_mends(names, live) -> list:
+    """names の工程のレイヤーと、その直しのレイヤー（「アタリ（直し）」など）の、live にある名前。
+    工程の名前だけを隠すと、筆を途中で切って残った直しのレイヤーの線が、清書の画面に残った"""
+    return [k for name in names for k in live if k == name or k.startswith(f"{name}（直し")]
+
+
 def retire_sketches(live) -> list:
     """清書の工程に入ったときに、構図ラフ・アタリ・描き込みラフのレイヤー（live の中の物）を隠す。返りは隠した名前。
     清書がなぞる元は線画と描き終わりの絵だけで、見えている下描きの線を清書の線と取り違えさせないため。
     隠すだけで消さず、出し直すのは利用者だけ（ここは出さない）"""
     hidden = []
-    for name in HIDE["清書"]:
+    for name in with_mends(HIDE["清書"], live):
         layer = live.get(name)
         if layer is not None and layer.visible:
             layer.visible = False
