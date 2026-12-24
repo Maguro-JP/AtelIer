@@ -563,7 +563,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         レイヤーに溜まっていった（利用者の指摘、2026-11-27）"""
         if not self.layers:
             return
-        # 一番下に差し込み、前の回の分を抜くと、上のレイヤーの番号がずれる。元に戻すの記録（("one", 番号, 絵)）は番号で持つので、
+        # 一番下に差し込み、前の回の分を抜くと、上のレイヤーの番号がずれる。元に戻すの記録（("one", 番号, 絵, 描き足しの覚え)）は番号で持つので、
         # 記録を積まずにずらすと、元に戻すで並びの外を読んで落ちるか、隠した工程の絵へ前の絵を書き戻していた。
         # 並びを変えるほかの操作と同じく、変える前の並びを積む。積まないのは、番号で今の並びを指す記録が無いとき
         # （いちばん新しい記録が並びの丸ごとで、やり直すも無い。描いた絵や描いている絵を置いた直後がこれに当たる）だけ。
@@ -1244,6 +1244,9 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                 continue   # 選択範囲と表示の切り替えは画素を持たない
             for img in ([e[2]] if e[0] == "one" else [layer.image for layer in e[1]]):
                 seen[img.cacheKey()] = img.sizeInBytes()
+            for hand in ([e[3]] if e[0] == "one" else [layer.hand for layer in e[1]]):
+                if hand is not None and hand.own is not None:
+                    seen[-id(hand.own)] = hand.own.nbytes   # 描き足しの覚え（同じ物を指す手は 1 回だけ数える）
         return sum(seen.values())
 
     @staticmethod
@@ -1855,6 +1858,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         i = self._paint_index()
         layer = self.layers[i] if 0 <= i < len(self.layers) else None
         by_tool = getattr(self, "_tool_live", None) is not None
+        touched = None   # この線で変わった四角（分からなければ None）
         if self.buffer is not None and layer is not None and layer.hand is not None and not self._mask_target(i):
             if by_tool:
                 hand_ink.look(layer)   # 筆が線を引いている間に利用者が変えた画素を、筆が重ねる前に覚える
@@ -1872,6 +1876,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                     pad = math.ceil(radius * 3) + 2
                     area = area.adjusted(-pad, -pad, pad, pad)
             box = None if area is None else area.toAlignedRect().intersected(self.buffer.rect())
+            if not getattr(self, "_smeared", False):
+                touched = box
             if media is not None and media.layer_cap > 0 and blend == "normal":
                 # 硬い鉛筆: 重ねても上限より濃くしない（線を重ねる前に、上限を超える分だけ線を薄める）
                 brush_media.cap_layer(self._paint_target(), self.buffer, box, media.layer_cap,
@@ -1905,8 +1911,11 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             self._media = None
         elif self.selection is not None and self._before_target() is not None:
             self._keep_outside(self._before_target())
-        if by_tool and layer is not None:
-            hand_ink.brushed(layer)
+        if layer is not None:
+            if by_tool:
+                hand_ink.brushed(layer, touched)
+            else:
+                hand_ink.drew(layer, touched)
 
     def _note_hand(self, layer):
         """利用者の線の下書きが通った画素を、描き足しとして覚える"""
