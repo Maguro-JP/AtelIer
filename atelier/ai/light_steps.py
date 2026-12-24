@@ -402,6 +402,7 @@ HIGH_PALE = 0.6           # base_colors: 隣より明るく、色の濃さが隣
 HIGH_AREA = 0.01          # base_colors: ハイライトとみる面の大きさの上限（塗る所の画素の割合。顔の肌の面より小さく。私の推測）
 HIGH_MAX_L = 50.0         # base_colors: ハイライトとみる面の、隣より明るい差（Lab の L）の上限。黒い髪の隙間の白や黒い袖の白い飾りを
                           # ハイライトとして暗い面にまとめると、面の色が明るい側へ引かれ、黒い髪が灰になって隣の白まで流れた（私の推測）
+SHINE_HELD = 0.5          # base_colors: 光とみる小さな面の、周りのうち相手の面に接する割合の下限（私の推測）
 HIGH_LIFT = 8.0           # base_colors: ハイライトとみる面の、隣より明るい差（Lab の L）の下限
 BASE_CHROMA = 15.0        # base_colors: 色相で比べる面の色の濃さ（Lab の彩度）の下限。これより淡い色（白・灰・肌の明るい所）の色相は揺れるので比べない
 BASE_GRAY_L = 30.0        # base_colors: 色の淡い面（Lab の彩度が BASE_CHROMA より淡い、白・灰・黒）どうしは、色味が近くても明るさ（Lab の L）の差が
@@ -519,7 +520,28 @@ def base_colors(picture, *, with_parts: bool = False, ink=None):
 
     paint_n = max(1.0, float(paint.sum()))
 
-    def apart(gi, gj, loose=1.0):
+    beside = None
+    if ink is not None:   # 線を挟んで隣り合う所も数えた、面どうしの触れ合う長さ（光が、どの面に囲まれているかを見る）
+        _, (iy, ix) = ndimage.distance_transform_edt(lab == 0, return_indices=True)
+        full = lab[iy, ix]
+        across = np.concatenate([np.stack([p.ravel(), q2.ravel()], 1)[(p != q2).ravel()]
+                                 for p, q2 in ((full[:, :-1], full[:, 1:]), (full[:-1], full[1:]))])
+        beside, beside_n = np.unique(np.sort(across, axis=1), axis=0, return_counts=True)
+
+    def held(gi, gj):
+        """小さい方の面の周りのうち、相手の面に接する割合"""
+        a_, b_ = resolve(beside[:, 0]), resolve(beside[:, 1])
+        out = a_ != b_
+        a_, b_, m = a_[out], b_[out], beside_n[out]
+        around = np.bincount(a_, m, n + 1) + np.bincount(b_, m, n + 1)
+        both, back = np.unique(np.minimum(a_, b_) * (n + 1) + np.maximum(a_, b_), return_inverse=True)
+        length = np.bincount(back.reshape(-1), m)
+        want = np.minimum(gi, gj) * (n + 1) + np.maximum(gi, gj)
+        at = np.minimum(np.searchsorted(both, want), len(both) - 1)
+        small = np.where(area[gi] <= area[gj], gi, gj)
+        return np.where(both[at] == want, length[at], 0) / np.maximum(around[small], 1)
+
+    def apart(gi, gj, loose=1.0, light=True):
         """まとめた面どうしの違い（0 以下なら同じ物）。色味の差から BASE_HUE を引いた値（Lab の a, b の差が BASE_AB を超える組は
         除く）と、色の濃い面どうしの色相の差から BASE_ANGLE を引いた値（の BASE_HUE 倍の目盛り）と、ハイライトの組の小さい方。
         loose は小さな面を隣にまとめるときの緩め（しきい値に掛ける倍率）"""
@@ -541,16 +563,21 @@ def base_colors(picture, *, with_parts: bool = False, ink=None):
         # 暗い面どうし（黒い髪・瞳・黒い服）は、暗い画素の色味の揺れが大きいので、色味によらず同じ暗い物とみる
         # （色味の升で細かく割れた瞳の欠片が、ごく小さな粒として隣の肌にまとめられ、目が消えた）
         by_dark = np.where((ai[:, 0] < BASE_DARK_L * loose) & (aj[:, 0] < BASE_DARK_L * loose), -1e-6, np.inf)
-        return np.minimum(np.minimum(np.minimum(d, by_hue), by_high), by_dark)
+        near_by = np.minimum(np.minimum(d, by_hue), by_dark)
+        return np.minimum(near_by, by_high) if light else near_by
 
     changed = True
+    lit = ink is None   # 清書の線があるときは、同じ色の面をまとめ終えてから、光を探す
     while changed and len(pf):   # まとめた面の平均が動くので、まとめるものが無くなるまで見直す
         changed = False
         gi, gj = resolve(pf[:, 0]), resolve(pf[:, 1])
         live = gi != gj
         if not live.any():
             break
-        d = np.where(live, apart(gi, gj), np.inf)
+        d = np.where(live, apart(gi, gj, light=lit), np.inf)
+        if ink is not None and lit:
+            # 光は、その面の中にある。ほかの面とも接する淡い小さな面（赤い帯の隣の灰の布）は、光ではなく別の物
+            d = np.where((apart(gi, gj, light=False) <= 0) | (held(gi, gj) >= SHINE_HELD), d, np.inf)
         if ink is not None:
             # まとめた面どうしの触れ合う長さが、小さい方の面の大きさ（面積の平方根）に比べて短い組は、線の切れ目で触れているだけ
             lo, hi = np.minimum(gi, gj), np.maximum(gi, gj)
@@ -561,8 +588,10 @@ def base_colors(picture, *, with_parts: bool = False, ink=None):
             if d[t] > 0:
                 break
             ri, rj = find(gi[t]), find(gj[t])
-            if ri != rj and apart(ri, rj)[0] <= 0:
+            if ri != rj and apart(ri, rj, light=lit)[0] <= 0:
                 changed |= join(ri, rj)
+        if not changed and not lit:
+            changed = lit = True
     small_at = BASE_SMALL * max(1.0, float(paint.sum()))
     changed = True
     while changed:   # 小さな面を、接する所の一番多い隣へ（小さい順に）

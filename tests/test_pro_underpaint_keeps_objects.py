@@ -107,6 +107,24 @@ class UnderpaintKeepsObjectsTest(unittest.TestCase):
         steps = np.abs(np.diff(got[200, 340:], axis=0)).max(axis=1)
         self.assertLessEqual(int(steps.max()), 8, "なだらかな壁が、段のある面に割れた")
 
+    def test_gray_cloth_beside_a_red_belt_is_not_its_shine(self):
+        """赤い帯の隣の小さな灰の布は、ほかの物とも接するので帯の光ではない。帯の中の光は、今まで通り帯の色にまとめる（B-551）"""
+        from atelier.ai import light_steps
+        belt, cloth, dark, shine = (222, 80, 80), (192, 188, 189), (45, 34, 42), (240, 180, 180)
+        im = Image.new("RGB", (400, 400), dark)
+        d = ImageDraw.Draw(im)
+        for y in (0, 368):   # 四隅の色は紙とみるので、物とは別の色にする
+            d.rectangle((0, y, 399, y + 31), fill=(70, 84, 160))
+        d.rectangle((0, 300, 399, 340), fill=belt)
+        d.rectangle((180, 270, 220, 299), fill=cloth)
+        d.rectangle((60, 315, 90, 322), fill=shine)
+        ink = np.zeros((400, 400), bool)
+        ink[10, 10:14] = True
+        got = np.asarray(light_steps.base_colors(im, ink=ink)).astype(int)
+        self.assertLessEqual(int(np.abs(got[285, 200] - cloth).max()), 8, f"灰の布が {tuple(got[285, 200])} になった")
+        self.assertLessEqual(int(np.abs(got[320, 200] - belt).max()), 12, f"赤い帯が {tuple(got[320, 200])} になった")
+        self.assertLessEqual(int(np.abs(got[318, 75] - belt).max()), 12, f"帯の光が {tuple(got[318, 75])} のまま残った")
+
     def test_a_pale_face_is_not_a_shine_on_the_scarf(self):
         """赤い面とまとまった、明るく淡い塊のうち、分けないのは小さな光だけ。顔の大きさの塊は、その色に分ける（B-541）"""
         from skimage.color import rgb2lab
