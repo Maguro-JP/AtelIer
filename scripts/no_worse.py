@@ -40,7 +40,8 @@ SIDE = 768
 INK = 170            # 線とみる明るさの上限
 NEAR = 3.0           # 線が同じ所にあるとみる距離（画素）
 EDGE_STRONG = 9.0    # 強い縁とみる、1 画素あたりの色の変わり方（Lab）
-EDGE_SOFT = 1.5      # 消えた線の下に、物の縁があったとみる下限。戸棚の板の下の辺のような淡い縁は 1.5〜2 で、1.25 からは調子の斜線を拾う
+EDGE_SOFT = {"線画": 2.5, "清書": 1.5}   # 消えた線の下に、物の縁があったとみる下限。戸棚の板の下の辺のような淡い縁は 1.5〜2。
+                     # 線画には調子の斜線があり、下げると、淡いむらの上の斜線の長さの違いまで拾うので、淡い縁は清書で見る
 EDGE_FAINT = 1.0     # 増えた線の下に、何かの縁があるとみる下限（陰の中の板の継ぎ目のような薄い縁に引いた線は、余計な線ではない）
 LOST_LINE = 16       # 消えた線のひとつながりの長さ（画素）
 STRAY_LINE = 24      # 元の絵に縁の無い所に増えた線の長さ（画素）
@@ -221,7 +222,7 @@ def compare(source, old, new, stage: str) -> tuple[dict, list]:
         ink = [np.asarray(p.convert("L")) < INK for p in pics]
         core = [skeletonize(i) for i in ink]
         far = [_far(i) for i in ink]
-        strong, soft, faint = edges(truth, EDGE_STRONG), _far(edges(truth, EDGE_SOFT)), _far(edges(truth, EDGE_FAINT))
+        strong, soft, faint = edges(truth, EDGE_STRONG), _far(edges(truth, EDGE_SOFT[stage])), _far(edges(truth, EDGE_FAINT))
         numbers["強い縁に線がある割合"] = [round(float((f[strong] <= NEAR).mean()), 4) if strong.any() else None for f in far]
         lost = core[0] & (far[1] > NEAR) & (soft <= NEAR)
         runs = _blobs(lost, LOST_LINE * scale)

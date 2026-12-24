@@ -12,7 +12,7 @@
 | bartender | 背景のある人物、布 | `library/feedback/finish/2026-11-07/nobreak-scene/` |
 | bedroom | 部屋 | 室内の測り（`atelier/bench/`）のために AtelIer で描いた絵（種 7） |
 | study、library-room | 壁の絵の地平線と、戸棚の板の下の辺が淡い部屋 | `tests/fixtures/room-lines/` の bedroom.jpg と library.jpg |
-| hall | 石の広間（建物） | CharacterDesigner の `bible/worlds/citadel/loc-hall.jpg` |
+| hall | 石の広間（建物） | CharacterDesigner の設定資料にある城塞の広間の絵（loc-hall）の写し |
 | capybara | 動物 | `library/feedback/stylize/2026-10-19/capybara/` |
 | car | 乗り物と街 | 乗り物の測り（`atelier/bench/`）のために AtelIer で描いた絵（種 7） |
 
