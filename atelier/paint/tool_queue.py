@@ -38,6 +38,7 @@ class ToolQueue:
             if frame is not None:
                 frame.emit()
             self._tell_wait()
+            self._tell_progress()
             return got
         self.player.step = guarded_step
         self.items: deque = deque()
@@ -47,7 +48,9 @@ class ToolQueue:
         self.on_idle = None        # 全部描き終えた・止めたときに呼ぶ口
         self.on_fail = None        # 工程を用意できなかったときに理由を受け取る口
         self.on_wait = None        # 筆が止まった・動き出したときに、止まっている理由（動き出したら None）を受け取る口
+        self.on_progress = None    # 色の工程の筆の進みが変わったときに (工程の名前, 何回目か, 百分率) を受け取る口
         self._waiting = None
+        self._told = None
         self.log: list = []        # 描いた工程ごとの {name, strokes, scores, plan_seconds, error}
         self.failures: list = []   # 描けなかった理由（用意できなかった・描く途中で止まった）。待つ側が自分の工程の分を読む
         self._kick = QTimer(canvas if isinstance(canvas, QObject) else None)
@@ -153,6 +156,20 @@ class ToolQueue:
             self._waiting = why
             if callable(self.on_wait):
                 self.on_wait(why)
+
+    def _tell_progress(self):
+        """色の工程の筆の進みを、百分率が変わったときだけ知らせる。実寸の仕上げは 1 時間を超え、その間ずっと知らせの文が変わらず、
+        止まったのか塗っているのかを見分けられなかった（B-550）"""
+        if self.current is None or not callable(self.on_progress):
+            return
+        read = getattr(self.player.job, "progress", None)
+        at = read() if callable(read) else None
+        if at is None:
+            return
+        told = (self.current, at[0], int(at[1] * 100))
+        if told != self._told:
+            self._told = told
+            self.on_progress(*told)
 
     # ---- 中 ----
     def _start_next(self):

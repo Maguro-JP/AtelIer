@@ -112,6 +112,8 @@ class ReplayJob:
         self._box = None          # 前に画面へ写してから筆が画素を置いた所の四角 (y0, y1, x0, x1)
         self._part = None         # 筆先が途中まで進んだ区切り [運びの番号, 射影の順の画素, 射影, 置いた数]
         self._shown_value = None  # この回の advance で置いた色 (R, G, B, A)。1 回に 2 色を置かない（#466）
+        self._rounds: list = []   # 塗る回ごとの画素の数（human_paint.plan の rounds。1 回目が全体、2 回目からは手本と違って残った所）
+        self._laid = 0            # 筆が置いた画素の数（回をまたいだ合計）
         self._soft = None         # 明暗の膜の、粒をならした手本に合わせた画素ごとの値（_light_values。human_paint.plan の soft）
 
     # ---- 裏のスレッド: 筆の運びを先に作る ----
@@ -140,7 +142,8 @@ class ReplayJob:
             below = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
                                              under=self.under, values=values, below=below, exact=self.exact,
-                                             cover=self.opaque, smooth=self.exact or (self.light and not self.broad), soft=soft):
+                                             cover=self.opaque, smooth=self.exact or (self.light and not self.broad), soft=soft,
+                                             rounds=self._rounds):
                 with self._room:
                     while not self._closed and len(self._events) - self._at >= self.AHEAD_MAX:
                         self._room.wait(1.0)
@@ -440,6 +443,7 @@ class ReplayJob:
         flat = self._layer.reshape(-1, 4)
         flat[idx] = self._value
         self._placed.reshape(-1)[idx] = True
+        self._laid += len(idx)
         self.dirty = True
         if len(idx):
             self._shown_value = tuple(int(v) for v in self._value)
@@ -460,6 +464,18 @@ class ReplayJob:
     def _finish(self):
         self.done = True
         self._pos = None
+
+    def progress(self):
+        """筆の進み (何回目か, その回の塗る画素のうち塗った割合)。1 回目は塗る所の全体、2 回目からは手本と違って残った所の塗り直し。
+        まだ塗っていない（塗る順を作っている）ときは None"""
+        done = self._laid
+        rounds = list(self._rounds)   # 裏の計算が足していくので、写してから読む
+        if not done or not rounds:
+            return None
+        for i, n in enumerate(rounds, 1):
+            if done < n or i == len(rounds):
+                return i, min(1.0, done / n)
+            done -= n
 
     @property
     def tip(self):
