@@ -103,13 +103,17 @@ def in_use() -> dict[str, str]:
     return {name: _labels.get(who, who) for name, (who, _fn) in _given.items()}
 
 
+def in_parts() -> dict[str, str]:
+    """描くのに使う人物の部品: 部品の名前 → 拡張の名前"""
+    from atelier import specialties
+    return {**in_use(), **{m: who for m, who in specialties.in_use().items() if m in specialties.FIELDS["person"].modules}}
+
+
 def summary() -> str:
     """描き始めに出す知らせ。どの部品で描くか。拡張が無ければ、入れ方"""
-    used = in_use()
-    from atelier import specialties
-    used = {**used, **{m: who for m, who in specialties.in_use().items() if m in specialties.FIELDS["person"].modules}}
+    used = in_parts()
     if not used:
-        return "人物が写る絵は、CharacterDesigner を入れると目・手・髪・体の形を測って描けます（ヘルプの「拡張（各 Designer）」）"
+        return "CharacterDesigner が入っていないので、人物の目・手・髪・体の形を測らずに描きます。Pro の質を出すには、ヘルプの「拡張（各 Designer）」から入れてください"
     return "人物が写る絵は、" + "・".join(f"{who} の部品 {list(used.values()).count(who)} 個" for who in sorted(set(used.values()))) + "を使って描きます"
 
 

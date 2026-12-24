@@ -51,6 +51,7 @@ PATTERN_DIFF_MOST = 0.18     # 模様の繰り返しの、隣の区画との差�
 TEXT_SIMILAR_LEAST = 0.8     # 頼んだ文字と読んだ文字の近さ
 LOW_ANGLE = ("from below", "from above", "low angle", "high angle", "worm's eye", "bird's eye", "fisheye",
              "見上げ", "見下ろし", "俯瞰", "あおり", "魚眼")
+TILTED = ("dutch angle", "tilted", "fisheye", "isometric", "傾い", "斜めのカメラ", "魚眼")   # 部屋の縦の線が傾いてよい頼み
 # 数の決まった乗り物の車輪（見える数の上限）。車は向きで見える数が変わるので入れない
 WHEELS = {"unicycle": 1, "bicycle": 2, "bike": 2, "motorcycle": 2, "tricycle": 3,
           "一輪車": 1, "自転車": 2, "バイク": 2, "三輪車": 3}
@@ -107,8 +108,8 @@ COVERAGE = {
                  ["窓の大きさのそろい", "階の数"]),
     "landscape": (["地平線の傾き", "水の光・葉のつや", "空と地面の間の塗り残し（この検品）", "空が下の逆さの絵（この検品）"],
                   ["山の稜線の重なり", "影の向きのそろい"]),
-    "interior": (["地平線の傾き", "遠近の収束", "縦の線の倒れ（この検品）", "消える点のそろい（この検品）"],
-                 ["家具の脚の数", "床と壁の境目"]),
+    "interior": (["地平線の傾き", "遠近の収束", "部屋の傾き（InteriorDesigner の rooms）"],
+                 ["家具の脚の数", "床と壁の境目", "奥へ向かう線のそろい"]),
     "object": (["頼んだ物（wd-tagger）", "画面の重さ", "頼んだ数と塊の数（この検品）", "その場で調べた項目（research_check）"],
                ["部品の並び（その場で調べた項目のうち order は測る道具が無い）"]),
     "text": (["頼んだ文字が読めるか（OCR があるとき、この検品）"], ["字の形の崩れ（OCR が無いとき）", "ロゴの左右対称"]),
@@ -368,7 +369,14 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
         (missing if res.get("missing_part") else unreadable).append(f"{name}: {res.get('reason', '読めません')}")
         return False
 
-    if k in ("building", "interior"):
+    if k == "interior":
+        from atelier.ai import phase_tools as pt
+        from atelier.interior import rooms
+        room = rooms.check(pt.luminance(image), tilted=any(_has(low, w) for w in TILTED))
+        if need("部屋の傾き", room):
+            numbers["room_lean"] = room["lean"]
+            flaws += room["flaws"]
+    if k == "building":
         if not any(_has(low, w) for w in LOW_ANGLE):
             v = vertical_lean(image)
             if need("縦の線", v):
@@ -396,11 +404,12 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
     if k == "vehicle":
         want = next((n for w, n in WHEELS.items() if _has(low, w)), None)
         if want is not None:
-            wc = wheel_circles(image)
+            from atelier.ai import phase_tools as pt
+            from atelier.machine import wheels
+            wc = wheels.count(pt.luminance(image), want)
             if need("車輪", wc):
                 numbers["wheels"] = wc["count"]
-                # 足りない車輪だけを崩れにする。多い方は、模型の絵ではサドル・枠の曲がりも円に読めて数えすぎた
-                # （Actions の自転車の絵で 5 個）。増えた車輪は、まだ測れていない崩れとして残す
+                # 足りない車輪だけを崩れにする。多い方は、まだ測れていない崩れとして残す
                 if wc["count"] < want:
                     flaws.append(f"車輪の数が違う（{wc['count']} 個、頼んだ物は {want} 個）")
                     regions += [(b, "tire") for b in wc["boxes"]]
@@ -602,7 +611,7 @@ WHEEL_SHARE_MIN = 1.0   # 車輪と数える円の、投票の割合の下限（
 
 
 def wheel_circles(image, side: int = 192) -> dict:
-    """車輪の数。縁の画素から、勾配の向きに沿って円の中心に投票する（円のハフ変換）。半径は絵の短い辺の 8〜30%。
+    """丸い物の数（乗り物の車輪は MechanicalDesigner の wheels で数える）。縁の画素から、勾配の向きに沿って円の中心に投票する（円のハフ変換）。半径は絵の短い辺の 8〜30%。
     円周の 35% 以上に縁が乗る円を候補にし、重ならないように強い順に残したあと、投票の割合が
     WHEEL_SHARE_MIN 以上の物だけを車輪と数える（フレームの角の幽霊を除く）。phase_tools のタイヤの塊は暗い小さな塊も数え、
     細い輪の自転車の車輪を数えられなかった（Actions の自転車の絵で 8 個）"""

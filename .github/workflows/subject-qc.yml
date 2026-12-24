@@ -1,4 +1,4 @@
-# 人物以外の題材の検品を、模型で描いた絵で確かめる。題材ごとに頼み 2 つを 1 回ずつ描き、題材の検品と頼んだ物の検品の結果と絵を
+# 人物以外の題材の検品を、模型で描いた絵で確かめる。題材ごとの頼みを 1 回ずつ描き、題材の検品と頼んだ物の検品の結果と絵を
 # artifact とログ（SUBJECT の行）に出す。合否は付けない（目で見つけた崩れと、検品が見つけた崩れを並べる）。
 name: subject-qc
 on:
@@ -7,6 +7,9 @@ on:
       seed:
         description: 種（「7,8,9」で種ごとに描く）
         default: "7"
+      subjects:
+        description: 描く題材（JSON の配列。例 ["vehicle","interior"]）
+        default: '["person","animal","vehicle","building","landscape","interior","object","text","pattern","background"]'
   push:
     branches: ["claude/FEAT-qc-coverage-**", "claude/HOTFIX-qc-**"]
     paths:
@@ -17,7 +20,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: subject-qc-${{ github.ref }}
+  # 題材ごとに分ける。同じブランチで別の題材を頼んだときに、描いている途中の実行を止めない
+  group: subject-qc-${{ github.ref }}-${{ inputs.subjects }}
   cancel-in-progress: true
 jobs:
   subject:
@@ -26,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        subject: [person, animal, vehicle, building, landscape, interior, object, text, pattern, background]
+        subject: ${{ fromJSON(inputs.subjects || '["person","animal","vehicle","building","landscape","interior","object","text","pattern","background"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける

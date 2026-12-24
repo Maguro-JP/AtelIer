@@ -3482,3 +3482,18 @@
 - 直し: なぞり直した道だけに同じ下限を付ける（`ink_splice.SPECK`）。直していない所の線は、短くても残す
 - 数字: 同じ絵の清書で、8 画素以下の離れた点は 8 個から 3 個（1 個は口の線、2 個は直した範囲の外）
 - 試験: tests/test_pro_ink_after_mend.py の test_specks_of_the_new_trace_are_not_inked（前の版で落ちる）
+
+## B-524 拡張をメニューから入れると、開き直すまで描けない
+
+- 重さ: 重い／状態: 直した（claude/FEAT-mechanical-interior、0.1.513）／見つけた日: 2026-12-24／知った所: Pro が要る拡張をその場で入れる作り（F195）で、入れる仕事の終わり方を読んだとき
+- 原因: 入れ終わったあとに仕事の片付け（`_end`）を呼んでおらず、「描いている途中」の印が残った。取れなかったときは片付けていたので、入った人だけに起きた
+- 直し: 入れ終わりも取れなかったときも、同じ片付けを通す（`extensions_menu.add_extensions`）
+- 試験: tests/test_extension_setup.py の test_pro_brings_its_parts_and_goes_on_drawing
+
+## B-525 AtelIer から入れた拡張が、新しくならない。CharacterDesigner のメニューが出ない
+
+- 重さ: 重い／状態: 直した（claude/FEAT-mechanical-interior、0.1.513）／見つけた日: 2026-12-24／知った所: 本物の入れ方で全部の拡張を入れて、窓で開いた
+- 原因: 拡張は無いときに 1 回取るだけで、AtelIer を上げても比べていなかった。CharacterDesigner は描く部品 17 個だけを取り、メニューを足すパッケージを取っていなかった
+- 直し: 起動のときに、AtelIer が置いた物を、この版の一覧と比べて替える（`extension_setup.refresh`）。CharacterDesigner は 94 個のファイルを全部入れる
+- 数字: 0.1.512 で入れた 5 つが、1.8 秒で替わる
+- 試験: tests/test_extension_setup.py の test_what_atelier_placed_follows_the_new_version

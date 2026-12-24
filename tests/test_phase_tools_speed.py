@@ -9,6 +9,58 @@ from PIL import Image, ImageDraw
 from atelier.ai import phase_tools as pt
 
 
+# 直す前の strip_own_lines・edge_leftovers・line_pixels・bleed（塊ごとに絵全体の配列を作っていた）。直したあとと比べる
+def _old_strip_own_lines(color, line):
+    """色の絵が自分で描いた線を消し、周りの色で埋めた絵を返す。
+
+    下塗りの描き重ね（img2img）は色だけでなく線も描き直す。その線は清書の線より
+    太く・ずれていることが多く、線レイヤーを乗算で乗せる合成（over_lines）は色の
+    暗さを消せないので、結果の線は色の線と清書の線が合わさった太さになって壊れる
+    （利用者の目撃、2026-11-27: 下塗りの描く工程で線が太くなる）。
+    消すのは、線レイヤーに無い暗い細い線だけ。線レイヤーにもある暗さ（清書の線の
+    位置）と、太い暗い塊（髪の束のような色の面）は、色の一部として残す"""
+    import numpy as np
+    from PIL import Image
+    if color.size != line.size:
+        line = line.convert("RGB").resize(color.size)
+    dark_c = pt.luminance(color) < 128
+    if not dark_c.any():
+        return color
+    dark_l = pt.luminance(line) < 128
+    near = pt._dilate(dark_l, 2)   # 清書の線と、その周りの滲み・わずかなずれは残す
+    stray = dark_c & ~near
+    if not stray.any():
+        return color
+    try:
+        from scipy import ndimage
+    except Exception:   # noqa: BLE001  scipy が無ければ、線の切り分けができないのでそのまま返す
+        return color
+    lab, n = ndimage.label(stray)
+    if not n:
+        return color
+    dist = ndimage.distance_transform_edt(stray)
+    maxd = ndimage.maximum(dist, lab, range(1, n + 1))
+    filled_l = pt._filled_silhouette(line)
+    near2 = pt._dilate(near, 2)
+    thin = []
+    for k in range(n):
+        if maxd[k] > 3:
+            continue   # 一番太い所でも線らしい細さの塊だけ
+        comp = lab == k + 1
+        # 消すのは、描き直された線らしい物だけ: 清書の線に接しているか、主役の輪郭の
+        # 内側にある物。背景に離れてある暗い点はゴミで、清書よりあとでは消さない
+        # （ゴミ取りは清書だけ、という利用者の規則）。数えるだけにする
+        if (comp & near2).any() or (comp & filled_l).sum() > comp.sum() / 2:
+            thin.append(k + 1)
+    if not thin:
+        return color
+    # 埋めるのは、はみ出した線に、清書の線の周りにある色自身の暗部も加えた範囲。
+    # 周りの暗部を種に残すと、その暗い色が横に写って線が残る。清書の線の位置の
+    # 色は、線レイヤーを乗せれば黒くなるので要らない
+    keep = np.isin(lab, thin) | (dark_c & near)
+    return pt.erase_fill(color, Image.fromarray((keep * 255).astype("uint8")))
+
+
 def _old_blotch_mask(image):
     """直す前の blotch_mask。塊ごとに絵全体の配列を作り直していた（832x1216 の粒の多い絵で 37 秒）"""
     from scipy import ndimage
@@ -86,120 +138,6 @@ class BlotchMaskSameTest(unittest.TestCase):
         new = time.perf_counter() - t
         # 160x160 で、直す前は約 1 秒、直したあとは約 0.05 秒（手元の値）
         self.assertLess(new, old / 5, (old, new))
-
-
-def _old_dark_blobs(image, lum_max=50):
-    """直す前の _dark_blobs（タイヤの丸みと左右対称が使う）。塊ごとに絵全体の配列を作り直していた"""
-    from scipy import ndimage
-    L = pt.luminance(image)
-    h, w = L.shape
-    lower = np.zeros((h, w), bool)
-    lower[h // 3:, :] = True
-    lab, n = ndimage.label((L < lum_max) & lower)
-    out = []
-    for k in range(1, n + 1):
-        comp = ndimage.binary_fill_holes(lab == k)
-        area = int(comp.sum())
-        if area < 50 or area > h * w * 0.15:
-            continue
-        ys, xs = np.nonzero(comp)
-        cy, cx = ys.mean(), xs.mean()
-        er = ndimage.binary_erosion(comp)
-        by, bx = np.nonzero(comp & ~er)
-        if len(bx) < 8:
-            continue
-        r = np.hypot(bx - cx, by - cy)
-        cv = float(r.std() / max(r.mean(), 1))
-        out.append({"area": area, "cv": round(cv, 3), "box": (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)})
-    return out
-
-
-def _wheels(w, h, seed):
-    """輪のタイヤ（中に穴）、潰れたタイヤ、絵の下の端と右の端に掛かる塊、線の欠片の多い絵"""
-    rng = np.random.default_rng(seed)
-    im = Image.new("RGB", (w, h), (230, 230, 225))
-    d = ImageDraw.Draw(im)
-    d.ellipse((20, h - 70, 80, h - 10), fill=(15, 15, 15))
-    d.ellipse((38, h - 52, 62, h - 28), fill=(180, 180, 180))   # ハブ（穴）
-    d.ellipse((w - 90, h - 60, w - 10, h - 25), fill=(20, 20, 20))   # 潰れたタイヤ
-    d.rectangle((w // 2, h - 12, w // 2 + 30, h + 5), fill=(10, 10, 10))   # 下の端に掛かる塊
-    d.rectangle((w - 8, h // 2, w + 5, h // 2 + 30), fill=(10, 10, 10))   # 右の端に掛かる塊
-    for _ in range(120):
-        x, y = int(rng.integers(0, w)), int(rng.integers(h // 3, h))
-        d.line((x, y, x + int(rng.integers(-15, 16)), y + int(rng.integers(-15, 16))), fill=(25, 25, 25), width=int(rng.integers(1, 5)))
-    return im
-
-
-class DarkBlobsSameTest(unittest.TestCase):
-    def test_same_tires_as_before(self):
-        for w, h, seed in ((200, 160, 1), (320, 240, 2), (90, 120, 3)):
-            im = _wheels(w, h, seed)
-            old = _old_dark_blobs(im)
-            self.assertTrue(old)
-            self.assertEqual(pt._dark_blobs(im), old, (w, h))
-            self.assertEqual(pt.tire_roundness(im)["worst"], max(t["cv"] for t in old))
-
-    def test_faster_than_before(self):
-        im = _wheels(320, 240, 2)
-        t = time.perf_counter()
-        _old_dark_blobs(im)
-        old = time.perf_counter() - t
-        t = time.perf_counter()
-        pt._dark_blobs(im)
-        new = time.perf_counter() - t
-        self.assertLess(new, old, (old, new))
-
-
-# 直す前の strip_own_lines・edge_leftovers・line_pixels・bleed（塊ごとに絵全体の配列を作っていた）。直したあとと比べる
-def _old_strip_own_lines(color, line):
-    """色の絵が自分で描いた線を消し、周りの色で埋めた絵を返す。
-
-    下塗りの描き重ね（img2img）は色だけでなく線も描き直す。その線は清書の線より
-    太く・ずれていることが多く、線レイヤーを乗算で乗せる合成（over_lines）は色の
-    暗さを消せないので、結果の線は色の線と清書の線が合わさった太さになって壊れる
-    （利用者の目撃、2026-11-27: 下塗りの描く工程で線が太くなる）。
-    消すのは、線レイヤーに無い暗い細い線だけ。線レイヤーにもある暗さ（清書の線の
-    位置）と、太い暗い塊（髪の束のような色の面）は、色の一部として残す"""
-    import numpy as np
-    from PIL import Image
-    if color.size != line.size:
-        line = line.convert("RGB").resize(color.size)
-    dark_c = pt.luminance(color) < 128
-    if not dark_c.any():
-        return color
-    dark_l = pt.luminance(line) < 128
-    near = pt._dilate(dark_l, 2)   # 清書の線と、その周りの滲み・わずかなずれは残す
-    stray = dark_c & ~near
-    if not stray.any():
-        return color
-    try:
-        from scipy import ndimage
-    except Exception:   # noqa: BLE001  scipy が無ければ、線の切り分けができないのでそのまま返す
-        return color
-    lab, n = ndimage.label(stray)
-    if not n:
-        return color
-    dist = ndimage.distance_transform_edt(stray)
-    maxd = ndimage.maximum(dist, lab, range(1, n + 1))
-    filled_l = pt._filled_silhouette(line)
-    near2 = pt._dilate(near, 2)
-    thin = []
-    for k in range(n):
-        if maxd[k] > 3:
-            continue   # 一番太い所でも線らしい細さの塊だけ
-        comp = lab == k + 1
-        # 消すのは、描き直された線らしい物だけ: 清書の線に接しているか、主役の輪郭の
-        # 内側にある物。背景に離れてある暗い点はゴミで、清書よりあとでは消さない
-        # （ゴミ取りは清書だけ、という利用者の規則）。数えるだけにする
-        if (comp & near2).any() or (comp & filled_l).sum() > comp.sum() / 2:
-            thin.append(k + 1)
-    if not thin:
-        return color
-    # 埋めるのは、はみ出した線に、清書の線の周りにある色自身の暗部も加えた範囲。
-    # 周りの暗部を種に残すと、その暗い色が横に写って線が残る。清書の線の位置の
-    # 色は、線レイヤーを乗せれば黒くなるので要らない
-    keep = np.isin(lab, thin) | (dark_c & near)
-    return pt.erase_fill(color, Image.fromarray((keep * 255).astype("uint8")))
 
 
 def _old_edge_leftovers(before, after, mask):

@@ -2,7 +2,7 @@
 
     python -m atelier.bench.subject_bench <置き場>
 
-題材ごとに頼みを 2 つ持ち、BENCH_SUBJECT の題材だけを 1 回ずつ描き、題材の検品と頼んだ物の検品（wd-tagger）を通して、
+題材ごとに頼みを 2 つ以上持ち、BENCH_SUBJECT の題材だけを 1 回ずつ描き、題材の検品と頼んだ物の検品（wd-tagger）を通して、
 絵と数字を置き場に残す。合否は付けない。目で見つけた崩れと検品が見つけた崩れを並べるために、絵を 1 枚ずつ見る。
 環境変数: BENCH_MODEL、BENCH_SUBJECT（person など、空なら全部）、BENCH_SEED（「7,8,9」で種ごとに描く）、BENCH_STEPS、BENCH_SIZE
 """
@@ -14,14 +14,16 @@ import sys
 import time
 from pathlib import Path
 
-# 題材ごとの頼み 2 つ。頼みの言葉は模型にそのまま渡す（足さない）
+# 題材ごとの頼み。頼みの言葉は模型にそのまま渡す（足さない）
 PROMPTS = {
     "person": ["1girl, solo, standing, full body, waving, red scarf", "1boy, solo, sitting on a bench, reading a book"],
     "animal": ["a brown horse standing in a field, full body, side view", "a white cat sitting, full body"],
-    "vehicle": ["a red bicycle, side view, white background", "a blue car, front view, street"],
+    "vehicle": ["a red bicycle, side view, white background", "a blue car, front view, street",
+                "a red sports car, three-quarter view, street", "a black motorcycle, side view, simple background", "a yellow bus, three-quarter view, road"],
     "building": ["tall office building, many windows, street, daytime", "old european town street, houses, windows"],
     "landscape": ["mountain landscape, lake, blue sky, scenery", "ocean, beach, sunset sky, scenery"],
-    "interior": ["cozy bedroom interior, bed, window, desk", "kitchen interior, table, chairs, shelves"],
+    "interior": ["cozy bedroom interior, bed, window, desk", "kitchen interior, table, chairs, shelves",
+                 "empty classroom, desks, windows, one-point perspective", "living room, sofa, bookshelf, wooden floor"],
     "object": ["three apples on a wooden table, still life", "two coffee cups, white background"],
     "text": ['logo, text "CAFE", simple background', 'sign, text "OPEN", white background'],
     "pattern": ["seamless floral pattern", "seamless checkered pattern, red and white"],

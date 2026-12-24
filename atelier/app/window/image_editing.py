@@ -22,6 +22,32 @@ class ImageEditingMixin:
         if path:
             self.layer_from_file(path, Path(path).stem)
 
+    def place_svg(self, svg: str, name: str) -> bool:
+        """拡張（ロゴ、エンブレム、印影、アバターなど）が作った SVG を、キャンバスに収まる一番大きい形で描き、一番上の新しいレイヤーに置く。
+        線の絵のまま受け取るので、置く大きさで描き直してもぼやけない。置けたら True"""
+        from PySide6.QtCore import QPoint, QRectF, Qt
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtSvg import QSvgRenderer
+        drawing = QSvgRenderer(svg.encode("utf-8"))
+        size = drawing.defaultSize()
+        if not drawing.isValid() or size.isEmpty():
+            self.notify(f"{name} を置けませんでした", "error", "拡張から届いた絵を読めません")
+            return False
+        if self.canvas.layers:
+            size = size.scaled(*self.canvas.size_px(), Qt.KeepAspectRatio)
+        else:
+            self.canvas.new_canvas(size.width(), size.height())
+        img = QImage(size, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        drawing.render(p, QRectF(0, 0, size.width(), size.height()))
+        p.end()
+        w, h = self.canvas.size_px()
+        if not self.canvas.paste_image(img, name, QPoint((w - size.width()) // 2, (h - size.height()) // 2)):
+            return False
+        self.say(f"{name} を一番上の新しいレイヤーに置きました（元に戻すで戻ります）")
+        return True
+
     def recolor_dialog(self):
         """編集の「色を置き換える…」。今のレイヤーの 1 色だけを別の色にする（atelier/panels/recolor_dialog.py）"""
         from atelier.panels.recolor_dialog import RecolorDialog

@@ -45,6 +45,8 @@ AtelIer は分野の部品を持たず、各 Designer の拡張の部品を読�
 
 - 利用者は「ヘルプ」→「拡張（各 Designer）」から入れる。`atelier/assets/extensions.json` の版のファイルを GitHub から取り、`extension_files.json` の sha256 と照合し、全部そろってから拡張の置き場へ置く（`atelier/app/extension_setup.py`）
 - 0.1.511 までから上げた人には、AtelIer の中にあった 4 つの分野の部品を、初めの起動で 1 回だけ入れる
+- 置いた物の印（`.from-atelier.json`）を残し、AtelIer を上げた起動で、この版の一覧と違えば置き直す（`refresh`）。印と中身が違う物は、利用者が書き換えた物なので触らない
+- 絵を作る拡張は、`window.place_svg(svg, 名前)` で一番上の新しいレイヤーに置ける（0.1.513 から。前の版には無いので `hasattr` で確かめる）
 - 拡張の版を上げるときは、`extensions.json` の `ref` を直し、`python3 scripts/extensions.py fetch`、`pin`、`check`、`tests` の順に流す
 
 ### 関数ごとに替える口（何でも描く工程の中に残っている物）

@@ -1228,6 +1228,7 @@ def main():
         app.setWindowIcon(QIcon(str(app_icon.icon_png())))
     from atelier.app import extension_setup
     carried = extension_setup.carry_over(QSettings("AtelIer", "atelier"))   # 部品を読む前に。前の版から上げた人だけ、1 回だけ
+    renewed = extension_setup.refresh()   # AtelIer が置いた拡張を、この版で確かめた物に替える
     from atelier import extensions
     extensions.load_bundled()        # 同梱の拡張
     extensions.load_all_dropins(DATA)   # ほかのアプリのインストーラーが置いた拡張（docs/knowledge/integration.md、#540）
@@ -1236,6 +1237,8 @@ def main():
     w.show()
     if carried:
         w.notify("・".join(carried) + " を入れました", "ok", "前の版で AtelIer の中にあった部品です。今までと同じに使えます")
+    if renewed:
+        w.notify("・".join(renewed) + " を新しくしました", "ok", "この版の AtelIer で確かめた拡張です")
     from atelier.app import migrate_dialog
     migrate_dialog.offer_on_start(w)   # CharacterDesigner の置き場や、前の版が写した物があるときだけ聞く
     w.ask_models()

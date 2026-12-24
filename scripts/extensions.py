@@ -54,8 +54,9 @@ def fetch(heads: bool = False, refs: dict[str, str] | None = None) -> None:
         # 版の名前（タグ、ブランチ）でも commit の番号でも取れる形にする（clone --branch は commit の番号を受け取れない）
         run("init", "-q", str(target))
         run("remote", "add", "origin", f"https://github.com/{pin['repo']}.git")
-        wanted = [f"/{pin[k]}/" for k in ("parts", "tests") if k in pin] + (["/atelier_extension/"] if "package" in pin else [])
-        run("sparse-checkout", "set", "--no-cone", "/VERSION", *wanted, *[f"/{c}" for c in pin.get("cores", ())])
+        wanted = [f"/{pin[k]}/" for k in ("parts", "tests") if k in pin] + (["/atelier_extension/"] if "cores" in pin else [])
+        wanted += [f"/{folder}/" for folder in pin.get("folders", ())]
+        run("sparse-checkout", "set", "--no-cone", "/VERSION", "/LICENSE", *wanted, *[f"/{c}" for c in pin.get("cores", ())])
         run("fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", ref)
         run("checkout", "-q", "FETCH_HEAD")
         got.write_text(ref, encoding="utf-8")
@@ -66,7 +67,10 @@ def files(field: str) -> dict[str, str]:
     """拡張を入れるときに取るファイル（リポジトリの中の道 → sha256）"""
     pin, repo = pins()[field], PLACE / field
     paths = sorted((repo / pin["parts"]).glob("*.py")) if "parts" in pin else []
-    if "package" in pin:
+    if "bundle" in pin:   # 拡張の側が、自分のインストーラーに入れる物の一覧を持っている。同じ物を入れる
+        listed = subprocess.run([sys.executable, str(repo / pin["bundle"])], capture_output=True, text=True, check=True).stdout.splitlines()
+        paths = [repo / name for name in listed]
+    if "cores" in pin:
         paths += [repo / "atelier_extension" / "extension.json", *sorted((repo / "atelier_extension" / pin["package"]).glob("*.py")),
                   *[repo / core for core in pin["cores"]]]
     return {p.relative_to(repo).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
