@@ -25,6 +25,7 @@ os.environ.setdefault("ATELIER_CHECK", "off")
 sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import QRect, QSettings  # noqa: E402
+from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from atelier.app import debug_log  # noqa: E402
@@ -201,6 +202,53 @@ class DevDrawModelTest(unittest.TestCase):
         self.wait(d)
         self.w.canvas.set_locked(self.w.canvas.current, True)
         self.assertIn("ロック中", d.adopt())
+
+    def test_state_follows_mask_tone_and_group(self):
+        """マスク（画素・有効か・描く先）、トーンの設定、グループの見え方が変わったら、前の提案を当てない"""
+        from atelier.dev.draw_state import state_id
+        from atelier.paint import layer_mask
+        from atelier.paint.layer_groups import LayerGroup
+        c = self.w.canvas
+        layer = c.layers[c.current]
+        seen = [state_id(c)]
+
+        def changed(what):
+            with self.subTest(what):
+                now = state_id(c)
+                self.assertNotIn(now, seen)
+                self.assertEqual(now, state_id(c))   # 変えなければ同じ
+                seen.append(now)
+        layer.mask = layer_mask.reveal_all(layer.image.width(), layer.image.height())
+        changed("マスクを足す")
+        layer.mask.setPixelColor(5, 5, QColor(0, 0, 0, 255))
+        changed("マスクに描く")
+        c.mask_edit = True
+        changed("描く先をマスクにする")
+        layer.mask_on = False
+        changed("マスクを無効にする")
+        layer.tone = {"pattern": "dots", "amount": 50}
+        changed("トーンを足す")
+        layer.tone["amount"] = 40
+        changed("トーンの配置量")
+        layer.group = LayerGroup("g", "組")
+        layer.group.opacity = 0.5
+        changed("グループの不透明度")
+        layer.group.visible = False
+        changed("グループを隠す")
+
+    def test_changed_mask_refuses_the_old_proposal(self):
+        self.dev(True)
+        d = self.dialog(model_home(self.folder))
+        self.select()
+        layer = self.w.canvas.layers[self.w.canvas.current]
+        from atelier.paint import layer_mask
+        layer.mask = layer_mask.reveal_all(layer.image.width(), layer.image.height())
+        d.ask()
+        self.wait(d)
+        before = layer.image.copy()
+        layer.mask_on = False
+        self.assertIn("変わりました", d.adopt())
+        self.assertEqual(layer.image, before)
 
     def test_without_draw_model(self):
         self.dev(True)

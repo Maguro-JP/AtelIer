@@ -405,8 +405,10 @@ class ImageEditingMixin:
 
     # ---- 一括生成（atelier/ai/batch.py） ----
 
-    def batch_draw(self, text: str | None = None, count: int = 1, seed: int = 0, as_csv=None, jobs=None, start: int = 0, prior=None) -> bool:
-        """頼みの一覧から順に描き、全部をライブラリーに入れる。1 枚が失敗しても残りを描く。止めるは「止める」"""
+    def batch_draw(self, text: str | None = None, count: int = 1, seed: int = 0, as_csv=None, jobs=None, start: int = 0, prior=None,
+                   pause_key: str | None = None) -> bool:
+        """頼みの一覧から順に描き、全部をライブラリーに入れる。1 枚が失敗しても残りを描く。止めるは「止める」。
+        pause_key は再開する一時停止の記録の鍵（新しい回は None）"""
         from atelier.ai import batch
         from atelier.ai import engine
         if self.busy("一括生成"):
@@ -427,13 +429,27 @@ class ImageEditingMixin:
         n = batch.total(jobs)
         self.activity.begin(f"一括生成（{n} 枚）", "一括生成")
 
+        held = [(prior or {}).get("held")]   # 一時停止した枚の、描きかけの記録の鍵。再開して初めに描く枚だけが使う
+
+        def one(text, seed):
+            from atelier.files import pause_keep as pausekeep
+            say, k = self.task.status.emit, held.pop() if held else None
+            if not k or (pausekeep.info(k) or {}).get("kind") != "phases":
+                return studio.draw(text, seed, on_status=say)[1]
+            saved = pausekeep.state(k)
+            if isinstance(saved, dict) and "plan" in saved:
+                return studio.resume_phases(k, on_status=say)[1]   # 描き終えると、描きかけの記録もここで消える
+            path = studio.draw(text, seed, on_status=say)[1]
+            pausekeep.clear(k)   # 読めない記録からは続けられない。始めから描き終えたので、「続きから」に残さない
+            return path
+
         def draw(text, seed, negative):
             p = studio.painter
             old = getattr(p, "avoid", None)
             if negative and old is not None:
                 p.avoid = ", ".join(x for x in (old, negative) if x)
             try:
-                return studio.draw(text, seed, on_status=self.task.status.emit)[1]
+                return one(text, seed)
             finally:
                 if negative and old is not None:
                     p.avoid = old
@@ -443,8 +459,11 @@ class ImageEditingMixin:
             from atelier.files import pause_keep as pausekeep
             # 読めなかった行も一時停止に残し、再開のあとの報告から消えないようにする
             before = prior or {"done": [], "failed": [list(b) for b in bad]}
-            return batch.run(jobs, draw, say=self.task.status.emit, stopped=engine.STOP.is_set, start=start,
-                             pause_key=pausekeep.key("batch", json.dumps(jobs, ensure_ascii=False)), prior=before)
+            k = pause_key or pausekeep.fresh_key("batch", json.dumps(jobs, ensure_ascii=False))
+            res = batch.run(jobs, draw, say=self.task.status.emit, stopped=engine.STOP.is_set, start=start, pause_key=k, prior=before)
+            if res["stopped"]:
+                pausekeep.clear(k)   # 利用者が止めた回は残さない（描き終えた回は batch.run が消し、また一時停止した回は書き直す）
+            return res
         self._run_task(work, self._batch_done)
         return True
 

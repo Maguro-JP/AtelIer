@@ -226,6 +226,8 @@ class Job(QObject):
         if k and pausekeep.info(k):
             return k
         k = pausekeep.key("draw", self.text, left[0], self.style)
+        if k != self.resume_key:   # 自分が再開した記録でなければ、同じ頼みの別の回の記録を上書きしない
+            k = pausekeep.fresh_key("draw", self.text, left[0], self.style)
         lost = f"。描けなかった種 {'、'.join(map(str, failed))}" if failed else ""
         pausekeep.save(k, "draw", f"「{self.text[:30]}」を描く途中で一時停止（種 {left[0]} から{lost}）", job)
         if self.resume_key != k:

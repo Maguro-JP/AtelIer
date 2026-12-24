@@ -51,3 +51,140 @@ class ProResumeAcceptedPictureTest(Flow):
                 job._draw_one(7)
         self.assertEqual(seen,{"avoid":"blurry, extra arms","lora":"character.safetensors"})
         self.assertEqual((studio.painter.avoid,studio.painter.lora),("blurry",""))   # 描く間だけ使う
+
+    def _resume(self,key):
+        with patch.object(QThread,"start"):
+            self.assertTrue(self.w.resume_paused(key))
+        self.w.thread=None   # 裏の糸は始めていない
+
+    def _paused_turn(self,kinds,act):
+        """工程のレイヤーを kinds まで置いて止め、act（止めている間の利用者の操作）のあとに再開する。返すのは知らせの文"""
+        w=self.w
+        choose(w,PRECISE)
+        w.settings.set("result_place","キャンバスに置く")
+        w.pin_action.setChecked(False)
+        w._pro_reset()
+        told=[]
+        for n,name in enumerate(kinds):
+            picture=Image.new("RGB",(64,80),"white")
+            if name in ("塗り","影"):
+                ImageDraw.Draw(picture).rectangle((5,20,55,70),fill=(230,180,160))
+            if name=="影":
+                ImageDraw.Draw(picture).rectangle((5,45,55,70),fill=(150,110,100))
+            ImageDraw.Draw(picture).line((5,4+3*n,60,4+3*n),fill="black",width=2)
+            w._pro_put(picture,name)
+        with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)):
+            pause_keep.save("held","phases","試験",{"text":"still life","seeds":[7],"size":[64,80]},{"st":{},"plan":{}})
+            w._pro_keep_paused("held")
+            act()
+            with patch.object(w,"notify",side_effect=lambda text,*_a,**_k: told.append(text)):
+                self._resume("held")
+        return told
+
+    def _pick(self,name):
+        self.w.canvas.current=next(i for i,l in enumerate(self.w.canvas.layers) if l.name==name)
+
+    def _names(self):
+        return [l.name for l in self.w.canvas.layers]
+
+    def test_live_resume_tells_a_deleted_stage_layer_and_leaves_it_out(self):
+        """B-554: 止めている間に消した工程のレイヤーは勝手に戻さず、欠けていることを知らせる"""
+        w=self.w
+        before=[]
+        def delete():
+            before.extend(self._names())
+            self._pick("線画")
+            w.canvas.delete_layer()
+        told=self._paused_turn(("構図ラフ","線画","清書","塗り"),delete)
+        self.assertEqual(self._names(),[n for n in before if n!="線画"])
+        self.assertTrue(any("線画" in t for t in told),told)
+        self.assertNotIn("線画",w._pro_live())
+        # 描き終わりの置き換えのあとも、消した 1 手が履歴に残り、元に戻すで消す前の並びに戻せる
+        with TemporaryDirectory() as d:
+            path=Path(d)/"final.png"
+            Image.new("RGB",(64,80),"#afdff0").save(path)
+            self.assertTrue(w._put_pro_final(str(path),replace=True,reveal=False))
+            w._reveal_end()
+        for _ in range(2):
+            w.canvas.undo()
+        self.assertEqual(self._names(),before)
+
+    def test_live_resume_does_not_double_a_merged_stage_layer(self):
+        """B-558: 止めている間に下のレイヤーに結合した工程のレイヤーを戻すと、同じ絵が 2 重に重なる"""
+        seen=[]
+        def merge():
+            self._pick("影")
+            self.assertTrue(self.w.canvas.merge_down())
+            seen.extend((self._names(),self._seen().tobytes()))
+        told=self._paused_turn(("線画","清書","塗り","影"),merge)
+        self.assertEqual([self._names(),self._seen().tobytes()],seen)
+        self.assertTrue(any("影" in t for t in told),told)
+
+    def test_live_resume_with_all_layers_says_nothing(self):
+        self.assertEqual(self._paused_turn(("線画","清書","塗り"),lambda: None),[])
+
+    def _stages(self,size=(64,80)):
+        """工程が進むごとに 1 か所ずつ描き足した絵。工程の番号 → その工程を描き終えた絵"""
+        from atelier.ai import phases
+        out,picture={},Image.new("RGB",size,"white")
+        for i,name in enumerate(phases.NAMES):
+            if name in ("線画","下塗り","細部","影","明暗","ハイライト","仕上げ"):
+                picture=picture.copy()
+                ImageDraw.Draw(picture).rectangle((4,4+5*i,50,8+5*i),fill=(20*i%256,200-10*i,90) if name!="線画" else "black")
+            out[i]=picture
+        return out
+
+    def _saved(self,kind,at):
+        from atelier.ai import phases
+        out,at=self._stages(),phases.NAMES.index(at)
+        now=out[at] if kind!="draw" else out[at-1]
+        ink=out[phases.NAMES.index("清書")]
+        layers={"線画":ink,"清書":ink}
+        entry={i:{"image":out[i-1],"layers":layers} for i in range(1,at+1)}
+        # 前の回で先の工程まで進んだ控え。今の工程より先の絵は使わない
+        entry.update({i:{"image":Image.new("RGB",(64,80),"red"),"layers":layers} for i in range(at+1,len(out))})
+        return now,{"st":{"image":now,"layers":layers},"entry":entry,
+                    "final":{i:{"phase":phases.NAMES[i]} for i in range(at+1)},
+                    "plan":{"steps":[{"kind":kind,"phase":at,"item":"","status":"todo"}],"pos":0}}
+
+    def _restore(self,saved,size=(64,80)):
+        choose(self.w,PRECISE)
+        self.w.settings.set("result_place","キャンバスに置く")
+        self.w.pin_action.setChecked(False)
+        with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)):
+            pause_keep.save("restored","phases","試験",{"text":"still life","seeds":[7],"size":list(size)},saved)
+            self._resume("restored")
+        return [l.name for l in self.w.canvas.layers]
+
+    def _seen(self):
+        return qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
+
+    def test_restored_color_stages_keep_their_own_layers(self):
+        """B-555: 開き直したあとの再開で、色の工程を「塗り」1 枚にまとめない"""
+        now,saved=self._saved("check","明暗")
+        self.assertEqual(self._restore(saved),["紙","線画","清書","塗り","細部","影","明暗"])
+        self.assertEqual(self._seen().tobytes(),now.tobytes())
+        self.assertEqual(set(self.w._pro_live()),set(self.w._pro_src)|{"紙"})
+        # 上の工程を隠すと、下の工程を描き終えた絵が見える（工程ごとに直せる）
+        from atelier.ai import phases
+        out=self._stages()
+        for hide,left in (("明暗","影"),("影","細部"),("細部","下塗り")):
+            next(l for l in self.w.canvas.layers if l.name==hide).visible=False
+            self.assertEqual(self._seen().tobytes(),out[phases.NAMES.index(left)].tobytes(),left)
+
+    def test_restored_stage_not_yet_drawn_has_no_layer(self):
+        now,saved=self._saved("draw","影")
+        self.assertEqual(self._restore(saved),["紙","線画","清書","塗り","細部"])
+        self.assertEqual(self._seen().tobytes(),now.tobytes())
+
+    def test_restored_line_layers_of_another_size_are_kept(self):
+        """B-555: 大きさの違う線の絵を、知らせずに飛ばさない"""
+        small=Image.new("RGB",(32,40),"white")
+        ImageDraw.Draw(small).line((4,20,28,20),fill="black",width=2)
+        now=Image.new("RGB",(64,80),"#afdff0")
+        names=self._restore({"st":{"image":now,"layers":{"線画":small,"清書":small}},"plan":{}})
+        self.assertEqual(names,["紙","線画","清書","塗り"])
+        ink=next(l for l in self.w.canvas.layers if l.name=="清書").image
+        self.assertEqual((ink.width(),ink.height()),(64,80))
+        self.assertGreater(ink.pixelColor(32,40).alpha(),128)
+        self.assertEqual(self._seen().tobytes(),now.tobytes())

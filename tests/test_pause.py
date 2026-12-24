@@ -447,6 +447,182 @@ class ResumeButtonTest(KeepDir):
             w.close()
 
 
+class SameRequestKeepsOlderPauseTest(KeepDir):
+    """B-553: 同じ頼み・種の新しい回が、前に一時停止した回の記録を上書き・消去しない"""
+
+    def test_new_pro_draw_keeps_the_older_checkpoint(self):
+        from unittest import mock
+        from tests.test_draw import FakeWords
+
+        studio = engine.Studio(FakeWords(), Painter(), self.d)
+        used = []
+
+        def pause(*_a, **kw):
+            used.append(kw["pause_key"])
+            pausekeep.save(kw["pause_key"], "phases", f"{len(used)} 回目", kw["pause_job"], {"plan": len(used)})
+            raise pausekeep.Paused("止めた", kw["pause_key"])
+
+        def finish(*_a, **kw):
+            used.append(kw["pause_key"])
+            pausekeep.clear(kw["pause_key"])   # 描き終えた回は phases.draw が自分の鍵を消す
+            raise RuntimeError("描き終えた所まで")
+
+        def draw(way, **kw):
+            with mock.patch.object(phases, "draw", side_effect=way), self.assertRaises(Exception):
+                studio._draw_phases("1girl", 5, "", (64, 96), lambda _m: None, None, None, **kw)
+
+        draw(pause)
+        draw(pause)
+        self.assertEqual(pausekeep.state(used[0]), {"plan": 1}, "新しい回の一時停止が、前の回の途中を上書きした")
+        self.assertEqual(pausekeep.state(used[1]), {"plan": 2})
+        draw(finish)
+        self.assertEqual({r["key"] for r in pausekeep.listing()}, set(used[:2]), "描き終えた新しい回が、前の回の途中を消した")
+        draw(finish, resume=True, pause_key=used[0])   # 再開した回は、自分の記録だけを使って消す
+        self.assertEqual(used[3], used[0])
+        self.assertEqual([r["key"] for r in pausekeep.listing()], [used[1]])
+
+    def test_new_single_draw_keeps_the_older_record(self):
+        from atelier.app.window.jobs import Job
+        from tests.test_draw import FakeWords
+
+        studio = engine.Studio(FakeWords(), Painter(), self.d)
+        first = Job(studio, "1girl", [5], size=(64, 96))._keep_paused(MemoryError())
+        second = Job(studio, "1girl", [5], size=(96, 64))._keep_paused(MemoryError())
+        self.assertNotEqual(first, second)
+        self.assertEqual(pausekeep.info(first)["job"]["size"], [64, 96], "大きさの違う新しい回が、前の回の記録を上書きした")
+        self.assertEqual(pausekeep.info(second)["job"]["size"], [96, 64])
+        again = Job(studio, "1girl", [5], size=(64, 96))
+        again.resume_key = first
+        self.assertEqual(again._keep_paused(MemoryError()), first)   # 再開した回がまた止まったら、同じ記録を使う
+        self.assertEqual(len(pausekeep.listing()), 2)
+
+
+class BatchResumeRecordTest(KeepDir):
+    """B-556: 一括生成の再開は、始められなかったら続きの記録を残し、始めた回の終わりで消す"""
+
+    JOBS = [{"line": 1, "text": "a", "count": 3, "seed": 10, "negative": ""}]
+
+    def window(self, draw):
+        import types
+        from atelier.app.window.files import FilesMixin
+        from atelier.app.window.image_editing import ImageEditingMixin
+        w = types.SimpleNamespace(works=[], studio=types.SimpleNamespace(painter=types.SimpleNamespace(), draw=draw), busy=lambda _w: False,
+                                  activity=types.SimpleNamespace(begin=lambda *_a: None), notify=lambda *_a: None,
+                                  task=types.SimpleNamespace(status=types.SimpleNamespace(emit=lambda _m: None)), _batch_done=None)
+        w._run_task = lambda fn, _then: w.works.append(fn)
+        w.batch_draw = types.MethodType(ImageEditingMixin.batch_draw, w)
+        w.resume_paused = types.MethodType(FilesMixin.resume_paused, w)
+        return w
+
+    def setUp(self):
+        super().setUp()
+        self.k = pausekeep.key("batch", "前の回")
+        pausekeep.save(self.k, "batch", "一括生成", {"jobs": self.JOBS, "start": 1, "done": ["/x/10.png"], "failed": []})
+
+    def test_refused_start_keeps_the_record(self):
+        w = self.window(None)
+        w.batch_draw = lambda **_kw: False
+        self.assertFalse(w.resume_paused(self.k))
+        self.assertIsNotNone(pausekeep.info(self.k), "始められなかった再開が、一括生成の続きを消した")
+
+    def test_finished_resume_clears_and_paused_resume_moves_on(self):
+        drawn, fail = [], [12]
+
+        def draw(_text, seed, on_status=None):
+            if seed in fail:
+                fail.remove(seed)
+                raise MemoryError("足りない")
+            drawn.append(seed)
+            return "", f"/x/{seed}.png"
+        w = self.window(draw)
+        self.assertTrue(w.resume_paused(self.k))
+        self.assertIsNotNone(pausekeep.info(self.k), "描く前に記録を消した")
+        w.works.pop()(None)
+        self.assertEqual([(r["key"], r["job"]["start"]) for r in pausekeep.listing()], [(self.k, 2)])
+        self.assertTrue(w.resume_paused(self.k))
+        w.works.pop()(None)
+        self.assertEqual(drawn, [11, 12])
+        self.assertEqual(pausekeep.listing(), [])
+
+    def test_stopped_resume_is_not_kept(self):
+        """緊急停止で止めた回は残さない（止めた物を勝手に続けない）"""
+        def draw(*_a, **_kw):
+            raise engine.Stopped("止めた")
+        w = self.window(draw)
+        self.assertTrue(w.resume_paused(self.k))
+        self.assertTrue(w.works.pop()(None)["stopped"])
+        self.assertEqual(pausekeep.listing(), [])
+
+    def test_new_batch_with_the_same_list_keeps_the_record(self):
+        def draw(_text, seed, on_status=None):
+            raise MemoryError("足りない")
+        w = self.window(draw)
+        for _ in range(2):
+            self.assertTrue(w.batch_draw(jobs=self.JOBS))
+            w.works.pop()(None)
+        self.assertEqual(len(pausekeep.listing()), 3)
+
+    def pro_batch(self, count, broken=False):
+        """Pro の count 枚の一括生成を 1 枚目の途中で一時停止し、再開して描き終える。工程は本物の phases.draw を通す。
+        返すのは（再開の結果, 工程の回ごとの (再開か, 鍵), 止めたときの描きかけの鍵）"""
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+        from tests.test_draw import FakeWords
+        real, turns = phases.draw, []
+
+        def draw(*a, **kw):
+            turns.append((kw["resume"], kw["pause_key"]))
+            C, _ = checks(False)   # 偽の検品は回数で組んであるので、枚ごとに作り直す
+            return real(*a, **{**kw, "checks": C, "prefer_quality": False})
+        studio = engine.Studio(FakeWords(), FailingPainter(3, MemoryError("足りない")), self.d)
+        studio.way = "phases"
+        w = self.window(None)
+        w.studio = studio
+        pausekeep.clear(self.k)
+        with mock.patch.object(phases, "draw", side_effect=draw), mock.patch.object(phases, "THUMB_SHAPE", False), \
+                mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            self.assertTrue(w.batch_draw(jobs=[{"line": 1, "text": "1girl", "count": count, "seed": 5, "negative": ""}]))
+            res = w.works.pop()(None)
+            self.assertEqual((res["paused"], res["failed"]), (0, []))
+            self.assertEqual(sorted(r["kind"] for r in pausekeep.listing()), ["batch", "phases"])
+            held = next(r["key"] for r in pausekeep.listing() if r["kind"] == "phases")
+            if broken:
+                (pausekeep.root() / f"{held}.pickle").write_bytes(b"broken")
+            self.assertTrue(w.resume_paused(next(r["key"] for r in pausekeep.listing() if r["kind"] == "batch")))
+            return w.works.pop()(None), turns, held
+
+    def test_resumed_pro_batch_continues_and_clears_the_stage_record(self):
+        """B-557: 一括生成の再開が、止めた枚を工程の途中から続け、描き終えたらその記録を残さない"""
+        res, turns, held = self.pro_batch(2)
+        self.assertEqual((len(res["done"]), res["failed"], res["paused"]), (2, [], None))
+        self.assertEqual(turns[1], (True, held), "止めた枚を始めから描き直した")
+        self.assertFalse(turns[2][0])   # 次の枚は新しく描く
+        self.assertEqual(pausekeep.listing(), [], "描き終えた絵の「続きから」が残った")
+
+    def test_resumed_pro_batch_with_an_unreadable_stage_record(self):
+        """描きかけの記録が読めなければ、その枚を始めから描き、描き終えたら読めない記録も残さない"""
+        res, turns, _held = self.pro_batch(1, broken=True)
+        self.assertEqual((len(res["done"]), res["paused"]), (1, None))
+        self.assertFalse(turns[1][0])
+        self.assertEqual(pausekeep.listing(), [])
+
+    def test_repaused_batch_keeps_the_stage_record_key(self):
+        """再開した枚が、工程に入る前にまた止まっても、描きかけの記録の鍵を失わない。先の枚には持ち越さない"""
+        fail = [10, 11]
+
+        def draw(_text, seed, _negative):
+            if seed in fail:
+                fail.remove(seed)
+                raise MemoryError("足りない")
+            return f"/x/{seed}.png"
+        batch.run(self.JOBS, draw, pause_key=self.k, prior={"held": "stage"})
+        self.assertEqual(pausekeep.info(self.k)["job"]["held"], "stage")
+        res = batch.run(self.JOBS, draw, pause_key=self.k, prior=pausekeep.info(self.k)["job"])
+        self.assertEqual(res["paused"], 1)
+        self.assertIsNone(pausekeep.info(self.k)["job"]["held"])
+        self.assertIn("足りない", batch.summary(res))   # 止まった訳が分からないと、同じ所で止まり続けても手が打てない
+
+
 class ResumeModelTest(KeepDir):
     def test_resume_with_unreadable_state_does_not_start_a_new_drawing(self):
         from tests.test_draw import FakeWords

@@ -102,6 +102,7 @@
 | （AtelIer で足した） | `paint/tool_ops.py`（AI が道具で描く操作（道具・1 色・太さ・点と筆圧の列）の形） |
 | （AtelIer で足した） | `paint/line_ops.py`（線の手本を 1 本ずつのストロークに分ける） |
 | （AtelIer で足した） | `ai/valley_lines.py`（絵に描かれた線の芯を、絵を拡大して 1 本ずつたどる。線画の道の元で、trace_lines.py が読む） |
+| （AtelIer で足した） | `ai/scene_joins.py`（人物のいない場面の線画の道の仕上げ。弱い縁で切れた端を、元の絵の同じ縁に沿ってつなぐ） |
 | （AtelIer で足した） | `ai/ink_splice.py`（線の道の組を、囲みの中だけ別の組に差し替えて境目でつなぐ。直した線画の清書が使う） |
 | （AtelIer で足した） | `paint/line_spine.py`（線の手本を、線の真ん中を通る 1 本のストロークで、手本の太さのままなぞる） |
 | （AtelIer で足した） | `paint/fill_ops.py`（色の手本を 1 色ずつの塗りのストロークに分ける） |

@@ -61,6 +61,17 @@ class SpecialtiesTest(unittest.TestCase):
                 self.assertIsNone(folder)
                 self.assertIn(word, why)
 
+    def test_an_older_extension_without_a_later_part_is_still_used(self):
+        """あとから増えた部品（手の見比べ）が無い前の版の拡張も使う。ただし、足りないことは言う"""
+        self.extension()
+        (self.folder / "hand_judge.py").unlink()
+        self.assertIn("hand_judge", specialties.FIELDS["person"].later)
+        with mock.patch.object(specialties, "_found", lambda package: [self.folder]), mock.patch.dict(os.environ), \
+                redirect_stderr(io.StringIO()) as err:
+            os.environ.pop(ENV, None)
+            self.assertEqual(specialties.choose("person")[0], self.folder)
+        self.assertIn("hand_judge", err.getvalue())
+
     def test_a_new_process_reads_every_part_from_the_extension(self):
         """置き場に入れただけで、起動した AtelIer が全部の部品を拡張から読む"""
         self.extension()
@@ -85,6 +96,9 @@ class SpecialtiesTest(unittest.TestCase):
                 self.assertEqual(extensions.strays(), [])
                 (root / "atelier" / "ai" / name).write_text(source, encoding="utf-8")
                 self.assertIn(name, " ".join(extensions.strays()))
+        with mock.patch.object(extensions, "ROOT", root):   # あとから増えた部品も、名前だけで見つける
+            (root / "atelier" / "ai" / "hand_judge.py").write_text("", encoding="utf-8")
+            self.assertIn("hand_judge.py", " ".join(extensions.strays()))
 
     def test_without_an_extension_every_used_name_still_answers(self):
         """拡張が無いとき、AtelIer が部品から読む名前は全部答えがあり、検品は「していない」と言う（通ったことにしない）"""

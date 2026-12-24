@@ -507,8 +507,8 @@ class FilesMixin:
             self.offer_paused(quiet=True)
             return True
         if kind == "batch":
-            pausekeep.clear(k)
-            return self.batch_draw(jobs=job["jobs"], start=int(job.get("start", 0)), prior=job)
+            # 記録はここで消さない。始められなかったときに、残りの続きまで無くなる。始めた回の終わりが消すか書き直す
+            return self.batch_draw(jobs=job["jobs"], start=int(job.get("start", 0)), prior=job, pause_key=k)
         if kind == "fetch":
             from atelier.files.fetch_file import fetch_resumable
             self.activity.begin(rec["label"], "取得")
@@ -555,7 +555,7 @@ class FilesMixin:
         if live_resume:
             self._pro_resume(k)
         elif checkpoint is not None and not keep_current:
-            self._pro_restore_snapshot(checkpoint)
+            self._pro_restore_snapshot(checkpoint, self._pro_color_stages(saved, checkpoint))
         self.thread = QThread()
         self.job = Job(self.studio, job.get("text", ""), job.get("seeds") or [0], style=job.get("style", ""),
                        meta=job.get("meta") or {}, size=size,
