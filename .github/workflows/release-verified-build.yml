@@ -64,11 +64,7 @@ jobs:
           test -s "$setup"
           test -s "$apk"
           notes_file=$(mktemp)
-          printf '## AtelIer v%s\n' "$version" >"$notes_file"
-          awk -v title="## ${version}（" '
-            /^## / { if (found) exit; found = index($0, title) == 1; next }
-            found { print }
-          ' CHANGELOG.md >>"$notes_file"
+          bash scripts/release-notes.sh "$version" >"$notes_file"
           printf '\n%s\n' "Windows の新規・上書きインストール、起動、描画、保存と再読み込みを確認した版です。全体回帰の再確認は進行中です。" >>"$notes_file"
           if old=$(gh release view "$tag" --json isDraft,targetCommitish); then
             jq -e --arg sha "$SOURCE_SHA" '.isDraft and .targetCommitish == $sha' <<< "$old"
