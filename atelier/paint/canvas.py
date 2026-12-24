@@ -9,7 +9,7 @@ from __future__ import annotations
 import itertools
 import math
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
@@ -103,7 +103,14 @@ class Layer:
         return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path,
                      dict(self.tone) if self.tone else None, self.uid,
                      group=self.group.copy() if self.group else None,
-                     mask=QImage(self.mask) if self.mask is not None else None, mask_on=self.mask_on)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
+                     mask=QImage(self.mask) if self.mask is not None else None, mask_on=self.mask_on,   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
+                     lines=self.lines)
+
+    def put_back(self, kept: "Layer"):
+        """中身を、同じ番号の控え kept の物に戻す。元に戻すで別の物に入れ替えると、レイヤーを実物で見分けている所（Pro の工程の
+        レイヤーの覚え、見張り、一時停止の覚え）がそろって見失い、次の工程が白い紙を足して利用者の絵を隠した"""
+        for f in fields(self):
+            setattr(self, f.name, getattr(kept, f.name))
 
 
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
@@ -1261,7 +1268,14 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             # そのまま置くと、戻ったあとに描いた線がその記録の 1 手にも入り、その絵から前の状態へ戻れなくなった
             front = self.front_index()
             front_uid = self.layers[front].uid if front >= 0 else None
-            self.layers, self.current = [layer.share() for layer in layers], cur
+            back = [layer.share() for layer in layers]
+            if not whole:   # 絵が丸ごと替わる手では、窓がほかの絵の覚えに今のレイヤーの実物を持つので、書き換えない
+                now = {layer.uid: layer for layer in self.layers}
+                for k, kept in enumerate(back):
+                    if kept.uid in now:
+                        back[k] = now[kept.uid]
+                        back[k].put_back(kept)
+            self.layers, self.current = back, cur
             # 元に戻すはレイヤーを控えに置き換えるので、同じレイヤー（番号）にピックアップを付け直す。無くなったら外す
             self.front_layer = next((layer for layer in self.layers if layer.uid == front_uid), None) \
                 if front_uid is not None else None
