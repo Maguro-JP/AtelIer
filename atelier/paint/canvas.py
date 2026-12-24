@@ -9,7 +9,8 @@ from __future__ import annotations
 import itertools
 import math
 
-from dataclasses import dataclass, field
+import weakref
+from dataclasses import dataclass, field, fields
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
@@ -90,6 +91,8 @@ class Layer:
     # レイヤーマスク（atelier/paint/layer_mask.py）。隠す量を透明度に持つ絵。None はマスクの無いレイヤー
     mask: QImage | None = None
     mask_on: bool = True   # False は一時的に無効（マスクは残したまま、全部見せる）
+    # 元に戻す・やり直すで中身を戻した回数。筆で見せ終えたあとに絵を書く所が、見せている間に戻されたかをこれで見分ける
+    put_backs: int = field(default=0, compare=False, repr=False)
     lines: tuple = field(default=(), compare=False, repr=False)   # Pro のアタリで、このレイヤーに引くと決めた線（pro_atari_lines）
 
     def copy(self) -> "Layer":
@@ -103,7 +106,16 @@ class Layer:
         return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path,
                      dict(self.tone) if self.tone else None, self.uid,
                      group=self.group.copy() if self.group else None,
-                     mask=QImage(self.mask) if self.mask is not None else None, mask_on=self.mask_on)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
+                     mask=QImage(self.mask) if self.mask is not None else None, mask_on=self.mask_on,   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
+                     lines=self.lines)
+
+    def put_back(self, kept: "Layer"):
+        """中身を、同じ番号の控え kept の物に戻す。元に戻すで別の物に入れ替えると、レイヤーを実物で見分けている所（Pro の工程の
+        レイヤーの覚え、見張り、一時停止の覚え）がそろって見失い、次の工程が白い紙を足して利用者の絵を隠した"""
+        n = self.put_backs + 1
+        for f in fields(self):
+            setattr(self, f.name, getattr(kept, f.name))
+        self.put_backs = n
 
 
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
@@ -321,6 +333,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         self._work_turns = 0                      # これまでに振った回の番号の数
         self._work_newest: dict[str, int] = {}    # 絵ごとの、一番新しく置いた回の番号
         self.undo_stack: list[tuple] = []
+        self._layer_bodies = weakref.WeakValueDictionary()   # レイヤーの番号 → 実物。消した・結合したレイヤーを元に戻すで戻すとき、同じ実物に戻す
         self.undo_names: list[str] = []
         self.redo_names: list[str] = []
         self.redo_stack: list[tuple] = []
@@ -576,6 +589,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if not keep_undo:
             self._leave_document()
         self.document_reset.emit()
+        self._layer_bodies.clear()   # 前の絵のレイヤーの実物は、窓がその絵の覚えに持つ。この絵の元に戻すで書き換えない
         self.layers, self.current = layers, current
         self.front_layer = None   # 絵を替えたら、前の絵のピックアップは外す
         self._spare = None
@@ -1127,6 +1141,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         保存先を積まないと、前の絵に戻っても保存先が開いた作業ファイルのままで、保存すると前の絵で上書きした"""
         if whole:
             self._leave_document()
+        self._note_bodies()
         entry = ("all", [layer.share() for layer in self.layers], self.current, self._work_tag())
         self._push(entry + (self._whole_state(),) if whole else entry)
 
@@ -1229,6 +1244,11 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             return entry[2].sizeInBytes()
         return sum(layer.image.sizeInBytes() for layer in entry[1])
 
+    def _note_bodies(self):
+        """今の並びのレイヤーの実物を番号で控える（弱い参照。持ち主が無くなれば消える）"""
+        for layer in self.layers:
+            self._layer_bodies[layer.uid] = layer
+
     def _apply(self, entry, other: list):
         if entry[0] == "sel":
             other.append(("sel", None if self.selection is None else QRect(self.selection),
@@ -1255,13 +1275,23 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             _, layers, cur, tag, *whole = entry
             if whole:
                 self._leave_document()
+            self._note_bodies()
             other.append(("all", [layer.share() for layer in self.layers], self.current, self._work_tag(),
                           *([self._whole_state()] if whole else [])))
             # 積んであるレイヤーそのものではなく控えを置く。同じ 1 手を窓が覚えているほかの絵の元に戻すの記録も持つので、
             # そのまま置くと、戻ったあとに描いた線がその記録の 1 手にも入り、その絵から前の状態へ戻れなくなった
             front = self.front_index()
             front_uid = self.layers[front].uid if front >= 0 else None
-            self.layers, self.current = [layer.share() for layer in layers], cur
+            back = [layer.share() for layer in layers]
+            if not whole:   # 絵が丸ごと替わる手では、窓がほかの絵の覚えに今のレイヤーの実物を持つので、書き換えない
+                for k, kept in enumerate(back):
+                    body = self._layer_bodies.get(kept.uid)   # まだ誰かが覚えている実物だけ（無ければ控えをそのまま置く）
+                    if body is not None:
+                        body.put_back(kept)
+                        back[k] = body
+            else:
+                self._layer_bodies.clear()
+            self.layers, self.current = back, cur
             # 元に戻すはレイヤーを控えに置き換えるので、同じレイヤー（番号）にピックアップを付け直す。無くなったら外す
             self.front_layer = next((layer for layer in self.layers if layer.uid == front_uid), None) \
                 if front_uid is not None else None
