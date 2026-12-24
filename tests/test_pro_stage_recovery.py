@@ -13,24 +13,29 @@ from tests.test_phase_tools import Clean, Rec
 
 
 class ProductionRecoveryTest(unittest.TestCase):
-    def draw_job(self, bad_attempts):
-        bad = (124, 17, 83)
+    def draw_job(self, bad_attempts, lighter=False, limit=None):
+        """仕上げの筆が bad_attempts 回だけ絵を崩す。lighter なら崩れ（描かれていない物の数）が回ごとに 1 つずつ減る。
+        limit は、終わらなかったときに試験を止めるための回数（届いたら「止める」を押す）"""
+        lost = ["apple", "leaf", "stem", "table", "plate", "cloth"]
         seen = []
 
         class Checks(Clean):
             @staticmethod
             def request(image, prompt):
-                missing = ["apple"] if image.getpixel((16, 20)) == bad else []
+                r, g, count = image.getpixel((16, 20))
+                missing = lost[:count] if (r, g) == (124, 17) else []
                 return {"readable": True, "missing": missing, "extra": [], "read": {}}
 
         def finish(op, image, source, **kw):
             if op.key != "edges":
                 return image, [], "not needed"
             seen.append(kw.get("conservative", 0))
+            if limit is not None and len(seen) >= limit:
+                painter.stop = True
             if len(seen) > bad_attempts:
                 return image, [], "not needed"
             out = image.copy()
-            ImageDraw.Draw(out).rectangle((12, 15, 21, 25), fill=bad)
+            ImageDraw.Draw(out).rectangle((12, 15, 21, 25), fill=(124, 17, len(lost) - len(seen) + 1 if lighter else 1))
             return out, [object()], None
 
         def allow(before, after, **kw):
@@ -67,15 +72,25 @@ class ProductionRecoveryTest(unittest.TestCase):
         self.assertEqual(set(after), {"仕上げ"}, after)
 
     def test_recovery_does_not_stop_when_the_methods_run_out(self):
-        """用意した直し方（2 つ）を使い切っても打ち切らず、直し方を回して仕上げへ戻り続け、崩れが消えたら先へ進む。
-        前は 2 回で止めて利用者に聞き、未完成で返した"""
-        got, seen, _saved = self.draw_job(5)
+        """崩れが軽くなっている間は、用意した直し方（2 つ）を使い切っても打ち切らず、直し方を回して仕上げへ戻り続け、
+        崩れが消えたら先へ進む。前は 2 回で止めて利用者に聞き、未完成で返した"""
+        got, seen, _saved = self.draw_job(5, lighter=True)
         self.assertEqual(seen[:6], [0, 1, 2, 3, 4, 5])
         self.assertFalse(got.get("asked"))
         methods = [r["recovery"]["method"] for r in got["history"] if r["phase"] == "仕上げ" and "recovery" in r]
         self.assertEqual(len(methods), 5)
         self.assertEqual(methods[2], methods[0])   # 使い切ったら初めの直し方に戻る
         self.assertTrue(any(r["phase"] == "仕上げ" for r in got["history"]))   # 崩れが消えたあと、先の工程へ進んだ
+
+    def test_finish_does_not_repeat_the_same_broken_output_forever(self):
+        """仕上げの筆が毎回同じ所を同じに崩すなら、仕上げの初めへ戻り続けず、崩れる前の絵で先へ進む（B-680）。
+        前はここに止める条件が無く、仕上げの頭から同じ筆と同じ直しを終わりなく繰り返した"""
+        limit = 12
+        got, seen, _saved = self.draw_job(10 ** 6, limit=limit)
+        self.assertLess(len(seen), limit, "同じ崩れのまま仕上げへ戻り続けた")
+        self.assertEqual(seen[:3], [0, 1, 2])   # 控えめにする直し方は全部試す
+        rows = [r for r in got["history"] if r["phase"] == "仕上げ"]
+        self.assertTrue(rows)
 
     def test_engine_describes_blocked_underpaint_as_unfinished(self):
         from atelier.ai.engine import Studio
