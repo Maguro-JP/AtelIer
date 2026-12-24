@@ -471,6 +471,64 @@ class WindowTest(unittest.TestCase):
         self.assertFalse(next(x for x in canvas.layers if x.name == "アタリ").visible)
         self.assertEqual((0, 0, 255), canvas.flatten().pixelColor(30, 320).getRgb()[:3], "利用者の絵が隠れた")
 
+    def test_undoing_the_mend_itself_does_not_hide_the_users_picture(self):
+        """直しの筆の途中で、直しを引き始めた手まで元に戻す。窓が工程のレイヤーを見失わず、次の直しで白い紙を足さない"""
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QColor, QPainter
+        from atelier.paint.canvas import Layer, blank
+        self.start_with(figure_lines(12))
+        canvas = self.w.canvas
+        mine = Layer("自分の絵", blank(*SIZE))
+        p = QPainter(mine.image)
+        p.fillRect(QRect(10, 300, 40, 40), QColor(0, 0, 255))
+        p.end()
+        canvas.layers.append(mine)
+        canvas.rebuild()
+        queue = self.w._pro_tool_queue
+        queue.rate = 1
+        lines = [figure_lines(k) for k in (12, 30, 50)]
+        self.give(lines[0][:3] + lines[1][3:], go_on=True, line_mend={"gone": lines[0][3:], "new": lines[1][3:]})
+        for _ in range(3):
+            queue.step(T.DT)
+        self.assertIn("アタリ（直し）", [x.name for x in canvas.layers], "直しを引き始めていない")
+        canvas.undo()
+        self.assertNotIn("アタリ（直し）", [x.name for x in canvas.layers])
+        self.assertIn("アタリ", self.w._pro_live(), "窓が工程のレイヤーを見失った")
+        for _ in range(2000):   # 本物の回と同じ口（画面のタイマー）で進める。描くレイヤーの無くなった工程は、訳を残して終わる
+            if queue.current is None:
+                break
+            queue.player._last = None   # 1 コマぶんの秒だけ進める
+            queue.player._tick()
+        self.assertIsNone(queue.current, "無くなったレイヤーの工程が終わらない")
+        self.give(lines[1][:3] + lines[2][3:], go_on=True, line_mend={"gone": lines[1][3:], "new": lines[2][3:]})
+        T.drain(self.w)
+        self.assertNotIn("紙", [x.name for x in canvas.layers], "描いている途中に白い紙を足した")
+        self.assertEqual((0, 0, 255), canvas.flatten().pixelColor(30, 320).getRgb()[:3], "利用者の絵が隠れた")
+
+    def test_a_deleted_stage_layer_brought_back_by_undo_is_still_the_stage_layer(self):
+        """工程のレイヤーを消し、窓が消えたと見たあとに元に戻す。次の直しで、同じ工程のレイヤーを 2 枚にせず、白い紙も足さない"""
+        lines = [figure_lines(k) for k in (12, 30)]
+        self.start_with(lines[0])
+        canvas = self.w.canvas
+        canvas.add_layer()
+        mine = canvas.layers[canvas.current].uid
+        canvas.draw_stroke([(20, 300), (60, 320)], color="#0000ff", size=12)
+        for name in ("構図ラフ", "アタリ"):
+            at = next((i for i, x in enumerate(canvas.layers) if x.name == name), None)
+            if at is None:
+                continue
+            canvas.select(at)
+            canvas.delete_layer()
+            self.w._pro_live()
+        while not any(x.name == "アタリ" for x in canvas.layers):
+            canvas.undo()
+        before = [x.name for x in canvas.layers]
+        self.give(lines[0][:3] + lines[1][3:], go_on=True, line_mend={"gone": lines[0][3:], "new": lines[1][3:]})
+        T.drain(self.w)
+        self.assertEqual(before, [x.name for x in canvas.layers])
+        self.assertIn(mine, [x.uid for x in canvas.layers])
+        self.assertEqual((0, 0, 255), canvas.flatten().pixelColor(40, 310).getRgb()[:3], "利用者の絵が隠れた")
+
     def test_paint_the_user_added_to_the_atari_layer_stays(self):
         """利用者がアタリのレイヤーに描き足した物は、前の線に重なる所も消えず、隠れない"""
         from PySide6.QtCore import QRect
