@@ -87,6 +87,60 @@ class DetailInsetTest(unittest.TestCase):
             c.show_detail(50 + i * 18, 600, 1.0)
         self.assertFalse(d.visible())
 
+    def test_short_fine_strokes_far_apart_keep_the_inset(self):
+        """細い筆の短いストロークを、離れた所へ次々と置く間も枠と小窓を出す（B-591）。長い線を次々と引く間は、今までどおり出さない"""
+        c = make_canvas(1200, 1200)
+        d = self.detail(c)
+        spots = [(100, 100), (1050, 200), (300, 1000), (900, 900), (150, 600), (1000, 550)]
+        seen = 0
+        for n in range(60):
+            x, y = spots[n % len(spots)]
+            for i in range(4):   # 1 本 4 コマで、絵の端から端へ移る
+                d.clock.t += 0.016
+                c.show_detail(x + i * 2, y, 1.5, stroke=n)
+                seen += d.visible() and d.widget.isVisible()
+            for _ in range(3):   # 上げて運ぶ間
+                d.clock.t += 0.016
+                c.show_detail(600, 600, 1.5, False, stroke=n + 1)
+        self.assertEqual(240, seen, "細い筆の短いストロークの間に、枠と小窓が出ていないコマがある")
+        d.hide()
+        late = 0
+        for n in range(6):
+            for i in range(60):
+                d.clock.t += 0.016
+                c.show_detail(50 + i * 18, 100 + 150 * n, 1.0, stroke=100 + n)
+                late += n >= 2 and d.visible()
+        self.assertEqual(0, late, "長い線を次々と引く間に、枠が出た")
+
+    def test_player_tells_strokes_apart(self):
+        """色の工程の筆（ReplayJob）を進めると、細い筆で塗っているコマのほとんどで枠が出る。前は、離れた細かい所を塗る工程で出なかった（B-591）"""
+        from atelier.paint.replay_job import ReplayJob
+        from atelier.paint.tool_player import ToolPlayer
+        size = (900, 900)
+        pic = Image.new("RGB", size, "white")
+        p = ImageDraw.Draw(pic)
+        for k in range(60):   # 絵の全体に散らばった小さな点
+            x, y = 40 + (k * 337) % 820, 40 + (k * 211) % 820
+            p.ellipse((x, y, x + 5, y + 5), fill=(200, 60, 60))
+        c = make_canvas(*size)
+        d = self.detail(c)
+        player = ToolPlayer(c, threaded=False)
+        job = ReplayJob(Image.new("RGB", size, "white"), pic, np.zeros((*size, 4), np.uint8), opaque=True, pace_x=2.0)
+        player.start(job, c.current)
+        fine = seen = 0
+        for _ in range(200000):
+            if not player.active():
+                break
+            d.clock.t += 1 / 60
+            player.step(1 / 60)
+            st = player.tip_state() if player.active() else None
+            if st is not None and st[5] and 2 * st[2] * c.zoom() <= 6.0:
+                fine += 1
+                seen += d.visible()
+        self.assertFalse(player.active(), "描き終えない")
+        self.assertGreater(fine, 50)
+        self.assertGreater(seen / fine, 0.95, f"細い筆のコマ {fine} のうち、枠が出たのは {seen}")
+
     def test_medium_brush_in_small_area_shows(self):
         c = make_canvas(1200, 1200)
         d = self.detail(c)

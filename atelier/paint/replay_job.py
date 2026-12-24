@@ -38,10 +38,8 @@ class ReplayJob:
     replay_job = True
     kind = "fill"
     TRAVEL_X = 2.5     # 筆を上げて次のストロークの始めへ運ぶ速さ（塗る速さの倍数。tool_motion の運びの速さも描く速さより速い。私の推測）
-    # 筆を上げて運ぶ 1 回にかけるコマの上限。人は筆を上げたら、離れた所へも手をさっと動かす（描く速さに縛られない）。道のりに
-    # 比例した時間だけだと、実寸（832×1216）の下塗りは筆の時間の 67%（上げて運ぶ 4,973 回、道のり 102 万画素）が、画面の
-    # 変わらない運びだった（B-513）。塗る速さ、運びの順、置く画素は変えない。値は私の推測
-    LIFT_FRAMES = 2.0
+    # 上げて運ぶ所も、道のりによらずこの速さを超えない。0.1.506 で、離れた所へも 2 コマまでで運ぶようにしたら（B-513）、塗りの筆が
+    # 人の手の移る速さ（tool_motion.TRAVEL_MM_S）の 20 倍で絵の端から端へ移り、離れた所に次々と色が出て超高速に見えた（B-590）
     NEAR_SHARE = 0.01   # near の、絵の短い辺に対する割合（832×1216 で 8 画素。画面では 1 本の線の続きに見える近さ。私の推測）
     # 1 コマに筆先が進む道のりの上限（その区切りの筆の半径に掛ける）。筆の跡が 1 コマごとに筆の丸の半分ずつ伸びて見える。
     # 前は人の筆の PRO_SPEED 倍（270×976 で 1 コマ 30 画素、半径 18 の筆の 1.7 倍）だけで決め、筆の丸より大きな塊が
@@ -107,7 +105,6 @@ class ReplayJob:
         # 画面の 1 コマで、続きの 1 本に見える離れの上限（画素）。細い筆（半径 1.6）では丸の外がすぐ別の所になり、影の細かい所で
         # 2 画素離れるたびにコマを使った（B-513）
         self.near = min(self.before.size) * self.NEAR_SHARE
-        self._air = None          # 筆を上げて運んでいる間の速さ（塗る速さの倍数）。運び始めに決める
         self.speed = None         # 1 コマの道のり（画素）。描き始めに決め、工程の終わりまで変えない
         self._box = None          # 前に画面へ写してから筆が画素を置いた所の四角 (y0, y1, x0, x1)
         self._part = None         # 筆先が途中まで進んだ区切り [運びの番号, 射影の順の画素, 射影, 置いた数]
@@ -236,8 +233,7 @@ class ReplayJob:
                 up = up or e[0] == "lift"
                 continue
             if prev is not None:
-                d = math.dist(prev[:2], e[1][:2])
-                total += min(d * lifted, self.speed * self.LIFT_FRAMES) if up and self.speed else d * (lifted if up else 1.0)
+                total += math.dist(prev[:2], e[1][:2]) * (lifted if up else 1.0)
             prev, up = e[1], False
         return total
 
@@ -322,7 +318,7 @@ class ReplayJob:
                     break
                 if event[0] == "lift":
                     self._at += 1
-                    self._up, self._air = True, None   # 筆を紙から上げる。次のストロークの始めまで、上げたまま運ぶ
+                    self._up = True   # 筆を紙から上げる。次のストロークの始めまで、上げたまま運ぶ
                     # 塗ったストロークを終えた。次のストロークを塗るのは次の回から（同じコマに 2 か所を塗らない）。この回の残りの
                     # コマは、上げた筆を次の始めへ運ぶのに使う（前は残りを捨て、筆を上げるたびに 1 コマずつ遅れた。B-513）
                     ended = True
@@ -348,12 +344,7 @@ class ReplayJob:
                     # 止まっている秒の多くがこの運びだった）。上げて運ぶ所は筆の太さによらず、塗る速さの TRAVEL_X 倍で運ぶ。
                     # 紙に付けたままでも、置く画素の無い区切り（塗り終えた所を通ってつなぐ所）は画面が変わらないので、同じ速さで運ぶ
                     gap = math.dist(self._pos[:2], tip[:2])
-                    if self._up:
-                        if self._air is None:   # 上げた所から次のストロークの始めまでを LIFT_FRAMES コマまでで運ぶ速さ
-                            self._air = max(self.TRAVEL_X, gap / (self.speed * self.LIFT_FRAMES))
-                        rate = self._air
-                    else:
-                        rate = self.TRAVEL_X if not len(idx) else self._fine(tip[2])
+                    rate = self.TRAVEL_X if (self._up or not len(idx)) else self._fine(tip[2])
                     if gap > self._budget * rate:
                         k = self._budget * rate / gap
                         x, y, r = self._pos

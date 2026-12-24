@@ -98,6 +98,7 @@ def inspect(kind: str, canvas, aimed=None, stage=None, inside=None) -> dict:
     # 細い所（線の幅ほどの筋）は崩れとみない。清書の線は道具でなぞった線で、手本の線と画素の位置が 1〜2 画素ずれるのは揺れ。
     # 塗り直しても線は清書のレイヤーが持つので減らず、線の縁の筋が毎回崩れとして残った（128×192 の試しで 1,038 画素）
     k = 2 * max(2, round(min(h, w) / THIN_PER)) + 1
+    full = bad
     bad = ndimage.binary_opening(bad, structure=np.ones((k, k), bool))
     lab, n = ndimage.label(bad, structure=np.ones((3, 3), bool))
     least = max(AREA_MIN, round(AREA_SHARE * h * w))
@@ -116,8 +117,20 @@ def inspect(kind: str, canvas, aimed=None, stage=None, inside=None) -> dict:
                             "px": int(size), "diff": round(float(diff[sl][part].mean()), 1),
                             "why": ("筆が目指した見え方", "色味", "色")[int(np.argmax(kinds[1:]))]})
     regions.sort(key=lambda r: -r["px"])
+    # 窓（k 画素の四角）は、細い筋を除いて崩れかどうかを決めるためだけに使う。塗り直す所は、窓の四角の集まりではなく、違う所そのものの
+    # 形にする。四角の集まりのまま塗り直すと、違う所の途中までが四角いブロックで塗り替わり、残りが段になって見えた（B-610）。
+    # 戻すのは塊から窓の幅（k 画素）の内だけ（塊から先へ長く伸びる線の筋は、今まで通り塗り直さない）
+    paint = full & _near(mask, k)
     return {"regions": regions, "px": int(mask.sum()), "mask": mask,
-            "target": np.where(mask[..., None], target, c).astype(np.uint8)}
+            "target": np.where(paint[..., None], target, c).astype(np.uint8)}
+
+
+def _near(mask: np.ndarray, reach: float) -> np.ndarray:
+    """mask と、そこから reach 画素より近い所（まっすぐの距離なので、広げた形は四角でなく丸い）"""
+    from scipy import ndimage
+    if not mask.any():
+        return mask
+    return ndimage.distance_transform_edt(~mask) <= reach
 
 
 def say(kind: str, found: dict, left: bool = False) -> str:
