@@ -241,9 +241,9 @@ def _extend():
 
     def rate_last(rating):
         def run(w, _a):
-            works = w.library.works()
-            if works:
-                w.library_panel.rate(works[0]["id"], rating)
+            last = next(w.library.present(w.library.works()), None)   # 絵の無い行には付けない
+            if last:
+                w.library_panel.rate(last["id"], rating)
         return run
     COMMANDS.append(Command("like", "好きな絵として覚えました", "mark the last picture as liked", rate_last(1), ("この絵が好き", "これ好き", "気に入った")))
     COMMANDS.append(Command("dislike", "いまいちな絵として覚えました", "mark the last picture as disliked", rate_last(-1),
@@ -254,9 +254,9 @@ def _extend():
 
     def flag_last(flag):
         def run(w, _a):
-            works = w.library.works()
-            if works:
-                w.library_panel.set_flag(works[0]["id"], flag, True)
+            last = next(w.library.present(w.library.works()), None)   # 絵の無い行には付けない
+            if last:
+                w.library_panel.set_flag(last["id"], flag, True)
         return run
     COMMANDS.append(Command("broken", "壊れてる絵として印を付けました（好みの評価はそのままです）",
                             "mark the last picture as broken, keeping its rating", flag_last("broken"),

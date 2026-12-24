@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import threading
+import time
+from itertools import islice
 
 from PySide6.QtCore import QObject
 from PySide6.QtCore import QTimer
@@ -16,6 +18,7 @@ from atelier.app.phone_server import picture_id
 from atelier.app.phone_server import lan_address
 
 TOKEN_KEY = "phone/token"   # 前の版が合言葉を置いていた QSettings の鍵。今は phone.json に移し、読むのは引き継ぎのときだけ
+RECENT_CHECK_S = 3.0   # 一覧が同じ間、絵のファイルの有る無しを確かめ直す間隔（秒）
 RECENT_IMAGES = 30   # スマホに出す出来た絵の数（新しい順）。多いとスマホの通信が重くなる
 QR_SIZE = 320   # QR を出す大きさ（画素）。スマホのカメラで 30〜50 cm 離れても読める大きさ（私の推測）
 # スマホに渡す写しを作り直す間隔（ミリ秒）。描いている間は詰め、描いていない間は前の 1 秒に戻す。
@@ -457,9 +460,24 @@ class PhoneMixin:
         title = popup.title.text() if popup is not None else ""
         text = popup.text.text() if popup is not None else ""
         busy = bool(self.drawing() or getattr(self, "asking", False))
-        works = self.library.works() if hasattr(self, "library") else []
-        paths = [w["path"] for w in works if w.get("path")][:RECENT_IMAGES][::-1]   # ライブラリーは新しい順。受け手には古い順で渡す
-        return title, text, busy, paths
+        return title, text, busy, self._recent_images()
+
+    def _recent_images(self) -> list[str]:
+        """今ある新しい作品の道（RECENT_IMAGES 枚まで、古い順）。ファイルの無い行は枠を占めないよう除く。
+        進み具合と一緒に 1 秒に何回も読まれるので、一覧が同じ間は前の答えを使う。遅い置き場では、確かめにかかった時間の
+        20 倍は間を空ける（毎回確かめると、切れたネットワークの置き場で画面が固まる）"""
+        lib = getattr(self, "library", None)
+        if lib is None:
+            return []
+        works = lib.works()
+        key = [w["path"] for w in works]
+        now = time.monotonic()
+        seen, until, paths = getattr(self, "_recent_seen", (None, 0.0, []))
+        if key != seen or now >= until:
+            paths = [w["path"] for w in islice(lib.present(works), RECENT_IMAGES)][::-1]   # ライブラリーは新しい順。受け手には古い順で渡す
+            end = time.monotonic()
+            self._recent_seen = (key, end + max(RECENT_CHECK_S, (end - now) * 20), paths)
+        return list(paths)
 
     def _phone_status(self):
         server = getattr(self, "_phone", None)

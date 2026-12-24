@@ -589,6 +589,22 @@ class Library:
         """ライブラリーの作品の一覧に並べる物。完成も未完成も同じ一覧に入れる（未完成は印で見分ける）"""
         return [i for i in self.items if i["kind"] == "work"]
 
+    @staticmethod
+    def present(rows):
+        """rows のうち、絵のファイルが今ある行を順に返す。フォルダーごと見えない作品（外付けを外している・フォルダーを
+        消した）の行は索引に残るので、works や listing の絵を見せる・渡す・評価する側はここを通す。通さないと、
+        無い絵がスマホの一覧の枠を占め、「この絵が好き」が無い絵に付いた。
+        要る分だけ取り出せるよう 1 行ずつ返し、見えないフォルダーは 1 回だけ確かめる（切れた置き場は 1 回が遅い）"""
+        away = set()
+        for item in rows:
+            folder = os.path.dirname(str(item.get("path") or ""))
+            if folder in away:
+                continue
+            if exists(item):
+                yield item
+            elif not _folder_reachable(item):
+                away.add(folder)
+
     def docs(self) -> list[dict]:
         return [i for i in self.items if i["kind"] == "doc"]
 

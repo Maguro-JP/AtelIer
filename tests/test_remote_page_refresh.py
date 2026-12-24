@@ -78,7 +78,11 @@ window.Image = function () {
     const kept = document.getElementById("now").dataset.rev || "";
     document.documentElement.dataset.before = (document.documentElement.dataset.before || "") + kept + ",";
     img.dataset.rev = window.asked[n - 1];
-    setTimeout(() => { if (img.onload) img.onload(); }, n === 2 ? 40000 : 50);
+    setTimeout(() => {
+      if (img.onload) img.onload();
+      const root = document.documentElement.dataset;   // 1 枚届くたびに、そのとき出ている版を残す（最後だけでは一度の巻き戻りを見落とす）
+      root.shown = (root.shown || "") + (document.getElementById("now").dataset.rev || "0") + ",";
+    }, n === 2 ? 40000 : 50);
   }});
   return img;
 };
@@ -99,7 +103,9 @@ window.Image = function () {
         self.assertEqual(asked[:2], [1, 2])
         self.assertTrue(8 < asked[2] < 30, asked)            # 待つ間に来た版は溜めずに飛ばし、一番新しい版を読む
         self.assertEqual(before[2], "1", before)             # 待つ間も、最後に出せた絵は残っている
-        self.assertGreaterEqual(shown, asked[-2], (shown, asked))   # 40 秒後に届いた 2 枚目に巻き戻らない
+        self.assertGreaterEqual(shown, asked[-2], (shown, asked))
+        history = [int(r) for r in re.search(r'data-shown="([^"]*)"', d).group(1).split(",") if r]
+        self.assertEqual(history, sorted(history))           # 40 秒後に届いた 2 枚目に、一度も巻き戻らない
 
     def test_idle_polls_slowly(self):
         self.server.put_status("", "", False, [])
