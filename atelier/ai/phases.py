@@ -634,6 +634,25 @@ def _off_count(text: str):
     return float(abs(int(m[1]) - 4)) if m else 1.0
 
 
+def _shortfall(text: str):
+    """（）の数が大きいほど悪いのではない崩れの、正しい値からのずれ。当たらなければ None。
+    前は数をそのまま重さに足したので、主役の目立ちや遠近が良くなった絵、数が正しい数に近づいた絵を「重くなった」と読み、
+    直した絵を捨てて前の絵へ戻した（B-680 の確かめで見つけた）。数を書く崩れを足すときは、向きを見てここに足す"""
+    from atelier.ai import phase_tools as pt
+    least = (("縮めると主役が目立たない（", pt.SHRINK_CONTRAST, 1.0), ("水に光が無い（", pt.WATER_LIGHT_LEAST, 1.0),
+             ("葉につやが無い（", pt.LEAF_GLOSS_LEAST, 1.0), ("遠近の収束が無い（", pt.VANISH_ANGLE_LEAST, 1.0),
+             ("目の光が無い（", pt.CATCHLIGHT, 0.05), ("骨組みが読めない（", 17, 1.0))   # 目の光は明るさ（0〜255）なので 10 までに縮める
+    for word, want, scale in least:
+        m = re.search(re.escape(word) + r"[^0-9）-]*(-?\d+(?:\.\d+)?)", text)
+        if m:
+            return max(0.0, want - float(m[1])) * scale
+    m = re.search(r"等身が外れている（(\d+(?:\.\d+)?)", text)
+    if m:
+        return max(pt.HEADS[0] - float(m[1]), float(m[1]) - pt.HEADS[1], 0.0)
+    m = re.search(r"[数比]が違う（(\d+(?:\.\d+)?)[^、）]*、[^0-9）]*(\d+(?:\.\d+)?)", text)
+    return abs(float(m[1]) - float(m[2])) if m else None
+
+
 MENDED_INK = 48      # 線画の画素の明るさがこれより変わったら、直した所とみる（紙のわずかな濁りは数えない。私の推測）
 MENDED_AROUND = 4    # 直した所の周りの、道を差し替える広さ（画素。線の太さの半分より広い。私の推測）
 UNREAD_HAND = 20.0   # 形の読めない手の重さ。読めた手に付く指摘の合計（本物の絵で 1〜11）より重くする（私の推測）
@@ -655,12 +674,9 @@ def _severity(flaws) -> float:
         if off is not None:
             total += off
             continue
-        angle = re.search(r"遠近の収束が無い（線の角度の差 (\d+(?:\.\d+)?)", str(f))
-        if angle:
-            from atelier.ai import phase_tools as pt
-            # 差が大きいほど遠近が付いている（pt.VANISH_ANGLE_LEAST 度から崩れではない）。足りない分を重さにする。前は差をそのまま足し、
-            # 良くなった絵を「重くなった」と読んだ（B-680 の確かめで見つけた）
-            total += max(0.0, pt.VANISH_ANGLE_LEAST - float(angle.group(1)))
+        short = _shortfall(str(f))
+        if short is not None:
+            total += short
             continue
         for n in re.findall(r"（[^）]*?(\d+(?:\.\d+)?)", str(f)):
             if float(n) >= 1:
@@ -4341,7 +4357,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     judged_hands: list = []   # 判定（Checks.hand_change）がはっきり良いと言って採った手の、絵の大きさに対する割合の枠
     round_low: list = []        # 仕上げの直しを足すと決めた回ごとの、残った崩れの重さの基準（_round_weight）。PROGRESS_MIN 以上軽くなった回だけ下げる
     round_seen: set = set()     # その回までに残っていた崩れ（測った数字を含む文）の組。同じ組がまた出たら、次の回も同じになる
-    cleared: dict = {}          # 直って消えたと測ったあとの数え（工程と項目の組ごと）。消えては戻る検品の揺れで、直しを終わりなく足さない
+    cleared: dict = {}          # 直したあとに崩れが消えた（読めなくなった回も含む）数え（工程と項目の組ごと）。消えては戻る検品の揺れで、直しを終わりなく足さない
     round_open = [None]         # again が重さを足したあと、直しの工程をまだ足し終えていない（この間に止めたら、足した重さを取り消す）
     round_best: dict = {}       # 一番軽かった回の絵と残った崩れ。直しを足して重くなったら、この絵に戻して終える
     stage_made: dict = {}   # 線の工程（アタリ・線画・清書）を描いたときに模型が返した絵。最後の検品のあとの描き直し（mend_layer）が使う
@@ -5548,7 +5564,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if why is None and no_progress.get(tkey(i, item), 0) >= NO_PROGRESS:
             why = f"この工程で {NO_PROGRESS} 回続けて手を替えても、崩れの重さが変わりませんでした"
         if why is None and cleared.get(tkey(i, item), 0) >= NO_PROGRESS:
-            why = f"直ったと測ったあとに、同じ崩れが {NO_PROGRESS} 回戻りました"
+            why = f"直して消えた、または読めなくなったあとに、同じ崩れが {NO_PROGRESS} 回戻りました"
         if why is None and item in REPORT_ONLY:
             why = REPORT_ONLY[item]
         part_box = (prefer_quality and item in items.REGION_ITEMS and item in covers[i] and names[i] != "仕上げ"
@@ -6836,6 +6852,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return False
         left_now = list(own)   # ここで止めたら、窓と記録（phases.json）にこの崩れを出す
         weight = _round_weight(own)
+        if round_best and round_best["st"].get("prompt") != st.get("prompt"):
+            # 利用者が途中で言葉を足した。前の回の絵はその言葉を受けていないので、比べずに数え直す（戻すと足した言葉が消える）
+            round_low.clear()
+            round_seen.clear()
+            round_best.clear()
         lighter = not round_low or weight <= round_low[-1] - PROGRESS_MIN
         idle = round_low.count(round_low[-1]) if round_low else 0   # 軽くならないまま足した回の数（今の回を含む）
         left_key = tuple(sorted(own))
@@ -6846,16 +6867,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 測った数字が 0.01 揺れるだけで、同じ直しを終わりなく足し続けた（B-680）
             if weight > round_best.get("weight", weight) + PROGRESS_MIN:
                 say("足した直しで崩れが増えたので、一番良かった絵に戻します")
+                # 絵とレイヤーのほかの、利用者の答えと直しの数えは今の物を残す
+                carried = {k: st[k] for k in ("prompt", "pro_foundation", "added_during_pro", "phase_recovery", "final_retries") if k in st}
                 st.clear()
                 st.update(round_best["st"], layers=dict(round_best["st"]["layers"]))
+                st.update(carried)
                 remaining.clear()
                 remaining.update(copy.deepcopy(round_best["remaining"]))
                 own = left_now = list(round_best["own"])
                 show_phase(st["image"], n - 1)
                 last_row = final.get(n - 1)
-                if last_row is not None:   # 工程の記録も、返す絵とその崩れに合わせる
-                    last_row["image"] = save_img(st["image"], n - 1, f"{names[n - 1]}-一番良い絵")
-                    last_row["after"] = list(own)
+                try:   # 工程の記録と保存したレイヤーも、返す絵とその崩れに合わせる
+                    if last_row is not None:
+                        last_row["after"] = list(own)
+                        last_row["image"] = save_img(st["image"], n - 1, f"{names[n - 1]}-一番良い絵")
+                    for k in (LATE_FROM, LATE_FROM + 1):
+                        lay = "線画" if k == LATE_FROM else "清書"
+                        path = keep / f"layer-{layer_file_no(k):02d}-{lay}.png"
+                        if path.exists() and st["layers"].get(lay) is not None:
+                            st["layers"][lay].save(path)
+                except OSError as e:   # 記録を書けないだけで、描いた絵を失わない
+                    say(f"一番良かった絵の記録を書けませんでした（{type(e).__name__}）。絵はそのまま渡します")
             say("直しの工程を足しても、残った崩れが軽くなりません。進みが止まったので、残った崩れを付けて描き終えます: "
                 + "、".join(own[:4]))
             return False
@@ -7804,6 +7836,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         st.clear()
                         st.update(snapshot)
                         st.update(carried, final_retries=retries)
+                        # 利用者が頼んだやり直しは、初めから数え直す。前は保留の前の「進まなかった」の数えが残り、1 回で諦めた。
+                        # 一番良かった絵（round_best）は残し、やり直しで悪くなったときに返せるようにする
+                        round_low.clear()
+                        round_seen.clear()
+                        memo.pop("recovery_low", None)
                         st["layers"] = dict(snapshot["layers"])
                         stage = names[target]
                         if stage in RECOVERY_METHODS:

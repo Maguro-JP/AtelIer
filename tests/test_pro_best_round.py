@@ -28,9 +28,10 @@ def written(image):
 
 
 class ProBestRoundTest(TestCase):
-    def finish(self, values, fall_at=None, angles=False):
+    def finish(self, values, fall_at=None, angles=False, retry=False, words_at=None, broken_disk=False):
         """仕上げの筆の k 回目が values[k] の崩れを書く。fall_at 回目の筆で一度落とし、再開して続ける"""
         said, shown, rounds, strokes, fallen = [], [], [], [0], []
+        finishes = [0]
         painter = Rec()
         painter.stop = False
 
@@ -65,12 +66,28 @@ class ProBestRoundTest(TestCase):
                 patch.object(pt, "restore_missing_lines", side_effect=lambda _line, after: (after, 0)), \
                 patch.object(pt, "lines", side_effect=gap), patch.object(pt, "vanishing", side_effect=vanishing), \
                 patch.object(phase_dirt, "admit", side_effect=lambda _before, after, **_: (after, [], {})):
+            save = Image.Image.save
+
+            def fail_to_save(image, path, *a, **kw):
+                if broken_disk and "一番良い絵" in str(path):
+                    raise PermissionError("試験のための失敗")
+                return save(image, path, *a, **kw)
+
+            def confirm(_i, name, _image, _row):
+                finishes[0] += name == "仕上げ"
+                return ("words", "blue hat") if name == "仕上げ" and finishes[0] == words_at else "go"
+
             def draw(**kw):
                 return phases.draw(painter, "red apple, thick outline, oil painting", 7, (64, 96), Path(d) / "work", say=say,
                                    checks=Clean, prefer_quality=True, pause_key="best",
-                                   on_preview=lambda im: shown.append(im.copy()), **kw)
+                                   on_preview=lambda im: shown.append(im.copy()),
+                                   **({"confirm": confirm} if words_at else {}), **kw)
             try:
-                got = draw()
+                with patch.object(Image.Image, "save", fail_to_save):
+                    got = draw()
+                if retry:
+                    self.assertTrue(got["asked"])
+                    got = draw(resume=True, ask=lambda *_a: phases.RETRY_FINAL)
             except pause_keep.Paused:
                 self.assertTrue(fallen)
                 got = draw(resume=True)
@@ -105,3 +122,30 @@ class ProBestRoundTest(TestCase):
         """遠近の角度の差は大きいほど良い。良くなった絵を「重くなった」と読んで、前の絵へ戻さない"""
         value, got, _recorded = self.finish([15, 27, 39, 200], angles=True)
         self.assertEqual((value, got["left"]), (200, []))
+
+    def test_words_added_midway_are_not_lost(self):
+        """途中で足した言葉は、良い絵へ戻すときにも消えない。足した言葉を受けていない前の絵とは比べない"""
+        _value, got, _recorded = self.finish([80, 95, 99, 97, 96, 98], words_at=3)
+        self.assertIn("blue hat", got["request_words"])
+
+    def test_asking_again_starts_counting_again(self):
+        """保留のあと利用者がやり直しを選んだら、前の「進まなかった」の数えで諦めない"""
+        value, got, _recorded = self.finish([80, 95, 95, 85, 84, 60], retry=True)
+        self.assertEqual((value, got["left"]), (60, []))
+
+    def test_a_disk_error_does_not_lose_the_picture(self):
+        """良い絵へ戻すときに記録を書けなくても、描いた絵を返す"""
+        value, _got, _recorded = self.finish([80, 95, 99, 97], broken_disk=True)
+        self.assertEqual(value, 80)
+
+    def test_numbers_that_get_better_weigh_less(self):
+        """（）の数が大きいほど良い崩れ、正しい数に近いほど良い崩れは、良くなるほど軽い"""
+        for text, worse, better in (("縮めると主役が目立たない（{}）", 2.0, 9.0), ("水に光が無い（明るさの広がり {}）", 3, 15),
+                                    ("葉につやが無い（明るさの広がり {}）", 3, 15), ("遠近の収束が無い（線の角度の差 {} 度）", 1.5, 8.0),
+                                    ("目の光が無い（{}）", 90, 180), ("骨組みが読めない（体の点 {}/17）", 3, 9),
+                                    ("等身が外れている（{}）", 1.1, 1.8), ("等身が外れている（{}）", 13, 10),
+                                    ("物の数が違う（{} 個、頼んだ物は 5 個）", 1, 4), ("調べた項目: 弦の数が違う（{}、調べた数は 6）", 2, 5),
+                                    ("調べた項目: 縦横の比が違う（{}、調べた比は 2.5）", 1.0, 2.0),
+                                    ("ゴミがある（{} 個）", 40, 4), ("地平線が傾いている（{} 度）", 9, 3)):
+            with self.subTest(text=text):
+                self.assertGreater(phases._severity([text.format(worse)]), phases._severity([text.format(better)]))
