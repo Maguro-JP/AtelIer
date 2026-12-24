@@ -4337,7 +4337,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     part_tried: list = []   # 手・足・顔を描き直した所と回数（[種類, 絵の大きさに対する割合の枠, 回数, 元の絵で採らなかった強さ]）。アタリから仕上げまで通して数える
     atari_live: dict = {}   # 画面へ渡したアタリの線（raw: 測った元の絵、lines、rec）。止めて続けた回も、この線から続ける
     judged_hands: list = []   # 判定（Checks.hand_change）がはっきり良いと言って採った手の、絵の大きさに対する割合の枠
-    round_low: list = []        # 仕上げの直しを足すと決めた回ごとの、残った崩れの重さの一番軽い値（_round_weight）。ここから軽くならない回で終える
+    round_low: list = []        # 仕上げの直しを足すと決めた回ごとの、残った崩れの重さの基準（_round_weight）。PROGRESS_MIN 以上軽くなった回だけ下げる
     round_kinds: set = set()    # その回までに残っていた崩れの種類（_flaw_kinds）。初めて出た種類は、まだ直しを試していない
     round_open = [None]         # again が重さを足したあと、直しの工程をまだ足し終えていない（この間に止めたら、足した重さを取り消す）
     round_best: dict = {}       # 一番軽かった回の絵と残った崩れ。直しを足して重くなったら、この絵に戻して終える
@@ -6823,12 +6823,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         left_now = list(own)   # ここで止めたら、窓と記録（phases.json）にこの崩れを出す
         weight = _round_weight(own)
         fresh = _flaw_kinds(own) - round_kinds
-        if round_low and weight > round_low[-1] - PROGRESS_MIN and not fresh:
+        lighter = not round_low or weight <= round_low[-1] - PROGRESS_MIN
+        # 軽くならないまま足した回の数。崩れの文が毎回違う（物の名前の読みが揺れる）と fresh はずっと空にならないので、
+        # 直しの中の「進まなかった」と同じく NO_PROGRESS 回続いたら終える
+        idle = round_low.count(round_low[-1]) - 1 if round_low else 0
+        if not lighter and (not fresh or idle >= NO_PROGRESS):
             # 仕上げの直しを 1 回り足しても、残った崩れが軽くならず、初めて見つかった崩れ（まだ直しを試していない）も無い。
             # 回数ではなくここで描き終え、通っていない崩れは
             # 残った崩れとして返す（完成にはしない）。前は崩れの文が 1 字も違わないときだけ止めていた。直しの中の「進まなかった」の数えは
             # 回り直すたびに 0 へ戻るので、測った数字が 0.01 揺れるだけで、同じ直しを終わりなく足し続けた（B-680）
-            if weight > round_low[-1] + PROGRESS_MIN and round_best:
+            if weight > round_best.get("weight", weight) + PROGRESS_MIN:
                 say("足した直しで崩れが増えたので、一番良かった絵に戻します")
                 st.clear()
                 st.update(round_best["st"], layers=dict(round_best["st"]["layers"]))
@@ -6839,9 +6843,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("直しの工程を足しても、残った崩れが軽くなりません。進みが止まったので、残った崩れを付けて描き終えます: "
                 + "、".join(own[:4]))
             return False
-        if not round_low or weight < round_low[-1]:
-            round_best.update(st={**st, "layers": dict(st["layers"])}, remaining=copy.deepcopy(remaining), own=list(own))
-        round_low.append(min([weight, *round_low[-1:]]))
+        if weight < round_best.get("weight", float("inf")):
+            round_best.update(weight=weight, st={**st, "layers": dict(st["layers"])}, remaining=copy.deepcopy(remaining), own=list(own))
+        round_low.append(weight if lighter else round_low[-1])
         round_kinds.update(fresh)
         round_open[0] = fresh
         target = again_from(v)
