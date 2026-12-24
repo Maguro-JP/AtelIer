@@ -405,8 +405,10 @@ class ImageEditingMixin:
 
     # ---- 一括生成（atelier/ai/batch.py） ----
 
-    def batch_draw(self, text: str | None = None, count: int = 1, seed: int = 0, as_csv=None, jobs=None, start: int = 0, prior=None) -> bool:
-        """頼みの一覧から順に描き、全部をライブラリーに入れる。1 枚が失敗しても残りを描く。止めるは「止める」"""
+    def batch_draw(self, text: str | None = None, count: int = 1, seed: int = 0, as_csv=None, jobs=None, start: int = 0, prior=None,
+                   pause_key: str | None = None) -> bool:
+        """頼みの一覧から順に描き、全部をライブラリーに入れる。1 枚が失敗しても残りを描く。止めるは「止める」。
+        pause_key は再開する一時停止の記録の鍵（新しい回は None）"""
         from atelier.ai import batch
         from atelier.ai import engine
         if self.busy("一括生成"):
@@ -443,8 +445,11 @@ class ImageEditingMixin:
             from atelier.files import pause_keep as pausekeep
             # 読めなかった行も一時停止に残し、再開のあとの報告から消えないようにする
             before = prior or {"done": [], "failed": [list(b) for b in bad]}
-            return batch.run(jobs, draw, say=self.task.status.emit, stopped=engine.STOP.is_set, start=start,
-                             pause_key=pausekeep.key("batch", json.dumps(jobs, ensure_ascii=False)), prior=before)
+            k = pause_key or pausekeep.fresh_key("batch", json.dumps(jobs, ensure_ascii=False))
+            res = batch.run(jobs, draw, say=self.task.status.emit, stopped=engine.STOP.is_set, start=start, pause_key=k, prior=before)
+            if res["stopped"]:
+                pausekeep.clear(k)   # 利用者が止めた回は残さない（描き終えた回は batch.run が消し、また一時停止した回は書き直す）
+            return res
         self._run_task(work, self._batch_done)
         return True
 

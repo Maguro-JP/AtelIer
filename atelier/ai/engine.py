@@ -2950,7 +2950,8 @@ class Studio:
         from atelier.files import pause_keep as pausekeep
         model = getattr(self.painter, "model", "")
         job = {"text": text, "seeds": [seed], "style": style, "size": list(size) if size else None, "meta": meta or {}, "model": model}
-        checkpoint_key = pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model)
+        # 新しい回は、同じ頼みで一時停止した前の回の途中を上書き・消去しない鍵にする。再開は残した記録の鍵のまま
+        checkpoint_key = pause_key or (pausekeep.key if resume else pausekeep.fresh_key)("phases", text, seed, style, tuple(size) if size else None, model)
         if resume:
             known=(pausekeep.info(checkpoint_key) or {}).get("job") or {}
             if known.get("work_dir"):
