@@ -40,6 +40,7 @@
 | `packaging/` | Windows の Setup.exe の組み方（CharacterDesigner のまま。AtelIer 用にはまだ直していない） |
 | `tests/` | テスト。見本の絵は `tests/fixtures/`。モデルの部品（torch、diffusers）の無い機械で、部品の有無だけを埋める空の部品は `tests/stubs/`（使い方と、本物の部品との見分け方は `tests/model_parts.py`） |
 | `scripts/run_tests.py` | テストをファイルごとに別の処理で流す。Actions の 4 組（`--shard I/4`）は `tests/shard_seconds.json` の秒の合計が釣り合うように分ける |
+| `scripts/no_worse.py` | マージ先の版と今の版で、同じ絵を Pro の工程に最後まで流し、悪くなった所（消えた線、元の絵から離れた色、増えた点）の塊があれば止める（atelier-e2e の PR の段 no-worse が呼ぶ）。絵の一覧・出典と、わざと変えた所の記録は `tests/fixtures/no_worse/` |
 | `scripts/ci_gate.sh` | Actions の作業ブランチの回で、中身が main に入っている commit の試験と組み立てを飛ばす（atelier-e2e が呼ぶ） |
 | `scripts/apk_signer.py` | APK の署名の証明書を前の Release の APK と比べる。違うとスマホで上から入れられない（atelier-e2e の apk の段が呼ぶ） |
 | `scripts/unmerged_fixes.py`、`scripts/validate.sh` | 作業ブランチで直した不具合のうち main に無い物を注意に出す（precheck と Actions の unmerged-fixes が呼ぶ） |

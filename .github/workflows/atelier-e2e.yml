@@ -5,7 +5,8 @@
 # 目安: main に入ってから Release まで 約 12 分（組む 約 3 分、入れる・起動・描く・保存・取る 約 6 分（キャッシュが効けば 約 3 分）、release 1 分）。
 # 前は 約 50〜60 分（組む 3 分、入れる・取る 3〜10 分、描く・精度優先・利用者の操作の段 25 分まで、アンインストール、release）。
 # Windows の機械を作業ブランチの回と取り合わないよう、Windows の段は main への push と手で起こしたときだけ流す。
-# PR の回（pull_request）は置かない。作業ブランチの push と同じ試験が 2 回流れるのを避ける。
+# PR の回（pull_request）で流すのは、工程のコードを変えたときの絵の見比べ（no-worse）だけ。ほかの段は作業ブランチの push が
+# 同じ試験を流しているので、PR では飛ばす。
 # 作業ブランチの回は、中身が main に入っている commit（マージ済みのブランチ、main を取り込んだだけの commit）では
 # 試験を流さず、APK は android/ を変えたときだけ組む（scripts/ci_gate.sh）。
 name: atelier-e2e
@@ -21,6 +22,15 @@ on:
       - "VERSION"
       - "android/**"
       - ".github/workflows/atelier-e2e.yml"
+  pull_request:
+    # Pro の工程の絵を変えうるコードと、見比べの道具・絵・認める記録
+    paths:
+      - "atelier/ai/**"
+      - "atelier/paint/**"
+      - "atelier/qc/**"
+      - "atelier/assets/extensions.json"
+      - "scripts/no_worse.py"
+      - "tests/fixtures/no_worse/**"
   workflow_dispatch:
     inputs:
       gui_only:
@@ -37,6 +47,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[supersede-blocked-release]')) }}
 jobs:
   regression:
+    if: github.event_name != 'pull_request'
     # Pin the Qt test runtime: some 26.04 runners lack Ubuntu apt sources.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -100,7 +111,72 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python scripts/extensions.py check && python scripts/extensions.py tests
+  # マージ先の版より絵が悪くなった変更を、マージの前に止める（scripts/no_worse.py）。直した人の試験は直した絵しか見ないので、
+  # 別の絵で物の線が消えたり、布が隣の物の色になったりする崩れが main に入っていた。
+  # 落ちたら、run の画面と artifact の no-worse-* に、悪くなった塊の場所と前後の拡大した絵がある
+  no-worse:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2   # 取り出すのはマージした後の形。1 つ目の親がマージ先の版
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          # An installed, loadable EGL needs no apt index or mirror.
+          probe_egl() {
+            python -c 'from ctypes import CDLL; CDLL("libEGL.so.1")' >/dev/null 2>&1
+          }
+          if ! probe_egl; then
+            for attempt in 1 2 3; do
+              if sudo apt-get -q -o Acquire::Retries=2 update &&
+                 sudo apt-get -y -q -o Acquire::Retries=2 install libegl1 &&
+                 probe_egl; then
+                break
+              fi
+              if [ "$attempt" = 3 ]; then
+                echo "::error::Qt EGL runtime could not be loaded on this runner"
+                exit 1
+              fi
+              sleep "$((attempt * 5))"
+            done
+          fi
+          pip install -q PySide6 numpy scipy scikit-image pillow psutil onnxruntime huggingface_hub safetensors
+      - name: マージ先の版と組の番号
+        id: base
+        run: |
+          echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
+          echo "slot=$(echo '${{ matrix.shard }}' | cut -d/ -f1)" >> "$GITHUB_OUTPUT"
+      # 前の版の側の絵は、マージ先の commit と絵と流し方が同じなら変わらないので、同じ PR の次の push で使い回す
+      - id: old
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/no-worse/stages/${{ steps.base.outputs.sha }}-*
+          key: no-worse-${{ steps.base.outputs.sha }}-${{ steps.base.outputs.slot }}-${{ hashFiles('scripts/no_worse.py', 'tests/fixtures/no_worse/**', '!tests/fixtures/no_worse/accepted.json', '!tests/fixtures/no_worse/README.md') }}
+      - name: マージ先の版と絵を比べる
+        run: python scripts/no_worse.py --base "${{ steps.base.outputs.sha }}" --shard "${{ matrix.shard }}"
+      - if: always() && steps.old.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/no-worse/stages/${{ steps.base.outputs.sha }}-*
+          key: ${{ steps.old.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: no-worse-${{ steps.base.outputs.slot }}
+          path: .cache/no-worse/report
+          include-hidden-files: true   # .cache の下は、これが無いと 1 枚も入らない
+          retention-days: 7
   build:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -127,6 +203,7 @@ jobs:
           retention-days: 3
   # スマホから頼むアプリ（APK）。Windows の段と並べて組み、Release に一緒に付ける。目安 約 4 分（Gradle と依存のキャッシュが効けば 約 2 分）
   apk:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
