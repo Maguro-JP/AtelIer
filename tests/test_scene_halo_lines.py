@@ -1,7 +1,8 @@
 """暗い物のまわりの白い光の縁（輪郭を強めた絵に付く後光）を、物から離れた線として線画と清書に引かないか（B-661）。
 
 線画の段で外しても、清書の足す線が別の決まりで測り直して足し戻したので、工程を通した清書の絵で見る。
-白い動物は、輪郭の近くに黒い目やぶちがあると、輪郭の内側が光の縁と同じ並び（白い帯の先に暗い物）になる。本当の輪郭が残るかも見る。"""
+白い動物は、輪郭の近くに黒い目やぶちがあると、輪郭の内側が光の縁と同じ並び（白い帯の先に暗い物）になる。白い窓枠・皿・時計・フードは、
+暗い中身を白が細く囲む形まで光の縁と同じになる。本当の輪郭が残るかも見る。"""
 import sys
 import unittest
 from pathlib import Path
@@ -46,6 +47,11 @@ PANDA = ([("ellipse", [136, 40, 376, 260]), ("ellipse", [106, 220, 406, 490])],
 SKUNK = ([("ellipse", [110, 170, 380, 380]), ("ellipse", [350, 90, 480, 230])],            # 背中と尾の上だけが白い、黒い動物
          [("ellipse", [110, 190, 380, 400]), ("ellipse", [360, 110, 480, 250]), ("ellipse", [50, 230, 170, 350]),
           ("rectangle", [150, 360, 185, 450]), ("rectangle", [310, 360, 345, 450])])
+# 白い物が暗い中身を細く囲む形
+WINDOW = ([("rectangle", [110, 90, 400, 380])], [("rectangle", [128, 108, 382, 362])])
+PLATE = ([("ellipse", [100, 110, 410, 420])], [("ellipse", [122, 132, 388, 398])])
+HOOD = ([("ellipse", [150, 60, 360, 300]), ("polygon", [(170, 240), (340, 240), (420, 511), (90, 511)])],
+        [("ellipse", [168, 80, 342, 290]), ("polygon", [(195, 290), (315, 290), (385, 511), (125, 511)])])
 
 
 def shape(parts, blur=0.0):
@@ -61,6 +67,14 @@ def animal(kind, back, blur):
     im.paste((252, 252, 252), (0, 0), shape(kind[0], blur))
     im.paste((25, 22, 22), (0, 0), shape(kind[1], 1.0))
     return im
+
+
+def framed(kind, back, blur):
+    """白い枠と暗い中身を描いてから、全体を同じだけぼかした絵（ピントや縮小のぼけは、外の縁と内の縁に同じだけ掛かる）"""
+    im = Image.new("RGB", SIZE, back)
+    im.paste((252, 252, 252), (0, 0), shape(kind[0]))
+    im.paste((30, 34, 60), (0, 0), shape(kind[1]))
+    return im.filter(ImageFilter.GaussianBlur(blur))
 
 
 def drawn(ref, prompt):
@@ -104,6 +118,17 @@ class SceneHaloLinesTest(unittest.TestCase):
             for phase, ink in drawn(animal(kind, back, blur), "no humans, white animal, full body").items():
                 with self.subTest(name, phase=phase):
                     self.assertGreater((distance_transform_edt(~ink) <= 5)[edge].mean(), 0.95)
+
+    def test_white_frame_around_a_dark_middle_keeps_its_outline(self):
+        gray, light = (205, 200, 192), (222, 222, 222)
+        for name, kind, back, blur, side in (("窓枠", WINDOW, gray, 2.0, 512), ("明るい壁の窓枠", WINDOW, light, 1.0, 512),
+                                             ("皿・時計", PLATE, gray, 2.0, 512), ("フード", HOOD, gray, 2.0, 512), ("小さい皿", PLATE, gray, 0.7, 96)):
+            body = np.asarray(shape(kind[0]).resize((side, side))) > 127
+            edge = body & ~binary_erosion(body, border_value=1)
+            for phase, ink in drawn(framed(kind, back, blur).resize((side, side), Image.LANCZOS), "no humans, still life").items():
+                with self.subTest(name, phase=phase):
+                    near = 5 if side == 512 else 2   # 小さい絵は白い縁が 4 画素なので、内の縁の線を外の縁と数えない
+                    self.assertGreater((distance_transform_edt(~ink) <= near)[edge].mean(), 0.9)
 
     def test_small_picture_is_drawn(self):
         """短い辺が短く、物の縁までの上限（HALO_REACH）が背景を測る距離（HALO_WIDE）より短い絵"""
