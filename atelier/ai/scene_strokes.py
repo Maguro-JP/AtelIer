@@ -307,6 +307,8 @@ def guides(image, paths, masses, ground_count):
 
 
 MINOR_WIDTH = 1.8   # 補足の線の太さの下限（画素。私の推測）
+CORNER_KEEP = 2.0   # 線画・清書の線が、なぞる道の角から離れてよい距離（画素）。長い辺の角を辺の 1/4 で落とすと、部屋の隅や家具の角が
+                    # 斜めに切れて元絵の線から 6 画素より離れ、目安の線の見張り（ink_source）も下描きをなぞったとみて止まった（私の推測）
 CLOSE_WIDTH = 1.25  # 目と口の中の線（trace_lines.ClosePath）の太さ（画素。832 画素の絵で。私の推測）
 
 # 清書の G ペン。G ペンは筆圧でペン先が開いて太くなる（docs/knowledge/tech/2026-12-12-gpen-line.md）。前の清書は線画の道を
@@ -567,7 +569,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
     strokes, touches, silhouettes = [], [], []
     for i, path in enumerate(paths):
         closed = path[0] == path[-1]
-        points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
+        points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1, keep=CORNER_KEEP)
         points = _drawing_order(points, closed=closed)
         major = i < major_count
         points = gpen_smooth(points, closed=closed)
@@ -807,7 +809,7 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
         pencil_width = {k: round(max(PENCIL_FLOOR[k], PENCIL_MM[k] * px_mm), 2) for k in PENCIL_MM}
     for i, path in enumerate(paths):
         closed = path[0] == path[-1]
-        points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
+        points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1, keep=CORNER_KEEP)
         points = _drawing_order(points, closed=closed)
         if is_hair[i] and not closed:   # 髪の線は根元から毛先へ払う
             points = hair_strokes.root_first(points, root)

@@ -90,6 +90,22 @@ class UnderpaintKeepsObjectsTest(unittest.TestCase):
         self.assertEqual(tuple(got[15, 15]), red, "小さな光を、別の物として分けた")
 
 
+class DarkHairTest(unittest.TestCase):
+    def test_shine_does_not_spread_over_black_hair_and_lines_still_go(self):
+        """黒い髪の光の筋の間の細い髪は線ではないので、光の色で埋めない。肌の上の線は、今まで通り面の色で埋める"""
+        from atelier.paint.pro_layers import without_lines
+        hair, shine, skin = (45, 32, 48), (146, 100, 104), (240, 200, 184)
+        im = Image.new("RGB", (160, 240), skin)
+        d = ImageDraw.Draw(im)
+        d.rectangle((20, 20, 139, 119), fill=hair)
+        for x in (60, 65, 70):   # 2 画素の光の筋と、間の 3 画素の髪
+            d.rectangle((x, 40, x + 1, 100), fill=shine)
+        d.line((30, 180, 130, 180), fill=hair, width=2)
+        got = without_lines(np.asarray(im)).astype(int)
+        self.assertEqual(int((np.abs(got[45:96, 62:65] - hair).max(axis=2) > 8).sum()), 0, "光の筋の間の髪が、光の色になった")
+        self.assertLessEqual(int(np.abs(got[176:185, 40:120] - skin).max()), 8, "肌の上の線が残った")
+
+
 class BroadShadowTest(unittest.TestCase):
     def _run(self, broad):
         from atelier.paint.replay_job import ReplayJob

@@ -72,6 +72,35 @@ class InkSourceTest(unittest.TestCase):
             ink_source.check(leaky, guides=[rough()], what="清書の線", allowed=allowed)
 
 
+class LongCornerTest(unittest.TestCase):
+    """長い辺どうしの角（部屋の隅、家具、窓）を、線画と清書のペンが斜めに切らない。前は辺の長さの 1/4 で角を落とし、元絵の線から
+    CLEAR 画素より離れた。同じ道から引いたラフ画の線と重なるので、見張りが目安の線をなぞったとみて、部屋の絵が線画で止まった"""
+    def test_furniture_corners_stay_on_the_reference_and_pass(self):
+        import numpy as np
+        from atelier.ai import scene_strokes
+        from atelier.paint.stroke_render import render
+        size = (400, 400)
+        paper = Image.new("RGB", size, "white")
+        paths = [[(40.0, 60.0), (360.0, 60.0), (360.0, 340.0), (40.0, 340.0), (40.0, 60.0)],   # 窓の枠（閉じた輪）
+                 [(90.0, 120.0), (90.0, 290.0), (310.0, 250.0)]]                               # 寝台の隅（開いた線）
+        sheet = Image.new("L", size, 0)
+        for path in paths:
+            ImageDraw.Draw(sheet).line(path, fill=255, width=1)
+        allowed = np.asarray(sheet) > 0
+        guide = render(scene_strokes.pencil(paper, paths, 0), size)
+        for tool in ("pen", "pencil", "gpen"):
+            line = render(scene_strokes.ink(paper, paths, tool, major_count=len(paths)), size)
+            with self.subTest(tool):
+                self.assertEqual(int((ink_source.ink(line) & ~ink_source.near(allowed, ink_source.CLEAR)).sum()), 0)
+                self.assertEqual(ink_source.check(line, guides=[guide], what="線画の線", allowed=allowed), 0)
+                leaky = line.copy()
+                ImageDraw.Draw(leaky).line([(150, 90), (260, 200)], fill=(20, 20, 20), width=3)   # 元の線に無いアタリの線
+                rough_line = guide.copy()
+                ImageDraw.Draw(rough_line).line([(150, 90), (260, 200)], fill=(90, 90, 90), width=3)
+                with self.assertRaises(ink_source.GuideInkLeak):
+                    ink_source.check(leaky, guides=[rough_line], what="線画の線", allowed=allowed)
+
+
 class NearTest(unittest.TestCase):
     """near（numpy だけの r 画素以内の所）が、前に使っていた scipy.ndimage.distance_transform_edt(~mask) <= r と同じ画素を返す。
     見張りは窓の側で清書の手本を受け取るときに通るので scipy に頼らない形にしたが、数える画素は変えない"""
