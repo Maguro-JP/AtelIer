@@ -1106,6 +1106,9 @@ class LibraryPanel(QWidget):
         開いてから外で一覧が変わっていても、一覧を読み直してから確かめる"""
         self.w.library.load()
         rep = self.w.library.check()
+        if not self.w.library.unread:
+            self.w.library.trouble = ""   # 壊れていたことは、下の結果の窓で伝える
+        self.w._watch_index()
         self.refresh()
         LibraryCheckDialog(self, rep).exec()
 

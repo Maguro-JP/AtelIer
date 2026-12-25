@@ -10,6 +10,7 @@ from pathlib import Path
 
 MOVE_TITLE = "保存先を変えました"
 MOVE_TEXT = "今ある絵を全部新しい保存先に移しますか"
+REREAD_MS = 5000   # 読めなかったライブラリーの一覧を、読み直す間隔
 
 
 class StorageMoveMixin:
@@ -23,6 +24,7 @@ class StorageMoveMixin:
             return
         root = Path(self.settings.get("output_dir"))
         lib = self.library
+        self._watch_index()
 
         def done(found):
             if isinstance(found, BaseException):
@@ -34,6 +36,35 @@ class StorageMoveMixin:
             if then:
                 then(found)
         self.run_io(lambda: lib.scan(root), done, "ライブラリーを保存先と合わせる")
+
+    def _watch_index(self):
+        """ライブラリーの一覧が壊れていた・今は読めないことを 1 回だけ知らせ、読めるようになるまで読み直す"""
+        lib = self.library
+        why, lib.trouble = lib.trouble, ""
+        if not lib.unread:
+            if why:
+                self.notify("ライブラリーの一覧が壊れていました", "error", why)
+            return
+        if getattr(self, "_index_waiting", None) is lib:
+            return
+        self._index_waiting = lib
+        self.notify("ライブラリーの一覧を今は読めません", "error",
+                    f"{why}\n前の評価と言葉は消えていません。読めるようになったら、今の変更と合わせて出します")
+        from PySide6.QtCore import QTimer
+
+        def again():
+            if getattr(self, "_io_closed", False) or lib is not self.library:
+                return
+            if not lib.reread():
+                QTimer.singleShot(REREAD_MS, self, again)
+                return
+            self._index_waiting = None
+            if lib.trouble:   # 読めたが、壊れていた
+                self._watch_index()
+            else:
+                self.notify("ライブラリーの一覧を読めました", "ok", "前の評価と言葉を、今の変更と合わせました")
+            self.library_panel.refresh()
+        QTimer.singleShot(REREAD_MS, self, again)
 
     # ---- 保存先を変えたとき ----
     def ask_move_storage(self, old: str, new: str) -> bool:
@@ -88,19 +119,43 @@ class StorageMoveMixin:
         失敗した絵は元の場所に残し、前の保存先として覚えておく（あとでもう一度移せる）"""
         from atelier.files import storage
         store = self.settings.store
+        lib = self.library
+        copied: dict[str, str] = {}   # 途中で止まったときに、どこまで移したかを言うため
+
+        def note(src, to):
+            lib.note_move(src, to)
+            copied[str(src)] = str(to)
 
         def work():
-            return storage.move([Path(d) for d in dirs], [Path(p) for p in loose], Path(dst))
+            try:
+                return storage.move([Path(d) for d in dirs], [Path(p) for p in loose], Path(dst), on_copied=note)
+            finally:
+                lib.end_moves()
+
+        def settle(moved):
+            """移し終えた絵に、ライブラリーの行と履歴を付いて行かせ、一覧を並べ直す（途中で並べ直した一覧には、移した絵が出ていない）"""
+            lib.follow_moves()
+            self._repath_history(moved)
+            panel = getattr(self, "library_panel", None)
+            if panel is not None and lib is self.library:
+                panel.refresh()
+            if lib.moves_unsaved:
+                self.notify("ライブラリーの一覧を保存できませんでした", "error",
+                            f"{lib.moves_unsaved}。絵は移し終えています。評価と言葉は、保存できるようになったときに付いて行きます\n"
+                            f"一覧の置き場: {lib.root}")
 
         def done(result):
             if isinstance(result, BaseException):
                 for d in dirs:
                     storage.remember(store, d)
-                self.notify("絵を移せませんでした", "error", f"{result}。元の場所の絵はそのままです")
+                moved = {src: to for src, to in copied.items() if not Path(src).exists()}
+                settle(moved)
+                n = sum(1 for p in moved if Path(p).suffix.lower() in storage.MEDIA)
+                self.notify(f"{n} 枚を移した所で止まりました" if n else "絵を移せませんでした", "error",
+                            f"{result}。残りの絵は元の場所にそのままあります" if n else f"{result}。元の場所の絵はそのままです")
                 return
             moved, failed = result["moved"], result["failed"]
-            self.library.repath(moved)
-            self._repath_history(moved)
+            settle(moved)
             left = [d for d in dirs if Path(d).is_dir() and storage.has_media(d)]
             storage.forget(store, [d for d in dirs if d not in left])
             for d in left:

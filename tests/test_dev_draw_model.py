@@ -6,6 +6,7 @@
 - 描画モデル（命令で動かす本物と同じ経路の小さな台本）の提案を採用すると、一筆が足され、元に戻すで画素まで戻る
 - 提案のあとに絵が変わったら・範囲の外の点なら、当てずに理由を出す
 - 固まった描画モデルを待ち続けず、進んでいるモデルは切らないこと。使わなかったモデルの理由を捨てないこと
+- 問い合わせ中に窓を開き直してからの「止める」と、本体の窓を閉じたときに、描画モデルの処理が残らないこと
 - 描画モデルが無いときの表示（言語モデルによる補助・使えません）と、言語モデルの不正な答えを当てないこと
 - 作画ログは「記録を開始」のあとだけ書き、Dev をオフにしたら書かない。書けなくても筆は止まらない
 """
@@ -275,6 +276,43 @@ class DevDrawModelTest(unittest.TestCase):
         self.assertIsNone(d.proposal)
         self.assertIn("回答が不正", d.result.text())
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].image, before)
+
+    def ask_from_menu(self):
+        """設定のメニューから窓を開き、答えない描画モデルに問い合わせて、始まった処理を返す"""
+        from atelier.dev import draw_model_find
+        draw = model_home(self.folder)
+        (draw / "fake" / "run.py").write_text("import sys, time\nsys.stdin.read()\ntime.sleep(600)\n", encoding="utf-8")
+        self.enterContext(mock.patch.object(draw_model_find, "root", return_value=draw))
+        self.dev(True)
+        self.select()
+        d = dev_entry.open_dialog(self.w)
+        self.assertTrue(d.ask(), d.result.text())
+        advisor = d.advisor
+        self.addCleanup(advisor.stop)
+        end = time.monotonic() + 30
+        while advisor._proc is None and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertIsNotNone(advisor._proc)
+        return d, advisor._proc
+
+    def assert_ended(self, proc):
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            self.fail("描画モデルの処理が残っています")
+
+    def test_stop_reaches_the_model_after_the_dialog_is_opened_again(self):
+        d, proc = self.ask_from_menu()
+        self.assertIs(dev_entry.open_dialog(self.w), d)
+        d.ask_button.click()
+        self.assert_ended(proc)
+        self.assertIn("止めました", d.result.text())
+
+    def test_closing_the_main_window_stops_the_model(self):
+        d, proc = self.ask_from_menu()
+        d.reject()   # Esc で隠した窓でも、問い合わせは続いている
+        self.close_window()
+        self.assert_ended(proc)
 
     def test_draw_log_only_while_started_and_dev_on(self):
         self.dev(True)
