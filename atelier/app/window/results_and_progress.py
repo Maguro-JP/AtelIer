@@ -160,7 +160,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # 止めたときの並び・控えと、止める前にもう消えていた工程。止めている間に元に戻すで消えた物だけを見分けて戻すのに使う（_pro_undone_back）
             looks = getattr(self, "_pro_paused_look", None) or {}
             looks[k] = ([x.uid for x in self.canvas.layers], {x.uid: (x.put_backs, x.share()) for x in live.values()},
-                        {x.uid for x, _src in self._pro_lost.values()})
+                        {x.uid for _k, x, _src in getattr(self, "_pro_lost", None) or []})
             self._pro_paused_look = looks
 
     def _pro_paused_more(self, k: str):
@@ -191,7 +191,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         _order, _kept, before_pause = (getattr(self, "_pro_paused_look", None) or {}).get(k) or ([], {}, None)
         mine = {layer.uid: (kind, layer) for kind, layer in got[0].items()}
         if before_pause is not None and any(x is y for x in self._pro_live().values() for y in got[0].values()):   # 今の覚えが、この鍵の回の物
-            for kind, (layer, _src) in self._pro_lost.items():   # 止めたあとに筆が足した直しのレイヤーも戻す
+            for kind, layer, _src in self._pro_lost:   # 止めたあとに筆が足した直しのレイヤーも戻す
                 if layer.uid not in before_pause:
                     mine.setdefault(layer.uid, (kind, layer))
 
