@@ -10,6 +10,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.text.InputType;
 import android.view.Gravity;
@@ -60,6 +62,13 @@ public class MainActivity extends Activity {
     private PcFinder finder;
     private boolean wantFind;   // 探している途中か（裏に回して戻ったときに探し直す）
     private boolean pairing;    // PC に「つなぐ」を頼んで答えを待っている間
+    private final PcWatch watch = new PcWatch();   // 開いたままのページの PC が、今も同じ住所にいるか
+    private final Handler clock = new Handler(Looper.getMainLooper());
+    private final Runnable beat = this::checkPage;
+    private boolean onScreen;    // 画面に出ているか（裏に回している間は確かめない）
+    private boolean watching;    // 開けたページを見ているか（ページを開けなかったときは、いつもの探し直しに任せる）
+    private boolean lostOpen;    // 開いたままのページが届かなくなって探しているか
+    private int beatTurn;        // 今の確かめの番号。前のページや、止めたあとに返った答えを使わない
     private TextView findStatus;
     private LinearLayout foundBox;
 
@@ -79,6 +88,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        onScreen = false;
+        restartWatch();
         finder.stop();   // 探すのは電池を使うので、画面に出ている間だけにする（NsdManager の文書の勧め）
         super.onPause();
     }
@@ -89,16 +100,71 @@ public class MainActivity extends Activity {
         if (wantFind) {
             finder.start();
         }
+        onScreen = true;
+        restartWatch();
+    }
+
+    /** 前の確かめを捨てて、画面にページが出ていれば確かめ始める */
+    private void restartWatch() {
+        beatTurn++;
+        clock.removeCallbacks(beat);
+        if (onScreen && watching) {
+            clock.post(beat);
+        }
+    }
+
+    /** 今出しているページの住所（ページは IP で開いたあと、PC の名前で開き直すことがある） */
+    private Uri pageAddress() {
+        String now = web == null ? null : web.getUrl();
+        Uri u = Uri.parse(now == null ? "" : now);
+        return u.getHost() == null ? Uri.parse(prefs().getString(KEY_URL, "")) : u;
+    }
+
+    private boolean answers(Uri page, String token) {
+        String h = page.getHost();
+        if (h == null) {
+            return false;
+        }
+        if (h.startsWith("[") && h.endsWith("]")) {
+            h = h.substring(1, h.length() - 1);   // IPv6 の [] は PcLink.base が付ける
+        }
+        return PcLink.tokenWorks(h, page.getPort() > 0 ? page.getPort() : 80, token);
+    }
+
+    /** 開いたままのページの PC が答えるかを 1 回確かめ、続けて届かなければ同じ Wi-Fi の中を探し直す */
+    private void checkPage() {
+        int turn = beatTurn;
+        Uri page = pageAddress();
+        String token = savedToken();
+        new Thread(() -> {
+            boolean reached = answers(page, token);
+            runOnUiThread(() -> {
+                if (turn != beatTurn || isFinishing()) {
+                    return;
+                }
+                int next = watch.step(reached);
+                if (next == PcWatch.SEARCH) {
+                    finder.stop();
+                    startFinding();
+                    lostOpen = true;
+                } else if (next == PcWatch.BACK && lostOpen) {
+                    stopFinding();   // 元の住所に戻った。ページは自分の取り直しで続くので、開き直さない
+                }
+                clock.postDelayed(beat, PcWatch.EVERY_MS);
+            });
+        }, "atelier-remote-watch").start();
     }
 
     private void startFinding() {
         wantFind = true;
+        lostOpen = false;
         finder.start();
         setFindStatus("同じ Wi-Fi の PC の AtelIer を探しています…（PC で「ファイル」→「スマホから頼む」を入れておきます）");
     }
 
     private void stopFinding() {
         wantFind = false;
+        lostOpen = false;
         finder.stop();
     }
 
@@ -137,11 +203,25 @@ public class MainActivity extends Activity {
         pcHosts.add(pcHost);   // 見つけた PC の住所と名前は、つなぎ直したあとも WebView の中で開く
         pcHosts.addName(name);
         String token = savedToken();
+        boolean open = lostOpen;
+        boolean same = name.equals(prefs().getString(KEY_PC, ""));
+        Uri page = open ? pageAddress() : null;
         new Thread(() -> {
             boolean works = PcLink.tokenWorks(pcHost, port, token);
+            boolean samePcAnswers = open && !works && same && !PcLink.helloName(pcHost, port).isEmpty();
+            boolean pageBack = open && works && answers(page, token);
             runOnUiThread(() -> {
                 if (isFinishing() || !wantFind) {
                     return;
+                }
+                if (open && lostOpen) {
+                    if (pageBack) {
+                        stopFinding();   // 探している間に元の住所に戻った。書きかけの頼みを消さないよう、開き直さない
+                        return;
+                    }
+                    if (!works && !samePcAnswers) {
+                        return;   // ほかの人の PC や、PC の古い住所の知らせ。元の PC が戻ればページは続くので、選ぶ画面に替えない
+                    }
                 }
                 if (works) {
                     connect(PcLink.pageUrl(pcHost, port, token), name);
@@ -221,6 +301,9 @@ public class MainActivity extends Activity {
     /** URL を打つ画面。打ち間違えても、ここに戻ればいつでも直せる */
     private void showSetup(String current) {
         web = null;
+        watching = false;
+        lostOpen = false;
+        restartWatch();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(20);
@@ -329,8 +412,11 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 // 覚えた PC につながらない（PC の住所が替わった・PC が止まっている）。同じ Wi-Fi の中で PC を探し直し、
                 // 覚えた合言葉が使える PC が見つかれば、そこへつなぎ直す
-                if (request.isForMainFrame() && !wantFind) {
+                if (request.isForMainFrame() && (!wantFind || lostOpen)) {
+                    finder.stop();
                     startFinding();
+                    watching = false;   // ページそのものが無いので、住所が戻っても続きは無い。見つけたら開き直す
+                    restartWatch();
                 }
             }
         });
@@ -346,6 +432,9 @@ public class MainActivity extends Activity {
         box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(box);
         web.loadUrl(url);
+        watch.opened();
+        watching = true;
+        restartWatch();
     }
 
     /**

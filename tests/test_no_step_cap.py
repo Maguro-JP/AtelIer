@@ -4,7 +4,8 @@
 通っていない絵で終えない。止めるのは利用者が止めたときだけ。
 前は、全部の工程が済むと残った崩れを付けて未完成のまま返し、最終検品の描き直しは 2 回（FINAL_RETRIES）、
 工程へ戻る直しは用意した直し方の数で打ち切っていた。ここでは、
-- 検品がずっと落ちる偽の模型で流すと、上限や時間で終わらずに直しの工程が足され続け、止めのボタンでだけ止まること
+- 崩れが軽くなっている間は、上限や時間で終わらずに直しの工程が足され続けること
+- 崩れが軽くならなくなったら（数字が揺れるだけなら）、仕上げを繰り返さずに描き終えること
 を確かめる"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,8 +37,11 @@ class Clock:
 
 
 class NoStepCapTest(TestCase):
+    def setUp(self):
+        self.rounds = []   # 直しの工程を足した知らせ
+
     def run_job(self, line_check, stop_after=None):
-        said, rounds = [], []
+        said, rounds = [], self.rounds
         painter = Rec()
         painter.stop = False
 
@@ -61,21 +65,18 @@ class NoStepCapTest(TestCase):
                 return None, e, said, rounds, clock
         return got, None, said, rounds, clock
 
-    def test_failing_check_keeps_adding_steps_until_stop(self):
-        """検品がずっと落ちる。工程の数・最終検品の描き直しの回数（前の 2 回）・進まなかった直しの数（3）・時間を
-        超えて直しの工程が足され続け、止めのボタンでだけ止まる"""
-        calls = [0]
+    def test_steps_are_added_while_the_flaws_get_lighter(self):
+        """直しを足すたびに崩れが本当に軽くなっている間は、進まなかった直しの数（3）・時間を超えて直しの工程が足され続け、
+        止めのボタンでだけ止まる。軽くなったかは、仕上げを足した回ごとの線の途切れで見る（1 回りで 0.06 ずつ縮む）"""
+        rounds = self.rounds
 
-        def still_bad_but_moving(_im):
-            # 崩れは残るが、測るたびに数字が少しずつ動く（進みは止まっていない）。数字が動かない回は
-            # 「進みが止まった」として終わる（test_unchanged_measure_ends_the_run）ので、ここでは動かす
-            calls[0] += 1
-            v = round(.90 - calls[0] * 1e-5, 5)
+        def lighter_each_round(_im):
+            v = round(.90 - .06 * len(rounds), 3)
             return {"readable": True, "gap": v, "max_gap": v}
 
         stop_after = phases.NO_PROGRESS + 3
-        got, err, said, rounds, clock = self.run_job(still_bad_but_moving, stop_after=stop_after)
-        self.assertIsNone(got, "検品を通っていない絵で描き終えた")
+        got, err, said, rounds, clock = self.run_job(lighter_each_round, stop_after=stop_after)
+        self.assertIsNone(got, "崩れが軽くなっている途中で描き終えた")
         self.assertEqual(type(err).__name__, "Stopped", err)   # 止めたのは利用者の「止める」だけ
         self.assertEqual(len(rounds), stop_after)
         # 要る工程の数は、直しの工程を足すたびに増え続ける（「工程 i/N」の N）
@@ -85,6 +86,24 @@ class NoStepCapTest(TestCase):
         self.assertGreater(needs[-1], needs[0], needs[-5:])
         self.assertGreater(clock.now, 24 * 3600, "時計が 1 日進んでも打ち切らない")
         self.assertFalse(any("未完成" in m or "途中の絵として保存" in m for m in said), [m for m in said if "未完成" in m])
+
+    def test_shaking_measure_ends_the_run(self):
+        """測るたびに数字が少し揺れるだけで崩れが軽くならないなら、仕上げの直しを足し続けずに描き終える（B-680）。
+        前は残った崩れの文（測った数字を含む）が 1 字も違わないときだけ終わり、数字が揺れる本物の絵では仕上げが終わらなかった。
+        止めのボタンは、終わらなかったときに試験を止めるためだけに押す（押されたら落ちる）"""
+        calls = [0]
+
+        def shaking(_im):
+            calls[0] += 1
+            v = round(.80 + (calls[0] * 7 % 11) * .001, 3)   # 0.800〜0.810 を行き来する
+            return {"readable": True, "gap": v, "max_gap": v}
+
+        got, err, said, rounds, _clock = self.run_job(shaking, stop_after=phases.NO_PROGRESS + 5)
+        self.assertIsNone(err, f"数字が揺れるだけで直しが足され続けた（{len(rounds)} 回）")
+        self.assertFalse(got["complete"])
+        self.assertTrue(got["left"])   # 直っていない崩れは隠さずに残った崩れとして返す
+        self.assertTrue(any("進みが止まった" in m for m in said), said[-5:])
+        self.assertLessEqual(len(rounds), phases.NO_PROGRESS + 1, rounds)
 
     def test_unchanged_measure_ends_the_run(self):
         """直しを足しても測った数字が 1 つも変わらない（進みが止まった）なら、回数ではなくそこで描き終える。
