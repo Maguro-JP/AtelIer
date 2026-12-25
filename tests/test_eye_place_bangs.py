@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -46,12 +46,25 @@ class EyePlaceTest(unittest.TestCase):
                 self.assertLess(np.hypot(cx - want[0], cy - want[1]), 12, (points, box))
 
     def test_the_light_is_put_only_inside_the_eyes(self):
-        im = picture()
+        """対象の絵の瞳には白い光がもうあるので、瞳の中の白だけを暗くした絵で確かめる"""
+        a = np.asarray(picture()).astype(float)
+        yy, xx = np.mgrid[:a.shape[0], :a.shape[1]]
+        for x, y, rx, ry in RINGS:
+            inside = ((xx + 0.5 - x) / rx) ** 2 + ((yy + 0.5 - y) / ry) ** 2 <= 1.0
+            a[inside] *= np.minimum(1.0, 170.0 / np.maximum(a.min(2), 1.0))[inside][:, None]
+        im = Image.fromarray(a.astype(np.uint8))
         for points in POINTS:
             boxes = [b for b, f in pt.eyes_on(im, points, person=True) if f]
             out, n = pt.add_catchlights(im, boxes, sure=True, person=True)
             self.assertGreater(n, 0)
             self.assertEqual(away(im, out), 0, points)
+
+    def test_an_eye_with_a_light_beside_the_lashes_gets_no_second_light(self):
+        """瞳の縁やまつ毛に接した白い光も、もうある光と数える"""
+        im = picture()
+        boxes = [b for b, f in pt.eyes_on(im, POINTS[0], person=True) if f]
+        self.assertEqual(len(boxes), 2)
+        self.assertEqual(pt.add_catchlights(im, boxes, sure=True, person=True)[1], 0)
 
     def test_the_eye_colors_come_closer_without_touching_the_bangs(self):
         im = picture()
@@ -62,6 +75,18 @@ class EyePlaceTest(unittest.TestCase):
         self.assertGreater(n, 0)
         self.assertLess(after["diff"], before["diff"] / 2)
         self.assertEqual(away(im, out), 0)
+
+    def test_the_skin_above_the_lashes_is_not_tinted(self):
+        """当てはめた楕円が上のまぶたまで掛かっても、色を乗せるのは瞳の画素だけ"""
+        im = picture()
+        boxes = [b for b, _f in pt.eyes_on(im, POINTS[0], person=True)]
+        high = [(x, y - 6, rx * 1.2, ry * 1.2) for x, y, rx, ry in RINGS]
+        with mock.patch.object(pt, "irises", lambda image, boxes: high, create=True):
+            out, n = pt.match_eye_color(im, boxes, "1girl", person=True)
+        self.assertGreater(n, 0)
+        a, moved = np.asarray(im).astype(int), np.abs(np.asarray(im).astype(int) - np.asarray(out)).max(2) > 3
+        skin = [(x, y) for y, x in np.argwhere(moved & (a.min(2) > 130)) if y < min(RINGS, key=lambda e: abs(e[0] - x))[1] - 8]
+        self.assertEqual(skin, [])
 
     def test_eyes_without_a_measured_iris_are_not_repainted(self):
         im = picture()
@@ -137,7 +162,118 @@ class SeenEyesTest(unittest.TestCase):
         self.assertEqual([f for _b, f in eyes], [False, False])
 
 
+PEOPLE = {   # 全身の絵（目の間が約 13 画素）と、体の点の模型が読んだ両目、目で見て印を付けた瞳の真ん中（left_eye, right_eye の順）
+    "base-female": ((132.2, 38.2, 118.9, 36.4), (135.3, 42.6), (118.3, 44.8)),
+    "ears-elf-female": ((133.2, 38.9, 119.7, 37.8), (134.9, 43.0), (118.2, 45.2)),
+    "outfit-white-hoodie": ((132.1, 39.8, 119.1, 37.3), (135.5, 42.3), (118.8, 43.9)),
+}
+
+
+def person(name):
+    eyes, left, right = PEOPLE[name]
+    return Image.open(LIBRARY / f"samples/people/{name}.png").convert("RGB"), {"left_eye": eyes[:2], "right_eye": eyes[2:]}, (left, right)
+
+
+def lit_places(im, points):
+    """目の光の直し（検品が瞳を見つけた目にだけ置く）を掛けて、変わった画素の [(x, y)]"""
+    out, _n = pt.add_catchlights(im, [b for b, f in pt.eyes_on(im, points, person=True) if f], sure=True, person=True)
+    return [(x, y) for y, x in np.argwhere((np.asarray(im) != np.asarray(out)).any(2))]
+
+
+class HardEyesTest(unittest.TestCase):
+    """前の探し方が外した目: 閉じた目、全身の絵の小さな目、もう光のある目、目でない物"""
+
+    def test_a_wink_gets_light_only_in_the_open_eye(self):
+        """閉じた目の線は濃いまつ毛なので、薄い線だけを外す決まりでは瞳とした。組ごと捨てると、開いた目の光も無くなった"""
+        im = Image.open(LIBRARY / "eyes/eyes-wink.jpg").convert("RGB")
+        left, right = (318.4, 230.3), (196.8, 234.9)
+        flipped = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        w = im.width
+        for name, image, points, shut in (("元", im, {"left_eye": left, "right_eye": right}, 0),
+                                          ("左右反転", flipped, {"left_eye": (w - right[0], right[1]), "right_eye": (w - left[0], left[1])}, 1)):
+            with self.subTest(name):
+                got = [f for _b, f in pt.eyes_on(image, points, person=True)]
+                self.assertEqual(got, [k != shut for k in range(2)])
+
+    def test_small_closed_eyes_get_no_light(self):
+        im = Image.open(LIBRARY / "eyes/eyes-closed.jpg").convert("RGB").resize((256, 256), Image.LANCZOS)
+        left, right = np.array((154.9, 103.3)), np.array((99.8, 106.2))
+        middle_, apart = (left + right) / 2, np.hypot(*(left - right))
+        for wide, dx, dy in ((1, 0, 0), (1, 0.05, -0.1), (0.85, 0, -0.05), (1.15, -0.04, 0.06)):   # 体の点の読みの揺れ
+            with self.subTest((wide, dx, dy)):
+                a, b = (tuple(middle_ + (p - middle_) * wide + np.array((dx, dy)) * apart) for p in (left, right))
+                self.assertEqual(lit_places(im, {"left_eye": a, "right_eye": b}), [])
+
+    def test_the_light_is_not_put_on_the_white_of_the_eye(self):
+        """横を見る目は、瞳の画素の塊に影の付いた白目が混ざる。光の点は瞳の暗い所に置く"""
+        im = Image.new("RGB", (60, 50), (228, 196, 176))
+        d = ImageDraw.Draw(im)
+        d.ellipse((8, 10, 52, 40), fill=(172, 160, 158))      # 影の付いた白目
+        d.ellipse((26, 10, 50, 40), fill=(52, 40, 90))        # 瞳
+        a = np.asarray(im, dtype=np.float32).copy()
+        blob = np.hypot((np.mgrid[:50, :60][1] - 30) / 22.0, (np.mgrid[:50, :60][0] - 25) / 15.0) <= 1.0
+        moved = pt._catch_dot(a, blob, (0, 0, 60, 50), iris=True)
+        self.assertGreater(int(moved.sum()), 0)
+        self.assertGreaterEqual(int(np.nonzero(moved)[1].min()), 26)
+
+    def test_the_small_eyes_of_a_whole_body_are_found(self):
+        for name in PEOPLE:
+            with self.subTest(name):
+                im, points, truth = person(name)
+                apart = np.hypot(truth[0][0] - truth[1][0], truth[0][1] - truth[1][1])
+                for (box, found), want in zip(pt.eyes_on(im, points, person=True), truth):
+                    self.assertTrue(found)
+                    x, y = middle(box)
+                    self.assertLess(np.hypot(x - want[0], y - want[1]), 0.15 * apart)
+
+    def test_an_eye_that_already_has_a_light_gets_no_dot_on_the_lid(self):
+        """瞳の真ん中に円を当てただけの形は、上のまぶたの肌まで入り、もう光のある目のまぶたに点を置いた"""
+        im = Image.open(LIBRARY / "samples/studio/studio-steampunk-mechanic.jpg").convert("RGB")
+        right = im.crop((im.width // 2, 0, im.width, im.height))   # 2 人の絵の右の人
+        self.assertEqual(lit_places(right, {"left_eye": (275.1, 194.2), "right_eye": (191.9, 208.2)}), [])
+
+    def test_no_light_on_a_flat_icon_without_eyes(self):
+        """鉛筆の先と首の横を、両目の瞳と読まない"""
+        im = Image.open(LIBRARY / "feedback/icon/2026-11-01/flux2-klein/flux2-klein-14-s14.jpg").convert("RGB")
+        self.assertEqual(lit_places(im, {"left_eye": (640.5, 621.7), "right_eye": (408.3, 616.7)}), [])
+
+    def test_the_shadow_of_a_brow_is_not_an_iris(self):
+        im = Image.open(LIBRARY / "samples/people/race-dwarf-male.png").convert("RGB")
+        points = {"left_eye": (130.7, 32.4), "right_eye": (117.1, 33.0)}
+        self.assertEqual(lit_places(im, points), [])
+        self.assertTrue(pf.eye_colors(im, points, person=True).get("absent"), "まぶたの影の色の違いを、目の色の違いと言った")
+
+
 class EyeColorTest(unittest.TestCase):
+    def test_one_repainted_eye_does_not_pass_in_a_small_or_narrow_face(self):
+        """全身の絵の小さな目と、つばの影の細い目。片目を塗り替えた絵を「比べる瞳が無い」「同じ色」で通さない"""
+        faces = [(name, *person(name), 2.4, (50, 110, 230)) for name in PEOPLE]
+        check = LIBRARY / "feedback/check/2026-10-18"
+        for name, path, eyes, truth, radius in (
+                ("suit", "r5-suit-man/r5-suit-man-s405.jpg", (291.5, 110.3, 249.2, 115.4), ((292.5, 111.5), (245.0, 118.5)), 7),
+                ("sailor", "r7-sailor/r7-sailor-s906.jpg", (286.2, 93.8, 264.1, 93.1), ((275.5, 104.2), (239.8, 97.8)), 6)):
+            faces.append((name, Image.open(check / path).convert("RGB"), {"left_eye": eyes[:2], "right_eye": eyes[2:]}, truth, radius, (50, 110, 230)))
+        for name, im, points, truth, radius, tint in faces:
+            with self.subTest(name):
+                got = pf.eye_colors(repaint(im, truth[0], radius, tint), points, person=True)
+                self.assertTrue(got.get("bad") or not (got["readable"] or got.get("absent")), got)
+
+    def test_a_repainted_eye_is_mended_only_inside_the_iris(self):
+        """瞳の縁を総当たりで測れない絵でも、明らかに違う色はそろえる。瞳の外は変えない"""
+        for name, radius, tint in (("pockets", 7, (50, 110, 230)), ("aqua", 22, (225, 60, 60)), ("office", 8, (225, 60, 60))):
+            with self.subTest(name):
+                im, points, truth = seen(name)
+                apart = np.hypot(truth[0][0] - truth[1][0], truth[0][1] - truth[1][1])
+                odd = repaint(im, truth[1], radius, tint)
+                boxes = pf.eye_colors(odd, points, person=True)["boxes"]
+                with mock.patch.object(pt, "irises", side_effect=AssertionError("時間の掛かる当てはめをした")):
+                    out, n = pt.match_eye_color(odd, boxes, "1girl", person=True)
+                self.assertGreater(n, 0)
+                got = pf.eye_colors(out, points, person=True)
+                self.assertTrue(got["readable"] and not got["bad"], got)
+                moved = np.argwhere((np.asarray(odd) != np.asarray(out)).any(2))
+                self.assertEqual([m for m in moved if min(np.hypot(m[1] - x, m[0] - y) for x, y in truth) > 0.3 * apart], [])
+
     def test_same_colored_eyes_are_not_a_flaw(self):
         for name in SEEN:
             with self.subTest(name):

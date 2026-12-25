@@ -84,9 +84,6 @@ EYE_SEEK_UP = 0.6     # 目を探す: 体の点の目から上へ、目の距離
 EYE_SEEK_DOWN = 0.8   # 目を探す: 体の点の目から下へ、目の距離のこの割合まで見る（アニメの顔では体の点が眉の高さにずれ、本物の絵で目の距離の 0.54 倍だけ下に目があった）
 EYE_SEEK_SIDE = 0.45  # 目を探す: 体の点の目から左右へ、目の距離のこの割合まで見る（両目の窓が重ならない幅。私の推測）
 EYE_PUPIL_LEAST = 0.1   # 目を探す: 瞳の塊の幅と高さが、目の距離のこの割合より小さければ瞳ではない（鼻・口の点。私の推測）
-EYE_PAIR_PAD = 0.8     # 両目を一緒に探す窓: 両目の点の外へ、目の距離のこの倍まで見る（体の点の目の幅は本物の絵で実際の 0.7〜1.4 倍。私の推測）
-EYE_PAIR_TILT = 0.4    # 両目を一緒に探す: 2 つの瞳の縦のずれが横の離れのこの倍を超える組は目ではない（私の推測）
-EYE_PAIR_SIZE = 2.5    # 両目を一緒に探す: 2 つの瞳の面積の比がこれを超える組は目ではない（私の推測）
 EYE_LASH_TALL = 0.6     # 瞳を探す: 太い上のまつげと一つながりの瞳は、塊の一番高い列のこの割合より低い列（まつげだけの列）を外して見る（剣士 832×1216 で瞳の列 33 画素、まつげだけの列 12 画素前後。私の推測）
 EYE_LASH_BAND = 0.25    # 瞳を探す: 残した瞳の列は、外したまつげだけの列の一番下より、瞳の列の高さのこの割合以上下へ垂れ下がる（剣士 832×1216 で 0.39。私の推測）
 EYE_BROW_BELOW = 1.0    # 目を探す: 塊のすぐ下（塊の高さのこの倍まで、塊の幅の中）に塊より多い暗い画素があれば、塊は眉（下に目がある）とみる（私の推測）
@@ -97,20 +94,20 @@ EYE_IRIS_TINT = 0.1        # 一色に塗った瞳: 塊のすぐ下の明るい�
 EYE_IRIS_LIT = 0.35        # 一色に塗った瞳: 塊のすぐ下の帯で、光彩の色の画素がこの割合以上なら瞳とみる（私の推測）
 EYE_LID_SKIN = 0.12   # 瞳の上に要る肌の割合（両目の組では、片方にあればよい）。本物の絵 10 枚で、瞳は 0.15〜0.78、髪の先は 0〜0.09（B-717）
 EYE_CHEEK_SKIN = 0.4   # 瞳の下に要る肌の割合。本物の絵 10 枚の片目で、瞳は 0.88 以上（私の推測）
-EYE_PAIR_DROP = 0.68   # 両目を一緒に探す: 両目の真ん中が、体の点の真ん中からこれ（見つけた両目の離れの倍）より下の組は目ではない（私の推測）
-EYE_PAIR_RISE = 0.3    # 同じく、これより上の組は目ではない（体の点は上へずれ、下へはあまりずれない。私の推測）
 IRIS_MATCH = 0.8   # 色をそろえる強さ。残りは元の瞳の中の色の変わり方（私の推測）
-IRIS_CORE = 0.9   # 瞳の色を測る楕円の大きさ（縁の外の肌と白目を混ぜない。色を変えるのは楕円の全体。私の推測）
-IRIS_SAME = 12.0   # 検品で測った左右の色の差がこれより小さい目は、そろえなくても同じ色に見える（左右の色が違って見えた対象の絵は 13.4 から。B-717）
+EYE_WHITE_AT = 0.6     # 瞳の塊の中の暗い所と明るい所の間の、この割合より明るい所は、影の付いた白目とみて光の点を置かない（私の推測）
+EYE_WHITE_GAP = 40.0   # 同じく、暗い所と明るい所の差がこれより小さい塊は、白目が混ざっていないとみる（私の推測）
+EYE_DARK_LEAST = 0.25  # 同じく、暗い所が塊のこの割合に届かなければ、選び直さない（私の推測）
+LIGHT_RIM = 0.25   # 目の光を見ない縁の幅（瞳の塊の一番深い所までの深さに対する割合。私の推測）
+IRIS_SAME = 10.0   # 検品で測った左右の色の差がこれより小さい目は、そろえなくても同じ色に見える（左右の色が違って見えた対象の絵は 10.6 から。B-717）
 IRIS_STEPS = 8   # 瞳の色を比べるときの、明るさの段の数（私の推測）
-EYE_PAIR_TRIES = 40        # 両目を一緒に探す: 確かめる組の数の上限（体の点に近い並びの組から。時間の上限のため。私の推測）
 EYE_FIND_BONUS = 1.25   # 円で探した両目（eye_finder）の点数に、暗い塊の探し方も同じ所を瞳とした目 1 つごとに足す分。別の探し方が 2 つとも同じ所を指す目は、点が低くても瞳だった（B-717）
 EYE_FIND_NEAR = 0.18    # 同じ所とみる、円と塊の真ん中のずれ（両目の離れに対する割合）
 EYE_ONE_NEAR = 0.25     # 片目だけ見つかった塊を瞳と認める、円との真ん中のずれ（同じ割合。本物の瞳は 0.19 以下、前髪の先は 0.32。B-717）
-EYE_FIND_LEAST = 24.0   # 両目の点の間がこれより狭い（画素）絵は瞳が 4 画素ほどで、円だけでは鼻や髪と見分けられない。塊の探し方も両目で同じ所を指すときだけ採る
-EYE_SHUT = 0.5          # 円の中の暗い所の縦の長さが横のこの倍に届かず、上のまつ毛の濃さもこれに届かない目は、閉じた目の線とみる（B-717）
-EYE_DISK = 0.43         # 暗い塊の取れない目の瞳とみる円の半径（囲みの半分の大きさに対する割合。瞳の半径は両目の離れの 0.13 倍、囲みの半分は 0.3 倍）
-EYE_OFF = 0.25          # 囲みの真ん中から、塊の真ん中がこの割合（囲みの辺）より離れていれば、瞳でない塊（まつ毛・前髪の切れ端）とみて円を使う
+EYE_FIND_LEAST = 24.0   # 両目の点の間がこれより狭い（画素）絵は瞳が 4 画素ほどで、そのままの大きさでは塊の幅と縁を読めない
+EYE_GUESS_LEAST = -4.0   # 瞳と確かめられない両目でも、この点数の組まで色の違いを見る（片目を塗り替えると点数が 1〜3 下がり、0 を境にすると見逃した。B-717）
+EYE_SMALL_SURE = 1.5    # 広げて探した組は、この点数から両目とみる（瞳の画素が少なく、同じ点数でも外れが多い）
+EYE_SMALL_TO = 48.0     # EYE_FIND_LEAST より狭い絵の目の周りを、両目の点の間がこの画素数になるまで広げて探す
 EYE_RING_HOLE = 0.15    # 人物でない目を探す: 暗い塊が囲む明るい所が塊のこの割合以上なら、明るい瞳（黄・橙・緑）を暗い縁が囲んだ目とみる（狼の目で 0.2〜0.25。眉・鼻・毛の塊は明るい所を囲まない。私の推測）
 EYE_RING_WIDE = 2.0     # 人物でない目を探す: 明るい瞳を囲んだ目は、幅が高さのこの倍まで目とみる（アーモンドの形の目。狼の右目で 1.8。私の推測）
 SHRINK = 8            # 縮めて見る倍率
@@ -2446,63 +2443,85 @@ def _pupil(L, box, sure: bool = False, person: bool = False):
     return got[0][1] if got else None
 
 
-def _iris_blob(L, box, person: bool = False):
+def _iris_blob(image, L, box, person: bool = False):
     """瞳が見つかった囲み（eyes_on の found）の、瞳の型（囲みの中の座標）。検品（光・色）と直しはどれもこれを使う。
-    人物の絵で、暗い塊が取れない瞳（色の明るい瞳、まつ毛とつながった瞳）と、塊が囲みの真ん中から外れた物（まつ毛の切れ端）は、
-    囲みの真ん中の円を瞳とする。囲みは瞳の円の真ん中に置いてある（_find_pair）"""
-    import numpy as np
-    blob = _pupil(L, box, sure=True, person=person)
+    人物の絵では、囲みの真ん中に掛かる、肌でも白でもない画素の塊（eye_finder.iris_weight）。暗い塊（_pupil）は、色の明るい瞳や
+    まつ毛とつながった瞳で取れず、代わりに円を当てると、上のまぶたの肌まで瞳に入った（肌に光の点を置いた。B-717）"""
     if not person:
-        return blob
-    h, w = box[3] - box[1], box[2] - box[0]
-    if h < 3 or w < 3:
-        return None
-    if blob is not None:
-        ys, xs = np.nonzero(blob)
-        if np.hypot(ys.mean() + 0.5 - h / 2.0, xs.mean() + 0.5 - w / 2.0) <= EYE_OFF * max(h, w):
-            return blob
-    yy, xx = np.ogrid[:h, :w]
-    return np.hypot(yy + 0.5 - h / 2.0, xx + 0.5 - w / 2.0) <= max(1.0, EYE_DISK * max(h, w) / 2.0)
-
-
-def _find_pair(got, L, left, right, d, w, h):
-    """円と色の点数で探した両目（got は eye_finder.find_pair の答え）が確かなら、体の点の順（left, right）の 2 つの囲みを返す。
-    確かでなければ None。暗い塊の探し方（_pupil）が同じ所を瞳とした目の分だけ、点数に足す。閉じた目の線は瞳としない"""
-    import numpy as np
+        return _pupil(L, box, sure=True)
     from atelier.ai import eye_finder
-    if got is None:
-        return None
-    eyes, score, marks = got
-    if any(m["tall"] < EYE_SHUT and m["lash"] < EYE_SHUT for m in marks):
-        return None
-    apart = float(np.hypot(eyes[0][0] - eyes[1][0], eyes[0][1] - eyes[1][1]))
-    boxes, agree = [], 0
+    weight = eye_finder.iris_weight(image, box)
+    return None if weight is None or not (weight > 0.5).any() else weight > 0.5
 
-    def around(x, y, wide_by):
-        r = max(3.0, wide_by * apart)
-        return max(0, int(round(x - r))), max(0, int(round(y - r))), min(w, int(round(x + r))), min(h, int(round(y + r)))
 
-    for x, y, _r in eyes:
-        near = None
-        for wide_by in (0.36, 0.3):
-            box = around(x, y, wide_by)
-            blob = _pupil(L, box, sure=True, person=True) if box[2] - box[0] >= 3 and box[3] - box[1] >= 3 else None
-            if blob is not None:
-                ys, xs = np.nonzero(blob)
-                bx, by = (xs.min() + xs.max() + 1) / 2.0 + box[0], (ys.min() + ys.max() + 1) / 2.0 + box[1]
-                if np.hypot(bx - x, by - y) <= EYE_FIND_NEAR * apart:
-                    near = bx, by
-        boxes.append(around(*(near or (x, y)), 0.3))   # 塊も同じ所を指す目は、塊の枠の真ん中に置く（円は瞳の上の暗い所へ寄ることがある）
-        agree += near is not None
-    if score + EYE_FIND_BONUS * agree < eye_finder.SURE or (d < EYE_FIND_LEAST and agree < 2):
-        return None
-    return boxes if left[0] < right[0] else boxes[::-1]
+def _find_pair(pairs, L, left, right, w, h, least, spots=()):
+    """円と色の点数で探した両目の組（pairs は eye_finder.find_pairs の答え）から、確かな組を選ぶ。暗い塊の探し方（_pupil）が
+    同じ所を瞳とした目の分だけ、点数に足す。返すのは (両目の囲み, 選んだ組)。囲みは体の点の順（left, right）で、
+    組の点数が least に届かなければ None"""
+    import numpy as np
+
+    def look(got):
+        eyes, score, _marks = got
+        apart = float(np.hypot(eyes[0][0] - eyes[1][0], eyes[0][1] - eyes[1][1]))
+        boxes, agree = [], 0
+
+        def around(x, y, wide_by):
+            r = max(3.0, wide_by * apart)
+            return max(0, int(round(x - r))), max(0, int(round(y - r))), min(w, int(round(x + r))), min(h, int(round(y + r)))
+
+        for x, y, _r in eyes:
+            near = None
+            for wide_by in (0.36, 0.3):
+                box = around(x, y, wide_by)
+                blob = _pupil(L, box, sure=True, person=True) if box[2] - box[0] >= 3 and box[3] - box[1] >= 3 else None
+                if blob is not None:
+                    ys, xs = np.nonzero(blob)
+                    bx, by = (xs.min() + xs.max() + 1) / 2.0 + box[0], (ys.min() + ys.max() + 1) / 2.0 + box[1]
+                    if np.hypot(bx - x, by - y) <= EYE_FIND_NEAR * apart:
+                        near = bx, by
+            boxes.append(around(*(near or (x, y)), 0.3))   # 塊も同じ所を指す目は、塊の枠の真ん中に置く（円は瞳の上の暗い所へ寄ることがある）
+            agree += near is not None
+        if all(any(np.hypot(sx - x, sy - y) <= EYE_FIND_NEAR * apart for sx, sy in spots) for x, y, _r in eyes):
+            agree = 2
+        return score + EYE_FIND_BONUS * agree >= least, agree, boxes
+
+    for k, got in enumerate(pairs):
+        # 点数の一番高い組から見る。2 番目より後の組は、暗い塊も両目で同じ所を指すときだけ採る
+        # （片目だけ塊の合う組に替えると、正しい組が外れの組に入れ替わった）
+        sure, agree, boxes = look(got)
+        if sure and (k == 0 or agree == 2):
+            return (boxes if left[0] < right[0] else boxes[::-1]), got
+    return None, pairs[0] if pairs else None
 
 
 def _whiteness(image):
     """白さ: RGB の一番小さい値。白い光の点は 3 色とも明るい。色の付いた明るい所（橙の瞳、肌）は一番小さい色が低い"""
     import numpy as np
     return np.asarray(image.convert("RGB"), dtype=np.float32).min(axis=2)
+
+
+def _light_area(blob, person: bool):
+    """もう光があるかを見る所。白い光は瞳の画素（_iris_blob）に入らないので、光の点ほどの切れ込みと穴を埋めてから、
+    縁を除いた内側を見る（まつ毛に近い光は、囲まれた穴にならない。縁には白目と肌の明るい画素が混ざり、光と数えると、
+    光の無い瞳に光を置かなかった）。人物でない絵は、暗い塊が囲む所の全部"""
+    import numpy as np
+    from scipy import ndimage
+    if not person:
+        return _pupil_area(blob)
+    r = max(1.0, 1.5 * _dot_radius(blob))
+    pad = int(np.ceil(r)) + 2
+    wide = np.pad(blob, pad)
+    near = ndimage.distance_transform_edt(~wide) <= r
+    whole = ndimage.binary_fill_holes(wide | (ndimage.distance_transform_edt(near) > r))
+    deep = ndimage.distance_transform_edt(whole)[pad:-pad, pad:-pad]
+    return deep > min(LIGHT_RIM * float(deep.max()), float(deep.max()) - 0.5)
+
+
+def _dot_radius(blob) -> float:
+    """瞳の塊に置く光の点の半径（_catch_dot）"""
+    import numpy as np
+    ys, xs = np.nonzero(blob)
+    return max(1.0, min(int(ys.max() - ys.min()), int(xs.max() - xs.min())) * 0.12 + 0.12)
 
 
 def _pupil_area(blob):
@@ -2543,29 +2562,65 @@ def eyes_on(image, points: dict, person: bool = False) -> list[tuple[tuple[int, 
             out.append((found or kbox, found is not None))
         return out
     from atelier.ai import eye_finder
-    circles = eye_finder.find_pair(image, (lx, ly), (rx, ry))
-    pair = _find_pair(circles, L, (lx, ly), (rx, ry), d, w, h)
+    if d < EYE_FIND_LEAST:
+        # 目の間の狭い絵（全身の絵）は、目の周りだけを広げてから同じ探し方をする。元の画素のままでは瞳の幅が 5 画素ほどで、
+        # 暗い塊の大きさと縁が 1 画素の丸めで変わり、前の版で見つかった目まで見失った（B-717）
+        k = EYE_SMALL_TO / d
+        x0, y0, x1, y1 = int(max(0, mx - 3 * d)), int(max(0, my - 3 * d)), int(min(w, mx + 3 * d + 1)), int(min(h, my + 3 * d + 1))
+        from PIL import Image
+        big = image.convert("RGB").crop((x0, y0, x1, y1)).resize((int(round((x1 - x0) * k)), int(round((y1 - y0) * k))), Image.BICUBIC)
+        zx, zy = big.width / (x1 - x0), big.height / (y1 - y0)
+        seen = _person_eyes(big, *(((x - x0) * zx, (y - y0) * zy) for x, y in ((lx, ly), (rx, ry))), EYE_SMALL_SURE,
+                            [((x - x0) * zx, (y - y0) * zy) for x, y in _small_spots(image, (lx, ly), (rx, ry), d)])
+        return [((int(round(b[0] / zx + x0)), int(round(b[1] / zy + y0)), int(round(b[2] / zx + x0)), int(round(b[3] / zy + y0))), True) if b else (kbox, False)
+                for b, kbox in zip(seen, boxes)]
+    return [(b or kbox, b is not None) for b, kbox in zip(_person_eyes(image, (lx, ly), (rx, ry), eye_finder.SURE), boxes)]
+
+
+def _small_spots(image, left, right, d) -> list:
+    """目の間の狭い絵の、元の大きさのままの暗い塊で瞳らしい所（真ん中の並び）。広げた絵では、上のまつ毛と前髪がなだらかにつながって
+    塊にならない目がある。円の探し方も同じ所を指すときだけ使う（_find_pair の spots）"""
+    import numpy as np
+    L = luminance(image)
+    h, w = L.shape
+    mx, my = (left[0] + right[0]) / 2.0, (left[1] + right[1]) / 2.0
+    skin = float(np.median(L[int(max(0, my + 0.45 * d)):int(min(h, my + 0.9 * d)), int(max(0, mx - 0.2 * d)):int(min(w, mx + 0.2 * d))]))
+    return [(cx, cy) for px, py in (left, right) for _bottom, cx, cy in _eye_spots(L, _eye_window(px, py, d, w, h), d, skin, True)]
+
+
+def _person_eyes(image, left, right, least, spots=()) -> list:
+    """人物の絵の両目（体の点 left, right の順）の、瞳の真ん中に置いた囲み。見つからない目・閉じた目は None。
+    絵の中の肌と髪の間で、円と色の点数で両目を組で探し（eye_finder）、そろわなければ片目ずつ探す"""
+    import numpy as np
+    from atelier.ai import eye_finder
+    (lx, ly), (rx, ry) = left, right
+    d = float(np.hypot(lx - rx, ly - ry))
+    L = luminance(image)
+    h, w = L.shape
+    pair, circles = _find_pair(eye_finder.find_pairs(image, left, right), L, left, right, w, h, least, spots)
     if pair is not None:
-        return [(b, True) for b in pair]
+        opened = [m["open"] > 0 for m in circles[2]]
+        if lx > rx:
+            opened = opened[::-1]   # 円は画面の左から。体の点の順にそろえる
+        # 場所は両目の組で確かめてある。閉じた目の線は瞳としない（ウインクは、開いた目だけを見つかったとする）
+        return [b if o else None for b, o in zip(pair, opened)]
+    # 両目がそろわない（横顔、髪に隠れた目）。片目ずつ探し、瞳と確かめられた目だけを見つかったとする
+    mx, my = (lx + rx) / 2.0, (ly + ry) / 2.0
+    sx0, sx1 = int(max(0, mx - 0.2 * d)), int(min(w, mx + 0.2 * d))
+    sy0, sy1 = int(max(0, my + 0.45 * d)), int(min(h, my + 0.9 * d))
     skin = float(np.median(L[sy0:sy1, sx0:sx1]))
     share = np.asarray(image.convert("RGB"), np.float32) + 1.0
     share /= share.sum(axis=2, keepdims=True)
     tint = np.linalg.norm(share - np.median(share[sy0:sy1, sx0:sx1].reshape(-1, 3), axis=0), axis=2)   # 肌の色の向きとの離れ
-    pair = _seek_pair(L, (lx, ly), (rx, ry), d, skin, w, h, tint) if d < EYE_FIND_LEAST else None   # 目の間の狭い絵だけ。広い絵では円の方が確か
-    if pair is not None:
-        return [(b, True) for b in pair]
-    # 両目がそろわない（閉じた目、横顔、髪に隠れた目）。片目ずつ探し、瞳と確かめられた目だけを見つかったとする
-    out = []
-    for (px, py), kbox in zip(((lx, ly), (rx, ry)), boxes):
-        found = _seek_eye(L, px, py, d, r, skin, w, h, tint)
-        out.append((found or kbox, found is not None))
-    if all(f for _b, f in out):
+    r = max(3, int(abs(lx - rx) * 0.3))
+    out = [_seek_eye(L, px, py, d, r, skin, w, h, tint) for px, py in (left, right)]
+    if None not in out:
         # 片目ずつなら瞳らしいのに、2 つを両目とみると合わない。片方は目でない物で、どちらかは決められないので、両方を読めないにする
-        return [(b, False) for b in boxes]
+        return [None, None]
     # 片目だけのときは、組で確かめられない。上が髪に続く塊は前髪の先と区別できないので、上にまぶたの肌が見える物だけを瞳とする
-    # 円で探した組のどちらかと同じ所を指すことも求める（前髪の先は、上と下に肌が見えても、丸い瞳の形をしていない）
-    return [(b, True) if f and _lid_skin(L, b, skin, d) >= EYE_LID_SKIN and _cheek_skin(L, b, skin, d) >= EYE_CHEEK_SKIN
-            and _on_circle(circles, b) else (k, False) for (b, f), k in zip(out, boxes)]
+    # 円で探した組のどちらかと同じ所を指し、開いた目の形をしていることも求める（前髪の先は、上と下に肌が見えても、丸い瞳の形をしていない）
+    return [b if b and _lid_skin(L, b, skin, d) >= EYE_LID_SKIN and _cheek_skin(L, b, skin, d) >= EYE_CHEEK_SKIN
+            and _on_circle(circles, b) else None for b in out]
 
 
 def guess_circles(image, points: dict):
@@ -2574,8 +2629,8 @@ def guess_circles(image, points: dict):
     from atelier.ai import eye_finder
     left, right = points["left_eye"][:2], points["right_eye"][:2]
     got = eye_finder.find_pair(image, left, right)
-    if got is None or got[1] < 0 or any(m["tall"] < EYE_SHUT and m["lash"] < EYE_SHUT for m in got[2]):
-        return []   # 点数が 0 に届かない組は、目でない物の方が多い
+    if got is None or got[1] < EYE_GUESS_LEAST or any(m["open"] <= 0 for m in got[2]):
+        return []
     (ax, ay, _ar), (bx, by, _br) = got[0]
     r = 0.3 * float(((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5)
     boxes = [(int(round(x - r)), int(round(y - r)), int(round(x + r)), int(round(y + r))) for x, y in ((ax, ay), (bx, by))]
@@ -2583,13 +2638,14 @@ def guess_circles(image, points: dict):
 
 
 def _on_circle(circles, box) -> bool:
-    """囲みの真ん中が、円で探した両目（eye_finder.find_pair の答え）のどちらかと同じ所か"""
+    """囲みの真ん中が、円で探した両目（eye_finder.find_pair の答え）のどちらかと同じ所で、開いた目か"""
     import numpy as np
     if circles is None:
         return False
     (ax, ay, _ar), (bx, by, _br) = circles[0]
     cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
-    return min(np.hypot(cx - ax, cy - ay), np.hypot(cx - bx, cy - by)) <= EYE_ONE_NEAR * np.hypot(ax - bx, ay - by)
+    near, mark = min(((np.hypot(cx - x, cy - y), m["open"]) for (x, y, _r), m in zip(circles[0], circles[2])))
+    return near <= EYE_ONE_NEAR * np.hypot(ax - bx, ay - by) and mark > 0
 
 
 def _skin_beside(L, box, skin, near, far, over) -> float:
@@ -2643,69 +2699,6 @@ def _pupil_sound(L, box, skin, apart, tint):
         if not lit.size or lit.mean() < EYE_IRIS_LIT:
             return None
     return int(blob.sum()), shade
-
-
-def _seek_pair(L, left, right, d, skin, w, h, tint):
-    """両目を一緒に探す。両目それぞれの窓と、両目の点の外へ広げた 1 つの窓（目の距離の EYE_PAIR_PAD 倍）から瞳らしい塊を集め、
-    横に並んだ（縦のずれが横の離れの EYE_PAIR_TILT 倍以下）2 つのうち、置き直した囲みで両方とも瞳と確かめられ（_pupil_sound）、
-    大きさの近い（EYE_PAIR_SIZE 倍以内）組を、体の点の並びとの近さ・瞳の濃淡・大きさのそろい方で選ぶ。
-    前は片目ずつ別に決め、両方見つかれば 2 つが両目らしいかを見なかったので、片方が前髪の先でも両目とした（B-717）。
-    返すのは体の点の順（left, right）に合わせた 2 つの囲み。無ければ None"""
-    import numpy as np
-    (lx, ly), (rx, ry) = left, right
-    pad = EYE_PAIR_PAD * d
-    wide = (int(max(0, min(lx, rx) - pad)), int(max(0, min(ly, ry) - pad)),
-            int(min(w, max(lx, rx) + pad)), int(min(h, max(ly, ry) + pad * 1.5)))
-    spots = [c for px, py in (left, right) for c in _eye_spots(L, _eye_window(px, py, d, w, h), d, skin, True)]
-    spots += [c for size in (d * 0.7, d, d * 1.4) for c in _eye_spots(L, wide, size, skin, False)]
-    near = max(1.0, 0.03 * d)
-    spots = list({(round(cx / near), round(cy / near)): (cx, cy) for _bottom, cx, cy in spots}.values())
-    ways = []
-    for i, a in enumerate(spots):
-        for b in spots[i + 1:]:
-            dx, dy = abs(a[0] - b[0]), abs(a[1] - b[1])
-            if dx < 0.5 * d or dy > dx * EYE_PAIR_TILT:
-                continue
-            p, q = sorted((a, b))
-            drop = (p[1] + q[1] - ly - ry) / 2 / dx
-            if not -EYE_PAIR_RISE <= drop <= EYE_PAIR_DROP:
-                continue
-            turn = (q[1] - p[1]) / dx - (ry - ly) / ((rx - lx) or 1.0)
-            off = float(np.hypot((p[0] + q[0] - lx - rx) / 2, (p[1] + q[1] - ly - ry) / 2)) / d
-            ways.append((abs(float(np.log(dx / d))) + 0.5 * abs(turn) + 0.5 * off, p, q))
-    best, known = None, {}
-    for far, p, q in sorted(ways)[:EYE_PAIR_TRIES]:
-        apart = float(np.hypot(p[0] - q[0], p[1] - q[1]))
-        boxes, sound = [], []
-        for cx, cy in (p, q):
-            for wide_by in (0.3, 0.36):   # まつ毛の長い目は、狭い囲みの縁に塊が触れて瞳と読めない。少し広い囲みでも見る
-                r = max(3, int(abs(p[0] - q[0]) * wide_by))
-                box = (max(0, int(round(cx - r))), max(0, int(round(cy - r))), min(w, int(round(cx + r))), min(h, int(round(cy + r))))
-                key = (box, round(apart / near))
-                if key not in known:
-                    known[key] = _pupil_sound(L, box, skin, apart, tint)
-                if known[key] is not None:
-                    break
-            boxes.append(box)
-            sound.append(known[key])
-            if sound[-1] is None:
-                break
-        if None in sound:
-            continue
-        ratio = max(s[0] for s in sound) / min(s[0] for s in sound)
-        if ratio > EYE_PAIR_SIZE:
-            continue
-        # 片目に前髪が掛かっていても、もう片方の上にはまぶたの肌が見える。2 つとも上が髪に続く組は、前髪の先の 2 つとみて採らない。
-        # 瞳の下は頬なので、どちらかの下が肌でない組（あごの下の髪と襟など）も採らない
-        if max(_lid_skin(L, b, skin, apart) for b in boxes) < EYE_LID_SKIN or min(_cheek_skin(L, b, skin, apart) for b in boxes) < EYE_CHEEK_SKIN:
-            continue
-        score = far + 0.3 * float(np.log(ratio)) - min(0.5, min(s[1] for s in sound))
-        if best is None or score < best[0]:
-            best = (score, boxes)
-    if best is None:
-        return None
-    # 体の点の順にそろえる（left の点に近い方を先に）
-    return best[1] if lx < rx else best[1][::-1]
 
 
 def _brow_like(dark, blob):
@@ -2803,9 +2796,9 @@ def catchlights(image, points: dict, person: bool = False) -> dict:
     for (x0, y0, x1, y1), found in eyes:
         box = (max(0, x0), max(0, y0), min(w, x1), min(h, y1))
         part = lum[box[1]:box[3], box[0]:box[2]]
-        blob = _iris_blob(lum, box, person) if found else None
+        blob = _iris_blob(image, lum, box, person) if found else None
         if blob is not None:
-            best.append(int(white[box[1]:box[3], box[0]:box[2]][_pupil_area(blob)].max()))
+            best.append(int(white[box[1]:box[3], box[0]:box[2]][_light_area(blob, person)].max()))
         else:
             best.append(int(part.max()) if part.size else 0)
     return {"readable": True, "eye_max": best, "boxes": [b for b, _f in eyes], "found": [f for _b, f in eyes]}
@@ -2852,32 +2845,46 @@ def add_catchlights(image, boxes, eye_sized: bool = False, sure: bool = False, p
             for _s, k in sorted(ok, reverse=True)[:2]:
                 hit_all |= _catch_dot(a, lab == k, (x0, y0, x1, y1))
             continue
-        blob = _iris_blob(L, (x0, y0, x1, y1), person) if sure else _pupil(L, (x0, y0, x1, y1))
-        if blob is None or (sure and a[y0:y1, x0:x1].min(axis=2)[_pupil_area(blob)].max() >= CATCHLIGHT):
+        blob = _iris_blob(image, L, (x0, y0, x1, y1), person) if sure else _pupil(L, (x0, y0, x1, y1))
+        if blob is None or (sure and a[y0:y1, x0:x1].min(axis=2)[_light_area(blob, person)].max() >= CATCHLIGHT):
             continue
-        hit_all |= _catch_dot(a, blob, (x0, y0, x1, y1))
+        hit_all |= _catch_dot(a, blob, (x0, y0, x1, y1), iris=sure and person)
     return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit_all.sum())
 
 
-def _catch_dot(a, blob, box):
+def _catch_dot(a, blob, box, iris: bool = False):
     """瞳の塊（囲みの中の座標）の上側に、小さな光の点を置く。変えた画素の型を返す。
     点の真ん中は、狙い（塊の枠の左上寄り）に一番近い、塊の縁から点の半径より内側の画素にする。塊の枠で決めた狙いのままだと、
     三日月の形の瞳では点が塊の縁や外（肌・白目）に掛かり、置いたあとの検品（瞳の中の一番明るい画素）が点を見つけられなかった。
-    画素の真ん中に置くので、点の一番明るい所は必ず 250 になる"""
+    画素の真ん中に置くので、点の一番明るい所は必ず 250 になる。
+    iris は、塊が人物の瞳の型（_iris_blob）のとき。型には影の付いた白目が混ざることがあるので、点の真ん中が塊の中の明るい所に
+    来たら、暗い所（瞳）だけで選び直す"""
     import numpy as np
     from scipy import ndimage
     x0, y0, x1, y1 = box
     h, w = a.shape[:2]
-    ys, xs = np.nonzero(blob)
-    bh, bw = ys.max() - ys.min() + 1, xs.max() - xs.min() + 1
-    ty = ys.min() + bh * 0.3
-    tx = xs.min() + bw * 0.35
-    r = max(1.0, min(bh, bw) * 0.12)
-    depth = ndimage.distance_transform_edt(blob)
-    deep = depth >= min(float(depth.max()), 1.3 * r + 1.0)   # 点の全体が塊の中に収まる所。そこまで深い所が無い細い塊では、一番深い所
-    dy, dx = np.nonzero(deep)
-    k = int(np.argmin((dy - ty) ** 2 + (dx - tx) ** 2))
-    cy, cx = y0 + int(dy[k]), x0 + int(dx[k])
+    def aim(m):
+        ys, xs = np.nonzero(m)
+        ty = ys.min() + (ys.max() - ys.min() + 1) * 0.3
+        tx = xs.min() + (xs.max() - xs.min() + 1) * 0.35
+        r = _dot_radius(m)
+        depth = ndimage.distance_transform_edt(m)
+        deep = depth >= min(float(depth.max()), 1.3 * r + 1.0)   # 点の全体が塊の中に収まる所。そこまで深い所が無い細い塊では、一番深い所
+        dy, dx = np.nonzero(deep)
+        k = int(np.argmin((dy - ty) ** 2 + (dx - tx) ** 2))
+        return int(dy[k]), int(dx[k]), r
+
+    cy, cx, r = aim(blob)
+    if iris:
+        lum = a[y0:y1, x0:x1].mean(axis=2)
+        lo, hi = np.percentile(lum[blob], (10, 95))
+        bright = lo + (hi - lo) * EYE_WHITE_AT
+        if hi - lo > EYE_WHITE_GAP and lum[cy, cx] > bright:
+            lab, n = ndimage.label(blob & (lum <= bright))
+            sizes = np.bincount(lab.ravel())[1:]
+            if n and sizes.max() >= EYE_DARK_LEAST * blob.sum():
+                cy, cx, r = aim(ndimage.binary_fill_holes(lab == 1 + int(sizes.argmax())))
+    cy, cx = cy + y0, cx + x0
     yy, xx = np.ogrid[:h, :w]
     dot = np.clip(1.3 - np.sqrt(((yy - cy) / r) ** 2 + ((xx - cx) / r) ** 2), 0, 1)
     dot[:y0], dot[y1:], dot[:, :x0], dot[:, x1:] = 0, 0, 0, 0
@@ -3668,14 +3675,29 @@ def irises(image, boxes):
     return _IRISES[key]
 
 
-def known_irises(image, boxes):
-    """irises がこの目をもう測っていれば、その楕円。測っていなければ None（測り始めない。検品は絵が変わるたびに走る）"""
-    return _IRISES.get(_iris_key(image, boxes)) if boxes and len(boxes) == 2 else None
+def iris_regions(image, boxes):
+    """両目（boxes は eyes_on が瞳を見つけた囲み）の、瞳の画素の重み [絵の大きさの配列]。どちらかの瞳の画素が取れなければ None。
+    検品の色の差と、色の直しが塗る所は、どちらもこれで決める"""
+    import numpy as np
+    from atelier.ai import eye_finder
+    if not boxes or len(boxes) != 2:
+        return None
+    out = []
+    for box in boxes:
+        x0, y0, x1, y1 = max(0, int(box[0])), max(0, int(box[1])), min(image.width, int(box[2])), min(image.height, int(box[3]))
+        weight = eye_finder.iris_weight(image, (x0, y0, x1, y1))
+        if weight is None:
+            return None
+        whole = np.zeros((image.height, image.width))
+        whole[y0:y1, x0:x1] = weight
+        out.append(whole)
+    return out
 
 
-def iris_disks(boxes):
-    """瞳が見つかった囲み（eyes_on の found）の、真ん中の円 [(中心 x, 中心 y, 半径, 半径)]。瞳の大きさは、両目の離れに見合う大きさとする"""
-    return [((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0) + (max(1.0, EYE_DISK * max(b[2] - b[0], b[3] - b[1]) / 2.0),) * 2 for b in boxes]
+def iris_cores(regions):
+    """瞳の色を測る画素の重み。縁は肌とまつ毛の色が混ざるので内側だけにする。小さな目（内側が 8 画素に足りない）は瞳の全部で測る"""
+    cores = [w * (w > 0.85) for w in regions]
+    return cores if min((c > 0).sum() for c in cores) >= 8 else regions
 
 
 def _eye_area(image, boxes):
@@ -3738,18 +3760,21 @@ def _tint_room(lum):
     return lum * (255.0 - lum) / 15500.0
 
 
-def iris_tints(a, weights):
+def iris_tints(a, weights, gray: bool = True):
     """両目の瞳の色を、明るさの順に同じ段の数に分けて測る。返すのは目ごとの [(段の明るさ, 色)]。色は、明るさ 100 の画素に直した
     灰色からの離れ（RGB の 3 つの値）。a は絵の画素、weights は両目の瞳の重み。
     画素ごとの色の離れを、その明るさに乗る色の強さ（_tint_room）で割って平均するので、瞳孔の広い暗い目と明るい目を同じ物差しで比べられる。
     段に分けるのは、瞳の上（暗い）と下（明るい）で色が違うため。全体の平均だけだと、下がピンクの目と橙の目の差が埋もれた（B-717）。
-    瞳の中の白い光と、映り込みの白は、色が無いので数えない"""
+    瞳の中の白い光と、映り込みの白は、色が無いので数えない。
+    gray は、色のある画素が足りない瞳を、灰色の瞳として測るか。測らなければ None を返す"""
     import numpy as np
     eyes = []
     for weight in weights:
         px = a[weight > 0.5].astype(np.float64)
         lum = px.mean(1)
         keep = (px.max(1) - px.min(1) > 12) & (lum < 225)
+        if gray and keep.sum() < 6:
+            keep = lum < 225   # 灰色の瞳。色の無い瞳として測る（読めないとすると、両目とも灰色の絵も、片目だけ灰色の絵も確かめられない）
         eyes.append((px[keep], lum[keep]))
     fewest = min(len(lum) for _px, lum in eyes)
     if fewest < 6:
@@ -3781,20 +3806,27 @@ def tint_gap(tints) -> float:
 
 
 def _match_irises(image, boxes, prompt):
-    """人物の目の色の直し（match_eye_color）。違う方の瞳の楕円の中だけ、画素の色を、もう片方の瞳の同じ明るさの所の色
-    （iris_tints）へ IRIS_MATCH の割合で寄せる。明るさはそのままなので、瞳孔・光・まつ毛の影は残る"""
+    """人物の目の色の直し（match_eye_color）。違う方の瞳の中だけ、画素の色を、もう片方の瞳の同じ明るさの所の色（iris_tints）へ
+    寄せる。明るさはそのままなので、瞳孔・光・まつ毛の影は残る。塗るのは、瞳の画素（iris_regions）だけ。
+    明らかに違う色（検品が崩れとする差）は、その全部をもう片方の色にする。瞳の縁の当てはめ（irises）は、縁の読めない絵で
+    何もせずに終わり、違う色の目をほとんど直せなかった（B-717）。
+    検品が崩れとしない小さな差は、縁を測れた瞳の楕円の中だけを、IRIS_MATCH の割合で寄せる。測れなければ変えない"""
     import numpy as np
     from PIL import Image
-    a = np.asarray(image.convert("RGB")).astype(np.float32)
     from atelier.qc import picture_flaws
+    a = np.asarray(image.convert("RGB")).astype(np.float32)
     rough = picture_flaws.iris_gap(image, boxes)
-    if rough.get("readable") and not rough["fitted"] and rough["diff"] < IRIS_SAME:
-        return image, 0   # 検品の測り方（円か塊）で同じ色の目は、時間の掛かる縁の当てはめをしない
-    rings = irises(image, boxes)
-    if rings is None:
-        return image, 0
-    inside = [_iris_weight(a.shape, e) for e in rings]
-    tints = iris_tints(a, [_iris_weight(a.shape, e, IRIS_CORE) for e in rings])
+    if not rough.get("readable") or rough["diff"] < IRIS_SAME:
+        return image, 0   # 同じ色の目は、時間の掛かる縁の当てはめをしない
+    inside = regions = iris_regions(image, boxes)
+    much = 1.0
+    tints = iris_tints(a, iris_cores(regions))
+    if not rough["bad"]:
+        rings = irises(image, boxes)
+        if rings is None:
+            return image, 0
+        # 楕円は上のまぶたの肌まで掛かることがある。瞳の画素と重なる所だけを塗る
+        inside, much = [_iris_weight(a.shape, e) * w for e, w in zip(rings, regions)], IRIS_MATCH
     if tints is None:
         return image, 0
     want = asked_eye_rgb(prompt)
@@ -3803,23 +3835,22 @@ def _match_irises(image, boxes, prompt):
         aim = (want - want.mean()) / max(float(_tint_room(want.mean())), 0.05)
         ref = int(np.argmin([np.linalg.norm(np.mean([c for _l, c in t], axis=0) - aim) for t in tints]))
     else:
-        # 楕円の大きさは両目で同じなので、色の濃い方に合わせる（薄い方に合わせると、瞳の赤い差し色が灰色に消えた）
+        # 色の濃い方に合わせる（薄い方に合わせると、瞳の赤い差し色が灰色に消えた）
         ref = int(np.argmax([np.linalg.norm(np.array([c for _l, c in rows]), axis=1).mean() for rows in tints]))
     lum = a.mean(2)
     aim = lum[..., None] + _tint_at(tints[ref], lum) * _tint_room(lum)[..., None]   # もう片方の瞳の、同じ明るさの所の色
     colored = np.clip((a.max(2) - a.min(2) - 6.0) / 12.0, 0.0, 1.0)   # 白い光と白目の映り込みには色を乗せない
-    out = np.clip(a + (aim - a) * (IRIS_MATCH * inside[1 - ref] * colored)[..., None], 0, 255).round()
-    done = Image.fromarray(out.astype(np.uint8))
-    # 明るさを変えないので瞳の形は同じ。直した後の差は同じ楕円で測る（当て直すと楕円が 1〜2 画素動き、直しと関係の無い差が混ざった）
-    _keep_irises(_iris_key(done, boxes), rings)
-    return done, int((np.abs(out - a).max(2) >= 1).sum())
+    if rough["bad"]:
+        colored = np.maximum(colored, np.clip((200.0 - lum) / 40.0, 0.0, 1.0))   # 片目だけ灰色の瞳にも色を乗せる
+    out = np.clip(a + (aim - a) * (much * inside[1 - ref] * colored)[..., None], 0, 255).round()
+    return Image.fromarray(out.astype(np.uint8)), int((np.abs(out - a).max(2) >= 1).sum())
 
 
 def match_eye_color(image, boxes, prompt: str = "", person: bool = False):
     """目の色の直し: 左右の目の囲みのうち、色の違う方の瞳の画素だけを、もう片方の瞳の色合い（色相と鮮やかさ）に寄せる。
     明るさは元のままにするので、瞳の陰・光・線は残る。模型で目を描き直すと顔が崩れた（REPORT_ONLY に置いていた訳）ので、
     純粋な操作にする。合わせる先は、頼みに目の色があればそれに近い目、無ければ瞳の画素の多い目（人物の絵では色の濃い目。どちらも私の推測）。
-    人物の絵（person）では、測った瞳の楕円（irises）の中だけを変え、測れなければ何もしない（前は囲みの中の暗い画素を全部瞳と
+    人物の絵（person）では、瞳の画素（iris_regions）だけを変え、瞳の画素が取れなければ何もしない（前は囲みの中の暗い画素を全部瞳と
     みたので、前髪の先を青く塗った。B-717）。瞳の画素の外は 1 画素も変えない。返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
