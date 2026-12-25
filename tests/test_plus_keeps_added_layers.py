@@ -100,6 +100,35 @@ class PlusKeepsAddedLayersTest(Flow):
         self.assertEqual(mine.image.pixelColor(10, 10), QColor(10, 200, 30))
         self.assertEqual(self.seen().tobytes(), guide.tobytes())
 
+    def test_what_was_added_during_the_first_stage_stays(self):
+        """描く前の並びを、最初の工程（構図ラフ）の筆を上げてから覚えたので、その間に足した物を前の絵の物として外した"""
+        def copy():
+            canvas = self.w.canvas
+            self.add_user_layer()
+            canvas.duplicate_layer()
+        for act, names in ((self.add_user_layer, ["USER"]), (self.take_background_out, ["背景を消した絵"]),
+                           (copy, ["USER", "USER のコピー"])):
+            with self.subTest(names):
+                guide = self.draw_and(act, "構図ラフ")
+                for name in names:
+                    self.assertEqual(self.names().count(name), 1, self.names())
+                self.assertFalse({"背景", "レイヤー 1"} & set(self.names()), self.names())
+                self.assertOnePerStage()
+                self.assertEqual(self.seen().tobytes(), guide.tobytes())
+
+    def test_the_layers_before_the_drawing_are_known_from_the_start(self):
+        """生成を待っている間（最初の工程が届く前）に足した物も残す。別の作品に替わったら、その作品の並びを前の絵の物とみる"""
+        w = self.w
+        w.canvas.new_canvas(64, 64)
+        w._pro_reset()
+        self.add_user_layer()
+        w._pro_put(Image.new("RGB", (64, 64), "white"), "構図ラフ")
+        self.assertEqual([layer.name for layer, _under in w._pro_added(w._pro_live())], ["USER"])
+        w._pro_reset()
+        w.canvas.new_canvas(64, 64)
+        w._pro_put(Image.new("RGB", (64, 64), "white"), "構図ラフ")
+        self.assertEqual(w._pro_added(w._pro_live()), [])
+
     def test_the_paper_before_the_drawing_is_still_replaced(self):
         """描く前の白紙のレイヤーは今まで通り外す。描いている間に元に戻す・やり直すをしても、足した物と取り違えない"""
         def act():
@@ -235,7 +264,7 @@ class PlusKeepsAddedLayersTest(Flow):
                 made = {"足す": "USER", "背景を消す": "背景を消した絵", "複製": " のコピー"}.get(name)
                 if made:   # 結果を待つ間に道具が立てた工程のレイヤーは数えない
                     theirs.update(x.uid for x in canvas.layers if x.uid not in before and x.name.endswith(made))
-        kinds = rng.sample(["線画", "清書", "塗り", "影", "明暗", "ハイライト"], 3)
+        kinds = rng.sample(["構図ラフ", "線画", "清書", "塗り", "影", "明暗", "ハイライト"], 3)
         return {(count if i else 1, kind): act for i, kind in enumerate(kinds)}, theirs, hidden, log
 
     def check_scrambled(self, seed, count=1):

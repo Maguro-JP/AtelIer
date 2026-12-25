@@ -142,7 +142,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self._pro_tool_used = False
         self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
-        self._pro_prior = None   # 描く前からあったレイヤーの番号（Layer.uid）。描き終わりの置き換えで外すのはこれだけ（_pro_added）
+        # 描く前からあったレイヤーの番号（Layer.uid）。描き終わりの置き換えで外すのはこれだけ（_pro_added）。描き始めに覚える。
+        # 最初の工程のレイヤーを置くとき（筆を上げたあと）に覚えると、構図ラフの間に足した物が前の絵の物に数えられて消えた（B-710）
+        canvas = getattr(self, "canvas", None)
+        self._pro_prior = frozenset(layer.uid for layer in canvas.layers) if canvas is not None else None
+        self._pro_prior_at = getattr(canvas, "document_epoch", None)   # 覚えたときの作品の番号。初めの 1 枚を置くまで持つ（_pro_put）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
         self._pro_last_kind = None   # この回で最後に届いた工程のレイヤーの種類。清書に入った移り目を見分ける（_retire_sketches）
 
@@ -268,7 +272,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # そのあと利用者が描いた物と、止めたあとに利用者が表示を替えた物は隠さない
             copy = kept.get(layer.uid, (0, None))[1]
             if copy is not None and not copy.visible and layer.visible and layer.seen_at < mark and layer.image.cacheKey() == copy.image.cacheKey():
-                layer.visible = False
+                layer.visible, layer.hid_for_result = False, copy.hid_for_result
         self._pro_paused[k] = (live, self._pro_paused[k][1], None, *self._pro_paused[k][3:])   # 利用者の 1 手を、描き終わりの置き換えの 1 手にまとめない
         canvas.rebuild()
         if hasattr(self, "_refresh_layers"):
@@ -308,7 +312,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             self._pro_layers, self._pro_src, self._pro_lost = dict(got[0]), dict(got[1]), list(lost)
             self._pro_left = dict(got[3]) if len(got) > 3 else {}
             self._pro_drawn = set(got[4]) if len(got) > 4 else set()
-            self._pro_prior = got[6] if len(got) > 6 else None
+            self._pro_prior, self._pro_prior_at = got[6] if len(got) > 6 else None, None
             self._pro_made = set(got[7]) if len(got) > 7 else set()
             from atelier.paint import pro_guard
             # 止めている間に消したレイヤーも渡す。再開したあとに元に戻すで戻ると、見張りが利用者のレイヤーとみて次の直しを断った
@@ -454,7 +458,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self._pro_layers,self._pro_src=live,sources
         self._pro_drawn=set(live)
         self._pro_undo=canvas.undo_stack[-1] if had and canvas.undo_stack else None
-        self._pro_prior=frozenset()   # 前の絵のレイヤーは、もう並びから外した
+        self._pro_prior,self._pro_prior_at=frozenset(),None   # 前の絵のレイヤーは、もう並びから外した
         self._pro_draw_on_layer=True
         self.project_path,self.source_path=None,None
         if hasattr(self,"_refresh_layers"):
@@ -658,6 +662,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                      _pro_lost=list(getattr(self, "_pro_lost", None) or []),
                      _pro_undo=getattr(self, "_pro_undo", None),
                      _pro_prior=getattr(self, "_pro_prior", None),
+                     _pro_prior_at=getattr(self, "_pro_prior_at", None),
                      _pro_tool=getattr(self, "_pro_tool", None),
                      _pro_draw_on_layer=getattr(self, "_pro_draw_on_layer", False))
 
@@ -1340,8 +1345,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # この回の初めの 1 枚。ここだけ「元に戻す」に積み、紙も同じ 1 手で足す
             canvas.snapshot_all()
             self._pro_undo = canvas.undo_stack[-1] if canvas.undo_stack else None
-            if getattr(self, "_pro_prior", None) is None:   # 元に戻すで描く前まで戻った回は、初めに覚えた並びのまま（途中で足した物を前の絵の物にしない）
+            # 描き始めに覚えた並びのまま使う（途中で足した物を前の絵の物にしない）。初めの 1 枚までに別の作品に替わっていれば覚え直す
+            if getattr(self, "_pro_prior", None) is None or getattr(self, "_pro_prior_at", None) not in (None, canvas.document_epoch):
                 self._pro_prior = frozenset(layer.uid for layer in canvas.layers)
+            self._pro_prior_at = None
             if pro.is_blank(qimage_to_pil_rgba(canvas.flatten())):
                 # 白いだけのキャンバスは、そのまま紙にする（紙を足さない）。新しく描く回は描き終えるとキャンバスを置き換えるので、
                 # 絵の大きさに合わせておく（余白や縦横の歪みの無い線を描ける）。元に戻すで前の大きさに戻る
