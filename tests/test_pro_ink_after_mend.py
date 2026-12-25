@@ -81,7 +81,8 @@ class InkAfterMendTest(unittest.TestCase):
         with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
             pro_stop.draw(painter, "1girl, solo", 7, raw.size, Path(d) / "s", checks=Checks, prefer_quality=True, say=say)
             files = [f for f in sorted((Path(d) / "s").glob("*.png")) if "layer" not in f.name and "確かめ" not in f.name]
-            lines = [Image.open(f).convert("RGB") for f in files if "線画" in f.name]
+            # 直しの有無は線の絵の数で見る。線画の締めに斜線を足した絵（B-720）は、直しではないので外す
+            lines = [Image.open(f).convert("RGB") for f in files if "線画" in f.name and "影の斜線" not in f.name]
             ink = Image.open([f for f in files if "清書" in f.name][0]).convert("RGB")
         self.assertEqual(mended, len(lines) > 1, "線画の直しの有無が、試験の形と違う")
         return lines[0], lines[-1], ink, masks
