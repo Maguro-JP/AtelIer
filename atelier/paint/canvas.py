@@ -337,6 +337,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         self.undo_stack: list[tuple] = []
         self._layer_bodies = weakref.WeakValueDictionary()   # レイヤーの番号 → 実物。消した・結合したレイヤーを元に戻すで戻すとき、同じ実物に戻す
         self.undo_names: list[str] = []
+        # 加工の結果を見せるために place_result が隠したレイヤー（番号 → そのときの put_backs）。利用者が隠した物と見分ける
+        self.hid_for_result: dict[int, int] = {}
         self.redo_names: list[str] = []
         self.redo_stack: list[tuple] = []
         # 窓の保存先（作業ファイル・開いた画像の道）を読む関数と戻す関数の組。窓が渡す（無いときは保存先を積まない）。
@@ -523,6 +525,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         else:
             if hide_below:   # 透過の結果: 下の絵を隠して透明の所を見せる（消さない。目の印で戻せ、元に戻すでも戻る）
                 for layer in self.layers:
+                    if layer.visible:
+                        self.hid_for_result[layer.uid] = layer.put_backs
                     layer.visible = False
             self.layers.append(Layer(name, img, path=str(path)))
         self.current = len(self.layers) - 1   # 置いた結果（一番上）を選ぶ
@@ -993,6 +997,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if 0 <= i < len(self.layers):
             if record and self.layers[i].visible != on:
                 self._push(("vis", i, self.layers[i].visible))
+            self.hid_for_result.pop(self.layers[i].uid, None)   # ここからは利用者の決めた表示
             self.layers[i].visible = on
             self.items[i].update()
 

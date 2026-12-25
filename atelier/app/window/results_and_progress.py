@@ -140,6 +140,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self._pro_tool_used = False
         self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
+        self._pro_prior = None   # 描く前からあったレイヤーの番号（Layer.uid）。描き終わりの置き換えで外すのはこれだけ（_pro_added）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
         self._pro_last_kind = None   # この回で最後に届いた工程のレイヤーの種類。清書に入った移り目を見分ける（_retire_sketches）
 
@@ -153,7 +154,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # 初めの 1 枚で積んだ「元に戻す」の 1 手も残す。残さないと、再開した回の描き終わりの置き換えがその 1 手にまとまらず
             # （_merge_pro_undo）、別の 1 手になって、元に戻す 1 回では置き換えだけが戻り、Pro のレイヤーが残った
             kept[k] = (dict(live), dict(getattr(self, "_pro_src", None) or {}), getattr(self, "_pro_undo", None),
-                       dict(getattr(self, "_pro_left", None) or {}))
+                       dict(getattr(self, "_pro_left", None) or {}), getattr(self, "_pro_prior", None))
             self._pro_paused = kept
 
     def _pro_paused_more(self, k: str):
@@ -175,6 +176,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if got:
             self._pro_layers, self._pro_src, self._pro_lost = dict(got[0]), dict(got[1]), {}
             self._pro_left = dict(got[3]) if len(got) > 3 else {}
+            self._pro_prior = got[4] if len(got) > 4 else None
             from atelier.paint import pro_guard
             # 止めている間に消したレイヤーも渡す。再開したあとに元に戻すで戻ると、見張りが利用者のレイヤーとみて次の直しを断った
             pro_guard.adopt(self.canvas, list(got[0].values()))
@@ -315,6 +317,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             canvas.rebuild()
         self._pro_layers,self._pro_src=live,sources
         self._pro_undo=canvas.undo_stack[-1] if had and canvas.undo_stack else None
+        self._pro_prior=frozenset()   # 前の絵のレイヤーは、もう並びから外した
         self._pro_draw_on_layer=True
         self.project_path,self.source_path=None,None
         if hasattr(self,"_refresh_layers"):
@@ -506,6 +509,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         prior = dict(_pro_layers=dict(getattr(self, "_pro_layers", {}) or {}),
                      _pro_src=dict(getattr(self, "_pro_src", {}) or {}),
                      _pro_undo=getattr(self, "_pro_undo", None),
+                     _pro_prior=getattr(self, "_pro_prior", None),
                      _pro_tool=getattr(self, "_pro_tool", None),
                      _pro_draw_on_layer=getattr(self, "_pro_draw_on_layer", False))
 
@@ -1005,6 +1009,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                             partial = Image.fromarray(film_where(drawn), "RGBA")   # 途中で止めた影・明暗も明度の膜だけ（#449）
                         canvas.snapshot_all()
                         canvas.layers.append(Layer(f"途中（Plus・{kind}）", qimage_from_pil(partial)))
+                        if outer._pro_prior is not None:   # 描けなかった枚の途中の絵は、次の枚の描き終わりに残さない
+                            outer._pro_prior |= {canvas.layers[-1].uid}
                         canvas.rebuild()
                         receipt["partial"] = shown.copy()
                     elif mask.getbbox():
@@ -1183,6 +1189,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # この回の初めの 1 枚。ここだけ「元に戻す」に積み、紙も同じ 1 手で足す
             canvas.snapshot_all()
             self._pro_undo = canvas.undo_stack[-1] if canvas.undo_stack else None
+            self._pro_prior = frozenset(layer.uid for layer in canvas.layers)
             if pro.is_blank(qimage_to_pil_rgba(canvas.flatten())):
                 # 白いだけのキャンバスは、そのまま紙にする（紙を足さない）。新しく描く回は描き終えるとキャンバスを置き換えるので、
                 # 絵の大きさに合わせておく（余白や縦横の歪みの無い線を描ける）。元に戻すで前の大きさに戻る
@@ -1212,6 +1219,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             for name in pro.hide_for(kind, live, keep_ink=keep_ink):
                 if name in live:
                     live[name].visible = False
+                    canvas.hid_for_result.pop(live[name].uid, None)   # 工程の決まりで隠した物は、描き終わりに出し直さない
             layer = Layer(kind, blank(*size))
             rank = pro.KINDS.index(kind)
             above = [live[k] for k in pro.KINDS[rank + 1:] if k in live]
@@ -1343,21 +1351,35 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             canvas.snapshot_all(whole=replace)
         if replace:
             canvas._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない（place_result の置き換えと同じ）
-            size = final.size
-            resized = size != canvas.size_px()
+            size, canvas_size = final.size, canvas.size_px()
+            resized = size != canvas_size
             paper = live.get(pro.PAPER) or Layer(pro.PAPER, blank(*size, QColor("white")))
             if resized:
                 paper.image = blank(*size, QColor("white"))
             stack = [paper] + [live[k] for k in pro.KINDS if k in live]
+            added = self._pro_added(live)
             if resized:   # 線は元の工程の絵から、新しい大きさで作り直す（縮めた線を引き伸ばさない）
                 for k in pro.LINE_KINDS:
                     if k in live and k in src:
                         self._set_layer_image(live[k], pro.line_layer(pro.fit(src[k], size), mono=k in pro.PENCIL_KINDS))
+            for layer, under in added:   # 描いている間の並びのまま、すぐ下にあった工程のレイヤーの上に戻す
+                if resized:
+                    self._refit_added(layer, canvas_size, size)
+                at = next((i for i, x in enumerate(stack) if x is under), 0)
+                stack.insert(at + 1, layer)
             canvas.layers = stack
             live[pro.PAPER] = paper
+            if self._pro_prior is not None:   # 2 枚目の絵では、1 枚目に足した物も前の絵の物
+                self._pro_prior = frozenset(layer.uid for layer, _under in added)
             canvas.set_selection(None)
         else:
             size, resized = canvas.size_px(), False
+        if not stopped:
+            # 描いている間の「背景を消す」などが結果を見せるために隠した工程のレイヤーを出す（利用者が隠した物は出さない）。
+            # 隠れたままだと、仕上げを隠したときに塗りも影も無い絵になった（B-710）
+            for layer in live.values():
+                if canvas.hid_for_result.pop(layer.uid, None) == layer.put_backs and not layer.visible:
+                    layer.visible = True
         picture = pro.fit(final, size)
         if not pro.has_color(live) and not stopped:
             # 線で終わる頼み: 最後の絵は線の絵。一番上の線（清書があれば清書、無ければ線画）のレイヤーを最後の線にし、
@@ -1377,7 +1399,14 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         shown = paint.visible if paint is not None else True
         if paint is not None:
             paint.visible = False
+        # 仕上げより上に利用者が足したレイヤーは、下の見え方に入れない（入れると、そのレイヤーの分だけ仕上げの色がずれる）
+        over = canvas.layers[next((i for i, x in enumerate(canvas.layers) if x is paint), len(canvas.layers)):] if replace else []
+        over = [x for x in over if x is not paint and x.visible]
+        for x in over:
+            x.visible = False
         below = qimage_to_pil(canvas.flatten())
+        for x in over:
+            x.visible = True
         content = pro.paint_layer(picture, below, exact=exact_color)
         if paint is None and content.getbbox() is not None and not stopped:
             # 今のレイヤーだけでは最後の絵と見え方が違う所（紙が白でない線の絵など）が残った。違う所だけを置いて合わせる
@@ -1412,6 +1441,36 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         elif reveal:
             self._reveal_placed(before)
         return True
+
+    def _pro_added(self, live: dict) -> list:
+        """描いている間に足されたレイヤー（加工の結果、利用者のレイヤー）と、それぞれのすぐ下にある工程のレイヤーの組。上から順。
+        描き終わりの置き換えは前の絵のレイヤーを外す物で、描いている間に足した物まで外すと、元に戻すにも残らず消えた（B-710）。
+        描く前の並びが分からない回は空（前と同じく、紙と工程のレイヤーだけにする）"""
+        prior = getattr(self, "_pro_prior", None)
+        if prior is None:
+            return []
+        work = {layer.uid for layer in getattr(self.canvas, "_phase_layers", [])}   # 工程の絵の隠したレイヤーは、道具が足した物
+        got, under = [], None
+        for layer in self.canvas.layers:
+            if any(layer is x for x in live.values()):
+                under = layer
+            elif layer.uid not in prior and layer.uid not in work:
+                got.append((layer, under))
+        return got[::-1]
+
+    @staticmethod
+    def _refit_added(layer, old: tuple, new: tuple):
+        """描いている間に足したレイヤーを、描き終わりの絵の大きさ new に合わせる。工程の絵はキャンバス old の真ん中に縦横比を保って
+        収めてある（pro.fit）ので、その四角を切り出して広げ、絵の同じ所に重なるようにする"""
+        from PySide6.QtCore import Qt
+        k = min(old[0] / new[0], old[1] / new[1])
+        w, h = max(1, round(new[0] * k)), max(1, round(new[1] * k))
+
+        def refit(image):
+            return image.copy((old[0] - w) // 2, (old[1] - h) // 2, w, h).scaled(*new, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        layer.image = refit(layer.image)
+        if layer.mask is not None:
+            layer.mask = refit(layer.mask)
 
     def _fold_pro_undo(self) -> bool:
         """止めた回で、この回の初めの 1 手（描く前の並び）のあとに積んだ並びの手を、その 1 手にまとめる。
