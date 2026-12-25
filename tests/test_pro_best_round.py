@@ -149,3 +149,15 @@ class ProBestRoundTest(TestCase):
                                     ("ゴミがある（{} 個）", 40, 4), ("地平線が傾いている（{} 度）", 9, 3)):
             with self.subTest(text=text):
                 self.assertGreater(phases._severity([text.format(worse)]), phases._severity([text.format(better)]))
+
+    def test_unread_and_more_flaws_always_weigh_more(self):
+        """読めない骨組みは、読めた骨の崩れより重い。光の無い目が増えたら、前より明るくても重い"""
+        blind = "骨組みが読めない（顔と両肩の点が読めません。体の点 {}/17）"
+        for n in (9, 14, 16):
+            self.assertGreater(phases._severity([blind.format(n)]),
+                               phases._severity(["骨の長さの比が外れている（left_elbow 2.8）", "骨の長さの比が外れている（right_knee 2.6）"]))
+            self.assertTrue(phases._broken_by_mend("手", {"by_item": {"骨組みの比": ["骨の長さの比が外れている（left_elbow 2.8）"]}},
+                                                   {"by_item": {"骨組みの比": [blind.format(n)]}}))
+        for one, two in ((0, 199), (120, 190), (150, 180)):
+            self.assertTrue(phases._broken_by_mend("手", {"by_item": {"目の光": [f"目の光が無い（{one}）"]}},
+                                                   {"by_item": {"目の光": [f"目の光が無い（{two}）"] * 2}}))

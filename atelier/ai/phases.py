@@ -641,7 +641,15 @@ def _shortfall(text: str):
     from atelier.ai import phase_tools as pt
     least = (("縮めると主役が目立たない（", pt.SHRINK_CONTRAST, 1.0), ("水に光が無い（", pt.WATER_LIGHT_LEAST, 1.0),
              ("葉につやが無い（", pt.LEAF_GLOSS_LEAST, 1.0), ("遠近の収束が無い（", pt.VANISH_ANGLE_LEAST, 1.0),
-             ("目の光が無い（", pt.CATCHLIGHT, 0.05), ("骨組みが読めない（", 17, 1.0))   # 目の光は明るさ（0〜255）なので 10 までに縮める
+             ("骨組みが読めない（体の点", 17, 1.0))
+    if text.startswith("骨組みが読めない（顔と両肩"):
+        # 要る点（顔・両肩）が欠けた絵は、ほかの点が何個あっても骨組みを確かめられない。読めた骨のどの崩れよりも重くする
+        # （点の数で測ると、16 点読めて顔の読めない絵が、骨の比の 1 件より軽くなり、読めない絵を採った）
+        return UNREAD_HAND
+    m = re.search(r"目の光が無い（(\d+(?:\.\d+)?)", text)
+    if m:
+        # 明るさの差（0〜200）は 5 までに縮め、1 つごとに 6 を足す。光の無い目が増えたら、明るさに関わらず必ず重くなる
+        return 6.0 + max(0.0, pt.CATCHLIGHT - float(m[1])) * 0.025
     for word, want, scale in least:
         m = re.search(re.escape(word) + r"[^0-9）-]*(-?\d+(?:\.\d+)?)", text)
         if m:
