@@ -88,19 +88,32 @@ class StorageMoveMixin:
         失敗した絵は元の場所に残し、前の保存先として覚えておく（あとでもう一度移せる）"""
         from atelier.files import storage
         store = self.settings.store
+        lib = self.library
 
         def work():
-            return storage.move([Path(d) for d in dirs], [Path(p) for p in loose], Path(dst))
+            return storage.move([Path(d) for d in dirs], [Path(p) for p in loose], Path(dst), on_copied=lib.note_move)
+
+        def settle(moved):
+            """移し終えた絵に、ライブラリーの行と履歴を付いて行かせ、一覧を並べ直す（途中で並べ直した一覧には、移した絵が出ていない）"""
+            lib.repath(moved)
+            lib.follow_moves(close=True)
+            self._repath_history(moved)
+            panel = getattr(self, "library_panel", None)
+            if panel is not None and lib is self.library:
+                panel.refresh()
 
         def done(result):
             if isinstance(result, BaseException):
                 for d in dirs:
                     storage.remember(store, d)
-                self.notify("絵を移せませんでした", "error", f"{result}。元の場所の絵はそのままです")
+                moved = {src: to for src, to in lib.moves().items() if not Path(src).exists()}
+                settle(moved)
+                n = sum(1 for p in moved if Path(p).suffix.lower() in storage.MEDIA)
+                self.notify(f"{n} 枚を移した所で止まりました" if n else "絵を移せませんでした", "error",
+                            f"{result}。残りの絵は元の場所にそのままあります" if n else f"{result}。元の場所の絵はそのままです")
                 return
             moved, failed = result["moved"], result["failed"]
-            self.library.repath(moved)
-            self._repath_history(moved)
+            settle(moved)
             left = [d for d in dirs if Path(d).is_dir() and storage.has_media(d)]
             storage.forget(store, [d for d in dirs if d not in left])
             for d in left:

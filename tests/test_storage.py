@@ -6,6 +6,7 @@
 - 未完成の絵は完成の絵と同じ場所に、未完成の印を付けて同じ一覧に出る
 - 保存先を変えて「移す」を選ぶと全部移り、1 枚も失われない。写しかけのファイルが残らない
 - 「移さない」を選んだあとでも、メニューの「前の保存先の絵を移す」で移せる
+- 移している途中で一覧が並べ直されても、途中で止まっても閉じても、評価・言葉が残る
 - 1 回保存して増えるファイルは 1 つだけ
 どれも一時ディレクトリの中で行う。
 """
@@ -343,6 +344,95 @@ class WindowMoveTest(unittest.TestCase):
         self.assertEqual(storage.previous_dirs(self.w.settings.store), [])
         self.assertEqual(len(self.w.library.listing()), 6)
         self.assertTrue(all(storage.under(i["path"], self.new) for i in self.w.library.listing()))
+
+    def _start_half_move(self, fail: BaseException | None = None):
+        """全部の絵に「好き」を付けて引っ越しを始め、3 枚を移し終えた所で待たせる。続ける合図（Event）を返す"""
+        import threading
+        import time
+        for row in self.w.library.listing():
+            self.w.library.rate(row["id"], 1)
+        half, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+        real, done = storage.move_one, []
+
+        def slow(*args, **kw):
+            if len(done) == 3:
+                half.set()
+                go.wait(60)
+                if fail is not None:
+                    raise fail
+            out = real(*args, **kw)
+            done.append(out)
+            return out
+        self.enterContext(mock.patch.object(storage, "move_one", side_effect=slow))
+        self.w.settings.set("output_dir", str(self.new))
+        self.w.move_storage([self.old], [], self.new)
+        end = time.monotonic() + 60
+        while not half.is_set() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(len(done), 3)
+        return go
+
+    def _tag_while_moving(self):
+        """移し終えた絵に言葉を付ける（一覧が並べ直される）。付けた作品の id を返す"""
+        import time
+        row = next(i for i in self.w.library.listing() if not Path(i["path"]).is_file())
+        self.w.library_panel.tag(row["id"], "blue")
+        end = time.monotonic() + 30
+        while row["id"] in self.w.library_panel._tag_wait and time.monotonic() < end:
+            self.qapp.processEvents()
+            time.sleep(0.01)
+        return row["id"]
+
+    def _assert_records(self, lib, tagged=None):
+        rows = lib.listing()
+        self.assertEqual([i["rating"] for i in rows], [1] * 6)
+        self.assertEqual(len({storage._key(i["path"]) for i in rows}), 6)
+        self.assertTrue(all(Path(i["path"]).is_file() for i in rows))
+        if tagged:
+            self.assertEqual(lib.get(tagged)["tags"], ["blue"])
+
+    def test_refresh_while_moving_keeps_ratings_and_tags(self):
+        from tests.test_draw import wait_bg
+        go = self._start_half_move()
+        tagged = self._tag_while_moving()
+        go.set()
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self._assert_records(self.w.library, tagged)
+        self._assert_records(Library(self.w.library.root), tagged)
+        self.assertEqual(self.w.library_panel.works.count(), 6)   # 途中で並べ直した一覧にも、移した絵が全部戻る
+        self.assertFalse(self.w.library.moves_log.exists())
+
+    def test_a_move_that_breaks_halfway_keeps_ratings_and_tags(self):
+        from tests.test_draw import wait_bg
+        go = self._start_half_move(MemoryError("途中で止まった"))
+        tagged = self._tag_while_moving()
+        go.set()
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self._assert_records(self.w.library, tagged)
+        self.assertEqual(storage.previous_dirs(self.w.settings.store), [self.old])
+        self.assertEqual(self.w.library_panel.works.count(), 6)
+
+    def test_closing_while_moving_keeps_ratings(self):
+        """引っ越しの終わりを待ち切れずに閉じ、裏の糸が動いている間に開き直しても、評価は絵に付いて行く"""
+        import threading
+        go = self._start_half_move()
+        root, queue = self.w.library.root, self.w._io_queue
+        with mock.patch.object(type(self.w), "wait_io"):   # 待つ期限（30 秒）が過ぎた形
+            self.w.close()
+        again = Library(root)
+        again.sync(self.new)
+        self._assert_records(again)
+        go.set()
+        waiting = threading.Thread(target=queue.join, daemon=True)
+        waiting.start()
+        waiting.join(60)
+        self.assertFalse(waiting.is_alive())
+        again.sync(self.new)   # 開き直したあとに移し終えた残りの分
+        self._assert_records(again)
+        self._assert_records(Library(root))
 
 
 if __name__ == "__main__":
