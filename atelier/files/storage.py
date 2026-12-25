@@ -244,8 +244,9 @@ def _free(target: Path) -> Path:
     raise FileExistsError(f"移す先の名前が見つかりません: {target}")
 
 
-def move_one(src: Path, target: Path) -> Path:
-    """1 つを移す。写す → 比べる → 元を消す。写しが元と違えば写しを消して元を残す（絵は失わない）"""
+def move_one(src: Path, target: Path, on_copied=None) -> Path:
+    """1 つを移す。写す → 比べる → 元を消す。写しが元と違えば写しを消して元を残す（絵は失わない）。
+    on_copied(元, 先) は、元を消す直前に呼ぶ。元を消せなければ、絵は元の場所のままなので (先, 元) でもう一度呼ぶ"""
     target.parent.mkdir(parents=True, exist_ok=True)
     target = _free(target)
     part = target.with_name(target.name + PART)
@@ -263,7 +264,14 @@ def move_one(src: Path, target: Path) -> Path:
     except BaseException:
         part.unlink(missing_ok=True)
         raise
-    src.unlink()
+    if on_copied:
+        on_copied(src, target)
+    try:
+        src.unlink()
+    except OSError:
+        if on_copied:
+            on_copied(target, src)
+        raise
     return target
 
 
@@ -281,9 +289,9 @@ def _prune(root: Path):
             pass
 
 
-def move(sources, loose, dst, on_step=None) -> dict:
+def move(sources, loose, dst, on_step=None, on_copied=None) -> dict:
     """前の保存先の絵を新しい保存先へ全部移す。返すのは moved（元 → 先の対応）と failed（元、理由）。
-    失敗した物は元の場所に残る"""
+    失敗した物は元の場所に残る。on_copied は move_one に渡す（途中で止まっても、移し終えた分が分かるように控える口）"""
     dst = Path(dst)
     dst.mkdir(parents=True, exist_ok=True)
     sweep(dst)
@@ -297,7 +305,7 @@ def move(sources, loose, dst, on_step=None) -> dict:
         nonlocal done
         out = None
         try:
-            out = move_one(src, target)
+            out = move_one(src, target, on_copied)
             moved[str(src)] = str(out)
         except OSError as e:
             failed.append((str(src), str(e)))

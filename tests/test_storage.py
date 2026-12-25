@@ -6,6 +6,7 @@
 - 未完成の絵は完成の絵と同じ場所に、未完成の印を付けて同じ一覧に出る
 - 保存先を変えて「移す」を選ぶと全部移り、1 枚も失われない。写しかけのファイルが残らない
 - 「移さない」を選んだあとでも、メニューの「前の保存先の絵を移す」で移せる
+- 移している途中で一覧が並べ直されても、途中で止まっても閉じても、評価・言葉が残る
 - 1 回保存して増えるファイルは 1 つだけ
 どれも一時ディレクトリの中で行う。
 """
@@ -43,6 +44,11 @@ def _files(root: Path) -> dict[str, str]:
         if p.is_file():
             out[p.relative_to(root).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
     return out
+
+
+def _logs(lib: Library) -> list[Path]:
+    """置き場に残っている引っ越しの控え"""
+    return sorted(lib.root.glob("moves*.jsonl"))
 
 
 class DefaultPlaceTest(unittest.TestCase):
@@ -343,6 +349,427 @@ class WindowMoveTest(unittest.TestCase):
         self.assertEqual(storage.previous_dirs(self.w.settings.store), [])
         self.assertEqual(len(self.w.library.listing()), 6)
         self.assertTrue(all(storage.under(i["path"], self.new) for i in self.w.library.listing()))
+
+    def _start_half_move(self, fail: BaseException | None = None):
+        """全部の絵に「好き」を付けて引っ越しを始め、3 枚を移し終えた所で待たせる。続ける合図（Event）を返す"""
+        import threading
+        import time
+        for row in self.w.library.listing():
+            self.w.library.rate(row["id"], 1)
+        half, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+        real, done = storage.move_one, []
+
+        def slow(*args, **kw):
+            if len(done) == 3:
+                half.set()
+                go.wait(60)
+                if fail is not None:
+                    raise fail
+            out = real(*args, **kw)
+            done.append(out)
+            return out
+        self.enterContext(mock.patch.object(storage, "move_one", side_effect=slow))
+        self.w.settings.set("output_dir", str(self.new))
+        self.w.move_storage([self.old], [], self.new)
+        end = time.monotonic() + 60
+        while not half.is_set() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(len(done), 3)
+        return go
+
+    def _tag_while_moving(self):
+        """移し終えた絵に言葉を付ける（一覧が並べ直される）。付けた作品の id を返す"""
+        import time
+        row = next(i for i in self.w.library.listing() if not Path(i["path"]).is_file())
+        self.w.library_panel.tag(row["id"], "blue")
+        end = time.monotonic() + 30
+        while row["id"] in self.w.library_panel._tag_wait and time.monotonic() < end:
+            self.qapp.processEvents()
+            time.sleep(0.01)
+        return row["id"]
+
+    def _assert_records(self, lib, tagged=None):
+        rows = lib.listing()
+        self.assertEqual([i["rating"] for i in rows], [1] * 6)
+        self.assertEqual(len({storage._key(i["path"]) for i in rows}), 6)
+        self.assertTrue(all(Path(i["path"]).is_file() for i in rows))
+        if tagged:
+            self.assertEqual(lib.get(tagged)["tags"], ["blue"])
+
+    def test_refresh_while_moving_keeps_ratings_and_tags(self):
+        from tests.test_draw import wait_bg
+        go = self._start_half_move()
+        tagged = self._tag_while_moving()
+        go.set()
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self._assert_records(self.w.library, tagged)
+        self._assert_records(Library(self.w.library.root), tagged)
+        self.assertEqual(self.w.library_panel.works.count(), 6)   # 途中で並べ直した一覧にも、移した絵が全部戻る
+        self.assertEqual(_logs(self.w.library), [])
+
+    def test_a_move_that_breaks_halfway_keeps_ratings_and_tags(self):
+        from tests.test_draw import wait_bg
+        go = self._start_half_move(MemoryError("途中で止まった"))
+        tagged = self._tag_while_moving()
+        go.set()
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self._assert_records(self.w.library, tagged)
+        self.assertEqual(storage.previous_dirs(self.w.settings.store), [self.old])
+        self.assertEqual(self.w.library_panel.works.count(), 6)
+
+    def test_closing_while_moving_keeps_ratings(self):
+        """引っ越しの終わりを待ち切れずに閉じ、裏の糸が動いている間に開き直しても、評価は絵に付いて行く"""
+        import threading
+        go = self._start_half_move()
+        root, queue = self.w.library.root, self.w._io_queue
+        with mock.patch.object(type(self.w), "wait_io"):   # 待つ期限（30 秒）が過ぎた形
+            self.w.close()
+        again = Library(root)
+        again.sync(self.new)
+        self._assert_records(again)
+        go.set()
+        waiting = threading.Thread(target=queue.join, daemon=True)
+        waiting.start()
+        waiting.join(60)
+        self.assertFalse(waiting.is_alive())
+        again.sync(self.new)   # 開き直したあとに移し終えた残りの分
+        self._assert_records(again)
+        self._assert_records(Library(root))
+
+    def _move_with_one_locked(self):
+        """全部に「好き」を付けて移す。2026-12-10/0.png だけは、ほかのアプリが開いていて元を消せない。(元, 残った写し) を返す"""
+        from tests.test_draw import wait_bg
+        for row in self.w.library.listing():
+            self.w.library.rate(row["id"], 1)
+        src, copy = (d / "2026-12-10" / "0.png" for d in (self.old, self.new))
+        real = Path.unlink
+
+        def unlink(p, *a, **kw):
+            if p == src:
+                raise PermissionError(f"使用中です: {p}")
+            return real(p, *a, **kw)
+        self.w.settings.set("output_dir", str(self.new))
+        with mock.patch.object(Path, "unlink", unlink):
+            self.w.move_storage([self.old], [], self.new)
+            wait_bg(self.qapp, self.w)
+            wait_bg(self.qapp, self.w)
+        self.assertTrue(src.is_file() and copy.is_file())
+        return src, copy
+
+    def test_a_picture_that_could_not_be_removed_keeps_its_rating(self):
+        from tests.test_draw import wait_bg
+        src, copy = self._move_with_one_locked()
+        copy.unlink()
+        away = self.old.with_name("unplugged")
+        self.old.rename(away)
+        self.w.library_panel.refresh()
+        self.w.library_panel.refresh()
+        away.rename(self.old)
+        self.w.move_storage([self.old], [], self.new)
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self.assertFalse(src.exists())
+        self._assert_records(self.w.library)
+
+    def test_the_rating_of_a_later_picture_does_not_go_to_the_copy(self):
+        src, copy = self._move_with_one_locked()
+        lib = self.w.library
+        _png(src, color="navy")   # 同じ名前の別の絵
+        lib.sync(self.old)
+        row = next(i for i in lib.listing() if storage.same(i["path"], src))
+        lib.rate(row["id"], -1)
+        src.unlink()
+        self.w.library_panel.refresh()
+        self.assertEqual([i["path"] for i in lib.listing() if i["rating"] == -1], [])
+
+    def _move_twice_and_close(self, last: Path):
+        """old → new → last と続けて頼み、終わりの知らせが画面に届く前に閉じて、開き直したライブラリーを返す"""
+        for row in self.w.library.listing():
+            self.w.library.rate(row["id"], 1)
+        root = self.w.library.root
+        self.w.move_storage([self.old], [], self.new)
+        self.w.move_storage([self.new], [], last)
+        self.w._io_queue.join()
+        self.w.close()
+        return Library(root)
+
+    def test_moving_there_and_back_leaves_no_trace(self):
+        lib = self._move_twice_and_close(self.old)
+        self._assert_records(lib)
+        self.assertEqual(_logs(lib), [])
+        (self.old / "2026-12-10" / "0.png").unlink()
+        lib.sync(self.old)
+        self.assertEqual(len(lib.listing()), 5)
+
+    def test_two_moves_in_a_row_are_followed_to_the_end(self):
+        last = self.d / "last"
+        lib = self._move_twice_and_close(last)
+        lib.sync(last)
+        self._assert_records(lib)
+
+    def test_an_unreadable_index_is_not_overwritten_by_an_unfinished_move(self):
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        storage.move([self.old], [], self.new, on_copied=lib.note_move)   # 索引を直す前に閉じた形
+        before, real = lib.index.read_bytes(), Path.read_text
+
+        def locked(p, *a, **kw):
+            if p == lib.index:
+                raise PermissionError("使用中です")
+            return real(p, *a, **kw)
+        with mock.patch.object(Path, "read_text", locked):
+            self.assertEqual(Library(lib.root).listing(), [])
+        self.assertEqual(lib.index.read_bytes(), before)
+        again = Library(lib.root)
+        again.sync(self.new)
+        self._assert_records(again)
+
+    def test_ratings_follow_after_the_index_was_rebuilt_from_a_broken_one(self):
+        from tests.test_draw import wait_bg
+        lib = self.w.library
+        lib.index.write_text("{壊れた", encoding="utf-8")
+        self.w.library = lib = Library(lib.root)
+        self.assertEqual(lib.listing(), [])
+        lib.sync(self.old)
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        self.w.settings.set("output_dir", str(self.new))
+        self.w.move_storage([self.old], [], self.new)
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self._assert_records(lib)
+
+    def test_moves_noted_at_the_same_clock_tick_keep_their_order(self):
+        """時計の刻みが粗いと、続けて書いた控えの時刻が同じになる。写しと元のどちらが先の名前でも、書いた順にたどる"""
+        import time
+        for old, new in (("a", "z"), ("z", "a")):
+            with self.subTest(old=old, new=new):
+                src, copy = _png(self.d / old / "1.png"), _png(self.d / new / "1.png")
+                lib = Library(self.d / f"lib-{old}")
+                lib.add_work(str(src))
+                with mock.patch.object(time, "time_ns", return_value=1):
+                    lib.note_move(src, copy)
+                    lib.note_move(copy, src)   # 元を消せなかった
+                lib.follow_moves()
+                self.assertEqual(lib.listing()[0]["path"], str(src))
+
+    def test_an_index_that_cannot_be_saved_after_a_move_does_not_break_the_window(self):
+        from tests.test_draw import wait_bg
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        self.w.settings.set("output_dir", str(self.new))
+        with mock.patch.object(Library, "save", side_effect=OSError("空きがありません")):
+            self.w.move_storage([self.old], [], self.new)
+            wait_bg(self.qapp, self.w)
+            wait_bg(self.qapp, self.w)
+            self.w.library_panel.refresh()
+            self.w.library_panel.refresh()
+            self.assertEqual(self.w.library_panel.works.count(), 6)
+            self.assertEqual(self.notes.count("ライブラリーの一覧を保存できませんでした"), 1)
+        self._assert_records(lib)
+        self._assert_records(Library(lib.root))   # 保存できないまま閉じても、控えから付いて行く
+        self.assertEqual(_logs(lib), [])
+
+    def test_a_note_written_while_another_window_clears_the_log_is_kept(self):
+        """閉じた窓の裏の糸（別の処理のこともある）が控えを書いている間に、開き直した側が控えを片付けても、書いた分を失わない"""
+        import subprocess
+        import threading
+        lib = self.w.library
+        src, dst = self.old / "2026-12-10" / "1.png", self.new / "1.png"
+        code = ("import sys; from atelier.files.library import Library; "
+                "Library(sys.argv[1]).note_move(sys.argv[2], sys.argv[3])")
+        other, writers = Library(lib.root), []
+
+        def by_thread():
+            writers.append(threading.Thread(target=other.note_move, args=(src, dst)))
+            writers[-1].start()
+            writers[-1].join(1)
+
+        def by_process():
+            writers.append(subprocess.Popen([sys.executable, "-c", code, str(lib.root), str(src), str(dst)], cwd=ROOT))
+            try:
+                writers[-1].wait(4)
+            except subprocess.TimeoutExpired:
+                pass
+        for name, write in (("同じ処理", by_thread), ("別の処理", by_process)):
+            with self.subTest(name):
+                lib.note_move(self.old / "x.png", self.new / "x.png")
+                lib.end_moves()
+                logs = _logs(lib)
+                real, writers[:] = Path.unlink, []
+
+                def unlink(p, *a, **kw):
+                    if p in logs and not writers:
+                        write()   # 読み終えてから消すまでの間
+                    return real(p, *a, **kw)
+                with mock.patch.object(Path, "unlink", unlink):
+                    lib.follow_moves()
+                self.assertTrue(writers)
+                (writers[0].join if name == "同じ処理" else writers[0].wait)(30)
+                self.assertIn("1.png", "".join(p.read_text(encoding="utf-8") for p in _logs(lib)))
+                for p in _logs(lib):
+                    p.unlink()
+
+    def test_a_blocked_lock_place_does_not_slow_the_move(self):
+        """控えのために何かを待たない。前の作りの鍵の置き場がフォルダーで塞がれていても、移動も画面も止まらない"""
+        import time
+        from tests.test_draw import wait_bg
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        (lib.root / "moves.lock").mkdir()
+        self.w.settings.set("output_dir", str(self.new))
+        start = time.monotonic()
+        self.w.move_storage([self.old], [], self.new)
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self.assertLess(time.monotonic() - start, 5)   # 鍵を待つ作りでは 70 秒かかった
+        self._assert_records(lib)
+        self._assert_records(Library(lib.root))
+
+    def _blocked_logs(self, name):
+        """控えのファイルに、name（open、unlink など）だけができない形"""
+        real = getattr(Path, name)
+
+        def blocked(p, *a, **kw):
+            if p.name.startswith("moves"):
+                raise PermissionError(f"使用中です: {p}")
+            return real(p, *a, **kw)
+        return mock.patch.object(Path, name, blocked)
+
+    def test_a_log_that_cannot_be_removed_is_not_followed_twice(self):
+        """消せずに残った控えで、あとから同じ名前で入った別の絵の評価を、前に移した絵へ付けない（開き直しても）"""
+        with self._blocked_logs("unlink"), self._blocked_logs("write_bytes"):
+            src, copy = self._move_with_one_locked()
+            self.assertTrue(_logs(self.w.library))
+            later = [src, self.old / "2026-12-10" / "1.png"]   # 元を消せなかった絵と、移し終えた絵の、前の道
+            for p in later:
+                _png(p, color="navy")
+            lib = Library(self.w.library.root)
+            lib.sync(self.old)
+            for p in later:
+                lib.rate(next(i for i in lib.items if storage.same(i["path"], p))["id"], -1)
+            for p in later:
+                p.unlink()
+            for lib in (lib, Library(lib.root)):
+                lib.sync(self.new)
+                self.assertEqual([i["path"] for i in lib.items if i["rating"] == -1], [])
+                self.assertEqual(sorted(i["rating"] for i in lib.items), [0, 1, 1, 1, 1, 1])
+
+    def _strip_placed(self, lib):
+        """前の版が書いた一覧（行に番号が無い）にする"""
+        import json
+        rows = json.loads(lib.index.read_text(encoding="utf-8"))
+        for row in rows:
+            row.pop("placed", None)
+        lib.index.write_text(json.dumps(rows), encoding="utf-8")
+
+    def test_a_picture_added_by_an_older_version_does_not_follow_a_leftover_log(self):
+        """途中で落ちた控えが残ったまま、前の版で同じ名前の別の絵を足して評価しても、その評価は元の道の絵に付いたまま"""
+        lib = Library(self.w.library.root)
+        storage.move([self.old], [], self.new, on_copied=lib.note_move)   # 終わりの印の無い控え
+        src = self.old / "2026-12-10" / "1.png"
+        lib = Library(lib.root)
+        lib.sync(self.new)
+        self.assertTrue(_logs(lib))
+        _png(src, color="navy")
+        lib.sync(self.old)
+        lib.rate(next(i for i in lib.items if storage.same(i["path"], src))["id"], -1)
+        self._strip_placed(lib)
+        for _ in range(2):
+            lib = Library(lib.root)
+            self.assertEqual([i["path"] for i in lib.items if i["rating"] == -1], [str(src)])
+        src.unlink()
+        lib.sync(self.old)
+        self.assertEqual([i["path"] for i in lib.items if i["rating"] == -1], [])
+
+    def test_a_list_of_an_older_version_follows_its_first_move(self):
+        """前の版の一覧（行に番号が無い）でも、移したあとと、写し終えて元を消す前のどちらで開き直しても、評価は付いて行く"""
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        self._strip_placed(lib)
+        writer, seen = Library(lib.root), []
+
+        def note(src, dst):
+            writer.note_move(src, dst)
+            if not seen:   # 元がまだある間に、別の窓が開いて一覧を保存する
+                seen.append(Library(lib.root))
+                seen[0].save()
+        storage.move([self.old], [], self.new, on_copied=note)
+        again = Library(lib.root)
+        again.sync(self.new)
+        self._assert_records(again)
+
+    def test_a_copy_listed_before_its_note_becomes_one_row(self):
+        """写しができてから控えを書くまでの間に、別の窓が写しを新しい絵として並べても、同じ絵の行を 2 つ残さない"""
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        writer, other = Library(lib.root), Library(lib.root)
+
+        seen = {}
+
+        def note(src, dst):
+            other.sync(self.new)
+            seen.update({i["id"]: i["path"] for i in other.items if storage.same(i["path"], dst)})
+            writer.note_move(src, dst)
+        storage.move([self.old], [], self.new, on_copied=note)
+        other.sync(self.new)
+        self._assert_records(other)
+        self._assert_records(Library(lib.root))
+        shown, path = next(iter(seen.items()))
+        other.rate(shown, -1)   # 画面がまだ覚えている、捨てた行の ID で付けた評価
+        self.assertEqual([i["rating"] for i in Library(lib.root).items if storage.same(i["path"], path)], [-1])
+
+    def _move_onto_an_old_row(self, forget):
+        """新しい保存先の 0.png に、好き以外の記録の付いた行を作って forget でファイルを消し、「いまいち」の 0.png をそこへ移す。
+        どちらの行の記録も、付けたままかを見る"""
+        import shutil
+        from tests.test_draw import wait_bg
+        lib = self.w.library
+        b = _png(self.new / "2026-12-10" / "0.png", color="navy")
+        old_id = lib.add_work(str(b))["id"]
+        lib.rate(old_id, -2)
+        lib.set_tags(old_id, ["other"], note="別の絵のメモ")
+        lib.set_verdict(old_id, "unfinished", "手が変")
+        forget(shutil, b)
+        mine = next(i["id"] for i in lib.items if storage.same(i["path"], self.old / "2026-12-10" / "0.png"))
+        lib.rate(mine, -1)
+        self.w.settings.set("output_dir", str(self.new))
+        self.w.move_storage([self.old], [], self.new)
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        for lib in (lib, Library(lib.root)):
+            row, other = lib.get(mine), lib.get(old_id)
+            self.assertTrue(storage.same(row["path"], b))
+            self.assertEqual((row["rating"], row["tags"], row["note"], row["verdict"]), (-1, [], "", None))
+            self.assertEqual((other["rating"], other["tags"], other["note"], other["verdict"]),
+                             (-2, ["other"], "別の絵のメモ", "unfinished"))
+
+    def test_a_row_of_an_unseen_folder_does_not_change_the_moved_picture(self):
+        """フォルダーごと見えなくなって索引に残った行の道へ、別の評価の絵を移しても、移した絵の評価は変わらない"""
+        self._move_onto_an_old_row(lambda shutil, b: shutil.rmtree(b.parent))
+
+    def test_a_row_of_another_removed_picture_does_not_change_the_moved_one(self):
+        """アプリの外で消した別の絵の行が残っている道へ移しても、その評価・タグ・メモ・判定は移した絵に付かない"""
+        self._move_onto_an_old_row(lambda shutil, b: b.unlink())
+
+    def test_a_log_that_cannot_be_written_keeps_the_ratings(self):
+        from tests.test_draw import wait_bg
+        with self._blocked_logs("open"):
+            go = self._start_half_move()
+            tagged = self._tag_while_moving()
+            go.set()
+            wait_bg(self.qapp, self.w)
+            wait_bg(self.qapp, self.w)
+        self._assert_records(self.w.library, tagged)
+        self._assert_records(Library(self.w.library.root), tagged)
 
 
 if __name__ == "__main__":

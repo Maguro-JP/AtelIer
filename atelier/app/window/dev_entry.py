@@ -28,10 +28,16 @@ def apply(window) -> None:
         action.deleteLater()
         window._dev_action = None
     if not on:
-        dialog = getattr(window, "_dev_dialog", None)
-        if dialog is not None:
-            dialog.close()
-            window._dev_dialog = None
+        close(window)
+
+
+def close(window) -> None:
+    """開いている試験の窓を閉じる。問い合わせ中なら、描画モデルの処理も止まる（本体の窓を閉じるときにも呼ぶ）"""
+    dialog = getattr(window, "_dev_dialog", None)
+    if dialog is not None:
+        dialog.close()
+        if getattr(window, "_dev_dialog", None) is dialog:   # Esc で隠れていた窓には closeEvent が届かない
+            dialog.shut()
 
 
 def open_dialog(window):

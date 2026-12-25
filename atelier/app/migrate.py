@@ -214,8 +214,10 @@ def _retarget_favorites(home: Path, moved: dict[str, str]):
 
 def merge_library(src: Path, home: Path, places=None) -> tuple[int, int]:
     """CharacterDesigner のライブラリーの一覧と学習セットを AtelIer の一覧に足す。(足した行, 写した絵) を返す"""
-    from atelier.files.library import _normalize
+    from atelier.files.library import Library, _normalize
     places = list(places or [src])
+    if Library(home / "library").unread:   # 壊れていれば、ここで中身を残して戻す
+        raise OSError("ライブラリーの一覧を今は読めないので、足していません。しばらくしてから、もう一度引き継いでください")
     rows = _normalize(_read_list(src / "library" / "index.json") + _read_list(src / STRAY / "library" / "index.json"))
     index = home / "library" / "index.json"
     have = _normalize(_read_list(index))
