@@ -98,6 +98,7 @@ class Job(QObject):
         # 窓が前の枚の知らせを後から受け取ると、後の枚の状態で前の枚を分けていた。置き場ごとに控え、窓が受け取るときに取る
         self.completions: dict[str, dict] = {}
         self.tid = None   # 走っている裏の糸の番号。緊急停止がここへ Stopped を投げ込む
+        self.held: list[str] = []   # 検品で保留になった枚の記録の鍵。窓が、終わったときに「再開」を出すかを決める
         self.checks = []   # 描いた 1 枚ごとの (検品を通ったか, 残った崩れ)。窓が描き終えたあとに読む
         self._last_preview = 0.0
         self._wait_for_drafts = False
@@ -291,7 +292,9 @@ class Job(QObject):
         # 工程に分けて描いた絵か（Pro モード）を、絵を渡す前にここへ控える。窓は置くときにこれも見る（_pro_drawing）。
         # 描き手の工程の記録は次の枚を描き始めると戻るので、枚数が 2 枚以上の回では、窓が前の枚を置く前に消えていることがある
         self.phased = bool(getattr(self.studio, "last_phases", None))
-        self.completions[str(path)] = self._completion()
+        done = self.completions[str(path)] = self._completion()
+        if (done["asked"] or {}).get("key"):
+            self.held.append(done["asked"]["key"])
         self.one.emit(prompt, str(path))
 
     def _completion(self) -> dict:

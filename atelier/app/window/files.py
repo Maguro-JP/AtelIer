@@ -512,6 +512,13 @@ class FilesMixin:
             pausekeep.put_last(k)
         self.offer_paused(quiet=quiet)
 
+    def _offer_after_halt(self, job):
+        """止めた回のあとの「再開」。始めたときに隠したボタンを、残っている記録があれば出し直す。止めた回で保留になった枚があるときも出す。
+        ここでは描き始めない。止めた件も進めなかった件ではないので、順は変えない"""
+        self._resumed = None
+        if self.activity.resume_tool.isHidden() or getattr(job, "held", None):
+            self.offer_paused(quiet=True)
+
     def resume_paused(self, k: str) -> bool:
         """残した件を続きから始める。工程に分けて描く回は、同じ頼み・種・模型で呼び直すと phases.py が残した工程から続ける"""
         from atelier.files import pause_keep as pausekeep

@@ -579,8 +579,10 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if (self.undo_stack and self.undo_stack[-1][0] != "all") or self.redo_stack:
             self.snapshot_all()
         cur_layer = self.layers[self.current] if 0 <= self.current < len(self.layers) else None
-        for old in getattr(self, "_phase_layers", []):
-            self.layers[:] = [l for l in self.layers if l is not old]   # 実物で見分ける（同じ名前・同じ絵のレイヤーと取り違えない）
+        old = getattr(self, "_phase_layers", [])
+        rest = [l for l in self.layers if not any(l is x for x in old)]   # 実物で見分ける（同じ名前・同じ絵のレイヤーと取り違えない）
+        if rest:   # 利用者がほかを全部消して前の回の分だけを残していれば、それが利用者の絵。外すと絵が消え、大きさも 0×0 になる（B-740）
+            self.layers[:] = rest
         w, h = self.size_px()
         added = []
         for name, path in items:

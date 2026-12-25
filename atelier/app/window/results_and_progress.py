@@ -1860,6 +1860,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             self.activity.end(end)
         self.stop_button.setEnabled(False)
         self.button.setEnabled(True)
+        if hasattr(self, "_offer_after_halt"):
+            self._offer_after_halt(obj)
         return True
 
     def finish_threads_before_close(self, wait_ms: int = 5000) -> bool:
@@ -1897,6 +1899,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             if obj is not None:
                 obj.deleteLater()
         self._zombies = left
+        if self.thread is None and not self.activity.resume_tool.isHidden():
+            self.offer_paused(quiet=True)   # 止めた一括生成などの記録は裏の片付けで消える。消えた記録の「再開」を残さない
         gc.collect()
         torch = sys.modules.get("torch")
         if torch is not None:
@@ -1985,6 +1989,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 self.offer_paused()
         elif getattr(getattr(self, "job", None), "resume", False):
             self._offer_after_resume()   # 続きが失敗しても、残っている記録の「再開」を出し直す（始めたときに隠している）
+        elif getattr(getattr(self, "job", None), "held", None):
+            self.offer_paused(quiet=True)   # あとの枚で落ちても、先に保留になった枚の「再開」を出す
         stop = "止め" in why and "一時停止" not in why
         self.say(why)
         if not stop:
