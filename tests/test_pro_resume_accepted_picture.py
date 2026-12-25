@@ -439,9 +439,88 @@ class ProResumeAcceptedPictureTest(Flow):
         self._put_stage("アタリ",40)
         self.assertEqual([n for n in self._names() if n.startswith("アタリ")],["アタリ（前）","アタリ"])
 
+    def _tracking_faults(self):
+        """追跡と画面の食い違い: 追跡の名前と違う名前の工程のレイヤー、追跡に無い工程のレイヤー"""
+        from atelier.paint import pro_layers as pro
+        live=self.w._pro_live()
+        return [f"{k}={l.name}" for k,l in live.items() if k!=pro.PAPER and l.name!=k]+ \
+               [f"追跡に無い {l.name}" for l in self.w.canvas.layers if pro.rank(l.name) is not None and live.get(l.name) is not l]
+
+    def test_a_later_stage_is_put_back_above_the_stage_the_user_got_back(self):
+        """B-690: 消したまま先へ進んだ工程が、元に戻すで戻った回は、足し戻す後の工程をその上に置く。利用者のレイヤーの並びは変えない"""
+        c=self.w.canvas
+        kinds=("構図ラフ","アタリ","線画","清書","塗り","影")
+        for n in range(1,5):
+            for more in range(1,6-n):
+                for paint in (False,True):
+                    with self.subTest(kill=kinds[n],more=more,paint=paint):
+                        self._begin_stages(kinds[:n+1])
+                        self._draw_own()
+                        old=self.w._pro_live()[kinds[n]]
+                        self._delete(kinds[n])
+                        for name in kinds[n+1:n+1+more]:
+                            self._put_stage(name,40)
+                        def act():
+                            while not any(l is old for l in c.layers):
+                                c.undo()
+                            if paint:
+                                self._pick("自分")
+                                c.snapshot()
+                                c.layers[c.current].image.setPixelColor(30,30,QColor("#d02020"))
+                        before=[x[0] for x in self._pause_and_resume(act)]
+                        self.assertEqual([x for x in self._stage_names() if "（直し" not in x],list(kinds[:n+1+more]))
+                        self.assertEqual([x for x in self._names() if x in before],before)
+                        self.assertEqual(self._tracking_faults(),[])
+
+    def test_tracking_follows_the_names_after_a_redrawn_hidden_stage(self):
+        """B-690: 隠した工程を描き直して前の物が「（前）」になった回を、元に戻してから再開しても、追跡は画面の名前と合い、次の筆が 2 枚目を立てない"""
+        c=self.w.canvas
+        for name in ("線画","清書","塗り"):
+            for undo in (0,1,2,3):
+                for paint in (False,True):
+                    with self.subTest(name=name,undo=undo,paint=paint):
+                        self._begin_stages(("構図ラフ","アタリ","線画","清書","塗り"))
+                        self._panel_toggle(self._names().index(name))
+                        self._put_stage(name,40)
+                        self.assertIn(f"{name}（前）",self._names())
+                        self._put_stage("影",50)
+                        def act():
+                            for _ in range(undo):
+                                c.undo()
+                            if paint:
+                                self._draw_own()
+                        self._pause_and_resume(act)
+                        self.assertEqual(self._tracking_faults(),[])
+                        self._put_stage(name,60)
+                        names=self._stage_names()
+                        self.assertEqual(len(names),len(set(names)),names)
+                        self.assertEqual(self._tracking_faults(),[])
+
+    def test_rebuilt_stages_stay_tracked_after_an_undo_and_a_redo(self):
+        """B-690: 途中保存から組み直した直後に、元に戻す・やり直すを押しても、組み直した工程のレイヤーを続きの物として追う"""
+        c,w=self.w.canvas,self.w
+        self._begin_stages(("構図ラフ","線画","清書","塗り"))
+        lines={}
+        for n,name in enumerate(("線画","清書")):
+            lines[name]=Image.new("RGB",(64,80),"white")
+            ImageDraw.Draw(lines[name]).line((5,20+n*20,58,20+n*20),fill="black",width=2)
+        w._pro_restore_snapshot({"image":Image.new("RGB",(64,80),(90,120,130)),"layers":lines})
+        names=self._names()
+        self.assertEqual(self._tracking_faults(),[])
+        c.undo()
+        c.redo()
+        self.assertEqual(self._names(),names)
+        self.assertEqual(self._tracking_faults(),[])
+        self._put_stage("影",30)
+        self.assertEqual(self._names()[:len(names)],names)
+        self.assertEqual(self._names().count("紙"),1)
+        self.assertEqual(self._tracking_faults(),[])
+
     def test_random_edits_while_paused_keep_one_layer_per_stage(self):
-        """B-690: 止める前後の操作を乱数（種は固定）で並べても、再開したとき、同じ工程名の重複・工程の欠け・利用者の物の消失・例外が無い"""
+        """B-690: 止める前後の操作を乱数（種は固定）で並べても、再開したとき、同じ工程名の重複・工程の欠け・利用者の物の消失・例外が無い。
+        後の工程は前の工程の上にあり、追跡は画面のレイヤーと合う"""
         import random
+        from atelier.paint import pro_layers as pro
         c=self.w.canvas
         kinds=("構図ラフ","アタリ","線画","清書","塗り","影")
         faults,added=[],0
@@ -500,8 +579,10 @@ class ProResumeAcceptedPictureTest(Flow):
             here={l.uid:(l.visible,bytes(l.image.constBits())) for l in c.layers}
             # 欠けてよいのは、利用者が消した工程（消す前の並びが、元に戻すに残っている）だけ
             lack=[k for k,uid in paused.items() if k not in names and uid not in deleted]
-            if twice or lack or any(here.get(uid)!=look for uid,look in seen.items()):
-                faults.append((seed,"重複",twice,"欠け",lack,"利用者の物",[u for u,x in seen.items() if here.get(u)!=x],log))
+            ranks=[pro.rank(n) for n in names if pro.rank(n) is not None]
+            off=self._tracking_faults()+([] if ranks==sorted(ranks) else [f"工程の順 {names}"])   # 利用者は並びを動かしていない
+            if twice or lack or off or any(here.get(uid)!=look for uid,look in seen.items()):
+                faults.append((seed,"重複",twice,"欠け",lack,"追跡と順",off,"利用者の物",[u for u,x in seen.items() if here.get(u)!=x],log))
         self.assertEqual(faults,[])
         self.assertGreater(added,20,"消えた工程を足す場面をほとんど通っていない")
 

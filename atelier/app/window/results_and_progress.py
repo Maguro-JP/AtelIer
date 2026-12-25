@@ -292,6 +292,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                      if x.uid in at and me is not None and pro.rank(name) is not None and pro.rank(name) < me]
             place = max(under, default=None)
         place = len(canvas.layers) if place is None else place
+        # 止めたときには無く、元に戻すで戻った工程（消したまま先へ進んだ塗りなど）は、止めたときの並びに目印が無い。工程の順でその上か下に置く。
+        # 見ないと、影が戻った塗りの下に隠れた
+        me = pro.rank(kind)
+        back = [(pro.rank(name), at[x.uid]) for name, x in here.items() if x.uid in at and x.uid not in order and pro.rank(name) is not None]
+        if me is not None:
+            place = min([place, *(i for rank, i in back if rank > me)])
+            place = max([place, *(i + 1 for rank, i in back if rank < me)])
         if place <= canvas.current:
             canvas.current += 1   # 利用者が選んでいるレイヤーを選んだままにする
         return place
@@ -461,25 +468,32 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         got = getattr(self, "_pro_layers", None) or {}
         # 消えた工程のレイヤー（種類, レイヤー, 工程の絵）。元に戻すで戻れば覚えに戻す。消えている間に同じ種類のレイヤーを新しく
         # 立てても捨てない（元に戻すを続けると、新しい物が消えて前の物が戻る。捨てると戻った物が追跡から外れた。B-695）
-        lost = list(getattr(self, "_pro_lost", None) or [])
-        live = {k: l for k, l in got.items() if any(l is x for x in self.canvas.layers)}
-        src = {k: v for k, v in (getattr(self, "_pro_src", None) or {}).items() if k in live}
-        lost += [(k, l, (getattr(self, "_pro_src", None) or {}).get(k)) for k, l in got.items() if k not in live]
-        self._pro_lost = []
-        for k, l, image in lost:
-            if k not in live and any(l is x for x in self.canvas.layers):
-                live[k] = l
-                if image is not None:
-                    src[k] = image
-            else:
+        sources = getattr(self, "_pro_src", None) or {}
+        known = [(k, l, sources.get(k)) for k, l in got.items()] + list(getattr(self, "_pro_lost", None) or [])
+        here = {x.uid: x for x in self.canvas.layers}
+        live, src, self._pro_lost, moved = {}, {}, [], []
+        for k, l, image in known:
+            now = here.get(l.uid)
+            if now is None:
                 self._pro_lost.append((k, l, image))
-        for k in [k for k in live if "（前" in k]:
-            # 描き直しで「アタリ（前）」に変えた名前が元に戻すで戻った。追跡の名前も戻す（戻さないと、次の筆が「アタリ」をもう 1 枚立てた）
+                continue
+            if now is not l:
+                moved.append(now)   # 絵が丸ごと替わる手を戻してやり直すと、同じレイヤーが別の実物になる
+            if any(now is x for x in live.values()):
+                continue
+            # 隠した工程を描き直すと前の物は「塗り（前）」に改名され、元に戻す・やり直すで名前だけが行き来する。追跡も今の名前に合わせる
+            # （合わせないと、次の筆が「塗り」をもう 1 枚立てた）。利用者が付けた名前には合わせない
             stage = k.partition("（前")[0]
-            if live[k].name == stage and stage not in live:
-                live[stage] = live.pop(k)
-                if k in src:
-                    src[stage] = src.pop(k)
+            k = now.name if now.name == stage or now.name.startswith(f"{stage}（前") else k
+            if k in live:
+                self._pro_lost.append((k, now, image))
+                continue
+            live[k] = now
+            if image is not None:
+                src[k] = image
+        if moved:
+            from atelier.paint import pro_guard
+            pro_guard.adopt(self.canvas, moved)   # 見張りにも、Pro が立てたレイヤーとして覚え直させる
         # 種類の名前と数だけで比べると、新しい「塗り」が消えて前の「塗り」が戻った回に覚えを書き換えず、次に読んだときに両方を失った
         if len(live) != len(got) or any(got.get(k) is not l for k, l in live.items()):
             self._pro_layers, self._pro_src = live, src
