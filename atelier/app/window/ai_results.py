@@ -28,6 +28,8 @@ class AiResultsMixin:
         self._one_state = done.pop(str(path), None) if isinstance(done, dict) else None
         try:
             self._on_one(prompt, path)
+            if self._one_state is not None and hasattr(job, "received"):
+                job.received(self._one_state.get("seed"), asked=bool(self._one_state.get("asked")))
         finally:
             self._one_state = None
 
@@ -884,6 +886,8 @@ class AiResultsMixin:
     def finish(self):
         if self._stale():
             return
+        if getattr(getattr(self, "_worker", None), "record_by_window", False):
+            self._worker._drop_resumed()   # 終わりまで描いた。描けなかった枚の記録も、前と同じくここで片付ける
         try:
             self._finish()
         except Exception as e:   # noqa: BLE001  終わりの片付けで落ちても、窓を「描いている途中」のまま残さない
@@ -1036,6 +1040,10 @@ class AiResultsMixin:
                      else placed),
                     on_click=lambda: (self.panels["history"][0].show(), self.activity.tabs.setCurrentIndex(0)))
         self._end("未完成" if undone or failed else "できました")
+        if getattr(job, "resume", False):   # 続きが終わっても、ほかの続き（まだ描いていない枚など）が残っていれば「再開」を出し直す
+            self._offer_after_resume(ask["key"] if undone and held else None)
+        elif getattr(job, "held", None) and not undone:   # 最後の枚は描けても、途中の枚が保留で残っている（B-742）
+            self.offer_paused(quiet=True)
 
     def make_chibi(self):
         """今の絵を、ちびキャラ（頭の大きなデフォルメ）に描き直して、新しいレイヤーに重ねる"""

@@ -370,6 +370,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         n = max([pro.mend_no(k) for k in [*live, *(x.name for x in canvas.layers)] if k.startswith(f"{kind}（直し")], default=0) + 1
         name = f"{kind}（直し）" if n == 1 else f"{kind}（直し{n}）"
         layer = Layer(name, blank(*canvas.size_px()))
+        base = live.get(kind)
+        layer.mend_of = base.uid if base is not None else 0
         if kind == "アタリ":
             hand_ink.start(layer)
         pro.insert_layer(canvas, pro.insert_at(canvas.layers, live, name), layer)
