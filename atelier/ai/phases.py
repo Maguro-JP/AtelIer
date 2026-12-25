@@ -2662,12 +2662,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         fresh, major = keep_weights(figure_ink.every_line(source), source)
         return ink_splice.splice(layout[0], layout[1], fresh, major, around)
 
-    def missed_lines(reference, paths, size):
+    def missed_lines(reference, paths, size, figure=True):
         """足す線: 元絵の人の線のうち、paths（size の大きさの道）から離れた所（trace_lines.missed）を size の大きさにした物
         （兜の格子、鍔、輪郭の切れ目のような短い線）"""
         from atelier.ai import trace_lines
         sx, sy = reference.width / size[0], reference.height / size[1]
-        found = trace_lines.missed(reference, [[(p[0] * sx, p[1] * sy) for p in path] for path in paths])
+        found = trace_lines.missed(reference, [[(p[0] * sx, p[1] * sy) for p in path] for path in paths], figure=figure)
         return [[(p[0] / sx, p[1] / sy) for p in path] for path in found]
 
     def reference_lines_at(reference, size):
@@ -2758,7 +2758,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = keep_weights(traced, canvas)
         grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
         if cleanup:
-            paths = list(paths) + missed_lines(ink_reference(), paths, canvas.size)   # 線画の道が落とした短い線も清書で引く
+            paths = list(paths) + missed_lines(ink_reference(), paths, canvas.size, figure=False)   # 線画の道が落とした短い線も清書で引く
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
             scene_strokes.ink(canvas, paths, tool, major_count=major)
         strokes = in_medium(strokes)

@@ -1,5 +1,5 @@
 """線画が、線だけで形の分かる絵になるか。元の絵で続いている縁が線の途中で切れないこと、部屋の物の縁が灰色で残らないこと、
-鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733、B-743〜B-747）。
+鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733、B-743〜B-749）。
 
 どれも、元の絵に無い線と、影と光の境の線を足さないことと対で見る。"""
 import os
@@ -294,6 +294,37 @@ class NoShadeEdgeTest(unittest.TestCase):
         dark, = trace_lines._shade_of(image, [[(float(v), 199.5) for v in range(120, 280)]])
         self.assertGreater(dark.mean(), 0.9)
 
+    def test_a_pale_lit_leg_has_no_line_round_the_light(self):
+        """白く光った肌と、落ちた影の中の赤い肌は色相が違うが、同じ脚の中なら影の境。脚の外の輪郭は、部位分けがはみ出していても線（B-748）"""
+        image = Image.new("RGB", (400, 400), (232, 200, 170))
+        pen = ImageDraw.Draw(image)
+        pen.rectangle([100, 0, 299, 199], fill=(243, 152, 140))
+        pen.rectangle([100, 200, 299, 399], fill=(255, 240, 226))
+        image = image.filter(ImageFilter.GaussianBlur(1.5))
+        parts = np.zeros((400, 400), np.uint8)
+        parts[:, 94:306] = 12
+        key = part_labels._key(image)
+        part_labels._SEG[key] = Image.fromarray(parts)
+        self.addCleanup(part_labels._SEG.pop, key, None)
+        shade, side = trace_lines._shade_of(image, [[(float(v), 199.5) for v in range(120, 280)], [(99.5, float(v)) for v in range(20, 180)]])
+        self.assertGreater(shade.mean(), 0.9)
+        self.assertLess(side.mean(), 0.1)
+
+    def test_a_cast_shadow_on_a_leg_is_not_taken_for_a_drawn_line(self):
+        """影の側がわずかに暗く縁取られ、描かれた線と読まれても、脚に落ちた影の形は引かない。膝のしわ（両脇が同じ明るさ）は引く（B-749）"""
+        image = Image.new("RGB", (400, 400), (255, 240, 226))
+        ImageDraw.Draw(image).rectangle([0, 0, 400, 199], fill=(243, 152, 140))
+        image = image.filter(ImageFilter.GaussianBlur(1.5))
+        parts = np.full((400, 400), 12, np.uint8)
+        key = part_labels._key(image)
+        part_labels._SEG[key] = Image.fromarray(parts)
+        self.addCleanup(part_labels._SEG.pop, key, None)
+        shade, crease = [(120.0, 199.0), (280.0, 199.0)], [(120.0, 300.0), (160.0, 310.0)]
+        self.assertEqual(trace_lines._without_limb_light(image, [shade, crease]), [crease])
+        with mock.patch.object(trace_lines, "drawn_and_edges", return_value=(np.zeros((400, 400), bool), np.zeros((400, 400), bool), [shade, crease])):
+            got, _ = trace_lines.paths(image, scale=1)
+        self.assertFalse([p for p in got if abs(p[0][1] - 199) < 8 and abs(p[-1][1] - 199) < 8])
+
     def test_a_highlight_edge_is_not_added_as_a_missed_line(self):
         """塗りの照りの縁は、清書が足す「引いていない線」に数えない（B-744）"""
         image = Image.new("RGB", (400, 400), (226, 190, 176))
@@ -309,6 +340,18 @@ class NoShadeEdgeTest(unittest.TestCase):
             got = trace_lines.missed(image, [])
         self.assertEqual(len(got), 1)
         self.assertLess(max(q[1] for q in got[0]), 100)
+
+    def test_a_finger_before_a_plain_wall_is_not_taken_for_a_highlight(self):
+        """灰色の壁の前の指は、壁と同じ色味で中が明るいが、照りではない（部位分けが無くても輪郭を引く。B-744）"""
+        image = Image.new("RGB", (400, 400), (182, 169, 164))
+        ImageDraw.Draw(image).rounded_rectangle([180, 180, 200, 260], 10, fill=(244, 222, 214))
+        image = image.filter(ImageFilter.GaussianBlur(1))
+        truth = np.zeros((400, 400), bool)
+        truth[190:250, 180] = truth[190:250, 200] = truth[180, 190] = True
+        for a in np.radians(np.arange(180, 361)):
+            truth[int(round(190 + 10 * np.sin(a))), int(round(190 + 10 * np.cos(a)))] = True
+        with mock.patch.object(trace_lines, "drawn_truth", return_value=truth):
+            self.assertEqual(len(trace_lines.missed(image, [])), 1)
 
     def test_a_line_does_not_turn_back_round_a_tip(self):
         """髪の束の先のように縁が鋭く折れる所を回り込まない（回り込むと、隣の線と絡んだ鉤や輪になる。B-745）"""

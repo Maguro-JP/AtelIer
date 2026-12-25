@@ -73,7 +73,14 @@ LIGHT_TINT = 25.0     # 色味の無い色の影は、彩度がこれより小�
 LIGHT_BLUE = -10.0    # 影とみない寒色は、b がこれより小さいはっきりした青だけ（頬の赤みの縁を線にしない。私の推測）
 BLUSH_LIGHT = 78.0   # 肌の赤みとみる暗い側の明るさ（Lab の L）の下限（私の推測）
 LIMBS = (12, 13, 14, 15)   # 部位分け（part_labels.seg）の脚と腕の番号
+GLOSSY = (2, 11, *LIMBS)  # 照りの出る所（部位分けの髪・顔・手足の番号）
+GLOSS_LIGHT = 35.0   # 照りの外側を肌とみる明るさ（Lab の L）と彩度の下限。灰色の壁は彩度 9〜10、暗い棚は明るさ 8〜27 だった（私の推測）
+GLOSS_SKIN = 20.0
 LIMB_LIGHT = 74.0    # 光の当たった所の縁とみる、暗い側の肌の明るさ（Lab の L）の下限（私の推測）
+LIMB_SHADE = 64.0    # 照りの側にも黄みが残っていて肌と分かるときの、暗い側の下限。落ちた影の中の肌は 65〜73 だった（絵 19 枚からの私の推測）
+LIMB_FAR = 10.0      # 同じ手足の中かを確かめる、線から両脇への距離（画素。部位分けのはみ出しは 4〜8 画素だった。私の推測）
+LIMB_STEP = 8.0      # 手足に落ちた影の境とみる、両脇の明るさの差（Lab の L）の下限。膝のしわは、両脇がほとんど同じ明るさ（私の推測）
+LIMB_LEAST = (0.027, 0.045)   # これより小さい線（割合、短い辺。脚、腕）は触らない。腕には手も入り、手のひらと親指の付け根のしわは形の線（私の推測）
 BLUSH_TINT = 25.0     # 肌の赤みとみる両脇の色の差（a・b）の上限（私の推測）
 LIGHT_ONLY = 8.0      # 色味の無い色と寒色の境で、色の差（a・b）が明るさの差よりこれ以上大きければ影とみない（私の推測）
 LIGHT_RATIO = 0.62    # 暗い側と明るい側の明るさの比（L+5 の比）がこれより大きい段だけを影とみる。もっと大きな段は物の境
@@ -300,7 +307,7 @@ def paths(reference, figure=True, scale=None, scene=False, carry=True):
     _, edges, strokes = drawn_and_edges(reference, scale)
     # 描かれた線は、画素の段を消すだけでそのまま引く。前は、長さで捨てる・影の境として切る・揺れをならすの 3 つを描かれた線にも掛け、
     # 鼻と口を捨て、髪の線を切り、指先を角の間の直線にして尖らせていた
-    lines = _link(strokes, CORE_GAP * unit, CORE_TURN)
+    lines = _link(_without_limb_light(reference, strokes) if figure else strokes, CORE_GAP * unit, CORE_TURN)
     along = CORE_ALONG if scale > 1 else None
     lines = _link(_trim_doubles(lines, (w, h), near=CORE_DOUBLE * scale, shortest=CORE_LEAST,
                                 along=along), CORE_GAP * unit, CORE_TURN)   # 1 本の線の脇を並んで走る 2 本目を切る
@@ -1377,8 +1384,12 @@ def _light_points(lines, lab, body, labels, ink=None):
         level |= (labels[ya, xa] > 0) & (labels[yb, xb] > 0)
     same &= level   # 人物と背景の境は形の輪郭
     if labels is not None:
+        # 部位分けは数画素だけ背景へはみ出すので、暗い影まで認めるのは、もっと離れた両脇も同じ手足の所だけ（手足の外の輪郭を切らない）
+        fa, fb = labels[cell(r + LIMB_FAR * n)], labels[cell(r - LIMB_FAR * n)]
+        sure = body[ya, xa] & body[yb, xb] & np.isin(fa, LIMBS) & (fa == fb)
         # 腕と脚の肌の、光の当たった所の縁。白く飛んだ肌は色味が無いので、色相を比べる見方では別の物の境に見える
-        same |= np.isin(labels[ya, xa], LIMBS) & np.isin(labels[yb, xb], LIMBS) & (lo[:, 0] > LIMB_LIGHT)
+        same |= np.isin(labels[ya, xa], LIMBS) & np.isin(labels[yb, xb], LIMBS) & (
+            lo[:, 0] > np.where((np.minimum(hi[:, 2], lo[:, 2]) > LIGHT_GRAY) & sure, LIMB_SHADE, LIMB_LIGHT))
         same &= labels[ya, xa] == labels[yb, xb]   # 部位の違う境（顔と髪、服の重なり）は線
     if ink is not None:
         yc, xc = cell(r)
@@ -1468,6 +1479,52 @@ def _shade_of(reference, spots, scene=False):
         x, y = np.rint(np.asarray(spot, np.float64)).astype(int).T
         room = np.asarray(labels)[y.clip(0, h - 1), x.clip(0, w - 1)] == 0
         out.append(light & (soft | ~room | (_step_across(spot, sharp, SOFT_WIDE) < ROOM_LEAST)))
+    return out
+
+
+def _without_limb_light(reference, lines):
+    """描かれた線と読んだ物から、手足の肌に落ちた影と光の境だけを除く。濃い影の縁は、影の側がわずかに暗い筋になるので、描かれた線と
+    読まれ、太ももに落ちたスカートの影の形が線画に残った。髪や布の中は、しわや毛の束と見分けられないので触らない"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter, map_coordinates
+    from skimage.color import rgb2lab
+
+    from atelier.ai import phase_tools as pt
+
+    labels = pt.parts_known(reference)
+    if labels is None or not np.isin(labels, LIMBS).any():
+        return lines
+    labels = np.asarray(labels)
+    lab = rgb2lab(np.asarray(reference.convert("RGB"), np.float32) / 255.0)
+    if labels.shape != lab.shape[:2]:
+        return lines
+    lab = np.stack([gaussian_filter(lab[..., c], 1.0) for c in range(3)], -1)
+    h, w = labels.shape
+    out = []
+    for line in lines:
+        spot = np.asarray(_dense([p[:2] for p in line]), np.float64)
+        x, y = np.rint(spot).astype(int).T
+        at = labels[y.clip(0, h - 1), x.clip(0, w - 1)]
+        size = LIMB_LEAST[int(np.isin(at, LIMBS[2:]).mean() >= 0.5)] * min(h, w)
+        if math.dist(spot.min(0), spot.max(0)) < size or np.isin(at, LIMBS).mean() < 0.5:
+            out.append(line)
+            continue
+        t = np.gradient(gaussian_filter(spot, (2.0, 0), mode="nearest"), axis=0)
+        t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+        n = np.stack([-t[:, 1], t[:, 0]], 1)
+
+        def color(q):
+            return np.stack([map_coordinates(lab[..., c], [q[:, 1], q[:, 0]], order=1, mode="nearest") for c in range(3)], -1)
+
+        def part(q):
+            return labels[np.rint(q[:, 1]).astype(int).clip(0, h - 1), np.rint(q[:, 0]).astype(int).clip(0, w - 1)]
+        a, b, c = color(spot + LIGHT_SIDE * n), color(spot - LIGHT_SIDE * n), color(spot)[:, 0]
+        fa, fb = part(spot + LIMB_FAR * n), part(spot - LIMB_FAR * n)
+        low, high = np.minimum(a[:, 0], b[:, 0]), np.maximum(a[:, 0], b[:, 0])
+        light = ((high - low > LIMB_STEP) & (low > LIMB_SHADE) & (np.minimum(a[:, 2], b[:, 2]) > LIGHT_GRAY) & (low - c < LIGHT_VALLEY)
+                 & (np.minimum(a[:, 1], b[:, 1]) > 0) & np.isin(fa, LIMBS) & (fa == fb))
+        if light.mean() < 0.5:
+            out.append(line)
     return out
 
 
@@ -1716,9 +1773,22 @@ def _bulge(points, unit):
 
 
 def _lit_inside(reference, points):
-    """弧の中が、すぐ外と同じ物の、明るいだけの所（照り）か"""
+    """弧の中が、すぐ外と同じ物の、明るいだけの所（肌の照り。部位分けがあれば髪の照りも）か。灰色の壁の前の指や、暗い棚の前の瓶も、
+    背景と同じ色味で中が明るいので、部位分けが肌か髪の所、部位分けが無ければ外側が肌の色（明るく色味の濃い暖色）の所だけにする"""
+    import numpy as np
+
+    from atelier.ai import phase_tools as pt
+
     got = _inside(reference, points)
-    return got is not None and got[0] <= -HOLE_DARK and _same_color(got[2], got[3])
+    if got is None or got[0] > -HOLE_DARK or not _same_color(got[2], got[3]):
+        return False
+    labels = pt.parts_known(reference)
+    if labels is not None and np.asarray(labels).shape == (reference.height, reference.width):
+        x, y = np.rint(np.asarray([p[:2] for p in points])).astype(int).T
+        at = np.asarray(labels)[y.clip(0, reference.height - 1), x.clip(0, reference.width - 1)]
+        return bool(np.isin(at, GLOSSY).mean() > 0.8)
+    light, red, yellow = got[3]
+    return light >= GLOSS_LIGHT and min(red, yellow) > 0 and math.hypot(red, yellow) >= GLOSS_SKIN
 
 
 def _loop(points, length, unit):
@@ -1795,10 +1865,11 @@ MISSED_ALONE = 0.04   # どこにもつながらなくても足す長さ（割�
 MISSED_SIDE = 5       # 点の半分より多くが、置いた線のこの画素（測った大きさ）の内を並んで走る線は、2 本目として足さない
 
 
-def missed(reference, paths, scene=False):
+def missed(reference, paths, scene=False, figure=True):
     """人の線（drawn_truth）のうち、paths（元の大きさの道）から MISSED_NEAR 画素より離れた所を、1 本ずつの道（元の大きさ）にした物。
     清書が線画の道に足して引く。長い物から置き、浮いた短い切れ端と、置いた線に並ぶ 2 本目は足さない。
-    scene は drawn_truth と同じ"""
+    scene は drawn_truth と同じ。figure が偽（人物の写らない絵）なら、影と照りの境を外さない（物の角は、壁の吊り紐のような浅い線も
+    同じ色味の明るさの段に見える）"""
     import numpy as np
     from PIL import Image, ImageDraw
     from scipy.ndimage import distance_transform_edt
@@ -1830,7 +1901,7 @@ def missed(reference, paths, scene=False):
     found.sort(key=lambda item: -item[0])
     # 照りを囲む縁と、影と光の境は、塗りの工程が置く（鼻先の光の縁が、鼻の線を髪までつないだ）
     whole = [[(float(x / sx), float(y / sy)) for y, x in pixels] for _, pixels in found]
-    if not scene:
+    if figure and not scene:
         shade = _shade_of(reference, [p if len(p) >= 3 else p + p[-1:] for p in whole])
         found = [f for f, p, dark in zip(found, whole, shade)
                  if dark.mean() <= MISSED_SHADE and not (_bulge(p, min(w, h)) and _lit_inside(reference, p))]
