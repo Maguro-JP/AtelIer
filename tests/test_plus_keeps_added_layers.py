@@ -2,6 +2,7 @@
 
 描き終わりは、前の絵のレイヤーを外して紙と工程のレイヤーだけに並べ替える。描いている間に置いた加工の結果と、利用者が足した
 レイヤーまで外し、元に戻すの途中の手もまとめて捨てていたので、どこからも戻せなかった。窓で描き終わりまで流して見る"""
+import random
 import time
 from unittest.mock import patch
 
@@ -22,20 +23,28 @@ class PlusKeepsAddedLayersTest(Flow):
 
     def draw_and(self, act, at="影", count=1, sheet=1):
         """sheet 枚目の at の工程の筆が動いている間に act を 1 回だけ行い、描き終わりまで流す。返りは手本の絵"""
+        return self.draw_with({(sheet, at): act}, count)
+
+    def draw_with(self, acts, count=1, every=True):
+        """acts は（何枚目か、工程）→ その工程の初めの筆が動いている間に 1 回だけ行う操作。描き終わりまで流し、手本の絵を返す。
+        every を外すと、操作が加工の結果を待つ間に描き終えた工程は触れなくてよい（1 つは触る）"""
+        del self.said[:]
         guide, _calls, stages = self.configure(count)
-        w, done = self.w, False
+        w, left, seen = self.w, dict(acts), 0
         with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("fixture",))):
             self.start("minimal subject")
             end = time.time() + 240
             while w.thread is not None and time.time() < end:
                 QTest.qWait(5)
                 player = getattr(w, "_phase_player", None)
-                if (not done and player is not None and player.active() and stages.count(at) == sheet and stages[-1] == at
+                if (len(stages) > seen and player is not None and player.active()
                         and getattr(w.canvas, "ai_brush_layer", None) is not None):
-                    done = True
-                    act()
+                    act = left.pop((1 + len(w.batch), stages[-1]), None)
+                    seen = len(stages)
+                    if act is not None:
+                        act()
             self.settle()
-        self.assertTrue(done, "筆の途中で触れなかった")
+        self.assertLess(len(left), 1 if every else len(acts), "筆の途中で触れなかった")
         self.assertFalse([s for s in self.said if "未完了" in s], self.said)
         self.assertEqual(len(w.batch), count, "描いた絵が保存されていない")
         return guide
@@ -120,6 +129,146 @@ class PlusKeepsAddedLayersTest(Flow):
         self.assertEqual(mine.pixelColor(40, 40).alpha(), 0)
         w.canvas.set_visible(w.canvas.layers.index(self.layer("USER")), False)
         self.assertEqual(self.seen().tobytes(), guide.convert("RGB").tobytes(), "上に足したレイヤーの分だけ、下の絵の色がずれた")
+
+    def take_background_out(self):
+        """「背景を消す」を使い、結果が置かれるまで待つ（裏の糸で作るので、待たないと元に戻すが結果より先に働く）"""
+        was, end = self.names().count("背景を消した絵"), time.time() + 60
+        self.w.remove_background()
+        while self.names().count("背景を消した絵") == was and time.time() < end:
+            QTest.qWait(5)
+        self.assertEqual(self.names().count("背景を消した絵"), was + 1, "結果が届かなかった")
+
+    def assertOnePerStage(self):
+        kinds = [name.split("（")[0] for name in self.names()]
+        for name in ["紙", "構図ラフ", "アタリ", "描き込みラフ", "線画"] + COLORS:
+            self.assertLessEqual(kinds.count(name), 1, self.names())
+
+    def test_undoing_an_added_layer_does_not_leave_the_brush_layer(self):
+        """筆の途中の仮のレイヤーが元に戻すの控えに入り、戻したときに利用者の物とみて残した。同じ工程が 2 枚並んだ"""
+        def act():
+            self.w.canvas.add_layer()
+            self.w.canvas.undo()
+        for at in ("線画", "塗り", "影"):
+            with self.subTest(at):
+                guide = self.draw_and(act, at)
+                self.assertOnePerStage()
+                self.assertEqual(self.seen().tobytes(), guide.tobytes())
+
+    def test_a_result_put_back_by_redo_still_shows_the_stages_again(self):
+        """元に戻す・やり直すをまたいでも、加工が隠したことを覚えている"""
+        def act():
+            self.take_background_out()
+            self.assertFalse(self.layer("清書").visible)
+            for _ in range(2):
+                self.w.canvas.undo()
+                self.assertTrue(self.layer("清書").visible)
+                self.w.canvas.redo()
+        guide = self.draw_and(act)
+        self.assertEqual(self.names().count("背景を消した絵"), 1, self.names())
+        self.assertEqual([name for name in COLORS if not self.layer(name).visible], [])
+        self.assertEqual(self.seen().tobytes(), guide.tobytes())
+
+    def test_layers_added_on_the_second_picture_stay(self):
+        """描き終わりに 1 枚目の絵へ戻るとき、2 枚目を描いている間に足した物も持っていく"""
+        def act():
+            self.take_background_out()
+            self.add_user_layer()
+        guide = self.draw_and(act, count=2, sheet=2)
+        self.assertEqual(self.names().count("背景を消した絵"), 1, self.names())
+        self.assertEqual(self.layer("USER").image.pixelColor(10, 10), QColor(10, 200, 30))
+        self.assertOnePerStage()
+        self.assertEqual(self.seen().tobytes(), guide.tobytes())
+        self.w.canvas.undo()   # 持ってきた物だけを外す 1 手
+        self.assertNotIn("USER", self.names())
+        self.assertIn("仕上げ", [name.split("（")[0] for name in self.names()])
+
+    def test_paint_added_on_the_second_picture_stays(self):
+        """1 枚目で足したレイヤーに、2 枚目の間に描き足した線。1 枚目の間にレイヤーを隠しても、2 枚目を描く
+        （別の作品に替わったとみて、2 枚目が描けずに終わった）"""
+        def first():
+            self.add_user_layer()
+            self.w.canvas.set_visible(self.names().index("構図ラフ"), False, record=True)
+
+        def more():
+            canvas = self.w.canvas
+            canvas.current = self.names().index("USER")
+            canvas.snapshot()
+            q = QPainter(canvas.layers[canvas.current].image)
+            q.fillRect(30, 4, 20, 20, QColor(200, 10, 30))
+            q.end()
+            canvas.rebuild()
+        guide = self.draw_with({(1, "線画"): first, (2, "塗り"): more}, 2)
+        self.assertEqual(self.names().count("USER"), 1, self.names())
+        self.assertEqual(self.layer("USER").image.pixelColor(40, 10), QColor(200, 10, 30))
+        self.assertEqual(self.layer("USER").image.pixelColor(10, 10), QColor(10, 200, 30))
+        self.assertEqual(self.seen().tobytes(), guide.tobytes())
+
+    def scramble(self, seed, count):
+        """レイヤーの操作を seed の順に行う。返りは（工程 → 操作の表、利用者の物の番号、利用者が隠した物の番号と名前、行った操作の名前）"""
+        rng, canvas = random.Random(seed), self.w.canvas
+        theirs, hidden, log = set(), set(), []
+
+        def pick():
+            canvas.current = rng.randrange(len(canvas.layers))
+
+        def hide():
+            layer = canvas.layers[canvas.current]
+            if layer is not canvas.ai_brush_layer:
+                hidden.update((layer.uid, layer.name.split("（")[0]))
+                canvas.set_visible(canvas.current, False, record=True)
+
+        def step(stack, go):   # 絵が丸ごと替わる手は越えない（別の作品に替わったとみて、描くのを止めるのが決まり）
+            if stack and (stack[-1][0] != "all" or len(stack[-1]) == 4):
+                go()
+        steps = {
+            "足す": self.add_user_layer, "背景を消す": self.take_background_out,
+            "元に戻す": lambda: step(canvas.undo_stack, canvas.undo), "やり直す": lambda: step(canvas.redo_stack, canvas.redo),
+            "消す": lambda: (pick(), canvas.delete_layer()), "複製": lambda: (pick(), canvas.duplicate_layer()),
+            "並べ替え": lambda: (pick(), canvas.move_layer_to(canvas.current, rng.randrange(len(canvas.layers)))),
+            "隠す": lambda: (pick(), hide())}
+
+        def act():
+            for name in rng.choices(list(steps), weights=[3, 2, 5, 3, 1, 1, 2, 1], k=rng.randint(2, 5)):
+                before = {layer.uid for layer in canvas.layers}
+                log.append(name)
+                steps[name]()
+                made = {"足す": "USER", "背景を消す": "背景を消した絵", "複製": " のコピー"}.get(name)
+                if made:   # 結果を待つ間に道具が立てた工程のレイヤーは数えない
+                    theirs.update(x.uid for x in canvas.layers if x.uid not in before and x.name.endswith(made))
+        kinds = rng.sample(["線画", "清書", "塗り", "影", "明暗", "ハイライト"], 3)
+        return {(count if i else 1, kind): act for i, kind in enumerate(kinds)}, theirs, hidden, log
+
+    def check_scrambled(self, seed, count=1):
+        acts, theirs, hidden, log = self.scramble(seed, count)
+        w, end = self.w, {}
+        method = "_put_pro_final" if count == 1 else "show_final"   # 描き終わりに並びを替える所（2 枚のときは 1 枚目に戻る所）
+        place = getattr(w, method)
+
+        def final(*args, **kwargs):
+            end["layers"] = [(x.uid, x.name, x.image.copy()) for x in w.canvas.layers if x.uid in theirs]
+            return place(*args, **kwargs)
+        setattr(w, method, final)
+        try:
+            guide = self.draw_with(acts, count, every=False)
+        finally:
+            delattr(w, method)
+        self.assertOnePerStage()
+        for uid, name, image in end["layers"]:   # 1 枚目に戻したときは、1 枚目の間に足した物の番号が替わる
+            same = [x for x in w.canvas.layers if x.name == name and x.image == image and (x.uid == uid or count > 1)]
+            self.assertTrue(same, (name, self.names(), log))
+            self.assertTrue(same[0].visible or uid in hidden or " のコピー" in name, (name, log))
+        dark = [n for n in COLORS if n in map(lambda x: x.split("（")[0], self.names()) and not self.layer(n).visible]
+        self.assertLessEqual(set(dark), hidden, log)
+        self.assertEqual(self.seen().tobytes(), guide.tobytes(), (self.names(), log))
+        for path in w.batch:
+            with Image.open(path) as saved:
+                self.assertEqual(saved.convert("RGB").tobytes(), guide.tobytes(), log)
+
+    def test_any_order_of_layer_actions_keeps_the_layers_straight(self):
+        """元に戻す・やり直す・消す・並べ替え・複製を、種を固定した順に混ぜて行う"""
+        for seed, count in ((0, 1), (1, 1), (2, 1), (3, 2)):
+            with self.subTest(seed):
+                self.check_scrambled(seed, count)
 
     def test_two_pictures_finish_with_a_result_placed_on_either(self):
         for sheet in (1, 2):

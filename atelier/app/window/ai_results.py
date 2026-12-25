@@ -870,7 +870,10 @@ class AiResultsMixin:
         if saved_first == (path, self.canvas.document_epoch) and self.work_key is None:
             # Restore the first sheet with its own editable layers, not the
             # last sheet's canvas under the first sheet's history selection.
+            carried = self._carry_added(self.job)
             self.show_history_image(path)
+            if self.work_key == path:   # 出せなかったときは、今のキャンバスのまま
+                self._put_carried(carried)
         elif getattr(self, "_placed", None) != path:
             self.place(path)
         for row in range(self.history.count()):
