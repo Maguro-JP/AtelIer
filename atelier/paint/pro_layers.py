@@ -82,7 +82,7 @@ def rank(name: str) -> float | None:
 def mend_no(name: str) -> int:
     """直しのレイヤーの名前の番号（「塗り（直し）」は 1、「塗り（直し2）」は 2）"""
     n = name.partition("（直し")[2].rstrip("）")
-    return int(n) if n.isdigit() else 1
+    return int(n) if n.isdecimal() else 1   # 利用者が付けた「①」や「²」は isdigit では真で、int にすると落ちる
 
 
 def insert_at(layers, live, name: str) -> int:

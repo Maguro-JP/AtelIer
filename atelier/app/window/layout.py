@@ -857,6 +857,8 @@ class LayoutMixin:
         if not self.finish_threads_before_close():
             e.ignore()
             return
+        from atelier.app.window import dev_entry
+        dev_entry.close(self)   # 本体を閉じても、中の窓には閉じる知らせが届かない。問い合わせ中の描画モデルの処理が残った
         self.stop_company_link()   # Company の口を閉じ、登録簿から自分の口を消す
         self.stop_phone()   # スマホの受け口を閉じ、糸の終わりを待ってから閉じる（残すと閉じたあとに頼みが届く）
         self.work_save()   # 今の絵の作業を残す（開き直して同じ絵を出せば元のとおりに戻る）

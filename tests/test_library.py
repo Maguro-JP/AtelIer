@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -144,6 +145,247 @@ class StaleScanTest(unittest.TestCase):
         (self.d / "back.png").rename(path)
         self.assertFalse(self.lib.apply(found))
         self.assertEqual(len(self.lib.items), 4)
+
+
+class UnreadIndexTest(unittest.TestCase):
+    """索引を読めないまま開いても、前の評価を空の一覧で上書きしない。一時的に読めない回と、中身が壊れている回を分ける"""
+
+    def setUp(self):
+        from PIL import Image
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.works = self.d / "works"
+        self.works.mkdir()
+        for n in range(4):
+            Image.new("RGB", (8, 8), (n * 40, 0, 0)).save(self.works / f"{n}.png")
+        lib = Library(self.d / "library")
+        lib.sync(self.works)
+        for row in lib.listing():
+            lib.rate(row["id"], LIKE)
+        lib.set_tags(self.row(lib, 0)["id"], ["red hair"], note="前のメモ")
+        self.before, self.index = lib.index.read_bytes(), lib.index
+        self.ids = {i["id"] for i in lib.items}
+        self.locked = False
+        real = Path.read_text
+
+        def read_text(p, *a, **kw):
+            if self.locked and p == self.index:
+                raise PermissionError("使用中です")
+            return real(p, *a, **kw)
+        self.enterContext(mock.patch.object(Path, "read_text", read_text))
+
+    def row(self, lib, n):
+        return next(i for i in lib.items if Path(i["path"]).name == f"{n}.png")
+
+    def change(self, lib):
+        """読めない回に、評価を付け替え、言葉を付け、絵を 1 枚足す"""
+        from PIL import Image
+        lib.sync(self.works)
+        self.assertEqual(len(lib.listing()), 4)   # 絵は、読めない間も並ぶ
+        lib.rate(self.row(lib, 1)["id"], -1)
+        lib.set_tags(self.row(lib, 0)["id"], ["blue"])
+        Image.new("RGB", (8, 8), "white").save(self.works / "4.png")
+        lib.add_work(str(self.works / "4.png"), meta={"text": "新しい絵"})
+        lib.rate(self.row(lib, 4)["id"], LIKE)
+        self.assertEqual(self.index.read_bytes(), self.before)   # 前の一覧に上書きしない
+
+    def check_joined(self, lib):
+        self.assertEqual([self.row(lib, n)["rating"] for n in range(5)], [1, -1, 1, 1, 1])
+        self.assertEqual(set(self.row(lib, 0)["tags"]), {"red hair", "blue"})
+        self.assertEqual(self.row(lib, 0)["note"], "前のメモ")
+        self.assertEqual(self.row(lib, 4)["text"], "新しい絵")
+        self.assertEqual(len(lib.items), 5)
+        self.assertLessEqual(self.ids, {i["id"] for i in lib.items})   # 作品 ID は前のまま
+
+    def test_changes_made_while_unreadable_are_joined_to_the_old_ratings(self):
+        self.locked = True
+        lib = Library(self.d / "library")
+        self.change(lib)
+        shown = self.row(lib, 2)["id"]
+        self.locked = False
+        lib.rate(shown, LIKE)   # 次の保存で、前の一覧に合わせる。画面が覚えている id でも、同じ作品に届く
+        self.check_joined(lib)
+        self.assertEqual(lib.get(shown)["path"], str(self.works / "2.png"))
+        again = Library(self.d / "library")
+        self.check_joined(again)
+        self.assertEqual([p.name for p in lib.root.iterdir() if "unsaved" in p.name], [])
+
+    def test_changes_survive_closing_while_unreadable(self):
+        self.locked = True
+        self.change(Library(self.d / "library"))
+        self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], -1)   # まだ読めないまま開き直した
+        self.locked = False
+        self.check_joined(Library(self.d / "library"))
+        self.check_joined(Library(self.d / "library"))
+
+    def test_a_move_while_unreadable_keeps_both_ratings(self):
+        from atelier.files import storage
+        self.locked = True
+        lib = Library(self.d / "library")
+        lib.sync(self.works)
+        lib.rate(self.row(lib, 1)["id"], -1)
+        new = self.d / "new"
+        storage.move([self.works], [], new, on_copied=lib.note_move)
+        lib.follow_moves()
+        lib.sync(new)
+        self.assertEqual(self.row(lib, 1)["rating"], -1)
+        self.locked = False
+        lib.save()
+        for got in (lib, Library(self.d / "library")):
+            self.assertEqual([self.row(got, n)["rating"] for n in range(4)], [1, -1, 1, 1])
+            self.assertEqual({Path(i["path"]).parent for i in got.items}, {new})
+
+    def test_a_broken_index_is_set_aside_and_the_last_good_one_comes_back(self):
+        Library(self.d / "library")   # 正しく開けた回。このときの一覧を控える
+        for broken in (b"", b'[{"id": "x", "pa', b"\xff\xfe\x00", b'{"rows": 1}'):
+            with self.subTest(broken):
+                self.index.write_bytes(broken)
+                lib = Library(self.d / "library")
+                self.assertIn("壊れ", lib.trouble)
+                lib.sync(self.works)
+                self.assertEqual([i["rating"] for i in lib.listing()], [LIKE] * 4)
+                aside = sorted(lib.root.glob("index.broken-*.json"))
+                self.assertIn(broken, [p.read_bytes() for p in aside])
+                self.assertEqual(Library(self.d / "library").trouble, "")   # 知らせは 1 回だけ
+
+    def test_the_last_good_copy_follows_a_move(self):
+        from atelier.files import storage
+        lib, new = Library(self.d / "library"), self.d / "new"
+        storage.move([self.works], [], new, on_copied=lib.note_move)
+        lib.follow_moves()
+        self.index.write_bytes(b"")
+        lib = Library(self.d / "library")
+        lib.sync(new)
+        self.assertEqual([i["rating"] for i in lib.listing()], [LIKE] * 4)
+
+    def test_a_broken_index_without_a_copy_is_set_aside(self):
+        root = self.d / "other"
+        root.mkdir()
+        (root / "index.json").write_bytes(b"{")
+        lib = Library(root)
+        lib.sync(self.works)
+        lib.rate(lib.items[0]["id"], LIKE)
+        self.assertEqual([p.read_bytes() for p in root.glob("index.broken-*.json")], [b"{"])
+        self.assertEqual(sorted(i["rating"] for i in Library(root).items), [0, 0, 0, 1])
+
+    def blocked(self, name, *files):
+        """files にだけ、Path の name（replace や unlink）ができない形"""
+        real = getattr(Path, name)
+
+        def fail(p, *args, **kw):
+            if p in files or (args and args[0] in files):
+                raise PermissionError("使用中です")
+            return real(p, *args, **kw)
+        return mock.patch.object(Path, name, fail)
+
+    def test_a_broken_index_that_cannot_be_replaced_is_set_aside_once(self):
+        self.index.write_bytes(b"{")
+        with self.blocked("replace", self.index):
+            lib = Library(self.d / "library")
+            lib.sync(self.works)
+            for n in range(5):
+                self.assertFalse(lib.reread())
+                lib.rate(self.row(lib, 1)["id"], -1)
+        self.assertTrue(lib.reread())
+        self.assertEqual([p.read_bytes() for p in lib.root.glob("index.broken-*.json")], [b"{"])
+        self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], -1)
+
+    def test_changes_already_joined_do_not_replace_later_ones(self):
+        """合わせ終えた index.unsaved.json を消せずに残っても、そのあとに付けた評価を古い評価で上書きしない"""
+        self.locked = True
+        self.change(Library(self.d / "library"))
+        self.locked = False
+        unsaved = self.d / "library" / "index.unsaved.json"
+        with self.blocked("unlink", unsaved), self.blocked("write_text", unsaved):
+            lib = Library(self.d / "library")
+            self.check_joined(lib)
+            lib.rate(self.row(lib, 1)["id"], LIKE)
+            self.assertTrue(unsaved.exists())
+            self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], LIKE)
+            self.locked = True   # 残ったまま、また一覧を読めない回があっても
+            lib = Library(self.d / "library")
+            lib.sync(self.works)
+            self.locked = False
+            self.assertTrue(lib.reread())
+            self.assertEqual(self.row(lib, 1)["rating"], LIKE)
+        self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], LIKE)
+        self.assertFalse(unsaved.exists())
+
+    def test_an_unreadable_old_copy_does_not_stop_the_recovery(self):
+        Library(self.d / "library")   # 正しく開けた回。このときの一覧を控える
+        old = self.d / "library" / "index.broken-20260101-000000.json"
+        old.write_bytes(b"[")
+        self.index.write_bytes(b"{")
+        with self.blocked("read_bytes", old):
+            lib = Library(self.d / "library")
+        self.assertFalse(lib.unread)
+        self.assertEqual([i["rating"] for i in lib.items], [LIKE] * 4)
+
+    def test_a_change_after_another_window_joined_is_not_lost(self):
+        """読めない間の変更を別の窓が合わせたあと、元の窓がまだ読めないまま付けた評価も、次に開いたときに合わせる"""
+        self.locked = True
+        first = Library(self.d / "library")
+        first.sync(self.works)
+        first.rate(self.row(first, 1)["id"], -1)
+        self.locked = False
+        self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], -1)
+        self.locked = True
+        first.rate(self.row(first, 2)["id"], -1)
+        self.locked = False
+        self.assertEqual([self.row(Library(self.d / "library"), n)["rating"] for n in range(4)], [1, -1, -1, 1])
+
+    def test_taking_over_does_not_replace_an_unreadable_index(self):
+        from atelier.app import migrate
+        src = self.d / "cd"
+        (src / "library").mkdir(parents=True)
+        (src / "library" / "index.json").write_text(json.dumps(
+            [{"id": "c1", "kind": "work", "path": str(self.works / "3.png")},
+             {"id": "c2", "kind": "work", "path": str(self.d / "c.png")}]), encoding="utf-8")
+        self.locked = True
+        with self.assertRaises(OSError):
+            migrate.merge_library(src, self.d)
+        self.assertEqual(self.index.read_bytes(), self.before)
+
+    def test_the_window_tells_once_and_shows_the_old_ratings_when_readable(self):
+        from PySide6.QtCore import Qt
+        from tests.test_editing import app
+        from tests.test_draw import FakeWords, wait_bg
+        from tests.test_phases import Painter
+        from atelier.ai.engine import Studio
+        from atelier.app.main_window import Window
+        from atelier.app.window import storage_move
+        qapp = app()
+        self.locked = True
+        w = Window(Studio(FakeWords(), Painter(), self.d / "out"))
+        w.closing_checked = True
+        self.addCleanup(w.close)
+        w.settings.set = lambda *a: None
+        w.library = Library(self.d / "library")
+        notes = []
+        w.notify = lambda title, *a, **k: notes.append(title)
+        self.enterContext(mock.patch.object(type(w.settings), "get", lambda s, k, *a, _g=type(w.settings).get:
+                                            str(self.works) if k == "output_dir" else _g(s, k, *a)))
+        self.enterContext(mock.patch.object(storage_move, "REREAD_MS", 20, create=True))
+        for _ in range(3):
+            w.sync_library()
+            wait_bg(qapp, w)
+        self.assertEqual(w.library_panel.works.count(), 4)
+        self.assertEqual(notes, ["ライブラリーの一覧を今は読めません"])
+        end = time.monotonic() + 0.3
+        while time.monotonic() < end:   # 何回か読み直しても、まだ読めない
+            qapp.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(len(notes), 1)
+        self.locked = False
+        end = time.monotonic() + 20
+        while len(notes) < 2 and time.monotonic() < end:
+            qapp.processEvents()
+            time.sleep(0.01)
+        self.assertEqual(notes[1:], ["ライブラリーの一覧を読めました"])
+        self.assertEqual([i["rating"] for i in w.library.listing()], [LIKE] * 4)
+        shown = {w.library_panel.works.item(i).data(Qt.UserRole) for i in range(4)}
+        self.assertEqual(shown, self.ids)
 
 
 class CheckLibraryTest(unittest.TestCase):

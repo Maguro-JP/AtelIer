@@ -135,8 +135,6 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         """工程の絵を手本にして、工程の道具で描く順番待ちに入れる。レイヤーを立てるのは描き始めるとき"""
         from atelier.paint import pro_layers as pro
         kind, tool = pro.kind_of(tag), pro.tool_of(tag)
-        if pro.known_kind(tag) is None:
-            self._tell_unknown_phase((tag or {}).get("phase") or (tag or {}).get("layer") or "名前の無い工程", kind)
         live = self._pro_live()
         self._pro_layers = live
         src = getattr(self, "_pro_src", None)
@@ -148,7 +146,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             # 描き込みラフの線は、前の版では 1 枚のラフ画の中にあり、同じく目安の線として見ていた
             from atelier.ai import ink_source
             from atelier.paint.pro_layers import SKETCH_KINDS
-            ink_source.check(img, guides=[src.get(name) for name in SKETCH_KINDS], what="清書の手本",
+            # 締めに足した影の斜線（印の added）は、描く側が元絵から測った線なので、足す前の線だけを見る
+            ink_source.check(tag.get("added") or img, guides=[src.get(name) for name in SKETCH_KINDS], what="清書の手本",
                              allowed=ink_source.ink(src["線画"], img.size))
         if tag.get("back") and kind in pro.COLOR_KINDS:
             # 見張りが捨てた工程の出力の代わりに、工程の入り口の絵が届いた。描いた所は消さず、レイヤーも外さず、入り口の絵の色へも
@@ -169,7 +168,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         if rounds is None:
             rounds = self._pro_rounds = {}
         n = rounds.get(kind, 0)
-        rounds[kind] = n + 1
+        rounds[kind] = n + (tag.get("added") is None)   # 線画の締めの影の斜線は、直しの回に数えない
+        drawn = getattr(self, "_pro_drawn", None)
+        if drawn is None:
+            drawn = self._pro_drawn = set()
+        own = kind in drawn   # この絵でもう描いた工程か（rounds は止めて再開した回と途中の絵を置いた回に 0 へ戻るので使えない）
+        drawn.add(kind)
         src[kind] = img.copy()
         self._pro_last_target = (kind, src[kind])   # 一番新しい工程の手本（hires-bench がキャンバスと塊ごとに比べる）
         if kind == "塗り":
@@ -189,8 +193,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
 
         def draw():
             if atari:   # 引き終えていない線だけを引く（pro_atari_lines）
-                return self._atari_draw(sample, tool, tag, previous=previous, rounds=n)
-            return self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last, previous=previous, rounds=n)
+                return self._atari_draw(sample, tool, tag, previous=previous, rounds=n, own=own)
+            return self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last, previous=previous, rounds=n, own=own)
         from atelier.paint import tool_motion
         over = self._take_left(kind, tag, sample)
         # 捨てた工程の上を塗るのは、その工程の直し。速さは、その工程の直しの回数で決める（後の工程の初回の速さにしない）
@@ -328,6 +332,25 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             return None
         return dilate(diff, self.LINE_MEND_GROW)
 
+    def _added_onto(self, kind: str, live: dict, index: int, sample, plain, existing):
+        """足す線（影の斜線）を描くレイヤーの番号と、同じ工程の見えている線（RGBA）。描くのは工程のレイヤー。直しのレイヤーの紙の色の
+        覆いが足す線を隠す回だけ、一番上の直しのレイヤーに描く"""
+        import numpy as np
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.refine_ops import target_ink
+        new = target_ink(sample) & ~target_ink(plain)
+        seen, hidden = np.array(existing, copy=True), False
+        mends = sorted((k for k in live if k.startswith(f"{kind}（直し")), key=pro.rank)
+        for name in mends:
+            px = np.asarray(qimage_to_pil_rgba(live[name].image))
+            cover = (px[..., 3] > 0) & (px[..., :3].min(axis=2) >= 250)
+            hidden = hidden or bool((cover & new).any())
+            seen[..., 3] = np.where(cover, 0, np.maximum(seen[..., 3], px[..., 3]))
+        if hidden:
+            index = next(i for i, x in enumerate(self.canvas.layers) if x is live[mends[-1]])
+        return index, seen
+
     @staticmethod
     def _painted(layer) -> bool:
         """レイヤーに描いた画素（透明でない画素）があるか"""
@@ -343,7 +366,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         canvas = self.canvas
         # 番号は、残っている直しのうち一番大きい番号の次。枚数で決めると、途中の 1 枚が外れたあと（利用者が消した、下のレイヤーが
         # 無い）に今ある直しと同じ名前になり、覚えが上書きされて、前の直しのレイヤーが追跡から外れた
-        n = max([pro.mend_no(k) for k in live if k.startswith(f"{kind}（直し")], default=0) + 1
+        # キャンバスにある同じ名前の物も数える（覚えに無い直しのレイヤーがあっても、名前を重ねない。#704 の 20）
+        n = max([pro.mend_no(k) for k in [*live, *(x.name for x in canvas.layers)] if k.startswith(f"{kind}（直し")], default=0) + 1
         name = f"{kind}（直し）" if n == 1 else f"{kind}（直し{n}）"
         layer = Layer(name, blank(*canvas.size_px()))
         if kind == "アタリ":
@@ -382,14 +406,17 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         return live
 
     def _tool_prepare(self, img, kind: str, tool: str, live: dict | None = None, parts_tag: dict | None = None,
-                      last: bool = False, previous=None, rounds=None):
+                      last: bool = False, previous=None, rounds=None, own: bool = True):
         """ToolQueue の prepare。レイヤーを立て、手本から道具の頼み（ToolJob）を作る。返りは (レイヤーの番号, ToolJob)。
         previous は同じ工程の前の絵（確かめのあとの直しの絵が来たとき、直した囲みを前の絵との違いで決める）。
         rounds はこの絵で同じ工程を描いた回数（0 が初回、1 が直しの 1 回目、2 から直しの n 回目）。描く様子の速さを工程と回数の表
         （tool_motion.stage_speed）から決める。順番待ちに入れたときでなく描き始める今読むので、描いている途中で高速モードを
-        切り替えても次の工程から効く。None（描き終わりの絵をそろえる回）は前と同じ PRO_SPEED"""
+        切り替えても次の工程から効く。None（描き終わりの絵をそろえる回）は前と同じ PRO_SPEED。
+        own は、この絵でもう描いた工程か（隠した工程のレイヤーを、この絵の物として追跡に残すか）"""
         from atelier.paint import tool_motion
-        pace_x = None if rounds is None else tool_motion.stage_speed(kind, rounds)
+        added = (parts_tag or {}).get("added")   # 引き終えた線の上へ足す線（影の斜線）の、足す前の絵
+        speed_round = 0 if added is not None and rounds is not None else rounds   # 足す線は直しではない。工程の初回と同じ速さで引く
+        pace_x = None if rounds is None else tool_motion.stage_speed(kind, speed_round)
         if live is None:
             live = self._run_layers()
         import numpy as np
@@ -418,7 +445,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             while (name := f"{kind}（前）" if n == 1 else f"{kind}（前{n}）") in taken:
                 n += 1
             hidden.name = name
-            if rounds != 0:
+            if own:
                 live[name] = hidden
         fresh = kind not in live
         layer = self._tool_layer(kind, live)
@@ -448,7 +475,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             plan = pro.stroke_ops(parts_tag, img.size, canvas.size_px(), tool, color=color) if parts_tag else None
             # ラフ画は消しゴムを使わない（描き重ねるだけ）。あとに清書が来る線画（印の draft_line）は初めの描き込みだけで終え、
             # 手本に合わせる描き足しの回は清書に任せる（draft_line_job。線画で清書しない）
-            changed = self._line_mend_area(kind, previous, sample, existing) if not fresh else None
+            changed = self._line_mend_area(kind, previous, sample, existing) if not fresh and added is None else None
             gone = None
             if changed is not None:
                 from atelier.paint.line_mend_job import COVER_DONE, to_cover
@@ -493,12 +520,17 @@ class ProToolDrawMixin(ProAtariLinesMixin):
                 # 線画の直しは描き足さない（線画で清書しない。draft_line_job と同じ決まり）
                 job = LineMendJob(sample, tool, changed, gone, color=color, pace_x=pace_x, plan=plan, parts=parts, under=under,
                                   topup=not (parts_tag or {}).get("draft_line"))
+            elif added is not None:
+                from atelier.paint.added_line_job import AddedLineJob
+                plain = pro.fit(added, canvas.size_px())
+                index, seen = self._added_onto(kind, live, index, sample, plain, existing)
+                job = AddedLineJob(sample, tool, plain, plan, seen, color=color, pace_x=pace_x)
             else:
                 make = ToolJob
                 if (parts_tag or {}).get("draft_line"):
                     from atelier.paint.draft_line_job import DraftLineJob as make
                 job = make(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts, plan=plan, pace_x=pace_x)
-            job.line_x = None if rounds is None else tool_motion.line_ratio(kind, rounds)
+            job.line_x = None if rounds is None else tool_motion.line_ratio(kind, speed_round)
             return index, job
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md

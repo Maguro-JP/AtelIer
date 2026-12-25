@@ -463,7 +463,14 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
     # ---- 書類 ----
     def _leave_document(self):
         self.document_epoch += 1
+        self._drop_pending()
         self.document_leaving.emit()
+
+    def _drop_pending(self):
+        """絵を替えるときに、置きかけの多角形（図形と選択）をやめる。残すと、Enter だけで前の絵の図形が新しい絵に描かれた（#628）"""
+        if self.shape_points or self.poly_points:
+            self.shape_points = []
+            self.set_selection(self.selection, self.selection_shape)   # 置きかけの選択もやめ、線の見せ方を今の選択に戻す
 
     def size_px(self) -> tuple[int, int]:
         return (self.layers[0].image.width(), self.layers[0].image.height()) if self.layers else (0, 0)
@@ -555,6 +562,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
 
     def _clear_marks(self):
         """絵を替えたら赤ペンの印（枠・番号・指示）と、やり直すの控えを消す。前の絵の印が新しい絵の上に残っていた"""
+        self._drop_pending()   # 元に戻すの 1 手を積み直さずに絵を替える回（Plus の描き終わりの置き換え）は、_leave_document を通らない
         if hasattr(self, "redpen"):
             self.redpen.undone.clear()
             self.redpen.ops.clear()   # 前の絵で消した印を、新しい絵で元に戻さない
@@ -1050,6 +1058,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         marks = [[QPointF(q.x() + left, q.y() + top) for q in pts] for pts in pen.marks]
         shapes = [None if sh is None else sh.translated(left, top) for sh in pen.shapes]
         texts, hidden = list(pen.texts), list(pen.hidden)
+        # 置きかけの多角形（図形と選択）も、同じ絵の続きなので一緒にずらす
+        pending, picking = ([QPointF(q.x() + left, q.y() + top) for q in pts] for pts in (self.shape_points, self.poly_points))
         sel_rect = None if self.selection is None else self.selection.translated(left, top)
         sel_shape = None if self.selection_shape is None else self.selection_shape.translated(left, top)
         self.snapshot_all(whole=True)
@@ -1078,6 +1088,12 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         pen._changed()
         if sel_rect is not None:
             self.set_selection(sel_rect, sel_shape)
+        if pending:
+            self.shape_points = pending
+            self._shape_preview()
+        if picking:
+            self.poly_points = picking
+            self._show_points(picking)
         if self.sym_center is not None:
             self.sym_center = QPointF(self.sym_center.x() + left, self.sym_center.y() + top)
         self.view_changed.emit()
