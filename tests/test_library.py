@@ -269,6 +269,49 @@ class UnreadIndexTest(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in root.glob("index.broken-*.json")], [b"{"])
         self.assertEqual(sorted(i["rating"] for i in Library(root).items), [0, 0, 0, 1])
 
+    def blocked(self, name, *files):
+        """files にだけ、Path の name（replace や unlink）ができない形"""
+        real = getattr(Path, name)
+
+        def fail(p, *args, **kw):
+            if p in files or (args and args[0] in files):
+                raise PermissionError("使用中です")
+            return real(p, *args, **kw)
+        return mock.patch.object(Path, name, fail)
+
+    def test_a_broken_index_that_cannot_be_replaced_is_set_aside_once(self):
+        self.index.write_bytes(b"{")
+        with self.blocked("replace", self.index):
+            lib = Library(self.d / "library")
+            lib.sync(self.works)
+            for n in range(5):
+                self.assertFalse(lib.reread())
+                lib.rate(self.row(lib, 1)["id"], -1)
+        self.assertTrue(lib.reread())
+        self.assertEqual([p.read_bytes() for p in lib.root.glob("index.broken-*.json")], [b"{"])
+        self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], -1)
+
+    def test_changes_already_joined_do_not_replace_later_ones(self):
+        """合わせ終えた index.unsaved.json を消せずに残っても、そのあとに付けた評価を古い評価で上書きしない"""
+        self.locked = True
+        self.change(Library(self.d / "library"))
+        self.locked = False
+        unsaved = self.d / "library" / "index.unsaved.json"
+        with self.blocked("unlink", unsaved), self.blocked("write_text", unsaved):
+            lib = Library(self.d / "library")
+            self.check_joined(lib)
+            lib.rate(self.row(lib, 1)["id"], LIKE)
+            self.assertTrue(unsaved.exists())
+            self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], LIKE)
+            self.locked = True   # 残ったまま、また一覧を読めない回があっても
+            lib = Library(self.d / "library")
+            lib.sync(self.works)
+            self.locked = False
+            self.assertTrue(lib.reread())
+            self.assertEqual(self.row(lib, 1)["rating"], LIKE)
+        self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], LIKE)
+        self.assertFalse(unsaved.exists())
+
     def test_taking_over_does_not_replace_an_unreadable_index(self):
         from atelier.app import migrate
         src = self.d / "cd"

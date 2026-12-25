@@ -80,8 +80,9 @@ def _normalize(rows) -> list[dict]:
         row["unfinished"] = (verdict == UNFINISHED) if verdict else row["ai_unfinished"]
         if not isinstance(row.get("verdict_reason"), str):
             row["verdict_reason"] = ""
+        # 道が決まったときの番号（引っ越しの控えの、どこまでに付いて行ったか）。-1 は、番号を知らない前の版の行
         if type(row.get("placed")) is not int:
-            row["placed"] = 0   # 道が決まったときの番号（引っ越しの控えの、どこまでに付いて行ったか）
+            row["placed"] = -1
         for key in ("added", "text", "prompt", "style", "model", "note"):
             if not isinstance(row.get(key), str):
                 row[key] = ""
@@ -150,6 +151,15 @@ def exists(item: dict) -> bool:
         return False
 
 
+def _same_file(a, b) -> bool:
+    """2 つのファイルの中身が同じか。どちらかを読めなければ False"""
+    import filecmp
+    try:
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
+
+
 def _folder_reachable(item: dict) -> bool:
     """項目の絵の入っていたフォルダーが今見えるか。見えないのは、前の保存先の外付けを外している・ネットワークの
     置き場が切れている間で、絵が消えたとは限らない。そのときに索引から外すと、評価・タグ・メモ・作品 ID が消え、
@@ -176,6 +186,7 @@ class Library:
         self.unread = False           # 索引があるのに、今は読めない。この間は索引に書かない
         self.trouble = ""             # 索引を読めなかった・壊れていた訳。窓が 1 回だけ知らせて空にする
         self._unsaved_here = False    # self.unsaved の中身が、今の一覧に入っている
+        self._session = uuid.uuid4().hex[:12]   # self.unsaved に書く行に付ける、この回の名前
         self._alias: dict[str, str] = {}   # 読めない間に付けた作品 ID → 前の一覧の作品 ID（画面が覚えている分を通す）
         self.items: list[dict] = []
         self.verdict_undo: list[tuple[str, dict]] = []   # 判定の付け替えを戻すための前の値（新しい物が後ろ）
@@ -185,12 +196,16 @@ class Library:
         waiting = self._read_unsaved()
         disk = self._read_index()
         self.unread = disk is None
+        if waiting and self._already_joined(waiting, self._read_last_good() if disk is None else disk):
+            waiting = []   # 合わせ終えたのに消せずに残った物。もう一度使うと、そのあとに付けた評価を古い評価で上書きした
+            self._drop_unsaved()
         self.moves_unsaved = ""
         self._alias.clear()
         if disk is not None and waiting:
             self._join(disk, waiting)   # 前に読めないまま閉じた回の変更
         else:
             self.items = waiting if disk is None else disk
+            self._place_old_rows(self.items, self._read_moves()[0])
         self._see_clock()
         self.follow_moves()   # 引っ越しの途中で閉じた・落ちたときの続き
         self._drop_redpen_results()
@@ -226,8 +241,12 @@ class Library:
         """壊れた索引の中身を別の名前で残し、最後に正しく開けたときの写しに替える。残せなければ、上書きしないよう None"""
         from atelier.files.storage import _free
         try:
-            keep = _free(self.index.with_name(f"index.broken-{time.strftime('%Y%m%d-%H%M%S')}.json"))
-            shutil.copy2(self.index, keep)
+            broken = self.index.read_bytes()
+            # 索引を置き換えられない間は、読み直すたびにここへ来る。同じ中身を何個も残さない
+            keep = next((p for p in self.root.glob("index.broken-*.json") if p.read_bytes() == broken), None)
+            if keep is None:
+                keep = _free(self.index.with_name(f"index.broken-{time.strftime('%Y%m%d-%H%M%S')}.json"))
+                shutil.copy2(self.index, keep)
             try:
                 text = self.last_good.read_text(encoding="utf-8")
                 rows = _normalize(json.loads(text))
@@ -253,6 +272,24 @@ class Library:
         self._unsaved_here = True
         return _normalize(raw) if isinstance(raw, list) else []
 
+    def _write_unsaved(self):
+        """索引を読めない間の行を置く。合わせたかどうかを後で見分けられるよう、行にこの回の名前を付ける"""
+        for i in self.items:
+            i["session"] = self._session
+        self._write_rows(self.unsaved)
+        self._unsaved_here = True
+
+    @staticmethod
+    def _already_joined(waiting: list[dict], rows: list[dict]) -> bool:
+        return bool({i.get("session") for i in waiting} & {i["session"] for i in rows if i.get("session")})
+
+    def _read_last_good(self) -> list[dict]:
+        try:
+            raw = json.loads(self.last_good.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return _normalize(raw) if isinstance(raw, list) else []
+
     def reread(self) -> bool:
         """読めなかった索引をもう一度読み、今の回の変更と合わせる。読めていれば True"""
         if self.unread:
@@ -266,11 +303,13 @@ class Library:
     def _join(self, disk: list[dict], session: list[dict]):
         """前の一覧の行（disk）に、それを読めない間の行（session）の変更を足して、今の一覧にする"""
         moves, over = self._read_moves()
-        self._walk_moves(disk, moves)
-        self._walk_moves(session, moves)
+        for rows in (disk, session):
+            self._place_old_rows(rows, moves)
+            self._walk_moves(rows, moves)
         self.items = self._merged(disk, session)
         self._see_clock(moves)
         self.unread = False
+        self._session = uuid.uuid4().hex[:12]
         self.verdict_undo.clear()   # 前の値を知らずに積んだ物で戻すと、前の一覧の判定を消す
         self.moves_unsaved = "まだ保存していません"
         self._settle_moves(moves, over)
@@ -287,6 +326,8 @@ class Library:
                 continue
             self._alias[new["id"]] = old["id"]
             old["placed"] = max(old["placed"], new["placed"])
+            if new.get("session"):
+                old["session"] = new["session"]
             if new["rating"] != NONE:
                 old["rating"] = new["rating"]
             for key in ("flags", "tags"):
@@ -365,19 +406,21 @@ class Library:
     def save(self):
         if self.unread:
             if not self.reread():
-                self._write_rows(self.unsaved)
-                self._unsaved_here = True
+                self._write_unsaved()
             elif self.moves_unsaved:
                 raise OSError(self.moves_unsaved)   # 合わせたが、索引に書けなかった
             return
         self._write_rows(self.index)
         self.moves_unsaved = ""
         if self._unsaved_here:   # 合わせ終えた
-            try:
-                self.unsaved.unlink(missing_ok=True)
-                self._unsaved_here = False
-            except OSError:
-                pass
+            self._drop_unsaved()
+
+    def _drop_unsaved(self):
+        try:
+            self.unsaved.unlink(missing_ok=True)
+            self._unsaved_here = False
+        except OSError:
+            pass   # 残っても、行に付けた名前で合わせ済みと分かる
 
     # ---- 足す・付ける・消す ----
     def add_work(self, path: str, meta: dict | None = None) -> dict:
@@ -600,13 +643,21 @@ class Library:
         moves, over = self._read_moves()
         if not moves and not over:
             return 0
-        n = self._walk_moves(self.items, moves)
+        went = self._walk_moves(self.items, moves)
+        n = len(went)
+        if went:
+            # 控えが書かれる前に、写しを新しい絵として並べていたら、付いて来た行 1 つにまとめる
+            from atelier.files import storage
+            ids, places = {id(i) for i in went}, {storage._key(i["path"]) for i in went}
+            twice = [i for i in self.items if id(i) not in ids and storage._key(i["path"]) in places]
+            if twice:
+                same = {id(i) for i in twice}
+                self.items = self._merged([i for i in self.items if id(i) not in same], twice)
         self._see_clock(moves)
         if self.unread:   # 前の一覧の行はまだ映していないので、控えは片付けない
             if n:
                 try:
-                    self._write_rows(self.unsaved)
-                    self._unsaved_here = True
+                    self._write_unsaved()
                 except OSError:
                     pass
             return n
@@ -642,11 +693,27 @@ class Library:
             self._clock = max(self._clock, seen)
 
     @staticmethod
-    def _walk_moves(items: list[dict], moves) -> int:
-        """番号の順に並べた控えを、行ごとに最後までたどって道を直す（続けて移すと何段にもなる）。変えた行の数を返す"""
+    def _place_old_rows(items: list[dict], moves):
+        """番号の無い行（前の版が書いた一覧）に番号を付ける。残っていた控えの元の道に、写した物とは別の絵が今あれば、
+        その行は控えの後に前の版で足した絵なので、付いて行かせない"""
+        from atelier.files import storage
+        left: dict[str, list[tuple[int, str]]] = {}
+        for at, src, dst in moves:
+            left.setdefault(storage._key(src), []).append((at, dst))
+        for i in items:
+            if i["placed"] >= 0:
+                continue
+            i["placed"] = 0
+            gone = left.get(storage._key(i["path"])) if left else None
+            if gone and exists(i) and not any(_same_file(i["path"], dst) for _at, dst in gone):
+                i["placed"] = gone[-1][0]
+
+    @staticmethod
+    def _walk_moves(items: list[dict], moves) -> list[dict]:
+        """番号の順に並べた控えを、行ごとに最後までたどって道を直す（続けて移すと何段にもなる）。変えた行を返す"""
         from atelier.files import storage
         if not moves:
-            return 0
+            return []
         at_place: dict[str, list[dict]] = {}
         for i in items:
             at_place.setdefault(storage._key(i["path"]), []).append(i)
@@ -666,7 +733,7 @@ class Library:
             # 絵のある一番後の道。どこにも無ければ、フォルダーごと見えない（外付けを外した）一番後の道。それも無ければ元のまま
             i["path"] = (next((p for p in back if exists({"path": p})), None)
                          or next((p for p in back if not _folder_reachable({"path": p})), i["path"]))
-        return len(trail)
+        return [i for i, _places in trail.values()]
 
     def add_doc(self, src: str, note: str = "", tags: list[str] | None = None) -> dict:
         """資料を足す。元のファイルが消えても困らないよう、ライブラリーの置き場に写しを取る"""

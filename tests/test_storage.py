@@ -661,6 +661,66 @@ class WindowMoveTest(unittest.TestCase):
                 self.assertEqual([i["path"] for i in lib.items if i["rating"] == -1], [])
                 self.assertEqual(sorted(i["rating"] for i in lib.items), [0, 1, 1, 1, 1, 1])
 
+    def _strip_placed(self, lib):
+        """前の版が書いた一覧（行に番号が無い）にする"""
+        import json
+        rows = json.loads(lib.index.read_text(encoding="utf-8"))
+        for row in rows:
+            row.pop("placed", None)
+        lib.index.write_text(json.dumps(rows), encoding="utf-8")
+
+    def test_a_picture_added_by_an_older_version_does_not_follow_a_leftover_log(self):
+        """途中で落ちた控えが残ったまま、前の版で同じ名前の別の絵を足して評価しても、その評価は元の道の絵に付いたまま"""
+        lib = Library(self.w.library.root)
+        storage.move([self.old], [], self.new, on_copied=lib.note_move)   # 終わりの印の無い控え
+        src = self.old / "2026-12-10" / "1.png"
+        lib = Library(lib.root)
+        lib.sync(self.new)
+        self.assertTrue(_logs(lib))
+        _png(src, color="navy")
+        lib.sync(self.old)
+        lib.rate(next(i for i in lib.items if storage.same(i["path"], src))["id"], -1)
+        self._strip_placed(lib)
+        for _ in range(2):
+            lib = Library(lib.root)
+            self.assertEqual([i["path"] for i in lib.items if i["rating"] == -1], [str(src)])
+        src.unlink()
+        lib.sync(self.old)
+        self.assertEqual([i["path"] for i in lib.items if i["rating"] == -1], [])
+
+    def test_a_list_of_an_older_version_follows_its_first_move(self):
+        """前の版の一覧（行に番号が無い）でも、移したあとと、写し終えて元を消す前のどちらで開き直しても、評価は付いて行く"""
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        self._strip_placed(lib)
+        writer, seen = Library(lib.root), []
+
+        def note(src, dst):
+            writer.note_move(src, dst)
+            if not seen:   # 元がまだある間に、別の窓が開いて一覧を保存する
+                seen.append(Library(lib.root))
+                seen[0].save()
+        storage.move([self.old], [], self.new, on_copied=note)
+        again = Library(lib.root)
+        again.sync(self.new)
+        self._assert_records(again)
+
+    def test_a_copy_listed_before_its_note_becomes_one_row(self):
+        """写しができてから控えを書くまでの間に、別の窓が写しを新しい絵として並べても、同じ絵の行を 2 つ残さない"""
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        writer, other = Library(lib.root), Library(lib.root)
+
+        def note(src, dst):
+            other.sync(self.new)
+            writer.note_move(src, dst)
+        storage.move([self.old], [], self.new, on_copied=note)
+        other.sync(self.new)
+        self._assert_records(other)
+        self._assert_records(Library(lib.root))
+
     def test_a_log_that_cannot_be_written_keeps_the_ratings(self):
         from tests.test_draw import wait_bg
         with self._blocked_logs("open"):
