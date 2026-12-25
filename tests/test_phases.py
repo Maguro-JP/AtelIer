@@ -1935,8 +1935,8 @@ class PreviewTest(unittest.TestCase):
                 finishing = True
 
         def shrink(image):
-            if finishing:
-                return {"readable": True, "contrast": {-1: 9.0, 0: 7.0, 1: 7.0, 2: 5.0}.get(latest(image), 50.0)}
+            if finishing:   # 直すたびに主役が目立つ（数は大きいほど良い）
+                return {"readable": True, "contrast": {-1: 5.0, 0: 7.0, 1: 7.0, 2: 9.0}.get(latest(image), 50.0)}
             return shrink_view(image)
 
         def prominence(image):
