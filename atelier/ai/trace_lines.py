@@ -763,13 +763,33 @@ def closer(reference, lines, major, boxes):
     wide = [(b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1) for b in boxes]
     lost = {i for i, p in enumerate(lines) if (_split_at(p, mouth, True) or all(q[1] < roof for q in p)) and _split_at(p, wide, True) == [(p, False, False)]
             and np.median(traced.query(np.asarray(_dense(p)))[0]) > CLOSER_LOST}
+
+    def outer(p, boxes):
+        """囲みの外の所と、目の形より上（眉と前髪）で、大きくしたなぞりが半分も拾えなかった所。短い切れ端を引かない高さなので、
+        元の線をただ切ると、太い眉の縁と、その上の髪の束の線が消える（B-746）"""
+        cut = _split_at(p, boxes, False)
+        if cut == [(p, False, False)]:
+            return cut
+        dense = np.asarray([q[:2] for q in _dense(p)])
+        keep = ~np.array([any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in boxes) for x, y in dense])
+        for a, b in _runs(~keep & (dense[:, 1] < roof)):
+            if (traced.query(dense[a:b])[0] > CLOSER_BESIDE).mean() > 0.5:
+                keep[a:b] = True
+                above.extend(dense[a:b])
+        return [([tuple(q) for q in dense[a:b]], a > 0, b < len(dense)) for a, b in _runs(keep) if b - a >= 2]
+
+    above = []   # 元の線のまま残した、目の形より上の点
+    rest = {i: outer(p, eyes if i in passing else boxes) for i, p in enumerate(lines) if i not in lost}
+    if above:   # そこを並んで走る、大きくしてなぞった線は、2 本目として引かない
+        above = cKDTree(np.asarray(above))
+        inner = [e for e in inner if not all(q[1] < roof for q in e[0]) or (above.query(np.asarray(_dense(e[0]))[:, :2])[0] <= CLOSER_BESIDE).mean() <= 0.5]
     gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
     first, second = [], []
     for i, p in enumerate(lines):
         if i in lost:
             (first if i < major else second).append(p)
             continue
-        for run, start, end in _split_at(p, eyes if i in passing else boxes, False):
+        for run, start, end in rest[i]:
             if not (start or end):
                 (first if i < major else second).append(p)
                 continue

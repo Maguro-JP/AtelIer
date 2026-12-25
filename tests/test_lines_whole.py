@@ -399,6 +399,18 @@ class BesideTheEyeTest(unittest.TestCase):
         self.assertLess(sum(1 for p in lines if all(q[0] > 459 and q[1] > 215 for q in p)), 2)
 
 
+    def test_a_lock_above_the_brow_is_not_cut_off(self):
+        """囲みの上から目の上まで下りる髪の束の線は、大きくしたなぞりが拾えなければ、囲みの縁で切り落とさない（B-746）"""
+        from tests.test_small_eyes_traced_closer import EYES, SIZE, face
+        boxes = trace_lines.closer_boxes(EYES, SIZE)
+        x0, y0, x1, y1 = boxes[1]   # 高い方の目
+        roof = y1 - 2 * trace_lines.CLOSER_EYE[2] * (x1 - x0) / (2 * trace_lines.CLOSER_EYE[0])
+        x = x0 + 0.3 * (x1 - x0)
+        lines, _ = trace_lines.closer(face(), [[(x, y0 - 40), (x, roof - 2)]], 1, boxes)
+        low = max(q[1] for p in lines for q in p if abs(q[0] - x) < 0.5 and q[1] < roof)
+        self.assertGreater(low, roof - 4)
+
+
 class RoomBesideTheOutlineTest(unittest.TestCase):
     def test_a_narrow_stripe_under_the_outline_stays_white(self):
         """肩に沿う襟の白い線のように、太い外の輪郭のすぐ脇を中の線が並ぶ所で、間が黒く埋まらない（B-747）"""
