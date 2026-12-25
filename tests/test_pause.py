@@ -65,7 +65,7 @@ class PhasesPauseTest(KeepDir):
         p.start()
         self.addCleanup(p.stop)
 
-    def run_with(self, exc):
+    def run_with(self, exc, **more):
         # 偽の絵は線の輪郭の検品を通らないので、ほかの工程の試験と同じく輪郭は通す（通らない崩れは聞いて止まるため、再開を最後まで見られない）
         from unittest import mock
         from atelier.ai import phase_tools as pt
@@ -98,7 +98,7 @@ class PhasesPauseTest(KeepDir):
         # 再開: 同じ鍵で呼び直すと、計画の同じ工程から続き、済んだ工程は描き直さない
         said2 = []
         calls_before = painter.n_paint
-        got = phases.draw(painter, "1girl", 5, (64, 96), self.d / "k2", say=said2.append, checks=C, pause_key=k, resume=True)
+        got = phases.draw(painter, "1girl", 5, (64, 96), self.d / "k2", say=said2.append, checks=C, pause_key=k, resume=True, **more)
         self.assertIn(f"一時停止した工程 {j}/", said2[0])
         first = next(s for s in said2 if s.startswith("工程 "))
         self.assertTrue(first.startswith(f"工程 {j}/"), (first, stopped_at))
@@ -109,7 +109,8 @@ class PhasesPauseTest(KeepDir):
         self.assertEqual(len(got["history"]), done_before + (len(phases.PHASES) - i))
         begun = [int(s.split("/")[0].split()[1]) for s in said2 if s.startswith("工程 ") and not s.startswith("工程 0/")]
         self.assertEqual(begun, list(range(j, got["need"] + 1)), begun)
-        self.assertIsNone(pausekeep.info(k))   # 描き終えたら残した途中は消す
+        # 描き終えたら残した途中は消す。窓から再開した回（keep_record）は、窓が絵を受け取ってから消すので残す
+        self.assertEqual(pausekeep.info(k) is not None, bool(more.get("keep_record")))
         self.assertGreater(painter.n_paint, calls_before)
 
     def test_new_draw_with_same_key_starts_from_blank(self):
@@ -145,7 +146,7 @@ class PhasesPauseTest(KeepDir):
         self.run_with(membudget.MemoryDanger("危ない"))
 
     def test_timeout_pauses_and_resumes_same_phase(self):
-        self.run_with(TimeoutError("時間切れ"))
+        self.run_with(TimeoutError("時間切れ"), keep_record=True)
 
     def test_atari_resumes_from_the_saved_thumbnail(self):
         from unittest import mock

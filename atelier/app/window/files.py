@@ -465,8 +465,9 @@ class FilesMixin:
         self.dirty = False
         self.close()
 
-    def offer_paused(self, *, key: str | None = None, quiet: bool = False) -> bool:
-        """一時停止して残した件（atelier/files/pause_keep.py）があれば、進みの欄に「再開」を出す。起動したときの「続きから」もここ"""
+    def offer_paused(self, *, key: str | None = None, quiet: bool = False, open_panel: bool = True) -> bool:
+        """一時停止して残した件（atelier/files/pause_keep.py）があれば、進みの欄に「再開」を出す。起動したときの「続きから」もここ。
+        open_panel を外すと、利用者が閉じた欄を開かない（「止める」のあと。止めるたびに開いて邪魔をした）"""
         from atelier.files import pause_keep as pausekeep
         if key is not None:
             record = pausekeep.info(key)
@@ -484,7 +485,7 @@ class FilesMixin:
         self.activity.offer_resume(f"続きから: {got[0]['label']}{more}　{got[0]['at']}", lambda: self._resume_picked(got[0]["key"]),
                                    [(f"{r['label']}　{r['at']}", lambda k=r["key"]: self._resume_picked(k)) for r in got])
         dock = self.findChild(QDockWidget, "progress")
-        if dock is not None and dock.isHidden():
+        if open_panel and dock is not None and dock.isHidden():
             dock.show()   # 利用者が閉じていた欄でも、残した件があることに気づけるように出す
         if not quiet:
             self.notify("続きから始められます", "info", got[0]["label"] + "。進み具合の欄の「再開」で続けます")
@@ -514,10 +515,14 @@ class FilesMixin:
 
     def _offer_after_halt(self, job):
         """止めた回のあとの「再開」。始めたときに隠したボタンを、残っている記録があれば出し直す。止めた回で保留になった枚があるときも出す。
-        ここでは描き始めない。止めた件も進めなかった件ではないので、順は変えない"""
+        ここでは描き始めない。止めた件は進めなかった件ではないので順を変えず、保留になった件だけを後ろに回す（_offer_after_resume と同じ）"""
+        from atelier.files import pause_keep as pausekeep
         self._resumed = None
-        if self.activity.resume_tool.isHidden() or getattr(job, "held", None):
-            self.offer_paused(quiet=True)
+        held = getattr(job, "held", None) or ()
+        for k in held:
+            pausekeep.put_last(k)
+        if held or self.activity.resume_tool.isHidden():
+            self.offer_paused(quiet=True, open_panel=False)
 
     def resume_paused(self, k: str) -> bool:
         """残した件を続きから始める。工程に分けて描く回は、同じ頼み・種・模型で呼び直すと phases.py が残した工程から続ける"""
@@ -603,6 +608,7 @@ class FilesMixin:
                        resume=True, phase_resume=k if kind == "phases" else None)
         if kind == "draw":
             self.job.resume_key = k   # 1 回で描く回の記録は、描き終えてから消す（受け付けられずに落ちたら残る）
+        self.job.record_by_window = True
         self._resumed = (k, pausekeep.saved_at(k))
         self.job.phase_document_epoch = self.canvas.document_epoch
         if kind == "phases" and self.settings.get("phase_confirm"):

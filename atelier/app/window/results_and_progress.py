@@ -1900,7 +1900,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 obj.deleteLater()
         self._zombies = left
         if self.thread is None and not self.activity.resume_tool.isHidden():
-            self.offer_paused(quiet=True)   # 止めた一括生成などの記録は裏の片付けで消える。消えた記録の「再開」を残さない
+            self.offer_paused(quiet=True, open_panel=False)   # 止めた一括生成などの記録は裏の片付けで消える。消えた記録の「再開」を残さない
         gc.collect()
         torch = sys.modules.get("torch")
         if torch is not None:

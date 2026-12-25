@@ -229,6 +229,15 @@ def with_buffer(image: QImage, buffer: QImage, r: QRect, opacity: float, blend: 
     return out
 
 
+def _plain(img: QImage) -> bool:
+    """絵が無い（空か、1 色の紙だけ）か"""
+    if img.isNull():
+        return True
+    one = img.copy()
+    one.fill(img.pixelColor(0, 0))
+    return one == img
+
+
 class Canvas(MaskOps, GroupOps, QGraphicsView):
     changed = Signal()          # レイヤーの並びや中身が変わった（レイヤーの欄を描き直す）
     document_leaving = Signal()   # 元の絵に結び付いた一時操作を、入れ替え前に片付ける
@@ -581,7 +590,13 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         cur_layer = self.layers[self.current] if 0 <= self.current < len(self.layers) else None
         old = getattr(self, "_phase_layers", [])
         rest = [l for l in self.layers if not any(l is x for x in old)]   # 実物で見分ける（同じ名前・同じ絵のレイヤーと取り違えない）
-        if rest:   # 利用者がほかを全部消して前の回の分だけを残していれば、それが利用者の絵。外すと絵が消え、大きさも 0×0 になる（B-740）
+        # 利用者が前の回の絵を見える形にしていて、外すと見えている絵が無くなる（残るのは空か 1 色の紙だけ）なら、それが利用者の絵。
+        # 外すと絵が消え、隠れた新しい絵に替わる。レイヤーがそれしか無いときは、大きさまで 0×0 になる（B-740）
+        shown = [l for l in self.layers if any(l is x for x in old) and groups.shown(l)]
+        below = self.flatten(without=old) if shown else None
+        if below is not None and _plain(below) and self.flatten() != below:
+            rest = [l for l in self.layers if any(l is x for x in rest) or any(l is x for x in shown)]
+        if rest:
             self.layers[:] = rest
         w, h = self.size_px()
         added = []

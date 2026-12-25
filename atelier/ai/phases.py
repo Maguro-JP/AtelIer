@@ -1306,12 +1306,13 @@ def read_old_names(saved: dict) -> dict:
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
          resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None, ink_first: bool = False,
-         guide_base=None, guide_strength: float = 1.0, reference=None, ref_scale: float = 0.6) -> dict:
+         guide_base=None, guide_strength: float = 1.0, reference=None, ref_scale: float = 0.6, keep_record: bool = False) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
     返るのは全部の工程が検品を通ったときか、利用者に聞いて止まったとき（asked）だけ。止めるのは利用者の「止める」（Stopped）だけ。
     confirm(i, 名前, 絵, 記録) は工程（13 の工程の 1 つ）の最後に呼び、"go"・"redo"・("words", 足す言葉の訳) を返す。
+    keep_record は、描き終えても一時停止の記録を消さない回（窓から再開した回。窓が絵を受け取ってから消す）。
     pause_key があれば、打ち切られたとき・聞いて止まったときに、計画と位置と土台を atelier/files/pause_keep.py に残す。
     guide_base（利用者のラフ）と reference（利用者の参考画像）は手本で、画面に出さない土台を描くときだけ模型に渡す。
     完成の絵としてキャンバスに出さず、土台から先は参考の無いときと同じ工程で描く（#400）。
@@ -8081,7 +8082,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         asked["step"] = plan.number()[0]
         entry_step = dict(st)
         keep_pause("最終検品で崩れが残ったため保留", {"asked": asked})
-    if complete or (not asked and pause_key):
+    if (complete or (not asked and pause_key)) and not keep_record:
         pausekeep.clear(pause_key)
     progress("done" if complete else "asked", unresolved)
     out = {"phases": rows, "history": history, "plan": plan.rows(), "left": unresolved, "checked": not comparison_unreadable, "complete": complete,

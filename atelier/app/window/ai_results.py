@@ -28,6 +28,8 @@ class AiResultsMixin:
         self._one_state = done.pop(str(path), None) if isinstance(done, dict) else None
         try:
             self._on_one(prompt, path)
+            if self._one_state is not None and hasattr(job, "received"):
+                job.received(self._one_state.get("seed"), asked=bool(self._one_state.get("asked")))
         finally:
             self._one_state = None
 
@@ -881,6 +883,8 @@ class AiResultsMixin:
     def finish(self):
         if self._stale():
             return
+        if getattr(getattr(self, "_worker", None), "record_by_window", False):
+            self._worker._drop_resumed()   # 終わりまで描いた。描けなかった枚の記録も、前と同じくここで片付ける
         try:
             self._finish()
         except Exception as e:   # noqa: BLE001  終わりの片付けで落ちても、窓を「描いている途中」のまま残さない

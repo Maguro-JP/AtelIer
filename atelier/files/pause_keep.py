@@ -154,6 +154,17 @@ def put_last(k: str):
         os.utime(root() / f"{k}.json", ns=(at, at))
 
 
+def set_seeds(k: str, seeds: list, label: str):
+    """1 回で描く件（draw）の、まだ描いていない種と見出しだけを書き直す。元にする絵（pickle）はそのまま。
+    書く途中で落ちても前の記録が残るように、別の名前に書いてから入れ替える（save と同じ）"""
+    p = root() / f"{k}.json"
+    head = json.loads(p.read_text(encoding="utf-8"))
+    head["job"]["seeds"], head["label"] = list(seeds), label
+    part = root() / f"{k}.json.part"
+    part.write_text(json.dumps(head, ensure_ascii=False, indent=1), encoding="utf-8")
+    part.replace(p)
+
+
 def clear(k: str | None):
     if not k:
         return
