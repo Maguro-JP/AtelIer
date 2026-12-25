@@ -100,6 +100,52 @@ class UnreachableOldStorageTest(unittest.TestCase):
             self.assertEqual((row["rating"], row["tags"], row["note"]), (LIKE, ["好き"], "メモ"))
 
 
+class StaleScanTest(unittest.TestCase):
+    """#637: 裏の走査が「無い」とみてから索引に映すまでの間に、絵が戻った・付け替えられた・行の道が変わった作品の
+    評価・タグ・メモ・作品 ID を消さない。本当に消えた絵は、前と同じく索引から外す"""
+
+    def setUp(self):
+        from PIL import Image
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.works = self.d / "works"
+        self.works.mkdir()
+        self.lib = Library(self.d / "library")
+        self.rows = {}
+        for name in ("back", "linked", "moved", "deleted"):
+            path = self.works / f"{name}.png"
+            Image.new("RGB", (4, 4), "red").save(path)
+            row = self.lib.add_work(str(path), {"text": name})
+            row.update(rating=LIKE, tags=["好き"], note="メモ")
+            self.rows[name] = row["id"]
+        self.lib.save()
+
+    def test_rows_that_came_back_before_apply_are_kept(self):
+        parked = self.d / "parked"
+        parked.mkdir()
+        for name in self.rows:
+            (self.works / f"{name}.png").rename(parked / f"{name}.png")
+        found = self.lib.scan(self.works)
+        self.assertEqual(set(found["gone"]), set(self.rows.values()))
+        (parked / "back.png").rename(self.works / "back.png")                       # 元の場所に戻った
+        self.assertTrue(self.lib.relocate(self.rows["linked"], str(parked / "linked.png")))   # 別の場所に付け替えた
+        self.lib.get(self.rows["moved"])["path"] = str(parked / "not-yet.png")      # 走査のあとで行の道が変わった
+        self.assertTrue(self.lib.apply(found))
+        got = {i["id"]: i for i in Library(self.lib.root).items}
+        self.assertEqual(set(got), {self.rows[n] for n in ("back", "linked", "moved")})
+        for row in got.values():
+            self.assertEqual((row["rating"], row["tags"], row["note"]), (LIKE, ["好き"], "メモ"))
+
+    def test_nothing_changes_when_every_picture_came_back(self):
+        path = self.works / "back.png"
+        path.rename(self.d / "back.png")
+        found = self.lib.scan(self.works)
+        (self.d / "back.png").rename(path)
+        self.assertFalse(self.lib.apply(found))
+        self.assertEqual(len(self.lib.items), 4)
+
+
 class CheckLibraryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()

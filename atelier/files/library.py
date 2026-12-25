@@ -296,7 +296,7 @@ class Library:
     # ---- 保存先と合わせる（ファイルの側を正とする） ----
     def scan(self, root) -> dict:
         """保存先のファイルと索引を比べる（裏の糸で呼ぶ。索引は読むだけで変えない）。
-        返すのは、索引に無いファイルの新しい行（new）と、ファイルの無い作品の行の id（gone）"""
+        返すのは、索引に無いファイルの新しい行（new）と、ファイルの無い作品の行（gone。id と、そのとき見た道）"""
         from atelier.files import storage
         from atelier.ai.finishers import embedded
         rows = list(self.items)
@@ -340,12 +340,17 @@ class Library:
                         "seed": meta.get("seed"), "rating": NONE, "flags": [], "tags": [],
                         "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "",
                         "seen": True, "unfinished": storage.is_unfinished(f, meta)})
-        gone = [i["id"] for i in rows if i["kind"] == "work" and not exists(i) and _folder_reachable(i)]
+        gone = {i["id"]: i["path"] for i in rows if i["kind"] == "work" and not exists(i) and _folder_reachable(i)}
         return {"new": new, "gone": gone}
 
     def apply(self, found: dict) -> bool:
-        """scan の結果を索引に映す（画面の糸で呼ぶ）。変わったら True"""
-        gone = set(found.get("gone") or [])
+        """scan の結果を索引に映す（画面の糸で呼ぶ）。変わったら True。
+        裏の走査から映すまでの間に、絵が元の場所に戻る・行が別の場所に付け替わることがある。id だけで外すと、
+        絵があるのに評価・タグ・メモ・作品 ID が消えた（#637）。外す行は、同じ道のまま今も無いかをもう一度見る。
+        フォルダーごと見えない行（外付けを外している間など）は、どこから呼ばれても外さない（#573）"""
+        seen = found.get("gone") or {}
+        gone = {i["id"] for i in self.items if i["id"] in seen and i["path"] == seen[i["id"]]
+                and not exists(i) and _folder_reachable(i)}
         new = list(found.get("new") or [])
         if not gone and not new:
             return False
@@ -583,6 +588,22 @@ class Library:
     def listing(self) -> list[dict]:
         """ライブラリーの作品の一覧に並べる物。完成も未完成も同じ一覧に入れる（未完成は印で見分ける）"""
         return [i for i in self.items if i["kind"] == "work"]
+
+    @staticmethod
+    def present(rows):
+        """rows のうち、絵のファイルが今ある行を順に返す。フォルダーごと見えない作品（外付けを外している・フォルダーを
+        消した）の行は索引に残るので、works や listing の絵を見せる・渡す・評価する側はここを通す。通さないと、
+        無い絵がスマホの一覧の枠を占め、「この絵が好き」が無い絵に付いた。
+        要る分だけ取り出せるよう 1 行ずつ返し、見えないフォルダーは 1 回だけ確かめる（切れた置き場は 1 回が遅い）"""
+        away = set()
+        for item in rows:
+            folder = os.path.dirname(str(item.get("path") or ""))
+            if folder in away:
+                continue
+            if exists(item):
+                yield item
+            elif not _folder_reachable(item):
+                away.add(folder)
 
     def docs(self) -> list[dict]:
         return [i for i in self.items if i["kind"] == "doc"]

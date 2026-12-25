@@ -48,11 +48,12 @@ def _command(folder: Path, raw) -> tuple[str, ...]:
 
 
 def find(where: Path | None = None) -> tuple[DrawModel | None, str]:
-    """使える描画モデルを 1 つ返す。無いとき・読めないときは (None, 理由)"""
+    """使える描画モデルを 1 つ（名前の順で最初の物）と、使わなかった物の理由を返す。使える物が無ければ (None, 理由)。
+    使える物があっても理由を捨てない（新しい版の物を入れたのに、前の物が黙って使われ続ける）"""
     base = where if where is not None else root()
     if not base.is_dir():
         return None, "描画モデルが入っていません"
-    problems = []
+    found, problems = None, []
     for folder in sorted(p for p in base.iterdir() if p.is_dir()):
         manifest = folder / "model.json"
         if not manifest.is_file():
@@ -66,10 +67,11 @@ def find(where: Path | None = None) -> tuple[DrawModel | None, str]:
             tools = data.get("tools")
             if not isinstance(tools, list) or not tools or not all(isinstance(t, str) for t in tools):
                 raise ValueError("tools（使える道具の名前）がありません")
-            return DrawModel(str(data.get("name") or folder.name), folder, _command(folder, data.get("command")),
-                             tuple(tools)), ""
+            model = DrawModel(str(data.get("name") or folder.name), folder, _command(folder, data.get("command")), tuple(tools))
+            found = found or model
         except (OSError, ValueError) as e:   # json の読み違いも ValueError
             problems.append(f"{folder.name}: {e}")
-    if problems:
-        return None, "描画モデルを読めません（" + "／".join(problems) + "）"
+    why = "描画モデルを読めません（" + "／".join(problems) + "）" if problems else ""
+    if found is not None or why:
+        return found, why
     return None, "描画モデルが入っていません"
