@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
 from atelier.ai.engine import Studio
 from atelier.paint.canvas import preload
+import threading
 import time
 import weakref
 
@@ -92,12 +93,17 @@ class Job(QObject):
         self.resume = resume   # 一時停止の続きから描く回か。新しい描画は、同じ頼み・種でも前の途中を引き継がない
         self.phase_resume = phase_resume   # Pro は選んだ途中保存の鍵で再開する
         self.resume_key = None   # 再開した一時停止の鍵。描き終えるまで記録を消さない（受け付けられずに落ちた回は残して、もう一度選べる）
+        # 窓から再開した回か。記録は、描き終えたときでなく、窓が絵を受け取ったとき（received）に片付ける。
+        # 描き終えた瞬間に消すと、画面に届く前に「止める」を押した回で、絵も記録も残らなかった（B-741）
+        self.record_by_window = False
+        self._record_lock = threading.RLock()   # 記録は裏の糸（一時停止）と画面の糸（受け取り）の両方が書く
         # 受け付けた時点の描き方。描いている間に画面で切り替えても、同じ依頼の残りの枚は同じ描き方で描く（次の依頼から効かせる）
         self.way = getattr(studio, "way", None)
         # 1 枚ごとの描き終わりの状態（検品を通ったか、工程、聞いて止まったか）。studio の記録は次の枚を描くと上書きされ、
         # 窓が前の枚の知らせを後から受け取ると、後の枚の状態で前の枚を分けていた。置き場ごとに控え、窓が受け取るときに取る
         self.completions: dict[str, dict] = {}
         self.tid = None   # 走っている裏の糸の番号。緊急停止がここへ Stopped を投げ込む
+        self.held: list[str] = []   # 検品で保留になった枚の記録の鍵。窓が、終わったときに「再開」を出すかを決める
         self.checks = []   # 描いた 1 枚ごとの (検品を通ったか, 残った崩れ)。窓が描き終えたあとに読む
         self._last_preview = 0.0
         self._wait_for_drafts = False
@@ -198,13 +204,15 @@ class Job(QObject):
                     self.one.emit(" / ".join(prompts), str(path))
             else:
                 self._draw_all()
-            self._drop_resumed()
+            if not self.record_by_window:
+                self._drop_resumed()
             self.done.emit()
         except Exception as e:  # 描けなかった理由を、次に何をすればよいか分かる日本語で会話に出す
             from atelier.app import debug_log as debuglog
             from atelier.files import pause_keep as pausekeep
             if pausekeep.is_pause(e) and self.regions is None:
-                self.paused = self._keep_paused(e)
+                with self._record_lock:
+                    self.paused = self._keep_paused(e)
                 self.failed.emit(PAUSED_HEAD + str(e).splitlines()[0])
                 return
             self.trace = debuglog.exception("描く・直す", e)
@@ -218,21 +226,49 @@ class Job(QObject):
         k = getattr(e, "key", None) or getattr(e.__cause__, "key", None)
         # 止まった枚の位置から先だけを残す。描けた枚数から数えると、先に描けずに飛ばした枚があるとき、保存済みの枚まで再開の範囲に入った（#524）
         left = self.seeds[getattr(self, "at", getattr(self, "drawn", 0)):] or self.seeds
-        job = {"text": self.text, "seeds": left, "style": self.style, "size": list(self.size) if self.size else None,
-               "meta": self.meta, "model": getattr(self.studio.painter, "model", "")}
+        job, given = self._pause_job(left)
         failed = list(getattr(self, "failed_seeds", None) or [])
         if failed:
             job["failed"] = failed   # 先に描けなかった枚は、再開の範囲（seeds）とも保存済みの枚とも分けて残す
         if k and pausekeep.info(k):
+            self._keep_rest(k, failed)
             return k
         k = pausekeep.key("draw", self.text, left[0], self.style)
         if k != self.resume_key:   # 自分が再開した記録でなければ、同じ頼みの別の回の記録を上書きしない
             k = pausekeep.fresh_key("draw", self.text, left[0], self.style)
         lost = f"。描けなかった種 {'、'.join(map(str, failed))}" if failed else ""
-        pausekeep.save(k, "draw", f"「{self.text[:30]}」を描く途中で一時停止（種 {left[0]} から{lost}）", job)
+        pausekeep.save(k, "draw", f"「{self.text[:30]}」を描く途中で一時停止（種 {left[0]} から{lost}）", job, given)
         if self.resume_key != k:
             self._drop_resumed()   # 再開した前の記録は、新しく残した記録に置き換える（同じ件を 2 つ並べない）
         return k
+
+    def _pause_job(self, seeds: list) -> tuple[dict, dict | None]:
+        """seeds を描く続きの記録に要る値と、元にするラフ・参考画像。元の絵を残さないと、再開した枚がラフを無視した別の絵になった"""
+        job = {"text": self.text, "seeds": seeds, "style": self.style, "size": list(self.size) if self.size else None,
+               "meta": self.meta, "model": getattr(self.studio.painter, "model", "")}
+        given = {name: x.copy() for name, x in (("base", self.base), ("reference", self.reference)) if x is not None}
+        if given:
+            job.update(given=list(given), strength=self.strength, ref_scale=self.ref_scale)
+        return job, given or None
+
+    def _keep_rest(self, k: str, failed: list):
+        """止まった枚は工程の記録 k が持つ。まだ描いていない枚を別の記録に残す（前は k だけを残し、残りの枚が消えた）"""
+        import os
+        from atelier.files import pause_keep as pausekeep
+        rest = self.seeds[getattr(self, "at", 0) + 1:]
+        if not rest:
+            self._drop_resumed()   # 再開した記録の枚は、全部描いたか k に移った
+            return
+        job, given = self._pause_job(rest)
+        if failed:
+            job["failed"] = failed
+        own = self.resume_key or pausekeep.fresh_key("draw", self.text, rest[0], self.style)
+        try:
+            path = pausekeep.save(own, "draw", self._rest_label(rest), job, given)
+            at = (pausekeep.root() / f"{k}.json").stat().st_mtime - 1
+            os.utime(path, (at, at))   # 一覧は新しい順。止まった枚の続きを先に出す
+        except OSError as e:   # 残りを書けなくても、止まった枚の一時停止は窓へ知らせる
+            self.status.emit(f"まだ描いていない {len(rest)} 枚の続きを残せませんでした（{e}）")
 
     def _drop_resumed(self):
         """再開した一時停止の記録を消す。描き終えたか、新しい記録に置き換えたときだけ呼ぶ"""
@@ -241,18 +277,49 @@ class Job(QObject):
             from atelier.files import pause_keep as pausekeep
             pausekeep.clear(k)
 
+    def received(self, seed, asked: bool = False):
+        """種 seed の絵を窓が受け取った。再開した記録から、その枚を外す。全部外れたら記録を消す。
+        保留（asked）の枚は自分の工程の記録を持つので、工程の記録から再開した回では消さない"""
+        if not self.record_by_window:
+            return
+        from atelier.files import pause_keep as pausekeep
+        with self._record_lock:
+            if self.phase_resume is not None:
+                if not asked:
+                    pausekeep.clear(self.phase_resume)
+                return
+            rec = pausekeep.info(self.resume_key) if self.resume_key else None
+            seeds = list(((rec or {}).get("job") or {}).get("seeds") or [])
+            if seed not in seeds:
+                return   # 一時停止が先に残りだけへ書き直した
+            seeds.remove(seed)
+            if not seeds:
+                self._drop_resumed()
+                return
+            try:
+                pausekeep.set_seeds(self.resume_key, seeds, self._rest_label(seeds))
+            except OSError as e:   # 書けなければ前の記録のまま。続きでもう一度描くだけで、失う物は無い
+                from atelier.app import debug_log as debuglog
+                debuglog.exception("続きの記録の書き直し", e)
+
+    def _rest_label(self, seeds: list) -> str:
+        return f"「{self.text[:30]}」のまだ描いていない {len(seeds)} 枚（種 {seeds[0]} から）"
+
     def _draw_one(self, seed):
         self._stopped()
         if self.way is not None and getattr(self.studio, "way", None) != self.way:
             self.studio.way = self.way   # 受け付けた時点の描き方で描く（窓は描いている間、描き方を変えない。_apply_way）
         if self.phase_resume is not None:
-            prompt, path = self.studio.resume_phases(self.phase_resume, on_status=self._say, on_preview=self._preview, on_base=self._base)
+            prompt, path = self.studio.resume_phases(self.phase_resume, on_status=self._say, on_preview=self._preview, on_base=self._base,
+                                                       **({"keep_record": True} if self.record_by_window else {}))
         else:
             extra = dict(reference=self.reference, ref_scale=self.ref_scale) if self.reference is not None else {}
             # 落ちても止めず、軽い設定・小さい大きさ・別の模型・別の種と段を下げて描く（engine.Studio.draw_anyway）
             draw = getattr(self.studio, "draw_anyway", None) or self.studio.draw   # 段を下げる形を持たない描き手（試験の偽物など）はそのまま描く
             prompt, path = draw(self.text, seed, on_status=self._say, base=self.base, strength=self.strength, size=self.size,
-                                on_preview=self._preview, on_base=self._base, style=self.style, meta=self.meta, resume=self.resume, **extra)
+                                on_preview=self._preview, on_base=self._base, style=self.style, meta=self.meta,
+                                # 工程の記録の無い枚は、Pro では工程の始めから描く。続きからと頼むと「工程が読めない」と断られ、いつまでも描けなかった
+                                resume=self.resume and self.way != "phases", **extra)
         self._stopped()
         # 検品を通ったかを 1 枚ごとに覚える。studio の記録は次の枚を描くと上書きされるので、描いた直後にこの糸で写す。
         # 窓はこれを見て、通らなかった絵が 1 枚でもあれば「描けました」と出さない
@@ -261,7 +328,11 @@ class Job(QObject):
         # 工程に分けて描いた絵か（Pro モード）を、絵を渡す前にここへ控える。窓は置くときにこれも見る（_pro_drawing）。
         # 描き手の工程の記録は次の枚を描き始めると戻るので、枚数が 2 枚以上の回では、窓が前の枚を置く前に消えていることがある
         self.phased = bool(getattr(self.studio, "last_phases", None))
-        self.completions[str(path)] = self._completion()
+        done = {**self._completion(), "seed": seed}
+        self.completions[str(path)] = done
+        if (done["asked"] or {}).get("key"):
+            self.held.append(done["asked"]["key"])
+            self.received(seed, asked=True)   # 保留の絵と工程は自分の記録にある。残りの記録に置いたままだと、続きでもう一度描いて保留が増える
         self.one.emit(prompt, str(path))
 
     def _completion(self) -> dict:
