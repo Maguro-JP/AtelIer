@@ -3979,8 +3979,11 @@
 - 起きること: 「塗り（直し）」か「塗り」を消し、同じ種類のレイヤーが新しく立ったあとに元に戻すを 2 回すると、消したレイヤーが戻る。戻った物は追跡から外れたままで、次の直しが同じ名前でもう 1 枚立ち、描き終わりの置き換えで戻った物が捨てられる
 - 原因: 消えたレイヤーを種類ごとに 1 つだけ覚え、同じ種類の新しいレイヤーが立つと前の物の覚えを捨てていた。直しの番号も、追跡にある物だけで決めていた
 - 直し: 消えたレイヤーを全部覚え、キャンバスに戻れば追跡に戻す（_pro_live）。直しの番号は、キャンバスにあるレイヤーの名前も数える（_tool_mend_layer）
-- 残り: 消したあとで止めて再開すると、止める前に消えた物の覚えは引き継がない
-- 試験: tests/test_pro_tool_layers.py の test_layers_brought_back_past_a_newer_one_stay_tracked、test_mend_name_avoids_an_untracked_layer_on_the_canvas（どちらも直す前のコードで落ちる）
+- 直し（続き）: 元に戻すを続けて 2 回すると、種類の名前と数が同じままレイヤーだけが入れ替わる。名前と数で比べていたので覚えを書き換えず、次に読んだときに両方を失った。レイヤーの実物で比べる
+- 直し（続き）: 消したあとで止めて再開しても、元に戻すで戻った物が追跡に戻る。消えた物の覚えも、止めた回の覚えと一緒に持つ
+- 直し（続き）: 番号に全部のレイヤーの名前を数えるようにしたため、利用者が「塗り（直し①）」と名付けると、次の直しが ValueError で描かれなかった（Release の前に確かめで見つけた）。10 進の数字だけを番号に読む（mend_no）
+- 残り: Pro のレイヤーを 1 枚も残さず消してから止めた回は、覚えを残さない（前からの動き）
+- 試験: tests/test_pro_tool_layers.py の test_layers_brought_back_past_a_newer_one_stay_tracked、test_mend_name_avoids_an_untracked_layer_on_the_canvas、test_layer_brought_back_by_undo_twice_takes_the_next_phase_picture、test_layer_deleted_before_a_pause_is_tracked_after_resume_and_undo、test_mend_is_drawn_beside_a_layer_the_user_numbered_with_a_circled_digit（どれも直す前のコードで落ちる）
 
 ## B-696 止めている間に隠した工程のレイヤーが、再開したあとの描き終わりで捨てられる
 
@@ -3988,6 +3991,7 @@
 - 起きること: Pro を止めて「塗り」を隠し、再開すると、次に届いた「塗り」の絵で隠した方が追跡から外れ、描き終わりの置き換えでキャンバスから消える（元に戻すでは戻る）
 - 原因: 隠したレイヤーが今の絵の物か、2 枚描く回の前の絵の物かを、工程の絵が届いた数（_pro_rounds）で見分けていた。この数は、止めて再開した回と途中の絵を置いた回に 0 へ戻る
 - 直し: 今の絵で描いた工程を別に覚え（_pro_drawn）、止めた回の覚えと一緒に持つ。1 枚を描き終えたら空にするので、2 枚目が前の絵の隠したレイヤーを取り込まない動きは変わらない。描く様子の速さ（_pro_rounds）には触っていない
+- 直し（続き）: 覚えの数が増えて、実寸の台（atelier/bench/hires_bench.py の keep_window）が止めた窓を書き出せなくなっていた（Release の前に見つけた）。描いた工程も一緒に書き出して読み戻す。test_bench_keeps_the_paused_window_with_the_memory_of_the_run が見る
 - 試験: tests/test_pro_tool_layers.py の test_hidden_phase_layer_is_kept_after_pause_and_resume（直す前のコードで落ちる）、test_hidden_layer_of_the_first_picture_is_not_kept_for_the_second（変えない動きの確かめ）
 
 ## B-697 道具で描かない経路では、種類の引けない工程の絵をまだ黙って「塗り」に置く
@@ -4002,5 +4006,5 @@
 - 重さ: 重い／状態: 直した（claude/FIX-stage-layers）／見つけた日: 2026-12-25／知った所: Issue #628
 - 起きること: 多角形の図形の角を 3 つ以上置いたまま新しいキャンバスにし、Enter を押すと、前の絵の図形が新しい絵に描かれ、元に戻すにも 1 手積まれる。元に戻す・やり直すで絵が丸ごと替わる手、絵を開く手、描き終わりの絵の置き換えでも、角が残った
 - 原因: 絵を替えるときの選択の解除は、選択の多角形の角（poly_points）だけを空にし、図形の角（shape_points）を残していた
-- 直し: 絵が丸ごと替わる 2 つの共通の入り口（Canvas._leave_document と _clear_marks）で、どちらの角もやめる。余白を足す手は同じ絵の続きなので、角を残して絵と一緒にずらす（前は角だけが元の位置に残り、絵とずれた）
+- 直し: 絵が丸ごと替わる 2 つの共通の入り口（Canvas._leave_document と _clear_marks）で、どちらの角もやめる。余白を足す手は同じ絵の続きなので、図形と選択のどちらの角も残して絵と一緒にずらす（前は角だけが元の位置に残り、絵とずれた）
 - 試験: tests/test_shapeassist.py の test_pending_polygon_does_not_go_to_another_picture、test_pending_polygon_moves_with_the_margin、tests/test_pro_tool_layers.py の test_final_that_replaces_the_picture_drops_the_pending_polygon（どれも直す前のコードで落ちる）

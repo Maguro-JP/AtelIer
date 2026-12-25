@@ -192,6 +192,13 @@ class ShapeToolsTest(Base):
         self.c.add_margin(10, 20, 0, 0)
         self.assertEqual([(round(q.x()), round(q.y())) for q in self.c.shape_points], [(40, 50), (180, 50), (110, 180)])
         self.assertTrue(self.c.sel_path_item.isVisible())
+        # 選択の多角形も同じ
+        self.tool("polygon")
+        for p in ((30, 30), (170, 30), (100, 160)):
+            click(self.c, p)
+        self.c.add_margin(10, 20, 0, 0)
+        self.assertEqual([(round(q.x()), round(q.y())) for q in self.c.poly_points], [(40, 50), (180, 50), (110, 180)])
+        self.assertTrue(self.c.sel_path_item.isVisible())
 
 
 class RulerTest(Base):

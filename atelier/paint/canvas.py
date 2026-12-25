@@ -1052,7 +1052,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         marks = [[QPointF(q.x() + left, q.y() + top) for q in pts] for pts in pen.marks]
         shapes = [None if sh is None else sh.translated(left, top) for sh in pen.shapes]
         texts, hidden = list(pen.texts), list(pen.hidden)
-        pending = [QPointF(q.x() + left, q.y() + top) for q in self.shape_points]   # 置きかけの多角形も、同じ絵の続きなので一緒にずらす
+        # 置きかけの多角形（図形と選択）も、同じ絵の続きなので一緒にずらす
+        pending, picking = ([QPointF(q.x() + left, q.y() + top) for q in pts] for pts in (self.shape_points, self.poly_points))
         sel_rect = None if self.selection is None else self.selection.translated(left, top)
         sel_shape = None if self.selection_shape is None else self.selection_shape.translated(left, top)
         self.snapshot_all(whole=True)
@@ -1084,6 +1085,9 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if pending:
             self.shape_points = pending
             self._shape_preview()
+        if picking:
+            self.poly_points = picking
+            self._show_points(picking)
         if self.sym_center is not None:
             self.sym_center = QPointF(self.sym_center.x() + left, self.sym_center.y() + top)
         self.view_changed.emit()

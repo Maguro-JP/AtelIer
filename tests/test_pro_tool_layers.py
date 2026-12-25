@@ -572,6 +572,96 @@ class ProToolLayersTest(unittest.TestCase):
                 names = [x.name for x in c.layers]
                 self.assertEqual(len(names), len(set(names)), names)
 
+    def _other(self, color):
+        im = painted()
+        im.paste(color, (40, 110, 80, 160))
+        return im
+
+    def _delete(self, name):
+        """利用者がレイヤーの欄で選んで消す（元に戻すに 1 手積む）"""
+        c = self.w.canvas
+        gone = self.layer(name)
+        c.select(next(i for i, x in enumerate(c.layers) if x is gone))
+        c.delete_layer()
+        return gone
+
+    def test_layer_brought_back_by_undo_twice_takes_the_next_phase_picture(self):
+        """「塗り」を消し、新しい「塗り」が描かれ、元に戻すを続けて 2 回して前の「塗り」が戻る。戻った物が工程のレイヤーで、
+        次の絵は直しとして重ね、描き終わりの置き換えでも捨てない。間に覚えを読む処理は挟まない（B-695）"""
+        w = self.w
+        self._run(SEQ)
+        old = self._delete("塗り")
+        self.send("下塗り", self._other((250, 120, 120)), 6)
+        self.assertIsNot(self.layer("塗り"), old)
+        w.canvas.undo()
+        w.canvas.undo()
+        self.assertIs(self.layer("塗り"), old)
+        self.send("下塗り", self._other((20, 220, 20)), 7)
+        names = [x.name for x in w.canvas.layers]
+        self.assertEqual(len(names), len(set(names)), names)
+        self.assertIs(w._run_layers().get("塗り"), old)
+        w._tool_replace()
+        self.assertTrue(any(old is x for x in w.canvas.layers), "戻ったレイヤーが描き終わりの置き換えで消えた")
+
+    def test_layer_deleted_before_a_pause_is_tracked_after_resume_and_undo(self):
+        """消したあとで止めて再開しても、元に戻すで戻ったレイヤーは工程のレイヤーのまま（B-695）。止めている間に同じ種類の
+        新しいレイヤーが立った回も同じ"""
+        w = self.w
+        for newer in (False, True):
+            with self.subTest(newer=newer):
+                w.canvas.new_canvas(W, H)   # 前の回のレイヤーを残さない（同じ名前の「塗り」を消さない）
+                self._run(SEQ)
+                if newer:   # 止めたあとに、残りの筆が新しい「塗り」を立てる
+                    w._pro_keep_paused("鍵")
+                old = self._delete("塗り")
+                w._run_layers()
+                if newer:
+                    self.send("下塗り", self._other((250, 120, 120)), 6)
+                else:
+                    w._pro_keep_paused("鍵")
+                w._pro_paused_more("鍵")
+                w._pro_reset()
+                w._pro_resume("鍵")
+                for _ in range(1 + newer):
+                    w.canvas.undo()
+                self.assertIs(self.layer("塗り"), old)
+                w._pro_live()
+                self.assertIs(w._run_layers().get("塗り"), old, "戻ったレイヤーが追跡から外れた")
+                w._brush_failed = lambda why: self.fail(why)
+                self.send("下塗り", self._other((20, 220, 20)), 7)
+                self.assertEqual(w._pro_tool_queue.failures, [])
+                names = [x.name for x in w.canvas.layers]
+                self.assertEqual(len(names), len(set(names)), names)
+
+    def test_mend_is_drawn_beside_a_layer_the_user_numbered_with_a_circled_digit(self):
+        """利用者が直しのレイヤーの名前を「塗り（直し①）」に変えていても、次の直しの絵が描かれる（B-695）"""
+        w = self.w
+        self._run(SEQ)
+        self.send("下塗り", self._other((250, 120, 120)), 6)
+        c = w.canvas
+        i = next(i for i, x in enumerate(c.layers) if x.name == "塗り（直し）")
+        for k, name in enumerate(("塗り（直し①）", "塗り（直し²）")):
+            with self.subTest(name=name):
+                c.rename_layer(i, name)
+                color = ((20, 220, 20), (20, 20, 220))[k]
+                self.send("下塗り", self._other(color), 7 + k)
+                self.assertEqual(w._pro_tool_queue.failures, [])
+                got = self.flat().getpixel((60, 135))
+                self.assertLess(max(abs(a - b) for a, b in zip(got, color)), 30, got)
+
+    def test_bench_keeps_the_paused_window_with_the_memory_of_the_run(self):
+        """実寸の台（hires_bench）が、止めた窓の覚え（描いた工程も）を書き出して読み戻せる（B-696 で覚えの数を増やした）"""
+        from atelier.bench import hires_bench
+        w = self.w
+        self._run(SEQ)
+        w._pro_keep_paused("鍵")
+        hires_bench.keep_window(w, "鍵", self.d / "kept")
+        hires_bench.same_window(w, "鍵", self.d / "kept")
+        w._pro_reset()
+        w._pro_resume("鍵")
+        self.assertIs(w._run_layers().get("塗り"), self.layer("塗り"))
+        self.assertIn("塗り", w._pro_drawn)
+
     def test_mend_name_avoids_an_untracked_layer_on_the_canvas(self):
         """覚えに無い「（直し）」がキャンバスにあるときも、同じ名前の直しのレイヤーを立てない（B-695、Issue #704 の 20）"""
         w = self.w

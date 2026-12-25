@@ -154,7 +154,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # 初めの 1 枚で積んだ「元に戻す」の 1 手も残す。残さないと、再開した回の描き終わりの置き換えがその 1 手にまとまらず
             # （_merge_pro_undo）、別の 1 手になって、元に戻す 1 回では置き換えだけが戻り、Pro のレイヤーが残った
             kept[k] = (dict(live), dict(getattr(self, "_pro_src", None) or {}), getattr(self, "_pro_undo", None),
-                       dict(getattr(self, "_pro_left", None) or {}), set(getattr(self, "_pro_drawn", None) or ()))
+                       dict(getattr(self, "_pro_left", None) or {}), set(getattr(self, "_pro_drawn", None) or ()),
+                       list(getattr(self, "_pro_lost", None) or []))   # 消したあとで止めても、再開してから元に戻せば工程のレイヤーに戻す
             self._pro_paused = kept
 
     def _pro_paused_more(self, k: str):
@@ -164,6 +165,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live = self._pro_live()
         if got and any(x is y for x in live.values() for y in got[0].values()):   # 今の覚えが、この鍵の回の物
             got[0].update(live)
+            if len(got) > 5:   # 止めたあとに消えて、同じ種類の新しいレイヤーに入れ替わった物も
+                got[5][:] = [x for x in self._pro_lost if not any(x[1] is y for y in got[0].values())]
 
     def _pro_paused_live(self, k: str) -> bool:
         """一時停止の鍵 k で残した Pro のレイヤーが、まだキャンバスにあるか（元に戻すや新規で消えていれば偽）"""
@@ -174,12 +177,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         """一時停止した回を再開するとき、その回の Pro のレイヤーがまだキャンバスにあれば、覚えを戻して続きをそこに描く"""
         got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)
         if got:
-            self._pro_layers, self._pro_src, self._pro_lost = dict(got[0]), dict(got[1]), []
+            lost = list(got[5]) if len(got) > 5 else []
+            self._pro_layers, self._pro_src, self._pro_lost = dict(got[0]), dict(got[1]), list(lost)
             self._pro_left = dict(got[3]) if len(got) > 3 else {}
             self._pro_drawn = set(got[4]) if len(got) > 4 else set()
             from atelier.paint import pro_guard
             # 止めている間に消したレイヤーも渡す。再開したあとに元に戻すで戻ると、見張りが利用者のレイヤーとみて次の直しを断った
-            pro_guard.adopt(self.canvas, list(got[0].values()))
+            pro_guard.adopt(self.canvas, [*got[0].values(), *(l for _k, l, _image in lost)])
             if self._pro_live():   # 元に戻すなどで消えたレイヤーは外す
                 # 止める前の初めの 1 手（描く前の並び）を戻す。描き終わりの置き換えをこの 1 手にまとめ、元に戻す 1 回で描く前に戻す。
                 # 前の版の覚え（2 つ組）には無いので None のまま（そのときは置き換えを別の 1 手で積む前の動き）
@@ -189,6 +193,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 # 止めている間に利用者が消した・結合したレイヤー。戻すと、結合した絵が 2 重に重なるので戻さず、欠けていることを知らせる。
                 # 描き終わりの置き換えを描く前の 1 手にまとめると、消した・結合した 1 手まで履歴から消えるので、まとめない
                 self._pro_undo = None
+                live = self._pro_live()
+                gone = [name for name in gone if name not in live]   # 止めている間に元に戻して、前の同じ種類のレイヤーが戻った物は欠けていない
+            if gone:
                 self.notify(f"「{'」「'.join(gone)}」のレイヤーは無いまま続けます", "warn",
                             "止めている間に消したか、結合したレイヤーです。戻すときは、描き終えたあとに「元に戻す」で、消す・結合する前まで戻れます")
 
@@ -342,7 +349,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     src[k] = image
             else:
                 self._pro_lost.append((k, l, image))
-        if len(live) != len(got) or any(k not in got for k in live):
+        # 種類の名前と数だけで比べると、新しい「塗り」が消えて前の「塗り」が戻った回に覚えを書き換えず、次に読んだときに両方を失った
+        if len(live) != len(got) or any(got.get(k) is not l for k, l in live.items()):
             self._pro_layers, self._pro_src = live, src
         return live
 
@@ -509,6 +517,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                    (canvas.undo_stack, canvas.undo_names, canvas.redo_stack, canvas.redo_names)]
         prior = dict(_pro_layers=dict(getattr(self, "_pro_layers", {}) or {}),
                      _pro_src=dict(getattr(self, "_pro_src", {}) or {}),
+                     _pro_lost=list(getattr(self, "_pro_lost", None) or []),
                      _pro_undo=getattr(self, "_pro_undo", None),
                      _pro_tool=getattr(self, "_pro_tool", None),
                      _pro_draw_on_layer=getattr(self, "_pro_draw_on_layer", False))

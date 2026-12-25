@@ -340,21 +340,21 @@ def keep_window(w, key: str, folder: Path) -> None:
     （アプリを閉じて開き直したときの動き）。数えるのは筆で描いたキャンバスなので、同じ窓で再開したのと同じ形で続ける"""
     import pickle
     from atelier.files import project_file
-    live, src, _undo, left = (getattr(w, "_pro_paused", None) or {}).get(key) or ({}, {}, None, {})
+    live, src, _undo, left, drawn, *_ = (getattr(w, "_pro_paused", None) or {}).get(key) or ({}, {}, None, {}, set())
     at = {kind: next(i for i, x in enumerate(w.canvas.layers) if x is layer) for kind, layer in live.items()}
     folder.mkdir(parents=True, exist_ok=True)
     project_file.save(w.canvas, folder / "window.atelier")
-    (folder / "window.pickle").write_bytes(pickle.dumps((at, src, left)))
+    (folder / "window.pickle").write_bytes(pickle.dumps((at, src, left, drawn)))
 
 
 def same_window(w, key: str, folder: Path) -> None:
     """keep_window が残したキャンバスを開き、止めた窓でそのまま再開する形にする"""
     import pickle
     from atelier.files import project_file
-    at, src, left = pickle.loads((folder / "window.pickle").read_bytes())   # noqa: S301  前のジョブの同じ台が書いた物だけを読む
+    at, src, left, drawn = pickle.loads((folder / "window.pickle").read_bytes())   # noqa: S301  前のジョブの同じ台が書いた物だけを読む
     project_file.load(w.canvas, folder / "window.atelier")
     if at:
-        w._pro_paused = {key: ({kind: w.canvas.layers[i] for kind, i in at.items()}, src, None, left)}
+        w._pro_paused = {key: ({kind: w.canvas.layers[i] for kind, i in at.items()}, src, None, left, drawn)}
 
 
 def default_model() -> str:
