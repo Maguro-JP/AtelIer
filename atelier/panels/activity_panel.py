@@ -5,7 +5,7 @@ import time
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar, QTabWidget, QToolButton,
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu, QProgressBar, QTabWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
 # AI が 1 枚を描くまでの工程。状態の言葉の頭で、今どの工程かを決める
@@ -183,17 +183,28 @@ class ActivityPanel(QWidget):
             self.progress_view.setFixedHeight(h)
             self.fitted.emit(h)
 
-    def offer_resume(self, label: str | None, on_resume=None):
-        """一時停止した件を「再開」のボタンで出す。label が None なら隠す。説明はボタンの中に書かずツールチップに出す"""
+    def offer_resume(self, label: str | None, on_resume=None, choices=()):
+        """一時停止した件を「再開」のボタンで出す。label が None なら隠す。説明はボタンの中に書かずツールチップに出す。
+        choices（見出しと始め方の組）が 2 件以上あれば、横の矢印からどれを再開するかを選べる"""
         self._on_resume = on_resume
+        old, menu = self.resume_tool.menu(), None
+        if label and len(choices) > 1:
+            menu = QMenu(self.resume_tool)
+            for name, start in choices:
+                menu.addAction(name.replace("&", "&&")).triggered.connect(lambda _on=False, fn=start: self._resume(fn))
+        self.resume_tool.setMenu(menu)
+        self.resume_tool.setPopupMode(QToolButton.MenuButtonPopup if menu else QToolButton.DelayedPopup)
+        if old is not None:
+            old.deleteLater()
         if not label:
             self.resume_tool.hide()
             return
         self.resume_tool.setToolTip(f"{label}\n押すと、保存した所から続きを始めます")
         self.resume_tool.show()
 
-    def _resume(self):
-        fn, self._on_resume = self._on_resume, None
+    def _resume(self, picked=None):
+        """「再開」を押した。picked は矢印の一覧から選んだ件の始め方（ボタンを押したときは先頭の件）"""
+        fn, self._on_resume = picked or self._on_resume, None
         self.resume_tool.hide()
         if fn is not None:
             fn()

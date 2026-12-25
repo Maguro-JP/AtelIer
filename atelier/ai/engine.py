@@ -2813,8 +2813,9 @@ class Studio:
             return ("words", self.words.to_prompt(str(ans[1]), tags=as_tags))
         return ans
 
-    def resume_phases(self, key: str, on_status=None, on_preview=None, on_base=None) -> tuple[str, Path]:
-        """選んだ途中保存を、保存した模型と工程から再開する。今のモードやおまかせの選び直しは通さない。"""
+    def resume_phases(self, key: str, on_status=None, on_preview=None, on_base=None, keep_record: bool = False) -> tuple[str, Path]:
+        """選んだ途中保存を、保存した模型と工程から再開する。今のモードやおまかせの選び直しは通さない。
+        keep_record なら、描き終えても記録を消さない（呼び手が絵を受け取ってから消す）"""
         from atelier.files import pause_keep
         from atelier.models.catalog import image_model
         from atelier.models.first_setup import has_image
@@ -2842,7 +2843,8 @@ class Studio:
                 self.painter.on_note, self.painter.partial_dir = say, self.out
             with self._character_settings():
                 return self._draw_phases(text, seed, job.get("style", ""), tuple(job["size"]) if job.get("size") else None,
-                                         say, on_preview, job.get("meta"), resume=True, on_base=on_base, pause_key=key)
+                                         say, on_preview, job.get("meta"), resume=True, on_base=on_base, pause_key=key,
+                                         **({"keep_record": True} if keep_record else {}))
         finally:
             painter = self.painter
             if painter is not prev:
@@ -2918,7 +2920,7 @@ class Studio:
         return prompt,path
 
     def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None,
-                     guide_base=None, guide_strength: float = 1.0, reference=None, ref_scale: float = 0.6):
+                     guide_base=None, guide_strength: float = 1.0, reference=None, ref_scale: float = 0.6, keep_record: bool = False):
         """人の描き方の工程（Issue #453 の 11 の工程と、見せない目的・光源）に分けて描く（atelier/ai/phases.py）。工程の中は計画（atelier/ai/phase_plan.py）の表に、
         描く・確かめる（項目ごと）・直す（崩れごと）・確かめ直す（直した項目だけ）・聞くの工程として並ぶ。
         渡す言葉は頼みの訳を書かれた順のまま使い、意図の構図と作風だけを足す（学んだ記録で並べ替えない）。phase_confirm（アプリが入れる）があれば工程ごとに確かめる"""
@@ -2974,7 +2976,7 @@ class Studio:
             got = phases.draw(self.painter, prompt, seed, size, keep, say=say, on_preview=on_preview,
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
-                              pause_key=checkpoint_key, pause_job=job,
+                              pause_key=checkpoint_key, pause_job=job, **({"keep_record": True} if keep_record else {}),
                               resume=resume, on_base=on_base, prefer_quality=True, original_request=text,
                               guide_base=guide_base, guide_strength=guide_strength, reference=reference, ref_scale=ref_scale)   # ラフ画（鉛筆）とアタリ（色鉛筆）から描く（設計の工程の順。線画から始めない）
         finally:
