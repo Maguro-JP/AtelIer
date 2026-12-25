@@ -659,8 +659,12 @@ def _shortfall(text: str):
     m = re.search(r"等身が外れている（(\d+(?:\.\d+)?)", text)
     if m:
         return max(pt.HEADS[0] - float(m[1]), float(m[1]) - pt.HEADS[1], 0.0)
-    m = re.search(r"[数比]が違う（(\d+(?:\.\d+)?)[^、）]*、[^0-9）]*(\d+(?:\.\d+)?)", text)
-    return abs(float(m[1]) - float(m[2])) if m else None
+    m = re.search(r"([数比])が違う（(\d+(?:\.\d+)?)[^、）]*、[^0-9）]*(\d+(?:\.\d+)?)", text)
+    if m is None:
+        return None
+    gap = abs(float(m[2]) - float(m[3]))
+    # 比のずれは 0.2〜1.5 ほどの小さい数なので、正しい比に対する割合の 10 倍にする（そのままでは、悪くなっても見張りの幅 0.5 に収まる）
+    return gap / max(float(m[3]), 1e-6) * 10 if m[1] == "比" else gap
 
 
 MENDED_INK = 48      # 線画の画素の明るさがこれより変わったら、直した所とみる（紙のわずかな濁りは数えない。私の推測）

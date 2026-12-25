@@ -161,3 +161,7 @@ class ProBestRoundTest(TestCase):
         for one, two in ((0, 199), (120, 190), (150, 180)):
             self.assertTrue(phases._broken_by_mend("手", {"by_item": {"目の光": [f"目の光が無い（{one}）"]}},
                                                    {"by_item": {"目の光": [f"目の光が無い（{two}）"] * 2}}))
+        ratio = "調べた項目: 縦横の比が違う（{}、調べた比は {}）"
+        for before, after, want in (("0.50", "3.00", "1.5"), ("1.20", "1.90", "1.5"), ("0.55", "1.20", "0.75"), ("1.20", "0.50", "1.5")):
+            self.assertTrue(phases._broken_by_mend("手", {"by_item": {"調べた項目": [ratio.format(before, want)]}},
+                                                   {"by_item": {"調べた項目": [ratio.format(after, want)]}}), (before, after))
