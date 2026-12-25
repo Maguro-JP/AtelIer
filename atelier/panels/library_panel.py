@@ -300,6 +300,8 @@ class LibraryPanel(QWidget):
         super().__init__()
         self.w = w
         self._icons: dict = {}   # 絵の道 → ((時刻, 大きさ), 小さな絵)
+        self._tag_wait: dict = {}   # 作品の id → 訳し終わるのを待っている言葉（最後に確かめた編集の分だけ）
+        self._away: set = set()   # 絵のファイルが無いので並べていない作品の id（索引には残っている物）
         self.refresh_hooks: list = []   # 拡張が tabs に足したタブを、並べ直すたびに作り直す関数
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 4, 6, 6)
@@ -440,7 +442,7 @@ class LibraryPanel(QWidget):
         m.clear()
         m.setToolTipsVisible(True)
         hidden = self.hidden_folders()
-        keys = sorted({folder_key(it["path"]) for it in self.w.library.listing()} | hidden, reverse=True)
+        keys = sorted({folder_key(it["path"]) for it in self._listed()} | hidden, reverse=True)
         if not keys:
             m.addAction("作品がありません").setEnabled(False)
             return
@@ -455,12 +457,24 @@ class LibraryPanel(QWidget):
         every = m.addAction("全部のフォルダを出す", self.show_all_folders)
         every.setEnabled(bool(hidden))
 
+    def _present_works(self) -> list[dict]:
+        """絵のファイルが今ある作品。無い物は控え、枚数やフォルダーの一覧からも除く（_listed）"""
+        lib = self.w.library
+        rows = list(lib.present(lib.listing()))
+        have = {i["id"] for i in rows}
+        self._away = {i["id"] for i in lib.listing() if i["id"] not in have}
+        return rows
+
+    def _listed(self) -> list[dict]:
+        """前に並べたときに絵のあった作品と、そのあと足した作品（ファイルは見ないので、1 枚足すたびに呼んでも軽い）"""
+        return [i for i in self.w.library.listing() if i["id"] not in self._away]
+
     def _shown_works(self) -> list[dict]:
-        return visible_works(self.w.library.listing(), self.period_key(), self.hidden_folders())
+        return visible_works(self._present_works(), self.period_key(), self.hidden_folders())
 
     def refresh_works(self):
         """作品の一覧だけを並べ直す（絞り込みを変えたとき。読んだ小さな絵は使い回す）"""
-        rows = self.w.library.listing()
+        rows = self._present_works()
         shown = visible_works(rows, self.period_key(), self.hidden_folders())
         self.works.clear()
         for it in shown:
@@ -706,7 +720,8 @@ class LibraryPanel(QWidget):
             return   # 隠したフォルダの絵は並べない（索引には入っている）
         view.insertItem(0, self._item(item))
         if view is self.works:
-            self._count_shown(self.works.count(), len(self.w.library.listing()))
+            self._away.discard(item["id"])
+            self._count_shown(self.works.count(), len(self._listed()))
         self._lazy.start()
 
     def reicon(self, path: str):
@@ -734,7 +749,7 @@ class LibraryPanel(QWidget):
                 if entry and entry.get("unfinished"):
                     self.works.setCurrentRow(i)
                     return
-            if attempt or self.period_key() == "all" or not self.w.library.unfinished():
+            if attempt or self.period_key() == "all" or not any(i.get("unfinished") for i in self._listed()):
                 return
             self.set_period("all")   # 期間の外にしか未完成が無いときは、全部を出して見せる
 
@@ -742,9 +757,10 @@ class LibraryPanel(QWidget):
         from atelier.ai.own_style import favorites
         self._favs = set(favorites())   # 1 回だけ読み、並べる絵ごとに読み直さない
         lib = self.w.library
-        # 保存先のファイルを正とする。ファイルの無くなった作品の行は索引から外す（「ファイルが無い」で並べて残さない）
-        lib.apply({"gone": [i["id"] for i in lib.listing() if not exists(i)]})
-        rows = lib.listing()
+        # 保存先のファイルを正とする。ファイルの無くなった作品の行は索引から外す（「ファイルが無い」で並べて残さない）。
+        # 外付けを外している間などフォルダーごと見えない作品は、並べないだけで索引には残る（外すかは apply が決める）
+        rows = self._present_works()
+        lib.apply({"gone": {i["id"]: i["path"] for i in lib.listing() if i["id"] in self._away}})
         shown = visible_works(rows, self.period_key(), self.hidden_folders())
         for view, got in ((self.works, shown), (self.docs, lib.docs())):
             view.clear()
@@ -1045,17 +1061,23 @@ class LibraryPanel(QWidget):
         if not entry:
             return
         if text is None:
+            # 訳し終わるのを待っている言葉があれば、それを初めの値にする。空で出すと、書き足したときに先の言葉が消えた
             text, ok = QInputDialog.getText(self, "言葉を付ける", "この絵の好きな所（読点かカンマで区切る。例: 赤い髪、水彩）",
-                                            text=", ".join(entry["tags"]))
+                                            text=", ".join(t.strip() for t in self._tag_wait.get(item_id, entry["tags"])))
             if not ok:
                 return
         words = [t for t in text.replace("、", ",").split(",")]
         tr = self.w.studio.words
+        # 作品ごとに、最後に確かめた編集だけを残す。訳し終わる前に同じ作品を直すと、遅れて返った訳が後の編集を上書きした（#620）
+        self._tag_wait[item_id] = words
 
         def work():
             return [tr.to_prompt(t) if _has_ja(t) else t for t in words]
 
         def done(tags):
+            if self._tag_wait.get(item_id) is not words:
+                return
+            del self._tag_wait[item_id]
             if isinstance(tags, BaseException):
                 tags = words   # 訳せなければ書いた言葉のまま残す
             self.w.library.set_tags(item_id, tags)
