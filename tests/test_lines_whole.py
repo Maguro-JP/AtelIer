@@ -86,6 +86,19 @@ class ClothDetailTest(unittest.TestCase):
         image = self._coat(lambda d: d.line([(800, 300), (810, 1300)], fill=(22, 23, 43), width=4))
         self.assertGreater(self._share(self._spots(image), [(400 + (y - 150) / 100, y) for y in range(160, 640)]), 0.9)
 
+    def test_a_dark_line_does_not_push_out_the_edge_beside_it(self):
+        """暗い所の浅い線は、線の無い所の補い。もう縁の線がある所の脇には引かない（引くと、脇 4 画素の縁が同じ線とみなされて消える。B-736）"""
+        image = self._coat(lambda d: (d.rectangle([700, 300, 797, 720], fill=(39, 41, 68)),
+                                      d.line([(804, 300), (804, 1300)], fill=(22, 23, 43), width=4)))
+        edge = np.zeros((800, 800), bool)
+        edge[160:360, 399] = True
+        with mock.patch.object(trace_lines, "_color_edges", return_value=edge):
+            _, edges, strokes = trace_lines.drawn_and_edges(image)
+        self.assertGreater(edges[165:355, 399].mean(), 0.95)
+        rows = [q[1] for p in strokes for q in trace_lines._dense(p)]
+        self.assertFalse([y for y in rows if 175 < y < 345])
+        self.assertGreater(len({round(y) for y in rows if y > 370}), 200)   # 縁の無い所の線は、今までどおり引く
+
     def test_a_shade_on_dark_cloth_is_not(self):
         """同じ暗い布の、片側だけが暗い所（影の境）と、短いむらは線にしない"""
         image = self._coat(lambda d: (d.rectangle([800, 0, 1600, 1600], fill=(24, 26, 48)),
@@ -155,6 +168,25 @@ class SoftLedgeTest(unittest.TestCase):
 
 
 class FaceTest(unittest.TestCase):
+    def test_a_soft_shade_is_not_joined_to_the_nose(self):
+        """鼻の短い線を延ばした先がぼけた陰の境でも、1 本につながない（つなぐと、外れるはずの陰の境が鼻筋の線として残る。B-734）"""
+        from atelier.ai import focus_lines
+        x = np.arange(400)[None, :].repeat(400, 0).astype(float)
+        soft = 1 / (1 + np.exp(-(x - 200) / 3.0))
+        hard = 1 / (1 + np.exp(-(x - 200) / 0.8))
+        y = np.arange(400)[:, None]
+        step = np.where(y < 230, soft, hard)
+        paper = np.stack([232 - v * step for v in (0, 75, 60)], -1)
+        paper[20:380, 60:64] = paper[20:380, 330:334] = paper[40:44, 60:334] = (30, 30, 35)   # くっきりした線のある絵
+        image = Image.fromarray(paper.clip(0, 255).astype("uint8"))
+        crisp = [[(62.0, 20.0), (62.0, 379.0)], [(332.0, 20.0), (332.0, 379.0)], [(62.0, 42.0), (332.0, 42.0)]]
+        shade, nose = [(200.0, 120.0), (200.0, 226.0)], [(200.0, 245.0), (200.0, 280.0)]
+        lines = crisp + [shade, nose]
+        known = focus_lines.widths(image, lines)
+        self.assertEqual([focus_lines.blurred(g, known) for g in known[-2:]], [True, False])
+        grown = trace_lines._carry_on(image, lines)[-1]
+        self.assertGreater(min(q[1] for q in grown), 229.0)
+
     def test_the_nose_is_not_lost_with_the_mouth_box(self):
         """口の囲みの中を大きくしてなぞり直しても、そこで拾えなかった鼻の線は元のまま残る（B-725）"""
         from tests.test_small_eyes_traced_closer import EYES, SIZE, face
@@ -221,12 +253,12 @@ class FaceTest(unittest.TestCase):
 
         def read(image, box):
             got.append(box)
-            return {"keypoints": Values([[i, i] for i in range(17)]), "scores": Values([.9, .9, .2] + [.9] * 14)}
+            return {"keypoints": Values([[i, i] for i in range(17)]), "scores": Values([.4, .9, .7] + [.4] * 14)}
         face = {"nose": (431, 179), "left_eye": (446, 155), "right_eye": (399, 155), "left_ear": (464, 156), "right_ear": (345, 159)}
         with mock.patch.object(two_stage, "_read_pose", read):
             points = two_stage.face_points(Image.new("RGB", (768, 1152)), face)
             self.assertEqual(two_stage.face_points(Image.new("RGB", (768, 1152)), {"nose": (1, 1)}), {})
-        self.assertEqual(sorted(points), ["left_ear", "left_eye", "nose", "right_ear"])   # 確からしさの低い点は使わない
+        self.assertEqual(sorted(points), ["left_ear", "left_eye", "nose", "right_ear"])   # 目は、確かな点だけを使う（面で目の隠れた顔）
         x, y, w, h = got[0]
         self.assertTrue(all(x < p[0] < x + w and y < p[1] < y + h for p in face.values()))
         self.assertLess(h, 0.4 * 1152)

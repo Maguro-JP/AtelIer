@@ -125,11 +125,12 @@ def keypoints(image, threshold: float = 0.3) -> dict:
 
 
 FACE_NAMES = ("nose", "left_eye", "right_eye", "left_ear", "right_ear")
+FACE_SURE = 0.75       # 読み直した目の点を使う確かさの下限（目の見える顔 0.82〜1.00、面で目の隠れた騎士 0.64・0.71。私の推測）
 FACE_WIDE = 1.4        # 顔の点を読み直す囲みの、顔の点の広がりに対する縦の半分の大きさ（0.7・1.0・1.4 のうち、絵 9 枚で瞳に一番近い）
 
 
 def face_points(image, points, threshold: float = 0.3) -> dict:
-    """顔の 5 点を、顔の周りだけを囲みにして読み直した物。読めない点は入れず、顔の点が 3 つより少ない絵では空。
+    """顔の 5 点を、顔の周りだけを囲みにして読み直した物。読めない点と、確かでない目は入れず、顔の点が 3 つより少ない絵では空。
     骨組みは絵全体を 192×256 の升に縮めて読むので、全身の絵では目の間が数画素になり、目の点が 1152 画素の絵で 25〜45 画素ずれた"""
     seen = [points[k] for k in FACE_NAMES if k in (points or {})]
     if len(seen) < 3:
@@ -140,7 +141,8 @@ def face_points(image, points, threshold: float = 0.3) -> dict:
         return {}
     cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
     res = _read_pose(image, (cx - 0.75 * half, cy - half, 1.5 * half, 2 * half))
-    return {n: tuple(p) for n, p, sc in zip(FACE_NAMES, res["keypoints"].tolist(), res["scores"].tolist()) if sc >= threshold}
+    return {n: tuple(p) for n, p, sc in zip(FACE_NAMES, res["keypoints"].tolist(), res["scores"].tolist())
+            if sc >= (FACE_SURE if n.endswith("eye") else threshold)}
 
 
 def pose_map(image, threshold: float = 0.3):

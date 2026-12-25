@@ -185,7 +185,8 @@ def _measured(reference):
     got = _MEASURED.get(key)
     if got is None:
         rgb, _ = _work(reference)
-        strokes, edges = valley_lines.strokes(rgb), _color_edges(reference)
+        edges = _color_edges(reference)
+        strokes = valley_lines.strokes(rgb, edges)
         gloss = hair_gloss.spots(rgb, labels)
         if gloss.any():
             strokes, edges = hair_gloss.without(strokes, gloss), edges & ~gloss
@@ -456,6 +457,11 @@ def _carry_on(reference, lines, scene=False):
         known, ahead = focus_lines.widths(reference, lines), focus_lines.widths(reference, [f[2] for f in found])
         found = [f for f, g in zip(found, ahead) if not ((not f[3] or 2 * len(f[2]) > len(dense[f[0]])) and focus_lines.blurred(g, known)
                                                           or focus_lines.blurred(known[f[0]], known))]
+        if not scene:
+            # ぼけた線（このあと focus_lines.sharp が外す）へはつながない。鼻筋の陰の境が、鼻の先の短い線と 1 本になって残った
+            soft = {i for i, g in enumerate(known) if focus_lines.blurred(g, known)}
+            met = [other(*f[2][-1], f[0]) if f[3] else None for f in found]
+            found = [f for f, q in zip(found, met) if q is None or owner[q[1], q[0]] not in soft]
     if found:
         shade = _shade_of(reference, [f[2] if len(f[2]) >= 3 else f[2] + [f[2][-1]] for f in found], scene)
         closed = set()

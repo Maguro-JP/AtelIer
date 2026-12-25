@@ -25,6 +25,7 @@ DIM_DRAWN = 1.2            # 暗い所で描かれた線とみる、両脇との
 DIM_LEAST = 0.05           # 暗い所の浅い線は、これより長い物だけを拾う（割合、短い辺。布のむらと jpg のむらを拾わない。私の推測）
 DIM_GAP = 0.021            # 向きの揃った浅い線の切れをつなぐ距離の上限（割合、短い辺。trace_lines.LAST_GAP と同じ）
 DIM_FAR = 3                # もう取れた線からこの画素の内の浅い谷は、同じ線の裾とみる
+DIM_SIDE = 1.0             # 片側にだけ並ぶ境を別の物の縁とみる、両脇の明るさ（Lab の L）の差（アーチの縁で 0.5〜2.6、紺の布で 0.2〜0.9。私の推測）
 EIGHT = [[1, 1, 1]] * 3     # 斜めの隣もつながりとみる
 
 
@@ -53,7 +54,7 @@ def depth(reference, scale=1):
     return best, (best >= beside(1)) & (best >= beside(-1))
 
 
-def strokes(reference):
+def strokes(reference, edges=None):
     """描かれた線の芯をたどった道の並び（元の大きさの (x, y) の点の列）。分かれ目で区切り、分かれ目の点は区切った道の全部が持つ"""
     import numpy as np
     from PIL import Image
@@ -72,7 +73,7 @@ def strokes(reference):
     thin = skeletonize(lines)
     label, count = ndimage.label(thin, structure=EIGHT)
     if not count:
-        return _dim(rgb, value, top, [])
+        return _dim(rgb, value, top, [], edges)
     size = np.bincount(label.ravel())
     size[0] = 0
     thin = np.isin(label, np.flatnonzero(size >= LEAST * FINE))
@@ -95,12 +96,13 @@ def strokes(reference):
     found = [[((x + 0.5) / FINE - 0.5, (y + 0.5) / FINE - 0.5) for y, x in figure_ink._smooth(points, FINE)]
              for points in _through(pieces)]
     found = _onto_steps(rgb, found)
-    return found + _dim(rgb, value, top, found)
+    return found + _dim(rgb, value, top, found, edges)
 
 
-def _dim(rgb, value, top, found):
+def _dim(rgb, value, top, found, edges=None):
     """暗い布と髪の中に描かれた線（紺の上着の合わせ、ポケットの上の縁、ひだ）の道。明るい所と同じ深さを求めると、暗い色の服は中の線が
-    全部落ち、外の輪郭だけになる。浅い谷には影の境と布のむらも入るので、両脇のどちらよりも暗く、長く続く物だけを拾う"""
+    全部落ち、外の輪郭だけになる。浅い谷には影の境と布のむらも入るので、両脇のどちらよりも暗く、長く続く物だけを拾う。
+    線の無い所の補いなので、隣に別の物の縁（edges、色の境）が並ぶ所には引かない（光ったアーチの縁が、脇の暗い溝に押しのけられて消えた）"""
     import numpy as np
     from scipy import ndimage
     from skimage import color
@@ -115,6 +117,13 @@ def _dim(rgb, value, top, found):
         return []
     if found:
         dark &= ndimage.distance_transform_edt(~skeleton(rgb, found)) > DIM_FAR
+    if edges is not None and edges.any():
+        if found:
+            edges = edges & (ndimage.distance_transform_edt(~skeleton(rgb, found)) > trace_lines.EDGE_NEAR)   # 描かれた線の縁は線にならない
+        label, count = ndimage.label(edges, structure=EIGHT)
+        size = np.bincount(label.ravel())
+        size[0] = 0
+        edges = np.isin(label, np.flatnonzero(size >= trace_lines.EDGE_LEAST * min(rgb.size)))
     wide = np.ones((FINE, FINE), bool)
     dark = np.kron(dark, wide)
     lines = apply_hysteresis_threshold(np.where(top & dark, value, 0.0), DIM_WEAK, DIM_STRONG)
@@ -124,8 +133,40 @@ def _dim(rgb, value, top, found):
     runs = [[((x + 0.5) / FINE - 0.5, (y + 0.5) / FINE - 0.5) for y, x in figure_ink._smooth(path, FINE)]
             for path in figure_ink._chains(skeletonize(lines)) if len(path) >= LEAST * FINE]
     runs = [run for run, deep in zip(runs, darkness(rgb, runs)) if deep >= DIM_DRAWN]
+    if edges is not None and edges.any():
+        runs = [part for run in runs for part in _clear_of(run, edges, light, trace_lines.EDGE_NEAR)]
     runs = trace_lines._link(runs, DIM_GAP * unit, trace_lines.CORE_TURN)
     return [run for run in runs if sum(math.dist(a, b) for a, b in zip(run, run[1:])) >= DIM_LEAST * unit]
+
+
+def _clear_of(run, edges, light, near):
+    """浅い線（run）のうち、片側にだけ色の境が並ぶ所を除いた残り。描かれた線は自分の縁が両脇に対で出る。境が片側だけで、そちらの明るさも
+    反対側と違えば、隣の別の物の縁（浅い線は、自分の縁の片方を色の境として拾えないことがある。そのときは両脇が同じ布の明るさ）"""
+    import numpy as np
+    from scipy import ndimage
+
+    if len(run) < 4:
+        return [run]
+    at = np.asarray(run, np.float64)
+    way = np.gradient(ndimage.gaussian_filter1d(at, 3.0 * FINE, axis=0, mode="nearest"), axis=0)
+    way /= np.maximum(np.hypot(way[:, 0], way[:, 1]), 1e-6)[:, None]
+    wide = ndimage.binary_dilation(edges)   # 斜めの 1 画素の線を、測る点がすり抜けないように
+    h, w = edges.shape
+    light = ndimage.gaussian_filter(light, 0.6)
+    sides, glow = [], []
+    for turn in (1.0, -1.0):
+        seen, high = np.zeros(len(at), bool), np.zeros(len(at))
+        for step in np.arange(1.0, near + 0.1, 0.5):
+            x = np.rint(at[:, 0] - turn * step * way[:, 1]).astype(int).clip(0, w - 1)
+            y = np.rint(at[:, 1] + turn * step * way[:, 0]).astype(int).clip(0, h - 1)
+            seen |= wide[y, x]
+            high = np.maximum(high, light[y, x])
+        sides.append(seen)
+        glow.append(high)
+    other = (sides[0] != sides[1]) & (np.abs(glow[0] - glow[1]) > DIM_SIDE)
+    beside = ndimage.median_filter(other.astype(np.uint8), 4 * int(near) * FINE + 1, mode="nearest") > 0
+    parts = np.split(np.arange(len(at)), np.flatnonzero(np.diff(beside.astype(int)) != 0) + 1)
+    return [[run[k] for k in part] for part in parts if not beside[part[0]] and len(part) >= LEAST * FINE]
 
 
 def _turns_back(line, more):
