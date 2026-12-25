@@ -246,7 +246,7 @@ def _free(target: Path) -> Path:
 
 def move_one(src: Path, target: Path, on_copied=None) -> Path:
     """1 つを移す。写す → 比べる → 元を消す。写しが元と違えば写しを消して元を残す（絵は失わない）。
-    on_copied(元, 先) は、元を消す直前に呼ぶ"""
+    on_copied(元, 先) は、元を消す直前に呼ぶ。元を消せなければ、絵は元の場所のままなので (先, 元) でもう一度呼ぶ"""
     target.parent.mkdir(parents=True, exist_ok=True)
     target = _free(target)
     part = target.with_name(target.name + PART)
@@ -266,7 +266,12 @@ def move_one(src: Path, target: Path, on_copied=None) -> Path:
         raise
     if on_copied:
         on_copied(src, target)
-    src.unlink()
+    try:
+        src.unlink()
+    except OSError:
+        if on_copied:
+            on_copied(target, src)
+        raise
     return target
 
 

@@ -89,14 +89,18 @@ class StorageMoveMixin:
         from atelier.files import storage
         store = self.settings.store
         lib = self.library
+        copied: dict[str, str] = {}   # 途中で止まったときに、どこまで移したかを言うため
+
+        def note(src, to):
+            lib.note_move(src, to)
+            copied[str(src)] = str(to)
 
         def work():
-            return storage.move([Path(d) for d in dirs], [Path(p) for p in loose], Path(dst), on_copied=lib.note_move)
+            return storage.move([Path(d) for d in dirs], [Path(p) for p in loose], Path(dst), on_copied=note)
 
         def settle(moved):
             """移し終えた絵に、ライブラリーの行と履歴を付いて行かせ、一覧を並べ直す（途中で並べ直した一覧には、移した絵が出ていない）"""
-            lib.repath(moved)
-            lib.follow_moves(close=True)
+            lib.follow_moves()
             self._repath_history(moved)
             panel = getattr(self, "library_panel", None)
             if panel is not None and lib is self.library:
@@ -106,7 +110,7 @@ class StorageMoveMixin:
             if isinstance(result, BaseException):
                 for d in dirs:
                     storage.remember(store, d)
-                moved = {src: to for src, to in lib.moves().items() if not Path(src).exists()}
+                moved = {src: to for src, to in copied.items() if not Path(src).exists()}
                 settle(moved)
                 n = sum(1 for p in moved if Path(p).suffix.lower() in storage.MEDIA)
                 self.notify(f"{n} 枚を移した所で止まりました" if n else "絵を移せませんでした", "error",

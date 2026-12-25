@@ -434,6 +434,95 @@ class WindowMoveTest(unittest.TestCase):
         self._assert_records(again)
         self._assert_records(Library(root))
 
+    def _move_with_one_locked(self):
+        """全部に「好き」を付けて移す。2026-12-10/0.png だけは、ほかのアプリが開いていて元を消せない。(元, 残った写し) を返す"""
+        from tests.test_draw import wait_bg
+        for row in self.w.library.listing():
+            self.w.library.rate(row["id"], 1)
+        src, copy = (d / "2026-12-10" / "0.png" for d in (self.old, self.new))
+        real = Path.unlink
+
+        def unlink(p, *a, **kw):
+            if p == src:
+                raise PermissionError(f"使用中です: {p}")
+            return real(p, *a, **kw)
+        self.w.settings.set("output_dir", str(self.new))
+        with mock.patch.object(Path, "unlink", unlink):
+            self.w.move_storage([self.old], [], self.new)
+            wait_bg(self.qapp, self.w)
+            wait_bg(self.qapp, self.w)
+        self.assertTrue(src.is_file() and copy.is_file())
+        return src, copy
+
+    def test_a_picture_that_could_not_be_removed_keeps_its_rating(self):
+        from tests.test_draw import wait_bg
+        src, copy = self._move_with_one_locked()
+        copy.unlink()
+        away = self.old.with_name("unplugged")
+        self.old.rename(away)
+        self.w.library_panel.refresh()
+        self.w.library_panel.refresh()
+        away.rename(self.old)
+        self.w.move_storage([self.old], [], self.new)
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self.assertFalse(src.exists())
+        self._assert_records(self.w.library)
+
+    def test_the_rating_of_a_later_picture_does_not_go_to_the_copy(self):
+        src, copy = self._move_with_one_locked()
+        lib = self.w.library
+        _png(src, color="navy")   # 同じ名前の別の絵
+        lib.sync(self.old)
+        row = next(i for i in lib.listing() if storage.same(i["path"], src))
+        lib.rate(row["id"], -1)
+        src.unlink()
+        self.w.library_panel.refresh()
+        self.assertEqual([i["path"] for i in lib.listing() if i["rating"] == -1], [])
+
+    def _move_twice_and_close(self, last: Path):
+        """old → new → last と続けて頼み、終わりの知らせが画面に届く前に閉じて、開き直したライブラリーを返す"""
+        for row in self.w.library.listing():
+            self.w.library.rate(row["id"], 1)
+        root = self.w.library.root
+        self.w.move_storage([self.old], [], self.new)
+        self.w.move_storage([self.new], [], last)
+        self.w._io_queue.join()
+        self.w.close()
+        return Library(root)
+
+    def test_moving_there_and_back_leaves_no_trace(self):
+        lib = self._move_twice_and_close(self.old)
+        self._assert_records(lib)
+        self.assertFalse(lib.moves_log.exists())
+        (self.old / "2026-12-10" / "0.png").unlink()
+        lib.sync(self.old)
+        self.assertEqual(len(lib.listing()), 5)
+
+    def test_two_moves_in_a_row_are_followed_to_the_end(self):
+        last = self.d / "last"
+        lib = self._move_twice_and_close(last)
+        lib.sync(last)
+        self._assert_records(lib)
+
+    def test_an_unreadable_index_is_not_overwritten_by_an_unfinished_move(self):
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        storage.move([self.old], [], self.new, on_copied=lib.note_move)   # 索引を直す前に閉じた形
+        before, real = lib.index.read_bytes(), Path.read_text
+
+        def locked(p, *a, **kw):
+            if p == lib.index:
+                raise PermissionError("使用中です")
+            return real(p, *a, **kw)
+        with mock.patch.object(Path, "read_text", locked):
+            self.assertEqual(Library(lib.root).listing(), [])
+        self.assertEqual(lib.index.read_bytes(), before)
+        again = Library(lib.root)
+        again.sync(self.new)
+        self._assert_records(again)
+
 
 if __name__ == "__main__":
     unittest.main()

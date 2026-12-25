@@ -163,8 +163,9 @@ class Library:
         self.index = self.root / "index.json"
         self.unfinished_index = self.root / "plus-unfinished.sqlite3"
         self.moves_log = self.root / "moves.jsonl"   # 引っ越しの間だけある、移し終えた絵の元 → 先の控え
-        self._moves: dict[str, str] = {}   # この処理が書いた控え（ファイルに書けなくても、開いている間は付いて行けるように）
+        self._moves: list[tuple[int, str, str]] = []   # この処理が書いた控え（ファイルに書けなくても、開いている間は付いて行けるように）
         self._moves_lock = threading.Lock()
+        self._unread = False   # 索引があるのに読めなかった。行が見えないので、控えを映しも捨てもしない
         self.items: list[dict] = []
         self.verdict_undo: list[tuple[str, dict]] = []   # 判定の付け替えを戻すための前の値（新しい物が後ろ）
         self.load()
@@ -172,11 +173,13 @@ class Library:
     def load(self):
         try:
             self.items = json.loads(self.index.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            self._unread = False
+        except (OSError, ValueError) as e:
             self.items = []
+            self._unread = not isinstance(e, FileNotFoundError)
         self.items = _normalize(self.items)
         try:
-            self.follow_moves(close=True)   # 引っ越しの途中で閉じた・落ちたときの続き
+            self.follow_moves()   # 引っ越しの途中で閉じた・落ちたときの続き
         except OSError:
             pass   # 索引に書けなければ控えを残し、次に開いたときにもう一度行う
         self._drop_redpen_results()
@@ -255,6 +258,7 @@ class Library:
         if is_redpen_result(path):
             return {}   # 赤ペンの直しはレイヤーにだけ置く
         from atelier.files import storage
+        self.follow_moves()   # 移し終えた絵の行が前の道に残っていると、同じ道に入った別の絵をその行と取り違える
         have = next((i for i in self.items if storage.same(i["path"], path)), None)
         if have is not None:   # 同じ絵を 2 度足さない（足し直しても同じ行を返す）
             return have
@@ -361,10 +365,7 @@ class Library:
         gone = {i["id"] for i in self.items if i["id"] in seen and i["path"] == seen[i["id"]]
                 and not exists(i) and _folder_reachable(i)}
         from atelier.files import storage
-        # 写し終えて元を消す前の絵は、元の行がこのあと付いて行く。写しを別の行として足さない
-        have = {storage._key(i["path"]) for i in self.items}
-        coming = {storage._key(dst) for src, dst in self.moves().items() if storage._key(src) in have}
-        new = [r for r in found.get("new") or [] if storage._key(r["path"]) not in coming]
+        new = list(found.get("new") or [])
         if not gone and not new:
             return followed
         before = self.items
@@ -403,65 +404,83 @@ class Library:
 
     # ---- 引っ越しの控え ----
     # 全部移し終えてから行の道を直すと、その前に並べ直した・止まった・閉じたときに、移し終えた絵が「消えた絵」とみなされ、
-    # 評価・タグ・メモが消えた。1 枚ごとに、元を消す前に控えを書き、行はそれを見て移した先へ付いて行く
+    # 評価・タグ・メモが消えた。1 枚ごとに、元を消す前に控えを書き、行はそれを見て移した先へ付いて行く。
+    # 控えは時の順の「元 → 先」で、元を消せなかった絵には「先 → 元」を続けて書く。読んだ控えは、その場で行に映して捨てる。
+    # 残しておくと、あとで同じ道に入った別の絵の評価が、前に移した絵へ付いた
     def note_move(self, src, dst):
-        """src を dst へ写し終え、これから元を消すことを控える（引っ越しの裏の糸で呼ぶ）"""
+        """src を dst へ写し終え、これから元を消すこと（元を消せなかったときは、その逆）を控える（引っ越しの裏の糸で呼ぶ）"""
         with self._moves_lock:
-            self._moves[str(src)] = str(dst)
+            move = (time.time_ns(), str(src), str(dst))
+            self._moves.append(move)
             try:
                 self.root.mkdir(parents=True, exist_ok=True)
                 with self.moves_log.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps({"from": str(src), "to": str(dst)}) + "\n")
+                    f.write(json.dumps(move) + "\n")
             except OSError:
                 pass   # 空きを作るための引っ越しもあるので、控えを書けなくても止めない。開いている間は覚えで付いて行く
 
-    def moves(self) -> dict[str, str]:
-        """控えにある、元 → 先"""
-        with self._moves_lock:
-            return self._read_moves()
-
-    def _read_moves(self) -> dict[str, str]:
-        out: dict[str, str] = {}
+    def _read_log(self) -> bytes:
         try:
-            lines = self.moves_log.read_text(encoding="utf-8", errors="replace").splitlines()
+            return self.moves_log.read_bytes()
         except OSError:
-            lines = []
-        for line in lines:
-            try:
-                row = json.loads(line)
-                out[str(row["from"])] = str(row["to"])
-            except (ValueError, KeyError, TypeError):
-                continue   # 書いている途中で落ちた行
-        out.update(self._moves)
-        return out
+            return b""
 
-    def follow_moves(self, close: bool = False) -> int:
-        """控えにあって、元の絵がもう無い行の道を、移した先に直す。直した数を返す。
-        close は引っ越しの終わりと、開いたとき。付いて行く行が残っていなければ控えを消す"""
+    def follow_moves(self) -> int:
+        """控えのとおりに、移した絵の行の道を直し、読んだ控えを捨てる。直した数を返す。索引に書けなければ何も変えずに OSError"""
         from atelier.files import storage
         with self._moves_lock:
-            to = {storage._key(src): dst for src, dst in self._read_moves().items()}
-            if not to:
+            log = self._read_log()
+            if self._unread or not (log or self._moves):
                 return 0
-            n, waiting = 0, False
-            for i in self.items:
-                new = to.get(storage._key(i["path"]))
-                if not new:
-                    continue
-                if exists(i):
-                    waiting = True
-                else:
-                    i["path"] = new
-                    n += 1
-            if n or close:
-                self.save()   # 書けなければ OSError。控えは残る
-            if close and not waiting:
-                self._moves.clear()
+            moves = set(self._moves)   # 自分の書いた控えは、ほかの窓がファイルの側を片付けても失わない
+            for line in log.splitlines():
                 try:
-                    self.moves_log.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            return n
+                    at, src, dst = json.loads(line)
+                    moves.add((int(at), str(src), str(dst)))
+                except (ValueError, TypeError):
+                    continue   # 書いている途中で落ちた行
+            at_place: dict[str, list[dict]] = {}
+            for i in self.items:
+                at_place.setdefault(storage._key(i["path"]), []).append(i)
+            trail: dict[str, tuple[dict, list[str]]] = {}   # 動いた行の id → 行と、たどった道（続けて移すと何段にもなる）
+            for _at, src, dst in sorted(moves):
+                rows = at_place.pop(storage._key(src), [])
+                for i in rows:
+                    trail.setdefault(i["id"], (i, [i["path"]]))[1].append(dst)
+                at_place.setdefault(storage._key(dst), []).extend(rows)
+            before = []
+            for i, places in trail.values():
+                back = places[::-1]
+                # 絵のある一番後の道。どこにも無ければ、フォルダーごと見えない（外付けを外した）一番後の道。それも無ければ元のまま
+                new = (next((p for p in back if exists({"path": p})), None)
+                       or next((p for p in back if not _folder_reachable({"path": p})), i["path"]))
+                if new != i["path"]:
+                    before.append((i, i["path"]))
+                    i["path"] = new
+            if before:
+                try:
+                    self.save()
+                except BaseException:
+                    for i, path in before:   # 控えは残っているので、次に読んだときにもう一度行う
+                        i["path"] = path
+                    raise
+            self._moves.clear()
+            self._drop_log(log)
+            return len(before)
+
+    def _drop_log(self, read: bytes):
+        """読んだ分の控えを捨てる。読んだあとに、閉じた窓の裏の糸などが書き足した分は残す"""
+        rest = self._read_log()[len(read):]
+        try:
+            if rest:
+                self.moves_log.write_bytes(rest)
+            else:
+                self.moves_log.unlink(missing_ok=True)
+        except OSError:
+            try:
+                self.moves_log.write_bytes(rest)   # ほかのアプリが開いていて消せないときは、中身だけを空にする
+            except OSError:
+                pass
 
     def add_doc(self, src: str, note: str = "", tags: list[str] | None = None) -> dict:
         """資料を足す。元のファイルが消えても困らないよう、ライブラリーの置き場に写しを取る"""
