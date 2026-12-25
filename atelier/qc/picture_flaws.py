@@ -231,6 +231,12 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
         return iris_gap(image, [b for b, _f in eyes])
     if person and eyes and seen == 1:
         return {"readable": False, "reason": "片方の瞳を見つけられません"}
+    if person and seen == 0:
+        # 両目とも瞳と確かめられない。一番見込みのある所の色が左右で明らかに違えば、比べる瞳が無い（absent）とは言わず、
+        # 読めなかったとして残す（前は、片目の色を塗り替えた絵も「測る物が無い」で通した。B-717）
+        guess = pt.guess_circles(image, points)
+        if guess and iris_gap(image, guess).get("bad"):
+            return {"readable": False, "reason": "瞳の場所を確かめられませんが、左右の目の色が違って見えます"}
     r = max(3, int(np.hypot(lx - rx, ly - ry) * 0.22))
     cols, shares, boxes = [], [], []
     for x, y in ((lx, ly), (rx, ry)):
@@ -251,34 +257,35 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
                 **({"absent": True} if seen == 0 else {})}
     if person and eyes:
         # 両目とも瞳が見つからないのに、体の点の周りに瞳らしい色がある（髪か、小さすぎる目）。当たりの場所では比べない。
-        # 目の光の検品（m_shine）と同じく、比べる瞳が無い絵として absent を添え、測れなかった訳を残す
         return {"readable": False, "absent": True, "reason": "瞳の場所を確かめられません", "shares": [round(s, 2) for s in shares]}
     return _color_gap(cols, shares, boxes)
 
 
 def iris_gap(image, boxes) -> dict:
-    """人物の両目（boxes は瞳を見つけた囲み）の色の差。測った瞳の楕円の中（phase_tools.irises）で、明るさをそろえた色（iris_tints）を比べる。
-    楕円が測れない絵は、瞳の暗い塊の中だけで比べる（塊の外は肌・白目・まつ毛かもしれないので数えない）。
-    直し（phase_tools.match_eye_color）は楕円の測れた絵でだけ色を変える"""
+    """人物の両目（boxes は瞳を見つけた囲み）の色の差。瞳の真ん中の円の中で、明るさをそろえた色（iris_tints）を比べる。
+    検品は絵が変わるたびに走るので、瞳の縁を総当たりで当てはめる測り方（phase_tools.irises。縁の読めない絵で 1 回 10 秒）は使わない。
+    直し（phase_tools.match_eye_color）が同じ絵の瞳をもう測っていれば、その楕円の中で比べる（直しの前と後を同じ形で比べる）"""
     import numpy as np
     from atelier.ai import phase_tools as pt
     a = np.asarray(image.convert("RGB")).astype(np.float32)
-    rings = pt.irises(image, boxes)
-    if rings is not None:
-        inside = [pt._iris_weight(a.shape, e, pt.IRIS_CORE) for e in rings]
-    else:
-        inside, lum = [], pt.luminance(image)
-        for box in boxes:
+    rings = pt.known_irises(image, boxes)
+    ways = [[pt._iris_weight(a.shape, e, pt.IRIS_CORE) for e in rings or pt.iris_disks(boxes)]]
+    if rings is None:
+        # 円は瞳から 1〜2 画素ずれ、片目だけ肌や下の明るい所を多く含むことがある。瞳の型（暗い塊）でも測り、差の小さい方を採る
+        # （同じ色の目はどちらかで同じに読め、違う色の目はどちらでも違う）
+        lum, inside = pt.luminance(image), []
+        for x0, y0, x1, y1 in ((max(0, b[0]), max(0, b[1]), min(a.shape[1], b[2]), min(a.shape[0], b[3])) for b in boxes):
             m = np.zeros(a.shape[:2])
-            blob = pt._pupil(lum, box, sure=True, person=True)
+            blob = pt._iris_blob(lum, (x0, y0, x1, y1), True)
             if blob is not None:
-                m[box[1]:box[3], box[0]:box[2]] = pt._pupil_area(blob)
+                m[y0:y1, x0:x1] = pt._pupil_area(blob)
             inside.append(m)
-    tints = pt.iris_tints(a, inside)
-    if tints is None:
+        ways.append(inside)
+    got = [(pt.tint_gap(t), k) for k, t in enumerate(pt.iris_tints(a, w) for w in ways) if t is not None]
+    if not got:
         return {"readable": False, "reason": "瞳の色を測れる画素が足りません"}
-    diff = pt.tint_gap(tints)
-    cols = [[round(float(v)) for v in np.median(a[m > 0.5], 0)] for m in inside]
+    diff, k = min(got)
+    cols = [[round(float(v)) for v in np.median(a[m > 0.5], 0)] for m in ways[k]]
     return {"readable": True, "left": cols[0], "right": cols[1], "diff": round(diff, 1), "bad": diff > EYE_COLOR_MOST,
             "fitted": rings is not None, "boxes": boxes}
 

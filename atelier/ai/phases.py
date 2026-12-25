@@ -699,11 +699,22 @@ def _broken_by_mend(item, before, after) -> list:
             and _severity(fl) > _severity(beforeby.get(k, [])) + 0.5]
 
 
+READ_SWAY = 0.1      # 指の長さと色の比の、触っていない手での揺れ（同じ手で 1.13 と 1.21、0.25 と 0.33 になった）
+
+
+def _read_sway(flaw) -> bool:
+    """手の比の指摘（「thumb 1.21（0.8〜1.12）」の形）で、正しい幅からの外れが、触っていない手の読みの揺れに収まる物か"""
+    m = re.search(r"(\d+\.\d+)（(\d+(?:\.\d+)?)〜(\d+(?:\.\d+)?)）$", str(flaw))
+    return m is not None and max(float(m[2]) - float(m[1]), float(m[1]) - float(m[3])) <= READ_SWAY
+
+
 def _part_touched_worse(kind, pre, cur, read_pre, read_cur) -> bool:
     """手・足・顔（kind は "手" "足" "顔"）が、直しの変えた画素のある所で重くなったか。pre・cur は直す前と後の絵、read_* はその絵の
     手・足・顔の検品（枠ごとの bad が入った結果）。枠の中が 1 画素も変わっていない手・足・顔の読みは、周りが変わっただけでも揺れる。
     目の色をそろえる直しを、触っていない手の揺れ（thumb 1.21 と 1.13）で毎回捨てた（B-717）。検品の結果は変えず、責任だけを分ける。
-    枠の無い崩れ（本数など）が重くなったとき、比べられないときは、今まで通り直しの責任にする"""
+    枠の無い崩れ（本数など）が重くなったとき、比べられないときは、今まで通り直しの責任にする。
+    責任から外すのは、読みの揺れ（_read_sway）に収まる比の外れだけ。指の数や形の崩れが新しく出たら、枠の中が変わっていなくても
+    直しの責任にする（手の読みは枠の外まで切り出すので、枠のすぐ外を塗っても指が 6 本になる。外すと、崩れた手のまま直しを採った）"""
     from PIL import ImageChops
     key = {"手": "hands", "足": "feet", "顔": "faces"}[kind]
     if pre is None or cur is None or pre.size != cur.size:
@@ -723,9 +734,11 @@ def _part_touched_worse(kind, pre, cur, read_pre, read_cur) -> bool:
         return True
     for p in now:
         same = [q for q in was if _same_place(tuple(q["box"]), tuple(p["box"]))]
-        if p.get("bad") and (touched(p) or any(touched(q) for q in same)):
-            if _severity(p["bad"]) > min((_severity(q.get("bad") or []) for q in same), default=0.0) + 0.5:
-                return True
+        bad = p.get("bad") or []
+        if not any(touched(q) for q in (p, *same)):
+            bad = [b for b in bad if not _read_sway(b)]
+        if bad and _severity(bad) > min((_severity(q.get("bad") or []) for q in same), default=0.0) + 0.5:
+            return True
     return False
 
 
@@ -7275,12 +7288,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             # 直す前に読めなかった項目が、直した後の絵で測れて崩れが出た。この直しの責任にはしない（_broken_by_mend）が、
                             # 見つかった崩れは消さない。前は、その項目の確かめる工程が直しより前に済んでいると、どこにも残らず
                             # 「崩れなし・完成」になった。この工程の項目なら、工程の最後に確かめる工程を足して直しにいく
-                            # （ほかの工程の項目は deferred_of が「この工程では直さない」として残す）
-                            late = [k2 for k2 in _found_after_unread(item, before[0], res)
+                            # （ほかの工程の項目は deferred_of が「この工程では直さない」として残す）。
+                            # 直しが触っていないので責任から外した手・足・顔の崩れ（blamed）も、同じく消さずに確かめる
+                            late = [k2 for k2 in dict.fromkeys(_found_after_unread(item, before[0], res) + _broken_by_mend(item, before[0], res))
                                     if k2 in covers[i] and plan.pending("check", i, k2) is None
                                     and plan.pending("recheck", i, k2) is None and plan.pending("mend", i, k2) is None]
                             if late:
-                                say(f"直す前に読めなかった「{'、'.join(late)}」が、直した後の絵で測れて崩れが見つかりました。確かめて直します")
+                                say(f"この直しの責任ではない「{'、'.join(late)}」の崩れが、直した後の絵で見つかりました。確かめて直します")
                                 old = plan.need()
                                 plan.insert([step("check", i, k2, visit=visits[i]) for k2 in late], plan.end_of_phase(i))
                                 grew(old)
