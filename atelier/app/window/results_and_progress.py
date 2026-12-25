@@ -1963,9 +1963,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         why = (why or "うまくいきませんでした").strip().splitlines()[0]   # 何が起きたかを 1 行で出す（「描けませんでした」の決まり文句は出さない）
         if why.startswith(PAUSED_HEAD) or "一時停止" in why:   # 止めて捨てずに残した。進みの欄に「再開」を出す
             self._pro_keep_paused()
-            self.offer_paused()
+            if getattr(getattr(self, "job", None), "resume", False):
+                self._offer_after_resume(quiet=False)
+            else:
+                self.offer_paused()
         elif getattr(getattr(self, "job", None), "resume", False):
-            self.offer_paused(quiet=True)   # 続きが失敗しても、残っている記録の「再開」を出し直す（始めたときに隠している）
+            self._offer_after_resume()   # 続きが失敗しても、残っている記録の「再開」を出し直す（始めたときに隠している）
         stop = "止め" in why and "一時停止" not in why
         self.say(why)
         if not stop:

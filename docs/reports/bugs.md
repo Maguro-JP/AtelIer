@@ -3981,15 +3981,16 @@
 - 直し: 止めている間に消えたレイヤーが元に戻すの履歴のどこにも無ければ、元に戻すで消えた物とみて、やり直すと同じ手で戻してから続ける（名前・表示・画素とも止めたときと同じ）。戻したあとに何か描いてやり直すが無ければ、消えた工程のレイヤーだけを元の位置に、止めたときの画素で足す。利用者のレイヤーは画素も表示もそのまま残り、足したことを知らせる（元に戻す 1 回で足す前に戻る）。「表示する絵を固定」と「別ファイル」の回も同じ。止める前に利用者が戻した工程と、利用者が消した・結合したレイヤーは戻さない（後の 2 つは知らせる）
 - 途中の直しでの取りこぼし: 初めの直しは、やり直すが無い回をキャンバスごと途中保存の絵に置き換え、利用者のレイヤーが知らせずに画面から消えた。止める前に戻した工程まで「止めている間に消えた」と数え、何もしていない回も置き換えた。出す前に、消えた物だけを足す形に替えた
 - 残り: 元に戻すで、レイヤーは残ったまま中の線だけが戻った回は、そのまま続ける。戻したあとに絵の大きさを変えた回と、履歴の古い手がメモリの上限で押し出されて消した物と見分けられない回は、今まで通り「無いまま続けます」と知らせて続ける
-- 試験: tests/test_pro_resume_accepted_picture.py の test_stage_layers_taken_away_by_undo_come_back_on_resume、test_undone_stage_is_added_back_and_the_users_layer_stays、test_a_stage_deleted_after_the_undo_stays_deleted、test_undo_while_drawing_does_not_replace_the_canvas_on_resume、test_undone_back_to_an_older_stage_picture_uses_the_paused_picture
+- 試験: tests/test_pro_resume_accepted_picture.py の test_stage_layers_taken_away_by_undo_come_back_on_resume、test_undone_stage_is_added_back_and_the_users_layer_stays、test_a_stage_deleted_after_the_undo_stays_deleted、test_undo_while_drawing_does_not_replace_the_canvas_on_resume、test_undone_back_to_an_older_stage_picture_uses_the_paused_picture、test_added_back_stage_hides_the_guides_it_had_hidden
 
 ## B-691 Pro で複数枚を描く途中で止まると、まだ描いていない枚が続きの記録に残らない
 
 - 重さ: 重い／状態: 直した（claude/FIX-resume-loss）／知った所: Issue #703 の 13 の確かめ
 - 起きること: 4 枚を頼んで 2 枚目の工程の途中で一時停止すると、残る記録は 2 枚目だけで、3 枚目と 4 枚目が知らせずに消える
 - 原因: 止まった枚の工程の記録があると、その鍵だけを返し、残りの種を残していなかった
-- 直し: 残りの種を別の記録に残す。「再開」は止まった枚を先に出し、続きが終わったら（描き終えた・未完成・失敗のどれでも）残りの枚の「再開」を出し直す。聞いて止まった枚の「再開」には、ほかに残っている件数も出す
-- 試験: tests/test_pause_resume_range.py の test_pro_pause_keeps_the_images_not_started_yet、tests/test_pro_resume_accepted_picture.py の test_the_next_record_is_offered_after_a_resumed_drawing_ends、test_the_next_record_is_offered_when_the_resumed_drawing_fails_or_is_unfinished（直す前のコードで落ちる）
+- 残っていた所: 残りの枚を記録に残しても、止まった枚の続きが「最終検品で崩れが残ったため保留」で終わると、「再開」がいつもその枚を指し、残りの枚に画面から届かなかった。使った模型が手元に無い・途中保存が読めない記録も、同じように先頭に居続けた。「再開」は一覧の先頭の 1 件しか開けず、進めなかった件も先頭のままだった
+- 直し: 残りの種を別の記録に残す。「再開」は止まった枚を先に出し、続きが終わったら（描き終えた・未完成・失敗のどれでも）「再開」を出し直す。続きが保留で終わった件と、始められなかった・進まずに終わった件は、記録を残したまま順番の最後に回し、まだ描いていない枚を先に出す（記録の時刻で並べるので、開き直しても同じ）。描き進んでからまた止まった件は先頭のまま。続きが 2 件以上あるときは、「再開」の横の矢印からどれを再開するかを選べる
+- 試験: tests/test_pause_resume_range.py の test_pro_pause_keeps_the_images_not_started_yet、tests/test_pro_resume_accepted_picture.py の test_the_next_record_is_offered_after_a_resumed_drawing_ends、test_the_next_record_is_offered_when_the_resumed_drawing_fails_or_is_unfinished、test_a_held_image_does_not_block_the_images_not_drawn_yet、test_a_record_that_cannot_start_does_not_block_the_others、test_the_user_picks_which_record_to_resume（直す前のコードで落ちる）
 
 ## B-692 工程に入る前に止まった回は、Pro で「再開」を押しても断られ続け、続きを描けない
 
@@ -4008,6 +4009,7 @@
 - 直し: 元の絵と強さを記録に残し、再開はそれを渡す。控えが読めなければ、別の絵を描かずに知らせ、記録は残す
 - 残り: 直す前の版が残した記録には元の絵が無く、印も無いので、今まで通り元の絵なしで描く
 - 試験: tests/test_pause_resume_range.py の test_the_kept_images_remember_the_rough_and_the_reference、tests/test_pro_resume_accepted_picture.py の test_resume_draws_from_the_kept_rough、tests/test_pause.py の test_foundation_paused_before_it_was_drawn_still_follows_the_rough（直す前のコードで落ちる）
+
 ## B-680 Pro の仕上げが、測った数字の揺れを進みと数えて、直しを終わりなく足し続ける
 - 重さ: 致命的／状態: 直した（claude/FIX-finish-endless）／見つけた日: 2026-12-25／知った所: 利用者の指摘（仕上げの無限ループが直っていない）
 - 原因: (1) atelier/ai/phases.py の again は、残った崩れの文（測った数字を含む）が前と 1 字も違わないときだけ終えていた。仕上げを足すたびに「進まなかった直し」の数えが 0 へ戻るので、数字が 0.001 揺れるだけで同じ直しを足し続けた。(2) recover_phase は、仕上げと細部へ戻るときに止める条件が無く、筆が同じ所を同じに崩すと、工程の頭から同じ筆と同じ直しを繰り返した。前の直し（B-411、B-412）の試験は、数字が 1 つも動かない偽の検品だけだった

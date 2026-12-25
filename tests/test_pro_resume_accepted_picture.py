@@ -1,8 +1,10 @@
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from PIL import Image,ImageDraw
 from PySide6.QtCore import QThread
+from PySide6.QtGui import QColor
 from atelier.app.settings import PRECISE
 from atelier.app.window.image_convert import qimage_to_pil
 from atelier.files import pause_keep
@@ -236,6 +238,33 @@ class ProResumeAcceptedPictureTest(Flow):
                 self.assertTrue({"自分","影","ハイライト"}<=set(self._names()),self._names())
                 self.assertIn(own,self._look())
 
+    def test_added_back_stage_hides_the_guides_it_had_hidden(self):
+        """B-690: 清書などの工程が隠した下描き・線画は、元に戻すでまた見える。消えた工程を足すときに、止めたときと同じく隠す。
+        隠さないと、描いた絵に下描きの線が重なったまま続く。元に戻したあとに利用者が描き足した下描きは、見えたまま残す"""
+        shown=[]
+        def act(touch):
+            c=self.w.canvas
+            before=[l.uid for l in c.layers if not l.visible]
+            while not any(l.uid in before and l.visible for l in c.layers):
+                self.assertTrue(c.undo_stack,"隠した下描きが、元に戻すで見える場面になっていない")
+                c.undo()
+            again=[l for l in c.layers if l.uid in before and l.visible]
+            shown[:]=[l.name for l in again]
+            if touch:
+                c.current=c.layers.index(again[0])
+                c.snapshot()
+                again[0].image.setPixelColor(3,3,QColor("#3040c0"))
+            self._draw_own()
+        for touch in (False,True):
+            with self.subTest(touch=touch):
+                self.w.canvas.new_canvas(64,80)
+                before,_,told=self._tool_turn(("構図ラフ","アタリ","線画","清書","塗り","影"),lambda: act(touch))
+                self.assertTrue(any("足して続けます" in t for t in told),told)
+                want={n:v for n,v,_ in before}
+                if touch:
+                    want[shown[0]]=True
+                self.assertEqual({n:v for n,v,_ in self._look() if n!="自分"},want)
+
     def test_a_stage_deleted_after_the_undo_stays_deleted(self):
         """B-690: 元に戻したあとに利用者が別の工程のレイヤーを消した回は、元に戻すで消えた工程だけを足す"""
         def act():
@@ -315,6 +344,101 @@ class ProResumeAcceptedPictureTest(Flow):
                     wait_bg(self.qapp,w)
                 self.assertEqual(sorted(r["key"] for r in pause_keep.listing()),left)
                 self.assertFalse(w.activity.resume_tool.isHidden())
+
+    def _press_resume(self):
+        """進み具合の欄の「再開」を、利用者と同じに押して、描き終わるまで待つ"""
+        from tests.test_draw import wait_bg, wait_idle
+        self.assertFalse(self.w.activity.resume_tool.isHidden(),"「再開」が出ていない")
+        self.w.activity.resume_tool.click()
+        wait_idle(self.qapp,self.w)
+        wait_bg(self.qapp,self.w)
+        self.assertIsNone(self.w.thread)
+
+    def test_a_held_image_does_not_block_the_images_not_drawn_yet(self):
+        """B-691: 続きが「最終検品で崩れが残ったため保留」で終わったら、保留の記録は残したまま、次の「再開」はまだ描いていない枚へ進む。
+        前はいつも保留の枚を指し、残りの枚に届かなかった"""
+        from atelier.ai import phases
+        from tests.test_draw import wait_bg, wait_idle
+        w=self.w
+        drawn=[]
+        def fake(_painter,prompt,seed,size,_keep,**kw):
+            drawn.append(seed)
+            key,image=kw["pause_key"],Image.new("RGB",(64,96),(seed%200,90,60))
+            state={"st":{"image":image,"layers":{}},"plan":{}}
+            if seed==102 and not kw["resume"]:
+                pause_keep.save(key,"phases","102 の途中",kw["pause_job"],state)
+                raise pause_keep.Paused("メモリが足りません",key)
+            asked=None
+            if seed==102:
+                asked={"phase":"仕上げ","terminal_review":True,"key":key,"left":["指"]}
+                pause_keep.save(key,"phases","102 の保留",kw["pause_job"],{**state,"asked":asked})
+            return {"image":image,"phases":[{"phase":"仕上げ"}],"left":["指"] if asked else [],"checked":True,
+                    "complete":asked is None,"asked":asked,"prompt":prompt}
+        choose(w,PRECISE)
+        w.settings.set("result_place","キャンバスに置く")
+        w.pin_action.setChecked(False)
+        with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)), patch.object(phases,"draw",fake):
+            w.canvas.new_canvas(64,96)
+            w.mode.setCurrentIndex(1)   # ラフから
+            w.ai_panel.set_count(4)
+            w.ai_panel.seed.setValue(101)
+            w._ok_batch=lambda *_a,**_k: True   # 何枚も描くかの確認の窓に「はい」と答える
+            w.entry.setText("still life")
+            w.send()
+            wait_idle(self.qapp,w)
+            wait_bg(self.qapp,w)
+            self.assertEqual(drawn,[101,102])
+            self._press_resume()
+            self.assertEqual(drawn,[101,102,102])
+            self.assertTrue(w.offer_paused(quiet=True))   # 窓を開き直したときと同じ出し方でも、残りの枚を先に出す
+            self.assertIn("まだ描いていない 2 枚",w.activity.resume_tool.toolTip())
+            self._press_resume()
+            self.assertEqual(drawn,[101,102,102,103,104])
+            self.assertEqual([r["label"] for r in pause_keep.listing()],["102 の保留"])   # 保留の枚は消さない
+            self._press_resume()
+            self.assertEqual(drawn[-1],102)
+
+    def test_a_record_that_cannot_start_does_not_block_the_others(self):
+        """B-691: 使った模型が手元に無い・途中保存が読めない記録は、残したまま次の「再開」をほかの記録へ進める"""
+        w=self.w
+        choose(w,PRECISE)
+        job={"text":"still life","seeds":[7],"size":[64,96],"model":"animagine-xl-4.0"}
+        good={"st":{"image":Image.new("RGB",(64,96),"white"),"layers":{}},"plan":{}}
+        for n,(why,state) in enumerate((("模型が無い",good),("読めない",{"broken":1}))):
+            stuck=f"stuck{n}"
+            with self.subTest(why=why), TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)), \
+                    patch("atelier.models.first_setup.has_image",return_value=False):
+                pause_keep.save("rest","draw","残りの枚",{"text":"still life","seeds":[8],"size":[64,96]})
+                os.utime(Path(d)/"rest.json",(1,1))
+                pause_keep.save(stuck,"phases","始められない枚",job,state)
+                w.offer_paused(quiet=True)
+                self.assertIn("始められない枚",w.activity.resume_tool.toolTip())
+                self._press_resume()
+                self.assertEqual({r["key"] for r in pause_keep.listing()},{stuck,"rest"})
+                self.assertFalse(w.activity.resume_tool.isHidden())
+                self.assertIn("残りの枚",w.activity.resume_tool.toolTip())
+
+    def test_the_user_picks_which_record_to_resume(self):
+        """B-691: 続きが 2 件以上あれば、「再開」の横の矢印から選べる。1 件なら矢印を出さない"""
+        w=self.w
+        picked=[]
+        with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)), \
+                patch.object(w,"resume_paused",side_effect=lambda k: picked.append(k) or True):
+            for key in ("a","b","c"):
+                pause_keep.save(key,"draw",f"R&B {key}",{"text":"still life","seeds":[8],"size":[64,96]})
+            w.offer_paused(quiet=True)
+            tool=w.activity.resume_tool
+            rows=tool.menu().actions()
+            self.assertEqual(sorted(x.text()[:8] for x in rows),["R&&B a　2"[:8],"R&&B b　2"[:8],"R&&B c　2"[:8]])
+            next(x for x in rows if x.text().startswith("R&&B b")).trigger()
+            self.assertEqual(picked,["b"])
+            self.assertTrue(tool.isHidden())
+            pause_keep.clear("a")
+            pause_keep.clear("b")
+            w.offer_paused(quiet=True)
+            self.assertIsNone(tool.menu())
+            tool.click()
+            self.assertEqual(picked,["b","c"])
 
     def test_resume_draws_from_the_kept_rough(self):
         """B-693: ラフ・参考画像を元にした回の続きは、残した元の絵と強さで描く。元の絵の控えが読めなければ、別の絵を描かずに知らせる"""
