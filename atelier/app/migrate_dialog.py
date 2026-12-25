@@ -190,6 +190,7 @@ def _reload_library(w) -> None:
     lib, panel = getattr(w, "library", None), getattr(w, "library_panel", None)
     if lib is not None and panel is not None:
         lib.load()
+        w._watch_index()
         panel.refresh()
 
 

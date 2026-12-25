@@ -178,23 +178,132 @@ class Library:
         self._followed: set[tuple[int, str, str]] = set()   # 行に映したが、まだ捨てられていない控え
         self.moves_unsaved = ""   # 控えを行に映したが、索引に書けていない訳（書けたら空）
         self._gate = _GATES[os.path.normcase(os.path.abspath(str(self.root)))]
-        self._unread = False   # 索引があるのに読めなかった。行が見えないので、控えを映しも捨てもしない
+        self.last_good = self.root / "index.last-good.json"   # 最後に正しく開けたときの索引の写し
+        self.unsaved = self.root / "index.unsaved.json"       # 索引を読めない間の行。合わせたら消す
+        self.unread = False           # 索引があるのに、今は読めない。この間は索引に書かない
+        self.trouble = ""             # 索引を読めなかった・壊れていた訳。窓が 1 回だけ知らせて空にする
+        self._unsaved_here = False    # self.unsaved の中身が、今の一覧に入っている
+        self._alias: dict[str, str] = {}   # 読めない間に付けた作品 ID → 前の一覧の作品 ID（画面が覚えている分を通す）
         self.items: list[dict] = []
         self.verdict_undo: list[tuple[str, dict]] = []   # 判定の付け替えを戻すための前の値（新しい物が後ろ）
         self.load()
 
     def load(self):
-        try:
-            self.items = json.loads(self.index.read_text(encoding="utf-8"))
-            self._unread = False
-        except (OSError, ValueError) as e:
-            self.items = []
-            self._unread = not isinstance(e, FileNotFoundError)
+        waiting = self._read_unsaved()
+        disk = self._read_index()
+        self.unread = disk is None
         self._followed.clear()   # 行を読み直したので、残っている控えをもう一度映す
         self.moves_unsaved = ""
-        self.items = _normalize(self.items)
+        self._alias.clear()
+        if disk is not None and waiting:
+            self._join(disk, waiting)   # 前に読めないまま閉じた回の変更
+        else:
+            self.items = waiting if disk is None else disk
         self.follow_moves()   # 引っ越しの途中で閉じた・落ちたときの続き
         self._drop_redpen_results()
+
+    # ---- 索引を読めないとき ----
+    # 読めないまま空の一覧で始めて保存すると、前の評価・タグ・メモが全部消えた。読めない間は索引に書かず、その回の行を
+    # 別のファイル（index.unsaved.json）に置き、読めるようになったら前の一覧に合わせる。
+    # 壊れていれば、壊れた中身を別の名前で残し、最後に正しく開けたときの写し（index.last-good.json）から戻す
+    def _read_index(self) -> list[dict] | None:
+        """索引の行。今は読めないだけなら None。壊れていれば中身を残し、最後に正しく開けたときの行を返す"""
+        try:
+            text = self.index.read_text(encoding="utf-8")
+            raw = json.loads(text)
+            if not isinstance(raw, list):
+                raise ValueError("行の並びではありません")
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            self.trouble = f"{e}"
+            return None
+        except ValueError:
+            return self._set_aside()
+        rows = _normalize(raw)
+        if rows:
+            try:
+                if not self.last_good.exists() or self.last_good.read_text(encoding="utf-8", errors="replace") != text:
+                    self._write(self.last_good, text)
+            except OSError:
+                pass   # 写しは守りの 2 枚目なので、書けなくても開く
+        return rows
+
+    def _set_aside(self) -> list[dict] | None:
+        """壊れた索引の中身を別の名前で残し、最後に正しく開けたときの写しに替える。残せなければ、上書きしないよう None"""
+        from atelier.files.storage import _free
+        try:
+            keep = _free(self.index.with_name(f"index.broken-{time.strftime('%Y%m%d-%H%M%S')}.json"))
+            shutil.copy2(self.index, keep)
+            try:
+                text = self.last_good.read_text(encoding="utf-8")
+                rows = _normalize(json.loads(text))
+            except FileNotFoundError:
+                text, rows = "[]", []
+            except ValueError:
+                text, rows = "[]", []   # 写しも壊れている
+            self._write(self.index, text)
+        except OSError as e:
+            self.trouble = f"一覧が壊れていて、中身を別の名前で残せませんでした（{e}）"
+            return None
+        self.trouble = ("一覧のファイルが壊れていました。" + (f"最後に正しく開けたときの一覧（{len(rows)} 件）に戻しました。そのあとに付けた評価と言葉は戻っていません"
+                                                if rows else "戻せる写しが無いので、保存先の絵から作り直します")
+                        + f"\n壊れたファイルは残してあります: {keep}")
+        return rows
+
+    def _read_unsaved(self) -> list[dict]:
+        """前に索引を読めないまま閉じた回の行（無ければ空）"""
+        try:
+            raw = json.loads(self.unsaved.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        self._unsaved_here = True
+        return _normalize(raw) if isinstance(raw, list) else []
+
+    def reread(self) -> bool:
+        """読めなかった索引をもう一度読み、今の回の変更と合わせる。読めていれば True"""
+        if self.unread:
+            self.trouble = ""   # 前に読めなかった訳を、読めたあとまで残さない
+            disk = self._read_index()
+            if disk is None:
+                return False
+            self._join(disk, self.items)
+        return True
+
+    def _join(self, disk: list[dict], session: list[dict]):
+        """前の一覧の行（disk）に、それを読めない間の行（session）の変更を足して、今の一覧にする"""
+        with self._moves_gate(2000) as locked:
+            log, moves = self._read_moves()
+            self._walk_moves(disk, sorted(moves))
+            self._walk_moves(session, sorted(moves - self._followed))
+            self._followed |= moves
+            self.items = self._merged(disk, session)
+            self.unread = False
+            self.verdict_undo.clear()   # 前の値を知らずに積んだ物で戻すと、前の一覧の判定を消す
+            self.moves_unsaved = "まだ保存していません"
+            self._settle_moves(locked, log)
+
+    def _merged(self, disk: list[dict], session: list[dict]) -> list[dict]:
+        """同じ絵の行を 1 つにする。作品 ID は前の一覧の物にし、読めない間に付けた物だけを上に重ねる"""
+        from atelier.files import storage
+        rows = list(disk)
+        at = {storage._key(i["path"]): i for i in disk}
+        for new in session:
+            old = at.get(storage._key(new["path"]))
+            if old is None:
+                rows.append(new)
+                continue
+            self._alias[new["id"]] = old["id"]
+            if new["rating"] != NONE:
+                old["rating"] = new["rating"]
+            for key in ("flags", "tags"):
+                old[key] = list(dict.fromkeys(old[key] + new[key]))
+            if new["note"] and not new["note"].startswith("残った崩れ: ") and new["note"] not in old["note"]:
+                old["note"] = "\n".join(x for x in (old["note"], new["note"]) if x)
+            if new["verdict"]:
+                old.update({k: new.get(k) for k in self._VERDICT_KEYS})
+        rows.sort(key=lambda i: i.get("added", ""), reverse=True)
+        return rows
 
     def _drop_redpen_results(self):
         """前の版が作品として足した、赤ペンの直しだけの絵（直した所のほかは透明）を外す。直しはレイヤーにだけ置く物で、
@@ -248,16 +357,34 @@ class Library:
                 found.append(str(p))
         return found
 
-    def save(self):
+    def _write(self, path: Path, text: str):
         self.root.mkdir(parents=True, exist_ok=True)
         # 書きかけの名前は処理と糸ごとに分ける。同じ名前だと、2 つの処理が同時に保存したとき、先に置き換えた側が
         # 書きかけを持っていき、後の側の置き換えが FileNotFoundError で落ちた（名前は .part で終わり、残っても掃除の対象）
-        part = self.index.with_name(f"{self.index.stem}.{os.getpid()}-{threading.get_ident()}.part")
+        part = path.with_name(f"{path.stem}.{os.getpid()}-{threading.get_ident()}.part")
+        part.write_text(text, encoding="utf-8")
+        part.replace(path)
+
+    def _write_rows(self, path: Path):
         # 字下げを付けると json は C の速い書き方を使えず、評価を 1 つ付けるたびに画面の糸で数百 ms かかった。1 行で書く
-        part.write_text(json.dumps(self.items, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        part.replace(self.index)
-        self._unread = False   # 索引は今の行で書き直された。読めなかった印を残すと、このあとの引っ越しに行が付いて行かない
+        self._write(path, json.dumps(self.items, ensure_ascii=False, separators=(",", ":")))
+
+    def save(self):
+        if self.unread:
+            if not self.reread():
+                self._write_rows(self.unsaved)
+                self._unsaved_here = True
+            elif self.moves_unsaved:
+                raise OSError(self.moves_unsaved)   # 合わせたが、索引に書けなかった
+            return
+        self._write_rows(self.index)
         self.moves_unsaved = ""
+        if self._unsaved_here:   # 合わせ終えた
+            try:
+                self.unsaved.unlink(missing_ok=True)
+                self._unsaved_here = False
+            except OSError:
+                pass
 
     # ---- 足す・付ける・消す ----
     def add_work(self, path: str, meta: dict | None = None) -> dict:
@@ -455,49 +582,73 @@ class Library:
     def follow_moves(self) -> int:
         """控えのとおりに、移した絵の行の道を直し、読んだ控えを捨てる。直した数を返す。
         索引に書けないときは落とさず、行だけを直して控えを残す（moves_unsaved に訳が入る）。書けるようになったら捨てる"""
-        if self._unread or not (self._moves or self.moves_log.exists()):
+        if not (self._moves or self.moves_log.exists()):
             return 0
         with self._moves_gate(2000) as locked:
-            log: bytes | None = b""
-            try:
-                log = self.moves_log.read_bytes()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                log = None   # 今は読めない。捨てずに次に読む
-            moves = set(self._moves)   # 自分の書いた控えは、ほかの窓がファイルの側を片付けても失わない
-            for line in (log or b"").splitlines():
-                try:
-                    at, src, dst = json.loads(line)
-                    moves.add((int(at), str(src), str(dst)))
-                except (ValueError, TypeError):
-                    continue   # 書いている途中で落ちた行
-            n = self._walk_moves(sorted(moves - self._followed))   # 捨てられずに残った控えを、2 度は映さない
+            log, moves = self._read_moves()
+            n = self._walk_moves(self.items, sorted(moves - self._followed))   # 捨てられずに残った控えを、2 度は映さない
             self._followed |= moves
-            if n or self.moves_unsaved:
-                try:
-                    self.save()
-                except OSError as e:
-                    self.moves_unsaved = str(e) or type(e).__name__
-                    return n
-            self._moves.clear()
-            if locked and log is not None and self._drop_log():
-                self._followed.clear()
+            if self.unread:   # 前の一覧の行はまだ映していないので、控えは捨てない
+                if n:
+                    try:
+                        self._write_rows(self.unsaved)
+                        self._unsaved_here = True
+                    except OSError:
+                        pass
+                return n
+            if n and not self.moves_unsaved:
+                self.moves_unsaved = "まだ保存していません"
+            self._settle_moves(locked, log)
             return n
 
-    def _walk_moves(self, moves) -> int:
+    def _read_moves(self) -> tuple[bytes | None, set[tuple[int, str, str]]]:
+        """控えのファイルの中身（今は読めなければ None。捨てずに次に読む）と、控えの全部"""
+        log: bytes | None = b""
+        try:
+            log = self.moves_log.read_bytes()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log = None
+        moves = set(self._moves)   # 自分の書いた控えは、ほかの窓がファイルの側を片付けても失わない
+        for line in (log or b"").splitlines():
+            try:
+                at, src, dst = json.loads(line)
+                moves.add((int(at), str(src), str(dst)))
+            except (ValueError, TypeError):
+                continue   # 書いている途中で落ちた行
+        return log, moves
+
+    def _settle_moves(self, locked: bool, log: bytes | None):
+        """行に映した控えを、索引に書けたら捨てる。書けなければ訳を moves_unsaved に置いて残す"""
+        if self.moves_unsaved:
+            try:
+                self.save()
+            except OSError as e:
+                self.moves_unsaved = str(e) or type(e).__name__
+                return
+            try:   # 控えはこのあと捨てるので、写しの道も移した先にそろえる。前の道のままだと、戻したときに評価が絵に付かない
+                self._write_rows(self.last_good)
+            except OSError:
+                pass
+        self._moves.clear()
+        if locked and log is not None and self._drop_log():
+            self._followed.clear()
+
+    @staticmethod
+    def _walk_moves(items: list[dict], moves) -> int:
         """順に並べた控えを、行ごとに最後までたどって道を直す（続けて移すと何段にもなる）。直した数を返す"""
         from atelier.files import storage
         if not moves:
             return 0
         at_place: dict[str, list[dict]] = {}
-        for i in self.items:
+        for i in items:
             at_place.setdefault(storage._key(i["path"]), []).append(i)
-        trail: dict[str, tuple[dict, list[str]]] = {}   # 動いた行の id → 行と、たどった道
+        trail: dict[int, tuple[dict, list[str]]] = {}   # 動いた行と、たどった道
         for _at, src, dst in moves:
             rows = at_place.pop(storage._key(src), [])
             for i in rows:
-                trail.setdefault(i["id"], (i, [i["path"]]))[1].append(dst)
+                trail.setdefault(id(i), (i, [i["path"]]))[1].append(dst)
             at_place.setdefault(storage._key(dst), []).extend(rows)
         n = 0
         for i, places in trail.values():
@@ -541,6 +692,7 @@ class Library:
         return any(i["kind"] == "work" and storage.same(i["path"], path) for i in self.items)
 
     def get(self, item_id: str) -> dict | None:
+        item_id = self._alias.get(item_id, item_id)
         return next((i for i in self.items if i["id"] == item_id), None)
 
     def rate(self, item_id: str, rating: int):
@@ -677,7 +829,7 @@ class Library:
         home = self.root.parent
         places = migrate.source_places()
         index_exists = self.index.is_file()
-        shape_error = ""
+        shape_error = "" if self.unread else self.trouble   # 開いたときに壊れていて、もう戻した物も伝える
         raw: list = []
         if index_exists:
             try:

@@ -10,6 +10,7 @@ from pathlib import Path
 
 MOVE_TITLE = "保存先を変えました"
 MOVE_TEXT = "今ある絵を全部新しい保存先に移しますか"
+REREAD_MS = 5000   # 読めなかったライブラリーの一覧を、読み直す間隔
 
 
 class StorageMoveMixin:
@@ -23,6 +24,7 @@ class StorageMoveMixin:
             return
         root = Path(self.settings.get("output_dir"))
         lib = self.library
+        self._watch_index()
 
         def done(found):
             if isinstance(found, BaseException):
@@ -34,6 +36,35 @@ class StorageMoveMixin:
             if then:
                 then(found)
         self.run_io(lambda: lib.scan(root), done, "ライブラリーを保存先と合わせる")
+
+    def _watch_index(self):
+        """ライブラリーの一覧が壊れていた・今は読めないことを 1 回だけ知らせ、読めるようになるまで読み直す"""
+        lib = self.library
+        why, lib.trouble = lib.trouble, ""
+        if not lib.unread:
+            if why:
+                self.notify("ライブラリーの一覧が壊れていました", "error", why)
+            return
+        if getattr(self, "_index_waiting", None) is lib:
+            return
+        self._index_waiting = lib
+        self.notify("ライブラリーの一覧を今は読めません", "error",
+                    f"{why}\n前の評価と言葉は消えていません。読めるようになったら、今の変更と合わせて出します")
+        from PySide6.QtCore import QTimer
+
+        def again():
+            if getattr(self, "_io_closed", False) or lib is not self.library:
+                return
+            if not lib.reread():
+                QTimer.singleShot(REREAD_MS, self, again)
+                return
+            self._index_waiting = None
+            if lib.trouble:   # 読めたが、壊れていた
+                self._watch_index()
+            else:
+                self.notify("ライブラリーの一覧を読めました", "ok", "前の評価と言葉を、今の変更と合わせました")
+            self.library_panel.refresh()
+        QTimer.singleShot(REREAD_MS, self, again)
 
     # ---- 保存先を変えたとき ----
     def ask_move_storage(self, old: str, new: str) -> bool:
