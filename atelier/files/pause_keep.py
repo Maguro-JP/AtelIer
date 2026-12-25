@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pickle
 import time
 from pathlib import Path
@@ -134,6 +135,23 @@ def listing() -> list[dict]:
         if got:
             out.append(got)
     return out
+
+
+def saved_at(k: str) -> int | None:
+    """その件を最後に書いた時刻（ns）。再開した回が続きを残し直したかを見分ける。記録が無ければ None"""
+    try:
+        return (root() / f"{k}.json").stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def put_last(k: str):
+    """その件を残したまま、一覧（listing）の最後に回す。再開しても進めなかった件が先頭に居続けると、
+    「再開」がいつも同じ件を指し、ほかの件に届かない。順は記録の時刻だけで決まるので、アプリを開き直しても変わらない"""
+    others = [at for p in root().glob("*.json") if p.stem != k and (at := saved_at(p.stem)) is not None]
+    if others and saved_at(k) is not None:
+        at = min(others) - 10 ** 9
+        os.utime(root() / f"{k}.json", ns=(at, at))
 
 
 def clear(k: str | None):
