@@ -338,6 +338,8 @@ def paths(reference, figure=True, scale=None, scene=False, carry=True):
     # 止まった端は、元の絵で同じ境が続く所まで延ばし、出会った端どうしを 1 本にする
     if carry:
         joined = _link(_carry_on(reference, joined, scene), CARRY_NEAR + 1.0, LAST_TURN)
+        if not scene:
+            joined = _over_gaps(reference, joined)
     found = [(length >= MAJOR * unit, length, p) for p in joined for length in [sum(math.dist(a, b) for a, b in zip(p, p[1:]))]]
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     out = [p for _, _, p in found]
@@ -364,6 +366,87 @@ CARRY_NEAR = 2.5      # ほかの線からこの画素の内に来たら、そ�
 CARRY_ROUND = 36      # 自分の線でも、端から道のりでこれ（画素）より離れた所へ戻ったら、輪が閉じたとみて止める（私の推測）
 CARRY_BEND = 0.25     # 1 画素ごとに、続きの向きへ寄せる割合（私の推測）
 CARRY_TURN, CARRY_TURN_RUN = 0.77, 10   # 人の絵で、この長さ（画素）の内に向きがこれ（cos、40 度）より曲がる続きは、照りや髪の隙間の先を回り込む所なので、曲がる前で止める（私の推測）
+
+
+# 窓の枠や板の継ぎ目のような長い直線は、光の当たり方で両脇の明るさが入れ替わる所で、色の差の向きが変わり、_carry_on が止まる
+GAP_MOST = 0.045      # つなぐ隙間の上限（割合、短い辺。私の推測）
+GAP_LINE = 0.06       # 両側の線の長さの下限（割合、短い辺。短い木目や汚れには効かせない。私の推測）
+GAP_OFF = 2.0         # 両側の線の延長からの、相手の端のずれの上限（画素。私の推測）
+GAP_LEAST = 0.35      # 隙間の縁とみる色の差の下限（Lab、1 画素あたり。私の推測）
+GAP_SHARE = 0.75      # 隙間の点の、縁が測れる割合の下限（私の推測）
+
+
+def _over_gaps(reference, lines):
+    """同じ直線の上で向かい合って止まった 2 本を、間にも元の絵の縁が測れるときだけ 1 本にする（色の差の向きは問わない）。
+    部位分けで人の外と分かる所だけに使う（色の差の向きを問わないので、人の中では、鼻筋の明暗の境のような線まで長くつながる）"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter, map_coordinates
+    from skimage.color import rgb2lab
+
+    from atelier.ai import phase_tools as pt
+
+    labels = pt.parts_known(reference)
+    if labels is None or np.asarray(labels).shape != (reference.height, reference.width):
+        return lines
+    outside = np.asarray(labels) == 0
+    unit = min(reference.size)
+
+    def out_of_figure(spot):
+        x, y = np.rint(spot).astype(int).T
+        return outside[y.clip(0, outside.shape[0] - 1), x.clip(0, outside.shape[1] - 1)].all()
+
+    def end(points, last):
+        """端の点と、外へ向かう向き。端の近くがまっすぐでなければ None"""
+        d = _dense([p[:2] for p in points])
+        d = np.asarray(d if last else d[::-1], np.float64)
+        if len(d) < GAP_LINE * unit:
+            return None
+        tail = d[-int(GAP_LINE * unit):]
+        way = tail[-1] - tail[0]
+        size = float(np.hypot(*way))
+        if size < 1.0:
+            return None
+        way /= size
+        off = (tail - tail[0]) @ np.array([-way[1], way[0]])
+        return (tail[-1], way) if np.abs(off).max() <= GAP_OFF and out_of_figure(tail) else None
+
+    ends = [(i, last, *got) for i, p in enumerate(lines) for last in (True, False) for got in [end(p, last)] if got is not None]
+    pairs = []
+    for k, (i, li, a, u) in enumerate(ends):
+        for j, lj, b, v in ends[k + 1:]:
+            gap = b - a
+            far = float(np.hypot(*gap))
+            if i == j or not 1.0 < far <= GAP_MOST * unit or gap @ u <= 0 or gap @ v >= 0:
+                continue
+            if max(abs(gap[0] * u[1] - gap[1] * u[0]), abs(gap[0] * v[1] - gap[1] * v[0])) <= GAP_OFF:
+                pairs.append((far, i, li, a, j, lj, b))
+    if not pairs:
+        return lines
+    lab = rgb2lab(np.asarray(reference.convert("RGB"), np.float32) / 255.0)
+    slope = np.stack([[gaussian_filter(lab[..., c], CARRY_SIGMA, order=o) for c in range(3)] for o in ((0, 1), (1, 0))])
+    out = {i: list(p) for i, p in enumerate(lines)}
+    used = set()
+    for far, i, li, a, j, lj, b in sorted(pairs, key=lambda q: q[0]):
+        if (i, li) in used or (j, lj) in used or i not in out or j not in out:
+            continue   # つないだ先の線は、次に呼ばれたときの 1 本として扱う
+        n = np.array([a[1] - b[1], b[0] - a[0]]) / far
+        along = a + np.linspace(0, 1, int(far) + 2)[:, None] * (b - a)
+        if not out_of_figure(along):
+            continue
+        best = np.zeros(len(along))
+        for s in (-1.0, 0.0, 1.0):
+            q = along + s * n
+            step = sum(n[d] * np.stack([map_coordinates(slope[d, c], [q[:, 1], q[:, 0]], order=1, mode="nearest") for c in range(3)]) for d in (0, 1))
+            best = np.maximum(best, np.hypot(np.hypot(step[0], step[1]), step[2]))
+        if (best >= GAP_LEAST).mean() < GAP_SHARE:
+            continue
+        used |= {(i, li), (j, lj)}
+        first = out[i] if li else out[i][::-1]
+        second = out[j][::-1] if lj else out[j]
+        out[i] = [tuple(p[:2]) for p in first] + [tuple(p[:2]) for p in second]
+        del out[j]
+        used |= {(i, True), (i, False)}
+    return [out[i] for i in sorted(out)]
 
 
 def _carry_on(reference, lines, scene=False):

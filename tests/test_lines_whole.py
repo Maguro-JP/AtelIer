@@ -1,5 +1,5 @@
 """線画が、線だけで形の分かる絵になるか。元の絵で続いている縁が線の途中で切れないこと、部屋の物の縁が灰色で残らないこと、
-鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733、B-743〜B-749）。
+鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733、B-743〜B-750）。
 
 どれも、元の絵に無い線と、影と光の境の線を足さないことと対で見る。"""
 import os
@@ -62,6 +62,26 @@ class EdgeGoesOnTest(unittest.TestCase):
         image = image.filter(ImageFilter.GaussianBlur(0.8))
         got = trace_lines._carry_on(image, [[(5.0, 199.5), (290.0, 199.5)]])
         self.assertLess(max(x for x, _ in got[0]), 330)
+
+
+class GapInAStraightEdgeTest(unittest.TestCase):
+    """窓の枠のような 1 本の直線は、途中で両脇の明るさが入れ替わっても 1 本で引く。間に縁の無い 2 本はつながない（B-750）"""
+
+    LINES = [[(200.0, 20.0), (200.0, 180.0)], [(200.0, 206.0), (200.0, 380.0)], [(90.0, 20.0), (90.0, 180.0)], [(90.0, 206.0), (90.0, 380.0)]]
+
+    def test_only_the_gap_with_an_edge_is_joined(self):
+        paper = np.full((600, 600, 3), 150, np.uint8)
+        paper[:193, 200:] = 180
+        paper[193:, 200:] = 120
+        paper[:180, 60:90] = paper[206:, 60:90] = 110
+        image = Image.fromarray(paper).filter(ImageFilter.GaussianBlur(0.8))
+        from atelier.ai import phase_tools
+        with mock.patch.object(phase_tools, "parts_known", return_value=np.full((600, 600), 11, np.uint8)):
+            self.assertEqual(trace_lines._over_gaps(image, self.LINES), self.LINES)   # 人の中（鼻筋の明暗の境など）ではつながない
+        with mock.patch.object(phase_tools, "parts_known", return_value=np.zeros((600, 600), np.uint8)):
+            got = trace_lines._over_gaps(image, self.LINES)
+        self.assertEqual(sorted(len({y for _, y in p}) for p in got), [2, 2, 4])
+        self.assertEqual([p[0][0] for p in got if len(p) == 4], [200.0])
 
 
 class ClothDetailTest(unittest.TestCase):
