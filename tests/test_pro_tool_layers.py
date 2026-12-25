@@ -506,6 +506,196 @@ class ProToolLayersTest(unittest.TestCase):
             self.send("知らない工程", painted(), 3)
         self.assertEqual(len([t for t in said if "知らない工程" in t]), 1, said)
 
+    def test_hidden_phase_layer_is_kept_after_pause_and_resume(self):
+        """止めている間に隠した工程のレイヤーも、再開したあとの初めての絵で追跡から外れず、描き終わりの置き換えで捨てない（B-696）"""
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        w = self.w
+        self._run(SEQ)
+        w._pro_keep_paused("鍵")
+        old = self._hide("塗り")
+        before = np.asarray(qimage_to_pil_rgba(old.image)).copy()
+        w._pro_reset()
+        w._pro_resume("鍵")
+        again = painted()
+        again.paste((250, 120, 120), (40, 110, 80, 160))
+        self.send("下塗り", again, 6)
+        self.assertTrue(any(old is v for v in w._run_layers().values()), "隠したレイヤーが追跡から外れた")
+        w._tool_replace()
+        self.assertTrue(any(old is x for x in w.canvas.layers), "隠したレイヤーが描き終わりの置き換えで消えた")
+        self.assertFalse(old.visible)
+        self.assertTrue(np.array_equal(np.asarray(qimage_to_pil_rgba(old.image)), before))
+
+    def test_hidden_layer_of_the_first_picture_is_not_kept_for_the_second(self):
+        """2 枚描く回の 2 枚目では、1 枚目の隠した工程のレイヤーは前の絵の物なので、2 枚目の追跡に入れない（再開をはさんでも同じ）"""
+        w = self.w
+        for resumed in (False, True):
+            with self.subTest(resumed=resumed):
+                self.begin_run()
+                self._run(SEQ)
+                self._place_final(SEQ[-1][1])
+                old = w._run_layers()["塗り"]
+                old.visible = False
+                if resumed:
+                    w._pro_keep_paused("鍵")
+                    w._pro_reset()
+                    w._pro_resume("鍵")
+                self.send("下塗り", painted(), 6)
+                self.assertFalse(any(old is v for v in w._run_layers().values()))
+
+    def test_layers_brought_back_past_a_newer_one_stay_tracked(self):
+        """消した直しのレイヤーと同じ種類の直しが新しく立ったあと、元に戻すを 2 回して消した物が戻っても、追跡に戻り、
+        次の直しが同じ名前で立たない（B-695）"""
+        w = self.w
+        self._run(SEQ)
+        c = w.canvas
+        for kind, make in (("塗り（直し）", lambda: w._tool_mend_layer("塗り", w._run_layers())),
+                           ("塗り", lambda: w._tool_layer("塗り", w._run_layers()))):
+            with self.subTest(kind=kind):
+                old = w._run_layers().get(kind) or make()
+                c.rebuild()
+                c.snapshot_all()
+                c.layers[:] = [x for x in c.layers if x is not old]   # 利用者が消した
+                c.rebuild()
+                w._run_layers()
+                c.snapshot_all()
+                newer = make()
+                c.rebuild()
+                w._run_layers()
+                c.undo()
+                self.assertFalse(any(newer is x for x in c.layers))
+                w._run_layers()
+                c.undo()
+                self.assertTrue(any(old is x for x in c.layers))
+                self.assertIs(w._run_layers().get(kind), old, "戻ったレイヤーが追跡から外れた")
+                w._tool_mend_layer("塗り", w._run_layers())
+                c.rebuild()
+                names = [x.name for x in c.layers]
+                self.assertEqual(len(names), len(set(names)), names)
+
+    def _other(self, color):
+        im = painted()
+        im.paste(color, (40, 110, 80, 160))
+        return im
+
+    def _delete(self, name):
+        """利用者がレイヤーの欄で選んで消す（元に戻すに 1 手積む）"""
+        c = self.w.canvas
+        gone = self.layer(name)
+        c.select(next(i for i, x in enumerate(c.layers) if x is gone))
+        c.delete_layer()
+        return gone
+
+    def test_layer_brought_back_by_undo_twice_takes_the_next_phase_picture(self):
+        """「塗り」を消し、新しい「塗り」が描かれ、元に戻すを続けて 2 回して前の「塗り」が戻る。戻った物が工程のレイヤーで、
+        次の絵は直しとして重ね、描き終わりの置き換えでも捨てない。間に覚えを読む処理は挟まない（B-695）"""
+        w = self.w
+        self._run(SEQ)
+        old = self._delete("塗り")
+        self.send("下塗り", self._other((250, 120, 120)), 6)
+        self.assertIsNot(self.layer("塗り"), old)
+        w.canvas.undo()
+        w.canvas.undo()
+        self.assertIs(self.layer("塗り"), old)
+        self.send("下塗り", self._other((20, 220, 20)), 7)
+        names = [x.name for x in w.canvas.layers]
+        self.assertEqual(len(names), len(set(names)), names)
+        self.assertIs(w._run_layers().get("塗り"), old)
+        w._tool_replace()
+        self.assertTrue(any(old is x for x in w.canvas.layers), "戻ったレイヤーが描き終わりの置き換えで消えた")
+
+    def test_layer_deleted_before_a_pause_is_tracked_after_resume_and_undo(self):
+        """消したあとで止めて再開しても、元に戻すで戻ったレイヤーは工程のレイヤーのまま（B-695）。止めている間に同じ種類の
+        新しいレイヤーが立った回も同じ"""
+        w = self.w
+        for newer in (False, True):
+            with self.subTest(newer=newer):
+                w.canvas.new_canvas(W, H)   # 前の回のレイヤーを残さない（同じ名前の「塗り」を消さない）
+                self._run(SEQ)
+                if newer:   # 止めたあとに、残りの筆が新しい「塗り」を立てる
+                    w._pro_keep_paused("鍵")
+                old = self._delete("塗り")
+                w._run_layers()
+                if newer:
+                    self.send("下塗り", self._other((250, 120, 120)), 6)
+                else:
+                    w._pro_keep_paused("鍵")
+                w._pro_paused_more("鍵")
+                w._pro_reset()
+                w._pro_resume("鍵")
+                for _ in range(1 + newer):
+                    w.canvas.undo()
+                self.assertIs(self.layer("塗り"), old)
+                w._pro_live()
+                self.assertIs(w._run_layers().get("塗り"), old, "戻ったレイヤーが追跡から外れた")
+                w._brush_failed = lambda why: self.fail(why)
+                self.send("下塗り", self._other((20, 220, 20)), 7)
+                self.assertEqual(w._pro_tool_queue.failures, [])
+                names = [x.name for x in w.canvas.layers]
+                self.assertEqual(len(names), len(set(names)), names)
+
+    def test_mend_is_drawn_beside_a_layer_the_user_numbered_with_a_circled_digit(self):
+        """利用者が直しのレイヤーの名前を「塗り（直し①）」に変えていても、次の直しの絵が描かれる（B-695）"""
+        w = self.w
+        self._run(SEQ)
+        self.send("下塗り", self._other((250, 120, 120)), 6)
+        c = w.canvas
+        i = next(i for i, x in enumerate(c.layers) if x.name == "塗り（直し）")
+        for k, name in enumerate(("塗り（直し①）", "塗り（直し²）")):
+            with self.subTest(name=name):
+                c.rename_layer(i, name)
+                color = ((20, 220, 20), (20, 20, 220))[k]
+                self.send("下塗り", self._other(color), 7 + k)
+                self.assertEqual(w._pro_tool_queue.failures, [])
+                got = self.flat().getpixel((60, 135))
+                self.assertLess(max(abs(a - b) for a, b in zip(got, color)), 30, got)
+
+    def test_bench_keeps_the_paused_window_with_the_memory_of_the_run(self):
+        """実寸の台（hires_bench）が、止めた窓の覚え（描いた工程も）を書き出して読み戻せる（B-696 で覚えの数を増やした）"""
+        from atelier.bench import hires_bench
+        w = self.w
+        self._run(SEQ)
+        w._pro_keep_paused("鍵")
+        hires_bench.keep_window(w, "鍵", self.d / "kept")
+        hires_bench.same_window(w, "鍵", self.d / "kept")
+        w._pro_reset()
+        w._pro_resume("鍵")
+        self.assertIs(w._run_layers().get("塗り"), self.layer("塗り"))
+        self.assertIn("塗り", w._pro_drawn)
+
+    def test_mend_name_avoids_an_untracked_layer_on_the_canvas(self):
+        """覚えに無い「（直し）」がキャンバスにあるときも、同じ名前の直しのレイヤーを立てない（B-695、Issue #704 の 20）"""
+        w = self.w
+        self._run(SEQ)
+        w._tool_mend_layer("塗り", w._run_layers())
+        w._pro_layers = {k: v for k, v in w._pro_layers.items() if "（直し" not in k}
+        w._tool_mend_layer("塗り", w._run_layers())
+        names = [x.name for x in w.canvas.layers]
+        self.assertEqual(len(names), len(set(names)), names)
+
+    def test_final_that_replaces_the_picture_drops_the_pending_polygon(self):
+        """道具で描かない経路の描き終わりが絵を置き換える回も、前の絵に置きかけた多角形の図形を残さない（B-698、#628）"""
+        from PySide6.QtCore import QPointF
+        w = self.w
+        w.PRO_TOOL_DRAW = False
+        self.begin_run()
+        w.show_phase_work(painted(), {"phase": "下塗り"})
+        w.canvas.shape_points = [QPointF(*p) for p in ((10, 10), (90, 10), (50, 90))]
+        path = self.d / "final.png"
+        painted().save(path)
+        self.assertTrue(w._put_pro_final(str(path), replace=True, reveal=False))
+        self.assertEqual(w.canvas.shape_points, [])
+
+    def test_unknown_phase_is_told_on_the_way_without_tools(self):
+        """道具で描かない経路（Plus など）でも、種類の引けない工程の絵を黙って「塗り」に置かない（B-697、Issue #704 の 21）"""
+        w = self.w
+        said = []
+        w.PRO_TOOL_DRAW = False
+        with mock.patch.object(w, "say", side_effect=lambda text, *a, **k: said.append(text)):
+            for phase in ("下塗り", "知らない工程", "知らない工程"):
+                img = painted()
+                w.show_phase_work(img, {"phase": phase})
+        self.assertEqual(len([t for t in said if "知らない工程" in t]), 1, said)
+
 
 def _run_base():
     from tests import test_reveal_pro_only as RP
