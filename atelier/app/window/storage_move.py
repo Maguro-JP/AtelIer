@@ -105,6 +105,10 @@ class StorageMoveMixin:
             panel = getattr(self, "library_panel", None)
             if panel is not None and lib is self.library:
                 panel.refresh()
+            if lib.moves_unsaved:
+                self.notify("ライブラリーの一覧を保存できませんでした", "error",
+                            f"{lib.moves_unsaved}。絵は移し終えています。評価と言葉は、保存できるようになったときに付いて行きます\n"
+                            f"一覧の置き場: {lib.root}")
 
         def done(result):
             if isinstance(result, BaseException):

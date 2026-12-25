@@ -523,6 +523,90 @@ class WindowMoveTest(unittest.TestCase):
         again.sync(self.new)
         self._assert_records(again)
 
+    def test_ratings_follow_after_the_index_was_rebuilt_from_a_broken_one(self):
+        from tests.test_draw import wait_bg
+        lib = self.w.library
+        lib.index.write_text("{壊れた", encoding="utf-8")
+        self.w.library = lib = Library(lib.root)
+        self.assertEqual(lib.listing(), [])
+        lib.sync(self.old)
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        self.w.settings.set("output_dir", str(self.new))
+        self.w.move_storage([self.old], [], self.new)
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self._assert_records(lib)
+
+    def test_moves_noted_at_the_same_clock_tick_keep_their_order(self):
+        """時計の刻みが粗いと、続けて書いた控えの時刻が同じになる。写しと元のどちらが先の名前でも、書いた順にたどる"""
+        import time
+        for old, new in (("a", "z"), ("z", "a")):
+            with self.subTest(old=old, new=new):
+                src, copy = _png(self.d / old / "1.png"), _png(self.d / new / "1.png")
+                lib = Library(self.d / f"lib-{old}")
+                lib.add_work(str(src))
+                with mock.patch.object(time, "time_ns", return_value=1):
+                    lib.note_move(src, copy)
+                    lib.note_move(copy, src)   # 元を消せなかった
+                lib.follow_moves()
+                self.assertEqual(lib.listing()[0]["path"], str(src))
+
+    def test_an_index_that_cannot_be_saved_after_a_move_does_not_break_the_window(self):
+        from tests.test_draw import wait_bg
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        self.w.settings.set("output_dir", str(self.new))
+        with mock.patch.object(Library, "save", side_effect=OSError("空きがありません")):
+            self.w.move_storage([self.old], [], self.new)
+            wait_bg(self.qapp, self.w)
+            wait_bg(self.qapp, self.w)
+            self.w.library_panel.refresh()
+            self.w.library_panel.refresh()
+            self.assertEqual(self.w.library_panel.works.count(), 6)
+            self.assertEqual(self.notes.count("ライブラリーの一覧を保存できませんでした"), 1)
+        self._assert_records(lib)
+        self._assert_records(Library(lib.root))   # 保存できないまま閉じても、控えから付いて行く
+        self.assertFalse(lib.moves_log.exists())
+
+    def test_a_note_written_while_another_window_clears_the_log_is_kept(self):
+        """閉じた窓の裏の糸（別の処理のこともある）が控えを書いている間に、開き直した側が控えを片付けても、書いた分を失わない"""
+        import subprocess
+        import threading
+        lib = self.w.library
+        src, dst = self.old / "2026-12-10" / "1.png", self.new / "1.png"
+        code = ("import sys; from atelier.files.library import Library; "
+                "Library(sys.argv[1]).note_move(sys.argv[2], sys.argv[3])")
+        other, writers = Library(lib.root), []
+
+        def by_thread():
+            writers.append(threading.Thread(target=other.note_move, args=(src, dst)))
+            writers[-1].start()
+            writers[-1].join(1)
+
+        def by_process():
+            writers.append(subprocess.Popen([sys.executable, "-c", code, str(lib.root), str(src), str(dst)], cwd=ROOT))
+            try:
+                writers[-1].wait(4)
+            except subprocess.TimeoutExpired:
+                pass
+        for name, write in (("同じ処理", by_thread), ("別の処理", by_process)):
+            with self.subTest(name):
+                lib.note_move(self.old / "x.png", self.new / "x.png")
+                real, writers[:] = Path.unlink, []
+
+                def unlink(p, *a, **kw):
+                    if p == lib.moves_log and not writers:
+                        write()   # 読み終えてから消すまでの間
+                    return real(p, *a, **kw)
+                with mock.patch.object(Path, "unlink", unlink):
+                    lib.follow_moves()
+                self.assertTrue(writers)
+                (writers[0].join if name == "同じ処理" else writers[0].wait)(30)
+                self.assertIn("1.png", lib.moves_log.read_text(encoding="utf-8") if lib.moves_log.exists() else "")
+                lib.moves_log.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()
