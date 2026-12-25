@@ -118,6 +118,12 @@ class FaceTest(unittest.TestCase):
         lines, major = trace_lines.closer(image, [nose], 1, trace_lines.closer_boxes(EYES, SIZE))
         self.assertIn(nose, [list(p) for p in lines])
         self.assertGreater(len(lines), 1)
+        # 目の囲みと口の囲みの境をまたぐ鼻も同じ
+        eye = trace_lines.closer_boxes(EYES, SIZE)[0]
+        nose = [(eye[2] - 6.0, box[1] - 3), (eye[2] - 8.0, box[1] + 1), (eye[2] - 7.0, box[1] + 4)]
+        self.assertLess(box[1] - 3, eye[3])
+        lines, major = trace_lines.closer(image, [nose], 1, trace_lines.closer_boxes(EYES, SIZE))
+        self.assertIn(nose, [list(p) for p in lines])
 
     def test_the_line_art_reads_the_face_again_up_close(self):
         """全身の絵では、絵全体から読んだ目の点がずれる。線画の目と口の囲みは、顔の周りだけを読み直した点から取る（B-726）"""

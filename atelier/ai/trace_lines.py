@@ -267,13 +267,14 @@ def _enlarged(reference, k):
     return Image.fromarray(np.clip(np.asarray(im.resize(size, Image.BICUBIC)), low, high))
 
 
-def paths(reference, figure=True, scale=None, scene=False):
+def paths(reference, figure=True, scale=None, scene=False, carry=True):
     """参照の絵の線を 1 本ずつなぞる道（元の大きさの (x, y) の点の列）と、主の線の数。主の線（長い線）を先に並べる。
     描かれた線（valley_lines）は、目・鼻・口・指先まで全部引き、色の境（描かれた線の無い所の補い）は影と光の境を除いて引く。
     線画と清書は同じ道をなぞる（形は線画で終え、清書は線の太さと色だけを変える）。
     figure が偽（人物の写らない絵）のときは、小さな目の補い（face_lines）を足さない。
     scale は、もう大きくしてある絵の倍率（渡した絵は、小さくても重ねて大きくしない）。
-    scene が真（人物の写らない場面）のときは、色の境のうち、ぼけた影の境だけを除く（SOFT_SHARE）"""
+    scene が真（人物の写らない場面）のときは、色の境のうち、ぼけた影の境だけを除く（SOFT_SHARE）。
+    carry が偽なら、止まった端を延ばさない（薄い境目を足してから、呼ぶ側が _carry_on で延ばす）"""
     from atelier.ai import figure_ink
 
     w, h = reference.size
@@ -281,7 +282,7 @@ def paths(reference, figure=True, scale=None, scene=False):
     if scale is None and unit < SMALL:
         # 小さい絵は大きくしてからなぞり、道を元の大きさへ戻す（形の間が数画素しか無く、隣の輪郭どうしが 1 本につながった）
         k = math.ceil(SMALL / unit)
-        lines, major = paths(_enlarged(reference, k), figure, k, scene)
+        lines, major = paths(_enlarged(reference, k), figure, k, scene, carry)
         return [type(p)(((q[0] + 0.5) / k - 0.5, (q[1] + 0.5) / k - 0.5) for q in p) for p in lines], major
 
     scale = scale or 1
@@ -321,7 +322,8 @@ def paths(reference, figure=True, scale=None, scene=False):
     left = [p for _, _, p in found]
     joined = _link(left, LAST_GAP * unit, LAST_TURN, accept=_clear_between(left, (w, h)))
     # 止まった端は、元の絵で同じ境が続く所まで延ばし、出会った端どうしを 1 本にする
-    joined = _link(_carry_on(reference, joined, scene), CARRY_NEAR + 1.0, LAST_TURN)
+    if carry:
+        joined = _link(_carry_on(reference, joined, scene), CARRY_NEAR + 1.0, LAST_TURN)
     found = [(length >= MAJOR * unit, length, p) for p in joined for length in [sum(math.dist(a, b) for a, b in zip(p, p[1:]))]]
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     out = [p for _, _, p in found]
@@ -614,9 +616,11 @@ def closer(reference, lines, major, boxes):
     if not inner:
         return lines, major
     inner = _closed_rings(reference, mouth_lines(reference, inner, mouth[0], gap), mouth[0])
-    # 口の囲みに丸ごと入っていて、大きくしたなぞりでは拾えなかった線（鼻の短い線）は、元のまま残す
+    # 口の囲みに掛かり、囲みの中で終わっていて、大きくしたなぞりでは拾えなかった線（鼻の短い線）は、元のまま残す。
+    # 鼻は目の囲みと口の囲みの境に来るので、2 つにまたがる線も、囲みの中の線とみる
     traced = cKDTree(np.asarray([q for p, _, _ in inner for q in _dense(p)]))
-    lost = {i for i, p in enumerate(lines) if i not in passing and _split_at(p, mouth, True) == [(p, False, False)]
+    wide = [(b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1) for b in boxes]
+    lost = {i for i, p in enumerate(lines) if _split_at(p, mouth, True) and _split_at(p, wide, True) == [(p, False, False)]
             and np.median(traced.query(np.asarray(_dense(p)))[0]) > CLOSER_LOST}
     gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
     first, second = [], []

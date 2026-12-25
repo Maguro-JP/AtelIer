@@ -2528,7 +2528,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             saved = memo.get("scene_ink_paths")
             if saved is None or saved[0] is not raw:   # 線画と、清書の見張りの元の線で、同じ道を 2 回測らない
-                paths, major = trace_lines.paths(raw, figure=False, scene=True)
+                paths, major = trace_lines.paths(raw, figure=False, scene=True, carry=False)
                 paths = paths + trace_lines.missed(raw, paths, scene=True)   # 道が落とした短い線（取っ手、小物の口）も線画で引き終える
                 layout = saved_scene_plan("scene_layout", raw)
                 structure = layout[0] if layout is not None else scene_strokes.composition(raw)[0]
@@ -2537,6 +2537,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 paths, major = faint + paths, len(faint) + major
                 # 縁の弱い所で切れた角と輪郭を元の絵の縁に沿ってつなぐ（B-550）
                 paths = scene_joins.join(raw, paths)
+                # 残った端を縁に沿って延ばすのは、薄い境目を拾い、角をつないだあと（先に延ばすと、そばの薄い境目が短く割れて落ち、
+                # 棚の支えのように端から曲がって続く縁へつながらなくなる）
+                paths = trace_lines._carry_on(raw, paths, scene=True)
                 if paths:
                     paths, major = scene_strokes.main_first(paths, major, structure, raw.size)
                 else:   # 線の無いぼけた絵は、色の塊の境目だけが元の絵の形を伝える

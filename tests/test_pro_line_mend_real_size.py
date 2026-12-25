@@ -88,7 +88,9 @@ def stage_strokes(size, stage):
     """工程の絵を描く側のストローク（清書は G ペンと細いペン、線画は太さのそろった細いペン）"""
     from atelier.ai import scene_strokes, trace_lines
     raw = FakePainter()._picture(size)
-    paths, major = trace_lines.paths(raw)
+    # 見本の線は、線の続きを延ばす前の形に決めておく。7 本に 1 本を除く選び方なので、なぞりが 1 本変わるだけで除く線が全部入れ替わり、
+    # 直しの筆ではなく、なぞりの変更で数字が動く（除く線をずらすと、延ばす前の見本でも欠けの上限を超える組がある。B-727）
+    paths, major = trace_lines.paths(raw, carry=False)
     blank = Image.new("RGB", size, "white")
     if stage == "清書":
         return scene_strokes.ink(blank, paths, "gpen", major_count=major, reference=raw)
