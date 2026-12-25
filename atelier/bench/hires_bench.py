@@ -263,16 +263,22 @@ def fetch_checkers():
 
 def fetch_painter(model: str):
     """絵の模型を先に取る。窓は手元に無い模型では描き始めない（「模型を取る」を促して止まる）ので、
-    Actions の新しい機械では、利用者が「模型を取る」で取ったのと同じ物を先に置く"""
+    Actions の新しい機械では、利用者が「模型を取る」で取ったのと同じ物を先に置く。
+    名前の形をしていない物は取りに行かない。取れなければ、どの模型かを言って止める（ほかの模型には替えない。違う模型の数字を残すため）"""
     from huggingface_hub import snapshot_download
     from atelier.files.paths import HUB
-    from atelier.models.catalog import SINGLE_BASE, image_model, is_local, single_base_files
+    from atelier.models.catalog import SINGLE_BASE, catalog_images, image_model, is_local, single_base_files
     if is_local(model):
         return
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", model, re.ASCII) and all(m.repo != model for m in catalog_images()):
+        raise ValueError(f"絵の模型の名前「{model}」が違います。目録の名前か、Hugging Face の「持ち主/名前」を書いてください（BENCH_MODEL）")
     info = image_model(model)
-    snapshot_download(info.hub, cache_dir=str(HUB), **info.files)
-    if info.file and info.family in SINGLE_BASE:
-        snapshot_download(SINGLE_BASE[info.family], cache_dir=str(HUB), **single_base_files(info.family))
+    try:
+        snapshot_download(info.hub, cache_dir=str(HUB), **info.files)
+        if info.file and info.family in SINGLE_BASE:
+            snapshot_download(SINGLE_BASE[info.family], cache_dir=str(HUB), **single_base_files(info.family))
+    except Exception as e:   # noqa: BLE001  401 や 404 の写しだけでは、名前の違いか、網の不調かを追えなかった
+        raise RuntimeError(f"絵の模型「{model}」を取れませんでした（{type(e).__name__}: {' '.join(str(e).split())[:300]}）") from e
 
 
 def on_paper(rgba):
