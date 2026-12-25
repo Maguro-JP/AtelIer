@@ -13,6 +13,7 @@ SOFTER = 1.6         # その絵の線の幅の中央の、これ倍以上であ
 FAINT = 3.0          # 縁の一番急な所の色の差（Lab、1 画素あたり）がこれより小さい線は、長くても物の縁とみない（私の推測）
 HARD = 8.0           # 一番急な所の色の差がこれ以上なら、くっきりした縁（ぼけた背景の縁は 7.6 まで。私の推測）
 DRAWN = 2.5          # 線の所が、両脇（NEAR 画素）よりこれ（Lab の L）以上暗ければ、元の絵に描かれた線とみて残す（私の推測）
+REACHES = 4.0        # 両端がくっきりした線からこの画素（短い辺 832 のとき）の内にある線は、くっきりした物の続きとして残す（私の推測）
 LONG = 0.15          # これより長く（短い辺の割合）、色の差のある線は残す（私の推測）
 
 
@@ -58,6 +59,36 @@ def widths(reference, paths):
     return out
 
 
+def blurred(got, known):
+    """ぼけた物の縁とみる線かどうか。got は 1 本、known はその絵の全部の線の widths の値"""
+    import statistics
+    seen = [g[0] for g in known if g is not None and g[1] >= FAINT]
+    return got is not None and bool(seen) and got[0] >= max(SOFT, SOFTER * statistics.median(seen)) and got[1] < HARD and got[3] < DRAWN
+
+
+def _held(paths, keep, near, size):
+    """線ごとに、離れた両端の片方が残す線（keep）から、もう片方も残す線か絵の端から、near 画素の内にあるか"""
+    import math
+
+    from scipy.spatial import cKDTree
+
+    from atelier.ai import stroke_shapes as sh
+    spots = [q[:2] for path, k in zip(paths, keep) if k and len(path) >= 2 for q in sh.densify([tuple(map(float, z[:2])) for z in path], 1.0)]
+    if not spots:
+        return [False] * len(paths)
+    tree = cKDTree(spots)
+    out = []
+    for path, k in zip(paths, keep):
+        if k or len(path) < 2 or math.dist(path[0][:2], path[-1][:2]) <= 2 * near:
+            out.append(False)
+            continue
+        ends = [path[0][:2], path[-1][:2]]
+        on = tree.query(ends)[0] <= near
+        edge = [min(x, y, size[0] - 1 - x, size[1] - 1 - y) <= near for x, y in ends]
+        out.append(bool(on.any() and (on[0] or edge[0]) and (on[1] or edge[1])))
+    return out
+
+
 def sharp(reference, paths, major, size=None):
     """ぼけた所の線を外した (道, 主の線の数)。paths は size（線画の紙）の座標。目・口などの印の線には触れない"""
     import statistics
@@ -72,4 +103,8 @@ def sharp(reference, paths, major, size=None):
     keep = [getattr(path, "mark", False) or g is None or g[0] < least or g[1] >= HARD or g[3] >= DRAWN
             or (g[1] >= FAINT and g[2] > LONG * 832)
             for path, g in zip(paths, got)]
+    # 巾木や棚の縁のように、手前の物で区切られた短い線は、縁が柔らかくても物の形。ぼけた玉の輪は、くっきりした線の間を渡さない
+    clear = [k and g is not None and g[0] < least for k, g in zip(keep, got)]
+    held = _held([[(p[0] * kx, p[1] * ky) for p in path] for path in paths], clear, REACHES * max(1.0, min(reference.size) / 832), reference.size)
+    keep = [k or (g is not None and g[1] >= FAINT and near) for k, g, near in zip(keep, got, held)]
     return [p for p, k in zip(paths, keep) if k], sum(keep[:major])

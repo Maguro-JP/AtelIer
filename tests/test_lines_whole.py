@@ -1,0 +1,184 @@
+"""線画が、線だけで形の分かる絵になるか。元の絵で続いている縁が線の途中で切れないこと、部屋の物の縁が灰色で残らないこと、
+鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-725）。
+
+どれも、元の絵に無い線と、影と光の境の線を足さないことと対で見る。"""
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+from atelier.ai import border_lines, focus_lines, part_labels, trace_lines
+
+
+def reach(lines, x0, x1, y, near=2.5):
+    """横の縁（高さ y の x0 から x1）のうち、線がある所の割合"""
+    pts = np.concatenate([np.asarray(trace_lines._dense([q[:2] for q in p])) for p in lines])
+    return float(np.mean([(np.hypot(pts[:, 0] - x, pts[:, 1] - y) <= near).any() for x in range(x0, x1)]))
+
+
+def ledge(end=(196, 178, 172)):
+    """壁と巾木の境。左は色がはっきり違い、右へ行くほど巾木の色が壁に近づく（縁は右の端まで切り立ったまま続く）"""
+    a = np.empty((400, 600, 3), np.float32)
+    a[:] = (205, 180, 170)
+    t = np.linspace(0, 1, 600)[None, :, None]
+    a[200:] = (1 - t) * np.array((110, 120, 150)) + t * np.array(end)
+    return Image.fromarray(a.astype(np.uint8)).filter(ImageFilter.GaussianBlur(0.8))
+
+
+class EdgeGoesOnTest(unittest.TestCase):
+    def test_a_line_runs_on_while_its_edge_does(self):
+        """縁の色が薄くなった所で線が終わらない（B-721）"""
+        got = trace_lines._carry_on(ledge(), [[(5.0, 199.5), (260.0, 199.5)]], scene=True)
+        self.assertEqual(len(got), 1)
+        self.assertGreater(reach(got, 10, 520, 199.5), 0.97)
+
+    def test_nothing_is_added_where_the_edge_ends(self):
+        """縁が無くなった所から先へは延ばさない"""
+        image = ledge()
+        image.paste((205, 180, 170), (300, 150, 600, 250))
+        got = trace_lines._carry_on(image, [[(5.0, 199.5), (260.0, 199.5)]], scene=True)
+        self.assertLess(max(x for x, _ in got[0]), 312)
+
+    def test_the_line_stops_at_the_line_it_meets(self):
+        """ほかの線に届いたら、そこで止まる"""
+        post = [(400.0, 100.0), (400.0, 300.0)]
+        got = trace_lines._carry_on(ledge(), [[(5.0, 199.5), (260.0, 199.5)], post], scene=True)
+        self.assertAlmostEqual(max(x for x, _ in got[0]), 400, delta=3)
+        self.assertEqual([tuple(q) for q in got[1]][:2], post)
+
+    def test_a_shadow_edge_is_not_followed(self):
+        """同じ布に落ちた影の境へは延ばさない"""
+        image = Image.new("RGB", (600, 400), (120, 40, 40))
+        pen = ImageDraw.Draw(image)
+        pen.rectangle([0, 200, 300, 400], fill=(60, 70, 110))
+        pen.rectangle([300, 200, 600, 400], fill=(98, 32, 32))   # 同じ赤い布の、影の側
+        image = image.filter(ImageFilter.GaussianBlur(0.8))
+        got = trace_lines._carry_on(image, [[(5.0, 199.5), (290.0, 199.5)]])
+        self.assertLess(max(x for x, _ in got[0]), 330)
+
+
+class RoomBehindAFigureTest(unittest.TestCase):
+    """部位分けで人の外と分かっている所は、同じ色で明るさだけが違っても、切り立った段なら物の縁（B-722）"""
+
+    def setUp(self):
+        self.image = Image.new("RGB", (400, 400), (214, 190, 178))
+        pen = ImageDraw.Draw(self.image)
+        pen.rectangle([0, 200, 400, 400], fill=(176, 154, 143))
+        self.image = self.image.filter(ImageFilter.GaussianBlur(0.8))
+        parts = np.zeros((400, 400), np.uint8)
+        parts[:, 250:] = 12   # 右は脚
+        key = part_labels._key(self.image)
+        part_labels._SEG[key] = Image.fromarray(parts)
+        self.addCleanup(part_labels._SEG.pop, key, None)
+
+    def test_the_room_keeps_its_edge_and_the_skin_does_not(self):
+        room, leg = trace_lines._shade_of(self.image, [[(float(x), 199.5) for x in range(20, 200)], [(float(x), 199.5) for x in range(270, 390)]])
+        self.assertLess(room.mean(), 0.1)
+        self.assertGreater(leg.mean(), 0.9)
+
+    def test_no_pale_line_is_left_in_the_line_art(self):
+        """線画の仕上げでは、部屋の縁は輪郭のまま引き、肌の影の境は引かない。薄い灰色の線を残さない（B-723）"""
+        strokes = [{"points": [(float(x), 199.5, 1.0) for x in range(a, b, 4)], "width": 3.0, "color": (20, 20, 24)} for a, b in ((20, 200), (270, 390))]
+        strokes += [{"points": [(float(x), 40.0, 1.0) for x in range(20, 380, 4)], "width": 3.0, "color": (20, 20, 24)}] * 3
+        with mock.patch.object(border_lines, "_flags", side_effect=lambda st, *a, **k: np.full(len(st["points"]), st["points"][0][1] > 100)):
+            got = border_lines.soften(self.image, [dict(s) for s in strokes], self.image.size, split=False, finish=True)
+        low = [s for s in got if s["points"][0][1] > 100]
+        self.assertEqual([s["points"][0][0] for s in low], [20.0])
+        self.assertEqual((low[0]["color"], low[0]["width"]), ((20, 20, 24), 3.0))
+
+
+class SoftLedgeTest(unittest.TestCase):
+    def test_a_soft_edge_between_two_sharp_things_stays(self):
+        """巾木のように、手前の物で両端を区切られた柔らかい縁は残し、どこにも届かない同じ柔らかさの縁は外す（B-724）"""
+        image = Image.new("RGB", (832, 832), (120, 130, 150))
+        ImageDraw.Draw(image).rectangle([0, 400, 832, 832], fill=(205, 210, 222))
+        image = image.filter(ImageFilter.GaussianBlur(3))
+        pen = ImageDraw.Draw(image)
+        for x in (300, 390):
+            pen.line([(x, 200), (x, 600)], fill=(20, 20, 30), width=4)
+        posts = [[(300, 210), (300, 590)], [(390, 210), (390, 590)]]
+        ledge, loose = [(303, 400), (387, 400)], [(500, 400), (584, 400)]
+        self.assertEqual(focus_lines.sharp(image, posts + [ledge, loose], 2)[0], posts + [ledge])
+
+
+class FaceTest(unittest.TestCase):
+    def test_the_nose_is_not_lost_with_the_mouth_box(self):
+        """口の囲みの中を大きくしてなぞり直しても、そこで拾えなかった鼻の線は元のまま残る（B-725）"""
+        from tests.test_small_eyes_traced_closer import EYES, SIZE, face
+        image = face()
+        box = trace_lines.closer_boxes(EYES, SIZE)[-1]
+        nose = [(404.0, box[1] + 3), (400.0, box[1] + 7), (403.0, box[1] + 10)]
+        lines, major = trace_lines.closer(image, [nose], 1, trace_lines.closer_boxes(EYES, SIZE))
+        self.assertIn(nose, [list(p) for p in lines])
+        self.assertGreater(len(lines), 1)
+
+    def test_the_line_art_reads_the_face_again_up_close(self):
+        """全身の絵では、絵全体から読んだ目の点がずれる。線画の目と口の囲みは、顔の周りだけを読み直した点から取る（B-726）"""
+        from atelier.ai import phases
+        from tests.test_phases import checks
+        from tests.test_plus_fill_gaps import figure
+        guide = figure()
+        far = {"nose": (120.0, 80.0), "left_eye": (130.0, 70.0), "right_eye": (110.0, 70.0)}
+        close = {"nose": (118.0, 84.0), "left_eye": (138.0, 76.0), "right_eye": (102.0, 74.0)}
+
+        class Painter:
+            model, abilities, steps = "fake", (True, True), 20
+
+            def paint(self, prompt, seed, on_step=None, **kw):
+                size = kw.get("size") or guide.size
+                return guide.resize(size) if size != guide.size else guide.copy()
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                return image.convert("RGB").copy()
+
+        base, _ = checks(False)
+
+        class Checks(base):
+            points = staticmethod(lambda image: {"readable": True, "points": dict(far)})
+            face_points = staticmethod(lambda image, points: {"readable": True, "points": dict(close)})
+
+        class Seen(Exception):
+            pass
+        seen = []
+
+        def boxes(points, size):
+            seen.append(points)
+            raise Seen
+        with TemporaryDirectory() as d, mock.patch.object(trace_lines, "closer_boxes", boxes):
+            try:
+                phases.draw(Painter(), "a girl in a blue shirt and red skirt", 7, guide.size, Path(d) / "k", checks=Checks, prefer_quality=True)
+            except (Seen, RuntimeError):
+                pass
+        self.assertTrue(seen)
+        self.assertEqual({k: seen[0][k] for k in close}, close)
+
+    def test_the_face_is_read_in_a_box_around_its_points(self):
+        from atelier.ai import two_stage
+        got = []
+
+        class Values(list):
+            def tolist(self):
+                return list(self)
+
+        def read(image, box):
+            got.append(box)
+            return {"keypoints": Values([[i, i] for i in range(17)]), "scores": Values([.9, .9, .2] + [.9] * 14)}
+        face = {"nose": (431, 179), "left_eye": (446, 155), "right_eye": (399, 155), "left_ear": (464, 156), "right_ear": (345, 159)}
+        with mock.patch.object(two_stage, "_read_pose", read):
+            points = two_stage.face_points(Image.new("RGB", (768, 1152)), face)
+            self.assertEqual(two_stage.face_points(Image.new("RGB", (768, 1152)), {"nose": (1, 1)}), {})
+        self.assertEqual(sorted(points), ["left_ear", "left_eye", "nose", "right_ear"])   # 確からしさの低い点は使わない
+        x, y, w, h = got[0]
+        self.assertTrue(all(x < p[0] < x + w and y < p[1] < y + h for p in face.values()))
+        self.assertLess(h, 0.4 * 1152)
+
+
+if __name__ == "__main__":
+    unittest.main()

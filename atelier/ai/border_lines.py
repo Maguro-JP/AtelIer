@@ -155,13 +155,15 @@ def _absorb_scraps(flag, pts, least):
     return flag
 
 
-def soften(reference, strokes, size, numbers=None, parts=None, *, split=True, keep=None, keep_from=0.0):
+def soften(reference, strokes, size, numbers=None, parts=None, *, split=True, keep=None, keep_from=0.0, finish=False):
     """色の境の線の所を切り分け、短い物は除き、長い物は輪郭の線の BORDER_WIDTH 倍以下の太さと薄い墨にしたストロークの list。
     色の境を走らない線はそのまま（同じ物）返す。numbers（dict）を渡すと、細く薄くした線の数と除いた数を書く。
     parts（dict）を渡すと、"border"（切り分けた色の境の所。元の太さ）・"outline"（輪郭の線と、切った残り）・"thin"（細く薄くした線）を書く。
     split が偽なら線を切り分けない（色の境の点が BORDER_SHARE より多い線だけを 1 本ごと細く薄くする）。
     keep（size の大きさの真偽の配列）の上は輪郭のまま残す（Pro の清書は、線画で濃く引いた所を薄くしない）。
-    keep_from（画素）より短い線には keep を使わない（Plus の線画は、色の境に掛かる短い切れ端を足さない）"""
+    keep_from（画素）より短い線には keep を使わない（Plus の線画は、色の境に掛かる短い切れ端を足さない）。
+    finish が真（Pro の線画）なら、薄い灰色で残す前に 2 つを決める。人物の外の線（窓の枠、巾木、カーテン）は物の縁なので、短くても
+    輪郭のまま引く。人物の中の影と光の境は、塗りと影の斜線が受け持つので引かない"""
     if not strokes or reference is None:
         return strokes
     import numpy as np
@@ -169,11 +171,32 @@ def soften(reference, strokes, size, numbers=None, parts=None, *, split=True, ke
     ctx = _context(reference)
     scale = (reference.width / max(1, size[0]), reference.height / max(1, size[1]))
     flags = [_flags(st, ctx, scale, split=split, keep=keep, keep_from=keep_from) for st in strokes]
+    shade = set()
+    if finish:
+        from atelier.ai import trace_lines
+        body, labels = ctx[1], ctx[2]
+        person = body if labels is None else np.asarray(labels) > 0
+        inside = []
+        for k, (st, flag) in enumerate(zip(strokes, flags)):
+            if not flag.any():
+                continue
+            at = [(p[0] * scale[0], p[1] * scale[1]) for p in st["points"]]
+            x, y = np.rint(np.asarray(at)).astype(int).T
+            if person[y.clip(0, person.shape[0] - 1), x.clip(0, person.shape[1] - 1)].mean() < 0.5:
+                flags[k] = np.zeros(len(flag), bool)
+            else:
+                inside.append((k, trace_lines._dense(at)))
+        inside = [(k, at) for k, at in inside if len(at) >= 3]
+        shade = {k for (k, _), dark in zip(inside, trace_lines._shade_of(reference, [at for _, at in inside])) if dark.mean() > 0.5}
     widths = [float(st.get("width", 0.0)) for st, f in zip(strokes, flags) if not f.all()]
     outline = max(widths or [float(st.get("width", 0.0)) for st in strokes])
     least = BORDER_DROP * min(size)
     out, border, kept, thin, dropped = [], [], [], [], 0
-    for st, flag in zip(strokes, flags):
+    for k, (st, flag) in enumerate(zip(strokes, flags)):
+        if k in shade:
+            border.append(st)
+            dropped += 1
+            continue
         if not flag.any():
             out.append(st)
             kept.append(st)

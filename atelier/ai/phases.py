@@ -410,6 +410,12 @@ class Checks:
         return {"readable": True, "points": twostage.keypoints(image)}
 
     @staticmethod
+    def face_points(image, points):
+        """顔の周りだけを大きくして読み直した顔の点（目・鼻・耳）。points は体の点"""
+        from atelier.ai import two_stage as twostage
+        return {"readable": True, "points": twostage.face_points(image, points)}
+
+    @staticmethod
     def things(image):
         """絵の中の物の種類と枠"""
         from atelier.person import sanity
@@ -1662,6 +1668,32 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not res.get("readable") and res.get("reason"):
             # 読めなかった訳（模型が無い・例外で止まった）。ラフ画とアタリの目印の unread に残す（points() は訳を捨てる）
             memo["base_points_why"] = (raw, str(res["reason"]))
+        elif pts and prefer_quality and subject_kind(st["prompt"]) == "person":
+            line_points(raw)   # 骨組みの模型を読んである間に、線画で使う顔の点も読んでおく（線画の前に読み直すと、模型の読み込みに数秒かかる）
+        return dict(pts)
+
+    def line_points(raw):
+        """線画で目・口・前髪を引くときの、土台の体の点。顔の点だけは、顔の周りを大きくして読み直した物にする。絵全体から読んだ目の点は、
+        全身の絵で 25〜45 画素ずれて眉や鼻の脇に来るので、目と口を大きくしてなぞる囲みが目に掛からず、瞳とまぶたも測れなかった"""
+        got = memo.get("line_points")
+        if got is not None and got[0] is raw:
+            return dict(got[1])
+        pts = base_points(raw)
+        got = memo.get("line_points")   # base_points が読んだ物
+        if got is not None and got[0] is raw:
+            return dict(got[1])
+        read = getattr(checks, "face_points", None)
+        if read is not None and pts:
+            try:
+                res = read(raw, pts)
+            except Exception:   # noqa: BLE001  読み直せなければ、絵全体から読んだ点のまま線画へ進む
+                import logging
+                logging.getLogger(__name__).warning("顔の点を読み直せませんでした", exc_info=True)
+                res = {}
+            face = (res.get("points") or {}) if res.get("readable") else {}
+            if "left_eye" in face and "right_eye" in face:
+                pts = {**pts, **face}
+        memo["line_points"] = (raw, pts)
         return dict(pts)
 
     def draws_people(raw):
@@ -2791,7 +2823,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = trace_lines.paths(raw, **trace_kw)
             if prefer_quality and not trace_kw:
                 # 小さく写った目と口は、体の点で囲みを決め、その中だけを大きくしてなぞる
-                paths, major = trace_lines.closer(raw, paths, major, trace_lines.closer_boxes(base_points(raw), raw.size))
+                paths, major = trace_lines.closer(raw, paths, major, trace_lines.closer_boxes(line_points(raw), raw.size))
             if draft.size != raw.size:
                 sx, sy = draft.width / raw.width, draft.height / raw.height
                 # 道の種類（顔の線の印 trace_lines.MarkPath）は大きさを変えても残す（印が落ちると顔の線が補足の灰で引かれた）
@@ -2827,18 +2859,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if eyes is None and figure and prefer_quality:
             # 髪の束が目に触れた絵は、目が肌の穴にならず読めない。体の点の目の場所で、瞳の丸とまぶたの弧を測る（B-498）
             from atelier.person import eye_fit
-            eyes = eye_fit.measure(raw, base_points(raw))
+            eyes = eye_fit.measure(raw, line_points(raw))
         if figure and prefer_quality and not direct and not (cleanup and laid):
             # 前髪は、額の肌との境を毛先まで 1 続きの線で引く（なぞりは髪の中のむらを短く拾い、毛先の形を落とす。B-500）
             from atelier.person import bangs_lines
-            paths, major = bangs_lines.place(raw, paths, major, base_points(raw), eyes, draft.size)
+            paths, major = bangs_lines.place(raw, paths, major, line_points(raw), eyes, draft.size)
             # ぼけた背景の色の移り変わりをなぞった、形にならない輪と切れ端は引かない（B-501）
             from atelier.ai import focus_lines
             paths, major = focus_lines.sharp(raw, paths, major, draft.size)
         layout = (paths, major)
         # 小さく写った顔の周りは、線の太さを顔の大きさに合わせる（紙の大きさだけで決めると、瞳と前髪が線で埋まる。B-544）
         from atelier.ai import trace_lines as _trace
-        close = _trace.close_up(base_points(raw), eyes, raw.size, draft.size) if figure and prefer_quality else None
+        close = _trace.close_up(line_points(raw), eyes, raw.size, draft.size) if figure and prefer_quality else None
         eyes = eye_strokes.scale(eyes, raw.size, draft.size)
         # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）
         # Pro で清書が後に来る線画は太さのそろった線（強弱は清書）。線画で終わる頼みと Plus は前のまま
@@ -2859,7 +2891,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.ai import ink_source
             shadow = st.get("figure_ink_shadow") if same_ink else None
             keep = binary_dilation(ink_source.ink(shadow["contours"] if shadow else draft, draft.size), iterations=2)
-        strokes = border_lines.soften(raw, strokes, draft.size, redone, split=cleanup, keep=keep)
+        strokes = border_lines.soften(raw, strokes, draft.size, redone, split=cleanup, keep=keep,
+                                      finish=not cleanup and prefer_quality)
         strokes = scene_strokes.fit_close(strokes, close, tool if cleanup else None)
         if cleanup:
             strokes = redo_cleanup(strokes, redone) if ink_retry else strokes

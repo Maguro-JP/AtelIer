@@ -76,8 +76,16 @@ def _vitpose():
 _LAST_POSE: tuple = (None, None)   # (絵の鍵, 結果)。同じ絵の点と骨組みの絵で 2 度読まない
 
 
-def _pose_points(image):
+def _read_pose(image, box):
+    """囲み（左, 上, 幅, 高さ）の中の人の 17 点と確からしさ"""
     import torch
+    proc, model = _vitpose()
+    boxes = [[list(box)]]
+    with torch.no_grad():
+        return proc.post_process_pose_estimation(model(**proc(image, boxes=boxes, return_tensors="pt")), boxes=boxes)[0][0]
+
+
+def _pose_points(image):
     key = (image.size, image.convert("RGB").resize((32, 32)).tobytes())
     global _LAST_POSE, _KEPT_POSE
     if _LAST_POSE[0] == key:
@@ -86,11 +94,7 @@ def _pose_points(image):
     if _KEPT_POSE[0] == exact:   # 模型を離したあとでも、画素まで同じ絵なら読み直さない（同じ模型・同じ絵なので同じ点になる）
         _LAST_POSE = (key, _KEPT_POSE[1])
         return _KEPT_POSE[1]
-    proc, model = _vitpose()
-    w, h = image.size
-    boxes = [[[0, 0, w, h]]]
-    with torch.no_grad():
-        res = proc.post_process_pose_estimation(model(**proc(image, boxes=boxes, return_tensors="pt")), boxes=boxes)[0][0]
+    res = _read_pose(image, (0, 0, *image.size))
     _LAST_POSE = (key, res)
     _KEPT_POSE = (exact, res)
     return res
@@ -118,6 +122,25 @@ def keypoints(image, threshold: float = 0.3) -> dict:
              "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"]
     res = _pose_points(image)
     return {n: tuple(p) for n, p, sc in zip(names, res["keypoints"].tolist(), res["scores"].tolist()) if sc >= threshold}
+
+
+FACE_NAMES = ("nose", "left_eye", "right_eye", "left_ear", "right_ear")
+FACE_WIDE = 1.4        # 顔の点を読み直す囲みの、顔の点の広がりに対する縦の半分の大きさ（0.7・1.0・1.4 のうち、絵 9 枚で瞳に一番近い）
+
+
+def face_points(image, points, threshold: float = 0.3) -> dict:
+    """顔の 5 点を、顔の周りだけを囲みにして読み直した物。読めない点は入れず、顔の点が 3 つより少ない絵では空。
+    骨組みは絵全体を 192×256 の升に縮めて読むので、全身の絵では目の間が数画素になり、目の点が 1152 画素の絵で 25〜45 画素ずれた"""
+    seen = [points[k] for k in FACE_NAMES if k in (points or {})]
+    if len(seen) < 3:
+        return {}
+    xs, ys = [p[0] for p in seen], [p[1] for p in seen]
+    half = FACE_WIDE * max(max(xs) - min(xs), max(ys) - min(ys))
+    if half < 8:
+        return {}
+    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    res = _read_pose(image, (cx - 0.75 * half, cy - half, 1.5 * half, 2 * half))
+    return {n: tuple(p) for n, p, sc in zip(FACE_NAMES, res["keypoints"].tolist(), res["scores"].tolist()) if sc >= threshold}
 
 
 def pose_map(image, threshold: float = 0.3):
