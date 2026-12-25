@@ -640,8 +640,10 @@ def _shortfall(text: str):
     直した絵を捨てて前の絵へ戻した（B-680 の確かめで見つけた）。数を書く崩れを足すときは、向きを見てここに足す"""
     from atelier.ai import phase_tools as pt
     least = (("縮めると主役が目立たない（", pt.SHRINK_CONTRAST, 1.0), ("水に光が無い（", pt.WATER_LIGHT_LEAST, 1.0),
-             ("葉につやが無い（", pt.LEAF_GLOSS_LEAST, 1.0), ("遠近の収束が無い（", pt.VANISH_ANGLE_LEAST, 1.0),
-             ("骨組みが読めない（体の点", 17, 1.0))
+             ("葉につやが無い（", pt.LEAF_GLOSS_LEAST, 1.0), ("遠近の収束が無い（", pt.VANISH_ANGLE_LEAST, 1.0))
+    m = re.search(r"骨組みが読めない（体の点 (\d+)/17", text)
+    if m:   # 読めない骨組みどうしは、読めた点が増えるほど軽い。読めた骨の崩れよりは、いつも重い
+        return UNREAD_HAND + max(0.0, 17 - float(m[1]))
     if text.startswith("骨組みが読めない（顔と両肩"):
         # 要る点（顔・両肩）が欠けた絵は、ほかの点が何個あっても骨組みを確かめられない。読めた骨のどの崩れよりも重くする
         # （点の数で測ると、16 点読めて顔の読めない絵が、骨の比の 1 件より軽くなり、読めない絵を採った）
