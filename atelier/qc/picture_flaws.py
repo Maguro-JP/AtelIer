@@ -206,7 +206,9 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
     点が目に乗っていない（目の囲みに瞳らしい画素が少ない、左右で瞳らしい画素の割合が大きく違う）ときは読めない。
     前は点が肌に乗った絵（差 95〜223）を、目の色の違いと読み違えた。返すのは {"readable", "left", "right", "diff", "bad"}。
     目の点が無い・絵の外の絵（後ろ姿・目の切れた絵）と、両目とも瞳が見えない絵（閉じた目）は、比べる瞳が無いので absent を添える。
-    目の光の検品（phases の m_shine）が両目とも瞳の無い絵を崩れにしないのと同じ分け方で、片目だけ見つかった絵は読めなかった物のまま"""
+    目の光の検品（phases の m_shine）が両目とも瞳の無い絵を崩れにしないのと同じ分け方で、片目だけ見つかった絵は読めなかった物のまま。
+    人物の絵（person）は、両目の瞳が見つかったときだけ、瞳の中（iris_gap）で比べる。見つからない絵を体の点の
+    当たりのまま比べると、前髪や肌の色を瞳の色と読む（B-717）"""
     import numpy as np
     if not points or "left_eye" not in points or "right_eye" not in points:
         return {"readable": False, "absent": True, "reason": "目の点がありません"}
@@ -215,6 +217,7 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
     (lx, ly), (rx, ry) = points["left_eye"][:2], points["right_eye"][:2]
     # アニメの顔では体の点の目が眉の高さにずれ、囲みが肌に乗って読めなかった（本物の絵で「目の点が瞳に乗っていません」）。
     # 絵の中の瞳が両目とも見つかれば、その真ん中で見る（目の光の検品と同じ探し方。atelier/ai/phase_tools.eyes_on）
+    eyes = []
     seen = None   # 瞳が見つかった目の数。探せなかったときは None（瞳が無いとは言えないので absent にしない）
     try:
         from atelier.ai import phase_tools as pt
@@ -224,6 +227,10 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
             (lx, ly), (rx, ry) = [((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0) for b, _f in eyes]
     except Exception:   # noqa: BLE001  探せなければ体の点のまま見る（下で乗っていなければ読めないと返す）
         pass
+    if person and seen == 2:
+        return iris_gap(image, [b for b, _f in eyes])
+    if person and eyes and seen == 1:
+        return {"readable": False, "reason": "片方の瞳を見つけられません"}
     r = max(3, int(np.hypot(lx - rx, ly - ry) * 0.22))
     cols, shares, boxes = [], [], []
     for x, y in ((lx, ly), (rx, ry)):
@@ -242,6 +249,43 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
     if min(shares) < EYE_IRIS_SHARE or min(shares) < max(shares) * 0.4:
         return {"readable": False, "reason": "目の点が瞳に乗っていません", "shares": [round(s, 2) for s in shares],
                 **({"absent": True} if seen == 0 else {})}
+    if person and eyes:
+        # 両目とも瞳が見つからないのに、体の点の周りに瞳らしい色がある（髪か、小さすぎる目）。当たりの場所では比べない。
+        # 目の光の検品（m_shine）と同じく、比べる瞳が無い絵として absent を添え、測れなかった訳を残す
+        return {"readable": False, "absent": True, "reason": "瞳の場所を確かめられません", "shares": [round(s, 2) for s in shares]}
+    return _color_gap(cols, shares, boxes)
+
+
+def iris_gap(image, boxes) -> dict:
+    """人物の両目（boxes は瞳を見つけた囲み）の色の差。測った瞳の楕円の中（phase_tools.irises）で、明るさをそろえた色（iris_tints）を比べる。
+    楕円が測れない絵は、瞳の暗い塊の中だけで比べる（塊の外は肌・白目・まつ毛かもしれないので数えない）。
+    直し（phase_tools.match_eye_color）は楕円の測れた絵でだけ色を変える"""
+    import numpy as np
+    from atelier.ai import phase_tools as pt
+    a = np.asarray(image.convert("RGB")).astype(np.float32)
+    rings = pt.irises(image, boxes)
+    if rings is not None:
+        inside = [pt._iris_weight(a.shape, e, pt.IRIS_CORE) for e in rings]
+    else:
+        inside, lum = [], pt.luminance(image)
+        for box in boxes:
+            m = np.zeros(a.shape[:2])
+            blob = pt._pupil(lum, box, sure=True, person=True)
+            if blob is not None:
+                m[box[1]:box[3], box[0]:box[2]] = pt._pupil_area(blob)
+            inside.append(m)
+    tints = pt.iris_tints(a, inside)
+    if tints is None:
+        return {"readable": False, "reason": "瞳の色を測れる画素が足りません"}
+    diff = pt.tint_gap(tints)
+    cols = [[round(float(v)) for v in np.median(a[m > 0.5], 0)] for m in inside]
+    return {"readable": True, "left": cols[0], "right": cols[1], "diff": round(diff, 1), "bad": diff > EYE_COLOR_MOST,
+            "fitted": rings is not None, "boxes": boxes}
+
+
+def _color_gap(cols, shares, boxes) -> dict:
+    """左右の瞳の色（cols）の差を、明るさをそろえて測った結果の形"""
+    import numpy as np
     # Compare pigment at equal brightness. RGB distance on the original
     # samples also counts the lighting across the face as a color change.
     chroma = [col * (100.0 / col.mean()) for col in cols]

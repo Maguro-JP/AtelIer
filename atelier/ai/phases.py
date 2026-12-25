@@ -699,6 +699,36 @@ def _broken_by_mend(item, before, after) -> list:
             and _severity(fl) > _severity(beforeby.get(k, [])) + 0.5]
 
 
+def _part_touched_worse(kind, pre, cur, read_pre, read_cur) -> bool:
+    """手・足・顔（kind は "手" "足" "顔"）が、直しの変えた画素のある所で重くなったか。pre・cur は直す前と後の絵、read_* はその絵の
+    手・足・顔の検品（枠ごとの bad が入った結果）。枠の中が 1 画素も変わっていない手・足・顔の読みは、周りが変わっただけでも揺れる。
+    目の色をそろえる直しを、触っていない手の揺れ（thumb 1.21 と 1.13）で毎回捨てた（B-717）。検品の結果は変えず、責任だけを分ける。
+    枠の無い崩れ（本数など）が重くなったとき、比べられないときは、今まで通り直しの責任にする"""
+    from PIL import ImageChops
+    key = {"手": "hands", "足": "feet", "顔": "faces"}[kind]
+    if pre is None or cur is None or pre.size != cur.size:
+        return True
+    changed = ImageChops.difference(pre.convert("RGB"), cur.convert("RGB"))
+
+    def touched(p):
+        x0, y0, x1, y1 = p["box"]
+        return changed.crop((math.floor(x0), math.floor(y0), math.ceil(x1), math.ceil(y1))).getbbox() is not None
+
+    def loose(read, parts):
+        """どの枠の物でもない崩れの重さ"""
+        own = [str(b) for p in parts for b in p.get("bad") or []]
+        return _severity([f for f in read.get("bad") or [] if _items.item_of(f) == kind and not any(str(f).endswith(b) for b in own)])
+    was, now = ([p for p in read.get(key) or [] if p.get("box")] for read in (read_pre, read_cur))
+    if not any(p.get("bad") for p in now) or loose(read_cur, now) > loose(read_pre, was) + 0.5:
+        return True
+    for p in now:
+        same = [q for q in was if _same_place(tuple(q["box"]), tuple(p["box"]))]
+        if p.get("bad") and (touched(p) or any(touched(q) for q in same)):
+            if _severity(p["bad"]) > min((_severity(q.get("bad") or []) for q in same), default=0.0) + 0.5:
+                return True
+    return False
+
+
 def _found_after_unread(item, before, after) -> list:
     """直す前の検品で読めず（unread に訳があり、崩れも無い）、直した後の絵で測れて崩れが出た項目の名前（直した項目は除く）。
     _broken_by_mend はこれを直しの責任にしないので、呼び出し側はこの崩れを消さずに、確かめて直す工程に回す"""
@@ -3974,7 +4004,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 読めない目を「光がある」にしない。両目とも瞳が無い絵（閉じた目・後ろ姿）は、光を置く瞳が無いので崩れにしない
                 unread["目の光"] = f"瞳を見つけられない目があります（{sum(1 for f in found if not f)} つ）"
             # 絵の中の瞳が見つかった目は "eye"、体の点の当たりのままの囲みは "eye_guess"（前髪や眉に掛かっていることがある。
-            # 光を置く直しは、当たりの囲みでは縁に触れない瞳らしい塊があるときだけ置く）
+            # 光を置く直しは、人物の絵では当たりの囲みに置かず、ほかの絵では縁に触れない瞳らしい塊があるときだけ置く）
             eyes = [(b, "eye" if f else "eye_guess") for b, f in zip(cl.get("boxes", []), found)]
             numbers["eye_max"] = cl.get("eye_max")
             return {"flaws": flaws, "eyes": eyes, "numbers": numbers, "readable": True, "unread": unread}
@@ -6070,6 +6100,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got["boxes"] += [b for b in boxes if b not in got["boxes"]]
         got["flaws"] += [f for f in new if f not in got["flaws"]]
 
+    def match_eyes(cur, boxes):
+        """左右の目の色をそろえ、そろえた絵を測り直して、差が縮んだときだけ採る。縮まない・読めなくなったら元の絵のまま（0 画素）。
+        前は測り直さずに渡し、差が 45.4 から 66.3 へ増えた絵を次の確かめまで通した（B-717）"""
+        from atelier.qc import picture_flaws as pf
+        tried, hit = pt.match_eye_color(cur, boxes, st["prompt"], person=_is_person())
+        if not hit:
+            return cur, 0
+        if _is_person():
+            was, now = (pf.iris_gap(im, boxes) for im in (cur, tried))   # 直した瞳を、直した囲みの中で測る
+        else:
+            was, now = (pf.eye_colors(im, points(im)) for im in (cur, tried))
+        if was.get("readable") and now.get("readable") and now["diff"] < was["diff"]:
+            return tried, hit
+        say(f"目の色をそろえても差が縮まないので、採りません（差 {was.get('diff', '読めない')} から {now.get('diff', '読めない')}）")
+        return cur, 0
+
+    def blamed(item, before, after):
+        """この直しの責任で重くなった項目（_broken_by_mend）から、直しが触っていない手・足・顔の検品の揺れを外した物"""
+        out = _broken_by_mend(item, before[0], after)
+        parts_worse = [k for k in out if k in PARTS]
+        pre, cur = (before[1] or {}).get("image"), st.get("image")
+        if not parts_worse or pre is None or cur is None:
+            return out
+        tags = st.get("base_tags")
+        read_pre, read_cur = hands_of(pre, tags), hands_of(cur, tags)   # 同じ絵の結果は使い回す（SAME_CHECKS）
+        free = [k for k in parts_worse if not _part_touched_worse(k, pre, cur, read_pre, read_cur)]
+        if free:
+            say(f"「{'、'.join(free)}」の検品の重さが変わりましたが、「{item}」の直しはそこの画素を変えていないので、この直しの責任にしません")
+        return [k for k in out if k not in free]
+
     def mend_side_repair(i, item, before, others_worse):
         """直しが別の項目（手・足・顔）を壊したとき、捨てる前に、壊した理由（壊れた手・足・顔の囲み）だけを直す前の絵へ戻して
         測り直す。壊した分が消えれば、戻した絵と測り直した結果を返す（直しは採る）。消えなければ None で、前と同じく直す前へ戻す。
@@ -6097,7 +6157,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None
         st["image"] = mended   # 門の外: 囲みの中は門を通った直す前の絵（pre）の画素を写すだけで新しい色を作らず、外は直しの出力のまま
         again = measure(i, fresh=True)
-        if _broken_by_mend(item, before[0], again):
+        if blamed(item, before, again):
             st["image"] = cur   # 門の外: 戻した絵を採らず、直しの出力へ戻す
             measure(i, fresh=True)
             return None
@@ -7166,7 +7226,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
                         before = mend_before.pop((i, item), None)
                         if before is not None:
-                            others_worse = _broken_by_mend(item, before[0], res)
+                            others_worse = blamed(item, before, res)
                             side = mend_side_repair(i, item, before, others_worse) if others_worse else None
                             if side is not None:
                                 res = side
@@ -7441,9 +7501,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             say("瞳の上に小さな光の点を置いています: " + "、".join(s.get("flaws", [])[:3]))
                             regs = how.get("regions", [])
                             tried, _hit = pt.add_catchlights(cur, [b for b, t in regs if t == "eye"], sure=True, person=_is_person())
-                            tried, hit1 = pt.add_catchlights(tried, [b for b, t in regs if t not in ("eye", "face_top")])
+                            # 人物の絵の eye_guess は、瞳を見つけられなかった体の点の当たり。前髪に掛かることがあるので、光を置かない（B-717）
+                            tried, hit1 = pt.add_catchlights(tried, [b for b, t in regs if t not in ("eye", "face_top", *(("eye_guess",) if _is_person() else ()))])
                             tried, hit2 = pt.add_catchlights(tried, [b for b, t in regs if t == "face_top"], eye_sized=True)
                             _hit += hit1 + hit2
+                            both = [b for b, t in regs if t == "eye"]
+                            if _is_person() and len(both) == 2 and "heterochromia" not in st["prompt"].lower():
+                                # 両目の瞳を確かめて手を入れる所なので、色もここでそろえる。検品の線（40）は明らかに違う色だけを崩れにするので、
+                                # 片目の下がピンク、片目が橙の絵は、崩れにならないまま色が違って残った（B-717）
+                                tried, evened = match_eyes(tried, both)
+                                _hit += evened
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
                             changed = _hit > 0
@@ -7455,7 +7522,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = _hit > 0
                         elif op == "eye_color":
                             say("左右の目の色を、片方の瞳の色合いにそろえています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried, _hit = pt.match_eye_color(cur, [b for b, _t in how.get("regions", [])], st["prompt"])
+                            tried, _hit = match_eyes(cur, [b for b, _t in how.get("regions", [])])
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
                             changed = _hit > 0
