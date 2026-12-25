@@ -1,5 +1,5 @@
 """線画が、線だけで形の分かる絵になるか。元の絵で続いている縁が線の途中で切れないこと、部屋の物の縁が灰色で残らないこと、
-鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733）。
+鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733、B-743〜B-747）。
 
 どれも、元の絵に無い線と、影と光の境の線を足さないことと対で見る。"""
 import os
@@ -262,6 +262,90 @@ class FaceTest(unittest.TestCase):
         x, y, w, h = got[0]
         self.assertTrue(all(x < p[0] < x + w and y < p[1] < y + h for p in face.values()))
         self.assertLess(h, 0.4 * 1152)
+
+
+class NoShadeEdgeTest(unittest.TestCase):
+    """影と照りの境が、部屋の縁や鼻の続きに見えて、濃い線で足されない"""
+
+    def test_a_bent_shade_between_two_outlines_is_not_kept(self):
+        """両脇の輪郭に届いていても、丸みに沿って曲がる柔らかい境（脚に落ちたスカートの影）は、部屋の物の縁として残さない（B-743）"""
+        image = Image.new("RGB", (832, 832), (120, 130, 150))
+        bow = [(x, 400 - 16 * (1 - ((x - 345) / 45.0) ** 2)) for x in range(297, 394, 6)]
+        pen = ImageDraw.Draw(image)
+        pen.polygon(bow + [(832, 400), (832, 832), (0, 832), (0, 400)], fill=(205, 210, 222))
+        image = image.filter(ImageFilter.GaussianBlur(3))
+        pen = ImageDraw.Draw(image)
+        for x in (300, 390):
+            pen.line([(x, 200), (x, 600)], fill=(20, 20, 30), width=4)
+        posts = [[(300, 210), (300, 590)], [(390, 210), (390, 590)]]
+        shade = [q for q in bow if 303 <= q[0] <= 387]
+        self.assertEqual(focus_lines.sharp(image, posts + [shade], 2)[0], posts)
+
+    def test_a_lit_leg_is_not_read_as_the_background(self):
+        """背景と近い色に光った脚でも、部位分けで両脇とも脚と分かっていれば、影の境は影の境（B-743）"""
+        image = Image.new("RGB", (400, 400), (244, 214, 200))
+        ImageDraw.Draw(image).rectangle([100, 0, 300, 199], fill=(202, 166, 152))
+        image = image.filter(ImageFilter.GaussianBlur(2))
+        parts = np.zeros((400, 400), np.uint8)
+        parts[:, 100:301] = 12
+        key = part_labels._key(image)
+        part_labels._SEG[key] = Image.fromarray(parts)
+        self.addCleanup(part_labels._SEG.pop, key, None)
+        dark, = trace_lines._shade_of(image, [[(float(v), 199.5) for v in range(120, 280)]])
+        self.assertGreater(dark.mean(), 0.9)
+
+    def test_a_highlight_edge_is_not_added_as_a_missed_line(self):
+        """塗りの照りの縁は、清書が足す「引いていない線」に数えない（B-744）"""
+        image = Image.new("RGB", (400, 400), (226, 190, 176))
+        pen = ImageDraw.Draw(image)
+        pen.ellipse([180, 180, 214, 220], fill=(250, 220, 208))
+        pen.line([(40, 60), (120, 60)], fill=(60, 40, 50), width=3)
+        image = image.filter(ImageFilter.GaussianBlur(1))
+        truth = np.zeros((400, 400), bool)
+        for a in np.radians(np.arange(-60, 200)):
+            truth[int(round(200 + 20 * np.sin(a))), int(round(197 + 17 * np.cos(a)))] = True
+        truth[60, 40:120] = True
+        with mock.patch.object(trace_lines, "drawn_truth", return_value=truth):
+            got = trace_lines.missed(image, [])
+        self.assertEqual(len(got), 1)
+        self.assertLess(max(q[1] for q in got[0]), 100)
+
+    def test_a_line_does_not_turn_back_round_a_tip(self):
+        """髪の束の先のように縁が鋭く折れる所を回り込まない（回り込むと、隣の線と絡んだ鉤や輪になる。B-745）"""
+        image = Image.new("RGB", (400, 400), (235, 205, 190))
+        ImageDraw.Draw(image).polygon([(150, 0), (200, 0), (185, 196), (182, 203), (176, 206), (170, 203), (167, 196)], fill=(40, 36, 60))
+        image = image.filter(ImageFilter.GaussianBlur(0.8))
+        got, = trace_lines._carry_on(image, [[(151.5, 15.0), (164.0, 165.0)]])
+        self.assertGreater(max(q[1] for q in got), 185)
+        self.assertLess(max(q[0] for q in got), 178)
+
+
+class BesideTheEyeTest(unittest.TestCase):
+    def test_the_brow_stays_and_the_ear_is_left_alone(self):
+        """目を大きくしてなぞり直す囲みには眉まで入り、目より下の脇（耳、頬の髪）は元の線のまま残る（B-746）"""
+        from tests.test_small_eyes_traced_closer import EYES, SIZE, face
+        image = face()
+        brow = [(420.0, 180.0), (450.0, 176.0)]
+        ear = [(464.0, 214.0), (463.0, 236.0)]
+        pen = ImageDraw.Draw(image)
+        pen.line(brow, fill=(60, 40, 50), width=2)
+        pen.line(ear, fill=(60, 40, 50), width=2)
+        lines, _ = trace_lines.closer(image, [ear, brow], 2, trace_lines.closer_boxes(EYES, SIZE))
+        self.assertIn(ear, [[tuple(q) for q in p] for p in lines])
+        self.assertGreater(reach(lines, 424, 444, 178.5, near=3), 0.9)
+        self.assertLess(sum(1 for p in lines if all(q[0] > 459 and q[1] > 215 for q in p)), 2)
+
+
+class RoomBesideTheOutlineTest(unittest.TestCase):
+    def test_a_narrow_stripe_under_the_outline_stays_white(self):
+        """肩に沿う襟の白い線のように、太い外の輪郭のすぐ脇を中の線が並ぶ所で、間が黒く埋まらない（B-747）"""
+        from atelier.ai import scene_strokes
+        outer = {"points": [(float(x), 100.0, 1.0) for x in range(50, 351, 2)], "width": 9.0}
+        inner = {"points": [(float(x), 107.0, 1.0) for x in range(100, 201, 2)], "width": 3.0}
+        scene_strokes._fit_room([(outer, False)], [inner])
+        wide = {x: 9.0 * p for x, _, p in outer["points"]}
+        self.assertLessEqual(wide[150.0], 4.5)
+        self.assertAlmostEqual(wide[300.0], 9.0)
 
 
 if __name__ == "__main__":

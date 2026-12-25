@@ -74,7 +74,10 @@ def _border_points(xy, lab, body, labels, drawn):
     border = (valley < BORDER_VALLEY) & (ridge < BORDER_VALLEY) & (step >= BORDER_STEP)
     border &= (c[:, 0] >= BORDER_DARK) & (np.minimum(a[:, 0], b[:, 0]) >= BORDER_INK_SIDE)
     border &= np.abs(a[:, 0] - b[:, 0]) < BORDER_LIGHT
-    border &= body[ya, xa] == body[yb, xb]
+    level = body[ya, xa] == body[yb, xb]
+    if labels is not None:   # 両脇とも人と分かっている所は、色から分けた形で決めない（trace_lines._light_points と同じ）
+        level |= (labels[ya, xa] > 0) & (labels[yb, xb] > 0)
+    border &= level
     ym, xm = cell(r)
     border &= ~drawn[ym, xm]
     if labels is not None:
@@ -174,8 +177,9 @@ def soften(reference, strokes, size, numbers=None, parts=None, *, split=True, ke
     shade = set()
     if finish:
         from atelier.ai import trace_lines
-        body, labels = ctx[1], ctx[2]
-        person = body if labels is None else np.asarray(labels) > 0
+        # 人の外と言えるのは、部位分けで分かるときだけ。色から分けた形（_figure）は、背景と近い色の脚や顔を背景に数えるので、
+        # 太ももに落ちたスカートの影の境が、部屋の縁として濃く引かれた
+        person = np.ones(ctx[1].shape, bool) if ctx[2] is None else np.asarray(ctx[2]) > 0
         inside = []
         for k, (st, flag) in enumerate(zip(strokes, flags)):
             if not flag.any():

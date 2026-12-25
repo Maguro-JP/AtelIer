@@ -84,13 +84,11 @@ STUB_MOST = 8
 FIRST_LEFT_MOST = 6
 
 
-def stage_strokes(size, stage):
-    """工程の絵を描く側のストローク（清書は G ペンと細いペン、線画は太さのそろった細いペン）"""
+def stage_strokes(size, stage, carry=True):
+    """工程の絵を描く側のストローク（清書は G ペンと細いペン、線画は太さのそろった細いペン）。carry を外すと、線の端を延ばす前の線にする"""
     from atelier.ai import scene_strokes, trace_lines
     raw = FakePainter()._picture(size)
-    # 見本の線は、線の続きを延ばす前の形に決めておく。7 本に 1 本を除く選び方なので、なぞりが 1 本変わるだけで除く線が全部入れ替わり、
-    # 直しの筆ではなく、なぞりの変更で数字が動く（除く線をずらすと、延ばす前の見本でも欠けの上限を超える組がある。B-727）
-    paths, major = trace_lines.paths(raw, carry=False)
+    paths, major = trace_lines.paths(raw, carry=carry)
     blank = Image.new("RGB", size, "white")
     if stage == "清書":
         return scene_strokes.ink(blank, paths, "gpen", major_count=major, reference=raw)
@@ -161,7 +159,9 @@ class ProLineMendRealSizeTest(unittest.TestCase):
         from atelier.paint.stroke_marks import dilate
         from tests.test_pro_draw_with_tools import make_canvas
 
-        first = stage_strokes(size, stage)
+        # 縁のぼけた手本だけは、線の端を延ばす前の線で見る。延ばした実際の線では、細い線が太い線に斜めに触れる所を、なぞり直した道が
+        # 1 画素ほど太い線の側へ寄り、縁に沿った 6 画素が見えなくなる（上限は 4。なぞり直しの側の崩れで、まだ直していない。B-727）
+        first = stage_strokes(size, stage, carry=not soft)
         second = mended(first, tool)
         self.assertLess(len(second), len(first), "直しの絵から除いた線が無い")
         a = stroke_render.render(first, size).convert("RGB")

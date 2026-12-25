@@ -718,7 +718,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
             silhouettes.append((mark, closed))
         touches.extend((i, mark["points"][k][:2]) for k, joined in ((0, j0), (-1, j1)) if joined and mark["points"])
     _swell(strokes, touches)
-    _fit_room(silhouettes)
+    _fit_room(silhouettes, [m for m in strokes if not any(m is s for s, _ in silhouettes)])
     if eyes:
         # 目は、なぞった道の代わりに、上まぶた（太い）・まつ毛の束・下まぶた（細い）・瞳を、まぶたの向きに沿って引く（eye_strokes）
         tiers = {"lid": 1.25 * max(GPEN_FLOOR["outer"], GPEN_EYE_MM[0] * px_mm), "lash": max(GPEN_FLOOR["inner"], GPEN_EYE_MM[1] * px_mm),
@@ -763,11 +763,36 @@ def _thin_folds(mark, width, *, closed, low):
     mark["points"] = [(x, y, round(min(p, float(c)), 3)) for (x, y, p), c in zip(pts, cap)]
 
 
-def _fit_room(silhouettes):
+def _room_beside(xy, way, inside, widest):
+    """外の輪郭の点 xy（進む向き way）ごとの、脇を並ぶ中の線との間が半分白く残る太さ。並ぶ線が無ければ無限大。
+    中の線の端が輪郭に付く所は、間が無いので数えない"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    room = np.full(len(xy), np.inf)
+    if not inside:
+        return room
+    beside = [np.asarray([p[:2] for p in m["points"]], float) for m in inside]
+    ways = [np.gradient(q, axis=0) for q in beside]
+    ways = np.concatenate([v / np.maximum(np.hypot(*v.T), 1e-9)[:, None] for v in ways])
+    thick = np.repeat([float(m["width"]) for m in inside], [len(q) for q in beside])
+    beside = np.concatenate(beside)
+    d, j = cKDTree(beside).query(xy, distance_upper_bound=widest + float(thick.max()))
+    i = np.flatnonzero(np.isfinite(d))
+    d, j = d[i], j[i]
+    step = beside[j] - xy[i]
+    side = np.abs((step * way[i]).sum(1)) <= 0.5 * d
+    left = d - thick[j]
+    facing = side & (np.abs((way[i] * ways[j]).sum(1)) >= ROOM_COS) & (left >= 1.0)
+    room[i[facing]] = left[facing]
+    return room
+
+
+def _fit_room(silhouettes, inside=()):
     """細い形（指、袖口の折り返し、細い布）の外の輪郭を、向かい合う輪郭との間の ROOM_SHARE 倍までの太さにする。
     太さは絵の大きさだけで決まるので、幅 8〜12 画素の指にも 6〜9 画素の線が引かれ、指が線で埋まった（B-522）。
     1 本の線の折り返しだけでなく、別の線どうしの間も測り、折り返しの先（指先、指の股）にも両脇の細さを続ける。
-    silhouettes は (外の輪郭のストローク, 閉じた輪か) の並び"""
+    中の線（inside のストローク）がすぐ脇を並ぶ所は、間の半分が白く残る太さまでにする（肩に沿う襟の白い線が、
+    太い輪郭とその脇の線に埋まって黒い塊になった）。silhouettes は (外の輪郭のストローク, 閉じた輪か) の並び"""
     import numpy as np
     from scipy.ndimage import gaussian_filter1d, minimum_filter1d
     from scipy.spatial import cKDTree
@@ -786,9 +811,11 @@ def _fit_room(silhouettes):
     rings = np.asarray([c for _, c in lines])
     widths = np.asarray([m["width"] for m, _ in lines], float)
     xy, way, arc, own = np.concatenate(spots), np.concatenate(ways), np.concatenate(arcs), np.concatenate(owner)
+    room = _room_beside(xy, way, [m for m in inside if len(m["points"]) >= 2], float(widths.max()))
     pairs = cKDTree(xy).query_pairs(float(widths.max()) / ROOM_SHARE, output_type="ndarray")
-    if not len(pairs):
+    if not len(pairs) and not np.isfinite(room).any():
         return
+    pairs = pairs.reshape(-1, 2)
     i, j = pairs[:, 0], pairs[:, 1]
     step = xy[j] - xy[i]
     d = np.hypot(*step.T)
@@ -803,7 +830,7 @@ def _fit_room(silhouettes):
     start = 0
     for (mark, closed), width, a in zip(lines, widths, arcs):
         n = len(a)
-        cap = np.minimum(1.0, ROOM_SHARE * gap[start:start + n] / width)
+        cap = np.minimum(1.0, np.minimum(ROOM_SHARE * gap[start:start + n], room[start:start + n]) / width)
         start += n
         if (cap >= 1.0).all():
             continue

@@ -14,6 +14,7 @@ FAINT = 3.0          # 縁の一番急な所の色の差（Lab、1 画素あた�
 HARD = 8.0           # 一番急な所の色の差がこれ以上なら、くっきりした縁（ぼけた背景の縁は 7.6 まで。私の推測）
 DRAWN = 2.5          # 線の所が、両脇（NEAR 画素）よりこれ（Lab の L）以上暗ければ、元の絵に描かれた線とみて残す（私の推測）
 REACHES = 4.0        # 両端がくっきりした線からこの画素（短い辺 832 のとき）の内にある線は、くっきりした物の続きとして残す（私の推測）
+STRAIGHT = 0.06      # 両端を結ぶ直線からの離れが、両端の間のこの割合までを、まっすぐとみる（私の推測）
 LONG = 0.15          # これより長く（短い辺の割合）、色の差のある線は残す（私の推測）
 
 
@@ -67,7 +68,8 @@ def blurred(got, known):
 
 
 def _held(paths, keep, near, size):
-    """線ごとに、離れた両端の片方が残す線（keep）から、もう片方も残す線か絵の端から、near 画素の内にあるか"""
+    """線ごとに、離れた両端の片方が残す線（keep）から、もう片方も残す線か絵の端から、near 画素の内にある、まっすぐな線か。
+    脚の輪郭の間に渡る、スカートの落ちた影の境は、両端が輪郭に届いていても丸みに沿って曲がるので、部屋の物の縁と分かれる"""
     import math
 
     from scipy.spatial import cKDTree
@@ -83,6 +85,11 @@ def _held(paths, keep, near, size):
             out.append(False)
             continue
         ends = [path[0][:2], path[-1][:2]]
+        (ax, ay), (bx, by) = ends
+        far = math.dist(*ends)
+        if max(abs((bx - ax) * (q[1] - ay) - (by - ay) * (q[0] - ax)) for q in path) > STRAIGHT * far * far:
+            out.append(False)
+            continue
         on = tree.query(ends)[0] <= near
         edge = [min(x, y, size[0] - 1 - x, size[1] - 1 - y) <= near for x, y in ends]
         out.append(bool(on.any() and (on[0] or edge[0]) and (on[1] or edge[1])))

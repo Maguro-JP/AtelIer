@@ -356,6 +356,7 @@ CARRY_ALONE = 0.02    # ほかの線に届かない続きは、これより長�
 CARRY_NEAR = 2.5      # ほかの線からこの画素の内に来たら、そこへ届いたとみて止める（並んで走る 2 本目にしない。私の推測）
 CARRY_ROUND = 36      # 自分の線でも、端から道のりでこれ（画素）より離れた所へ戻ったら、輪が閉じたとみて止める（私の推測）
 CARRY_BEND = 0.25     # 1 画素ごとに、続きの向きへ寄せる割合（私の推測）
+CARRY_TURN, CARRY_TURN_RUN = 0.77, 10   # 人の絵で、この長さ（画素）の内に向きがこれ（cos、40 度）より曲がる続きは、照りや髪の隙間の先を回り込む所なので、曲がる前で止める（私の推測）
 
 
 def _carry_on(reference, lines, scene=False):
@@ -415,7 +416,7 @@ def _carry_on(reference, lines, scene=False):
             return [], False   # 色の境ではない線（同じ色の中の細い線）の先は測れない
         sample /= strong
         least = max(CARRY_LEAST, CARRY_SHARE * strong)
-        out, good, touched = [], 0, False
+        out, good, touched, ways = [], 0, False, [(tx, ty)]
         for _ in range(int(CARRY_MOST * unit)):
             nx, ny = -ty, tx
             best = None
@@ -435,6 +436,12 @@ def _carry_on(reference, lines, scene=False):
             run = math.hypot(tx, ty)
             tx, ty, x, y = tx / run, ty / run, px, py
             out.append((x, y))
+            ways.append((tx, ty))
+            back = ways[max(0, len(ways) - 1 - CARRY_TURN_RUN)]
+            if not scene and tx * back[0] + ty * back[1] < CARRY_TURN:
+                # 曲がり始めた所まで戻って止める
+                bend = next(k for k, q in enumerate(ways) if tx * q[0] + ty * q[1] < CARRY_ALIKE and k >= len(ways) - 1 - CARRY_TURN_RUN)
+                return out[:min(good, bend)], False
             hit = other(x, y, i, tip)
             if hit is not None:
                 out.append((float(hit[0]), float(hit[1])))
@@ -487,7 +494,9 @@ CLOSER_ZOOM = 2        # 目と口の周りを大きくしてなぞる倍率。�
 CLOSER_SIDE = 500      # 大きくした切り出しの辺の下限（画素）。短い線を選ぶ長さは絵の辺の割合なので、切り出しが小さいと切れ端が残る（私の推測）
 CLOSER_FACE = 0.2      # 目の間がこの割合（短い辺）より広い顔は、元の大きさで目の形が取れるので、大きくしない（私の推測）
 CLOSER_LEAST = 16      # 目の間がこれ（画素）より狭い顔は、大きくしても形が無い（私の推測）
-CLOSER_EYE = (0.42, 0.32)     # 目の囲みの、中心から縁まで（横、縦。目の間の倍。私の推測）
+CLOSER_EYE = (0.42, 0.62, 0.32)     # 目の囲みの、中心から縁まで（横、上、下。目の間の倍）。上は眉まで入れる（目の点から眉の上の端まで、見本で 0.40〜0.50。私の推測）
+CLOSER_LID = 0.30             # 目より下で、目の形がある所の中心から縁まで（横。目の間の倍。私の推測）
+CLOSER_BROW = 0.25            # 目より上で、これ（目の間の倍）より短い線は引かない（私の推測）
 CLOSER_MOUTH = (0.65, 0.40, 0.25)   # 口の囲みの、目の間の真ん中から下への距離と、中心から縁まで（横、縦。目の間の倍。私の推測）
 CLOSER_BESIDE = 2.5    # 替えない線からこの画素の内を並んで走る、大きくしてなぞった線は、2 本目として引かない（私の推測）
 CLOSER_LOST = 4.0     # 大きくしてなぞったどの線からも、これ（画素）より離れている元の線は、拾えなかった別の線とみる（私の推測）
@@ -514,10 +523,11 @@ def closer_boxes(points, size):
         return []
     tx, ty = (b[0] - a[0]) / gap, (b[1] - a[1]) / gap
     down, mw, mh = CLOSER_MOUTH
+    ew, eu, ed = CLOSER_EYE
     mouth = ((a[0] + b[0]) / 2 - ty * down * gap, (a[1] + b[1]) / 2 + tx * down * gap)
     out = []
-    for (x, y), (hw, hh) in ((a, CLOSER_EYE), (b, CLOSER_EYE), (mouth, (mw, mh))):
-        box = (max(0.0, x - hw * gap), max(0.0, y - hh * gap), min(size[0] - 1.0, x + hw * gap), min(size[1] - 1.0, y + hh * gap))
+    for (x, y), (hw, up, low) in ((a, (ew, eu, ed)), (b, (ew, eu, ed)), (mouth, (mw, mh, mh))):
+        box = (max(0.0, x - hw * gap), max(0.0, y - up * gap), min(size[0] - 1.0, x + hw * gap), min(size[1] - 1.0, y + low * gap))
         if box[2] - box[0] >= 4 and box[3] - box[1] >= 4:
             out.append(box)
     return out
@@ -596,6 +606,17 @@ def _closed_rings(reference, inner, box):
     return out
 
 
+def _eye_parts(boxes):
+    """目の囲みを、目の高さより上（まぶたの端と眉まで入る幅）と、下（CLOSER_LID の幅）の 2 つずつに分ける。
+    目より下の左右の脇は耳と頬の髪なので、元の線のままにする（囲みの縁で耳が細かく切れて、ぎざぎざの線の塊になった）"""
+    apart = max(b[2] - b[0] for b in boxes) / (2 * CLOSER_EYE[0])   # 2 つの目の間
+    out = []
+    for x0, y0, x1, y1 in boxes:
+        middle, across = y1 - CLOSER_EYE[2] * apart, (x0 + x1) / 2
+        out += [(x0, y0, x1, middle), (across - CLOSER_LID * apart, middle, across + CLOSER_LID * apart, y1)]
+    return out, apart
+
+
 @figure.part("trace_lines.closer")
 def closer(reference, lines, major, boxes):
     """目と口の囲みの中だけを、CLOSER_ZOOM 倍に大きくしてなぞった線に替える。小さく写った目と口は、線と線の間が数画素しか無く、
@@ -622,7 +643,10 @@ def closer(reference, lines, major, boxes):
     least = CORE_LEAST / k
     # 口の囲みの縁を横切る線（あご・マフラーの縁・髪）は口の線ではないので、元のまま残す。目の囲みでは、まぶたや瞳が
     # 顔や髪の線と 1 本につながってなぞられているので、縁で切って替える
-    mouth, eyes = boxes[-1:], boxes[:-1]
+    mouth = boxes[-1:]
+    eyes, apart = _eye_parts(boxes[:-1])
+    roof = min(b[3] for b in boxes[:-1]) - 2 * CLOSER_EYE[2] * apart   # 目の形がある所の上の端（2 つの目の高い方）
+    boxes = eyes + mouth
     passing = set()
     for i, p in enumerate(lines):
         in_mouth = [any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in mouth) for x, y in _dense(p)]
@@ -633,18 +657,21 @@ def closer(reference, lines, major, boxes):
     inner = []
     for p in fine:
         for run, start, end in _split_at(p, boxes, True):
+            length = sum(math.dist(a, b) for a, b in zip(run, run[1:]))
+            if length < CLOSER_BROW * apart and all(q[1] < roof for q in run):
+                continue   # 目より上の短い切れ端（前髪の中の筋）。眉はこれより長い
             if kept is not None and np.mean(kept.query(np.asarray(_dense(run)))[0] <= CLOSER_BESIDE) > 0.5:
                 continue
-            if sum(math.dist(a, b) for a, b in zip(run, run[1:])) >= least:
+            if length >= least:
                 inner.append([type(p)(sh.rdp(run, 0.3)) if (start or end) else p, start, end])
     if not inner:
         return lines, major
     inner = _closed_rings(reference, mouth_lines(reference, inner, mouth[0], gap), mouth[0])
     # 口の囲みに掛かり、囲みの中で終わっていて、大きくしたなぞりでは拾えなかった線（鼻の短い線）は、元のまま残す。
-    # 鼻は目の囲みと口の囲みの境に来るので、2 つにまたがる線も、囲みの中の線とみる
+    # 鼻は目の囲みと口の囲みの境に来るので、2 つにまたがる線も、囲みの中の線とみる。目の上の眉も同じ
     traced = cKDTree(np.asarray([q for p, _, _ in inner for q in _dense(p)]))
     wide = [(b[0] - 1, b[1] - 1, b[2] + 1, b[3] + 1) for b in boxes]
-    lost = {i for i, p in enumerate(lines) if _split_at(p, mouth, True) and _split_at(p, wide, True) == [(p, False, False)]
+    lost = {i for i, p in enumerate(lines) if (_split_at(p, mouth, True) or all(q[1] < roof for q in p)) and _split_at(p, wide, True) == [(p, False, False)]
             and np.median(traced.query(np.asarray(_dense(p)))[0]) > CLOSER_LOST}
     gates = [q for p, start, end in inner for q, cut in ((p[0], start), (p[-1], end)) if cut]
     first, second = [], []
@@ -1343,7 +1370,12 @@ def _light_points(lines, lab, body, labels, ink=None):
              & (np.hypot(hi[:, 1] - lo[:, 1], hi[:, 2] - lo[:, 2]) < BLUSH_TINT))
     ya, xa = cell(qa)
     yb, xb = cell(qb)
-    same &= body[ya, xa] == body[yb, xb]   # 人物と背景の境は形の輪郭
+    level = body[ya, xa] == body[yb, xb]
+    if labels is not None:
+        # 両脇とも人と分かっている所は、色から分けた形（_figure）で決めない。白く光った太ももを背景に数えて、
+        # スカートの落ちた影の境を、人の輪郭と読んだ
+        level |= (labels[ya, xa] > 0) & (labels[yb, xb] > 0)
+    same &= level   # 人物と背景の境は形の輪郭
     if labels is not None:
         # 腕と脚の肌の、光の当たった所の縁。白く飛んだ肌は色味が無いので、色相を比べる見方では別の物の境に見える
         same |= np.isin(labels[ya, xa], LIMBS) & np.isin(labels[yb, xb], LIMBS) & (lo[:, 0] > LIMB_LIGHT)
@@ -1677,6 +1709,18 @@ def _inside(reference, points):
             lab[core].mean(axis=0).tolist(), lab[ring].mean(axis=0).tolist())
 
 
+def _bulge(points, unit):
+    """小さな塊を回り込む弧か（輪になりかけた短い線）"""
+    length = sum(math.dist(a[:2], b[:2]) for a, b in zip(points, points[1:]))
+    return len(points) > 2 and length < LOOP * unit and length >= RING_BEND * math.dist(points[0][:2], points[-1][:2])
+
+
+def _lit_inside(reference, points):
+    """弧の中が、すぐ外と同じ物の、明るいだけの所（照り）か"""
+    got = _inside(reference, points)
+    return got is not None and got[0] <= -HOLE_DARK and _same_color(got[2], got[3])
+
+
 def _loop(points, length, unit):
     return len(points) > 2 and math.dist(points[0][:2], points[-1][:2]) < LOOP_GAP * unit and length < LOOP * unit
 
@@ -1744,6 +1788,7 @@ def agreement(line_art, reference) -> dict:
 # 外の輪郭の短い切れ目のような、何の絵かを伝える短い線が線画にも清書にも無かった（実寸の騎士で正解の線の 17.5% を引いていない）。
 # 清書（G ペン）は、線画の道を引いたあとに、人の線（drawn_truth。影と光の境を除いた線）のうち線画の道から離れた所を短い線として足す
 MISSED_NEAR = 3       # 線画の道からこの画素（測った大きさ）より遠い正解の線の画素を、引いていない線とみる
+MISSED_SHADE = 0.7    # 点のこの割合より多くが影と光の境なら、足さない（私の推測）
 MISSED_LEAST = 0.015  # 引いていない線のつながりが、この割合（短い辺）より短い物は足さない。足す線は細いペン（入り抜きで細らない）で引き、つながる端は線まで伸ばす。0.008〜0.012 では足した短い線が隣の線に並ぶ 2 本目に数えられた（私の推測）
 MISSED_TOUCH = 6        # 端がほかの線からこの画素（測った大きさ）の内に無い線は、浮いた切れ端として足さない（MISSED_ALONE より長い物は足す）
 MISSED_ALONE = 0.04   # どこにもつながらなくても足す長さ（割合、短い辺。私の推測）
@@ -1783,6 +1828,12 @@ def missed(reference, paths, scene=False):
         if length >= MISSED_LEAST * u:
             found.append((length, pixels))
     found.sort(key=lambda item: -item[0])
+    # 照りを囲む縁と、影と光の境は、塗りの工程が置く（鼻先の光の縁が、鼻の線を髪までつないだ）
+    whole = [[(float(x / sx), float(y / sy)) for y, x in pixels] for _, pixels in found]
+    if not scene:
+        shade = _shade_of(reference, [p if len(p) >= 3 else p + p[-1:] for p in whole])
+        found = [f for f, p, dark in zip(found, whole, shade)
+                 if dark.mean() <= MISSED_SHADE and not (_bulge(p, min(w, h)) and _lit_inside(reference, p))]
     out = []
     for length, pixels in found:
         if drawn.any():
