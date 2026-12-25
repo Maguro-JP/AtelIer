@@ -73,6 +73,12 @@ def _rgba(img: QImage):
 
 
 _LAYER_UID = itertools.count(1)
+_SEEN = itertools.count(1)
+
+
+def seen_mark() -> int:
+    """今の時点の印。これより後に利用者が表示を替えたレイヤーは、Layer.seen_at がこれより大きい"""
+    return next(_SEEN)
 
 
 @dataclass
@@ -96,6 +102,8 @@ class Layer:
     put_backs: int = field(default=0, compare=False, repr=False)
     lines: tuple = field(default=(), compare=False, repr=False)   # Pro のアタリで、このレイヤーに引くと決めた線（pro_atari_lines）
     hand: hand_ink.HandInk | None = field(default=None, compare=False, repr=False)   # 利用者が描き足した画素の覚え（Pro のアタリだけ）
+    seen_at: int = field(default=0, compare=False, repr=False)   # 利用者がレイヤーの欄で表示を最後に替えたときの印（seen_mark と同じ数）
+    mend_of: int = field(default=0, compare=False, repr=False)   # Pro の直しのレイヤーが、どの工程のレイヤー（uid）の直しか
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
@@ -109,7 +117,7 @@ class Layer:
                      dict(self.tone) if self.tone else None, self.uid,
                      group=self.group.copy() if self.group else None,
                      mask=QImage(self.mask) if self.mask is not None else None, mask_on=self.mask_on,   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
-                     lines=self.lines, hand=self.hand)
+                     lines=self.lines, hand=self.hand, seen_at=self.seen_at, mend_of=self.mend_of)
 
     def put_back(self, kept: "Layer"):
         """中身を、同じ番号の控え kept の物に戻す。元に戻すで別の物に入れ替えると、レイヤーを実物で見分けている所（Pro の工程の
@@ -1017,7 +1025,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         AI の工程が裏で切り替える分まで積むと、元に戻すが見えない切り替えで埋まる）"""
         if 0 <= i < len(self.layers):
             if record and self.layers[i].visible != on:
-                self._push(("vis", i, self.layers[i].visible))
+                self._push(("vis", i, self.layers[i].visible, self.layers[i].seen_at))
+                self.layers[i].seen_at = seen_mark()
             self.layers[i].visible = on
             self.items[i].update()
 
@@ -1302,10 +1311,10 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             self.set_selection(entry[1], entry[2])
             return
         if entry[0] == "vis":
-            _, i, on = entry
+            _, i, on, seen_at = entry
             if 0 <= i < len(self.layers):
-                other.append(("vis", i, self.layers[i].visible))
-                self.layers[i].visible = on
+                other.append(("vis", i, self.layers[i].visible, self.layers[i].seen_at))
+                self.layers[i].visible, self.layers[i].seen_at = on, seen_at
                 self.items[i].update()
                 self.changed.emit()
             return

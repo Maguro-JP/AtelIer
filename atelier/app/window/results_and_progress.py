@@ -158,9 +158,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                        list(getattr(self, "_pro_lost", None) or []))   # 消したあとで止めても、再開してから元に戻せば工程のレイヤーに戻す
             self._pro_paused = kept
             # 止めたときの並び・控えと、止める前にもう消えていた工程。止めている間に元に戻すで消えた物だけを見分けて戻すのに使う（_pro_undone_back）
+            from atelier.paint.canvas import seen_mark
             looks = getattr(self, "_pro_paused_look", None) or {}
             looks[k] = ([x.uid for x in self.canvas.layers], {x.uid: (x.put_backs, x.share()) for x in live.values()},
-                        {x.uid for _k, x, _src in getattr(self, "_pro_lost", None) or []})
+                        {x.uid for _k, x, _src in getattr(self, "_pro_lost", None) or []}, seen_mark())
             self._pro_paused_look = looks
 
     def _pro_paused_more(self, k: str):
@@ -183,12 +184,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         最後の工程だけが消えて前の工程は残る。続きは消えた工程を済んだ物として進むので、戻さないと欠けたままになった。
         やり直すで戻せればその手で戻し、戻したあとに何か描いてあれば、利用者の物はそのままに、消えた工程のレイヤーだけを足す。
         利用者が消した・結合したレイヤーは、消す前の並びが元に戻すに残っているので、ここでは戻さない（_pro_resume が知らせる）。
-        止める前にもう消えていた工程も、描いている間に利用者が戻した物なので戻さない"""
+        止める前にもう消えていた工程も、描いている間に利用者が戻した物なので戻さない。
+        同じ工程の前のレイヤーがキャンバスに戻っていれば、利用者が選んだ物としてそれを残し、新しい方は戻さない（_pro_back_picks）"""
         canvas = self.canvas
         got = (getattr(self, "_pro_paused", None) or {}).get(k)
         if not got:
             return
-        _order, _kept, before_pause = (getattr(self, "_pro_paused_look", None) or {}).get(k) or ([], {}, None)
+        order, _kept, before_pause, _mark = (getattr(self, "_pro_paused_look", None) or {}).get(k) or ([], {}, None, 0)
         mine = {layer.uid: (kind, layer) for kind, layer in got[0].items()}
         if before_pause is not None and any(x is y for x in self._pro_live().values() for y in got[0].values()):   # 今の覚えが、この鍵の回の物
             for kind, layer, _src in self._pro_lost:   # 止めたあとに筆が足した直しのレイヤーも戻す
@@ -199,10 +201,16 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             return {layer.uid for layer in entry[1]} if entry[0] == "all" else set()
         before = [uids(e) for e in canvas.undo_stack]
         gone = set(mine) - {layer.uid for layer in canvas.layers} - set().union(*before)
+        live = self._pro_live() if before_pause is not None else {}
+        tracked = [*got[0].items(), *((kind, layer) for kind, layer, _src in [*(got[5] if len(got) > 5 else ()), *self._pro_lost]),
+                   *live.items()]
+        here = {kind: layer for kind, layer in tracked if any(layer is x for x in canvas.layers)}
+        gone = self._pro_back_picks({uid: mine[uid] for uid in gone}, here, order)
         if not gone:
             return
         ahead = list(reversed(canvas.redo_stack))   # 次にやり直す手から順
-        steps = next((n for n, e in enumerate(ahead, 1) if gone <= uids(e)), 0)
+        # 今キャンバスにある工程のレイヤーが、やり直した先にも残る手だけを使う（前の清書を選んだ回で、新しい清書と入れ替えない）
+        steps = next((n for n, e in enumerate(ahead, 1) if gone | {layer.uid for layer in here.values()} <= uids(e)), 0)
         if steps and not any(e[0] == "all" and len(e) > 4 for e in ahead[:steps]):   # 絵が丸ごと替わる手は越えない
             for _ in range(steps):
                 canvas.redo_picture()
@@ -210,14 +218,34 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         # 履歴がこの回の前まで残っていれば、消えた物は元に戻すで消えた物と言い切れる。古い手が押し出されていれば、
         # 利用者が消した物と見分けられないので戻さない
         elif any(e[0] == "all" and not (row & set(mine)) for e, row in zip(canvas.undo_stack, before)):
-            self._pro_add_back(k, [mine[uid] for uid in gone])
+            self._pro_add_back(k, [mine[uid] for uid in gone], here)
 
-    def _pro_add_back(self, k: str, lost: list):
+    @staticmethod
+    def _pro_back_picks(gone: dict, here: dict, order: list) -> set:
+        """元に戻すで消えた物 gone（uid → 種類とレイヤー）のうち、戻す物の uid。同じ工程のレイヤーを 2 枚にしない。
+        キャンバスに同じ種類の物（here）があれば戻さない。同じ種類が何枚も消えていれば、止めたとき（order）にあった物、無ければ一番新しい物だけ。
+        直しのレイヤーは、直した相手がキャンバスにあるか、一緒に戻るときだけ戻す（別の絵の直しを、前の絵の上に重ねない）"""
+        there, picks = dict(here), set()
+        for kind in sorted({kind for kind, _layer in gone.values()}, key=lambda name: "（直し" in name):   # 直しは相手が決まってから
+            if kind in there:
+                continue
+            uids = [uid for uid, (name, _layer) in gone.items() if name == kind]
+            stage, mend, _no = kind.partition("（直し")
+            if mend:
+                base = there.get(stage)
+                uids = [uid for uid in uids if base is not None and gone[uid][1].mend_of == base.uid]
+            if uids:
+                best = max(uids, key=lambda uid: (uid in order, uid))
+                picks.add(best)
+                there[kind] = gone[best][1]
+        return picks
+
+    def _pro_add_back(self, k: str, lost: list, here: dict):
         """元に戻すで消えた工程のレイヤー lost（種類とレイヤー）を、今のキャンバスの元の位置に足す。ほかのレイヤーの画素と並びは変えない。
-        元に戻す 1 回で、足す前に戻る"""
+        元に戻す 1 回で、足す前に戻る。here は、今キャンバスにある工程のレイヤー（種類 → レイヤー）"""
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
-        order, kept, _before = (getattr(self, "_pro_paused_look", None) or {}).get(k) or ([], {}, None)
+        order, kept, _before, mark = (getattr(self, "_pro_paused_look", None) or {}).get(k) or ([], {}, None, 0)
         lost = [(kind, layer) for kind, layer in lost if (layer.image.width(), layer.image.height()) == tuple(canvas.size_px())]
         if not lost:
             return   # 戻したあとに絵の大きさを変えた。合わない大きさの物は足さず、無いまま続けると知らせる
@@ -231,11 +259,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             count, copy = kept.get(layer.uid, (layer.put_backs, None))
             if copy is not None and layer.put_backs != count:
                 layer.put_back(copy.share())   # 何回も戻すと、消える前に古い画素へ戻っている。止めたときの画素にする
-            canvas.layers.insert(self._pro_place_of(kind, layer, order, live), layer)
+            canvas.layers.insert(self._pro_place_of(kind, layer, order, live, here), layer)
         for layer in live.values():
-            # 消えた工程が隠していた下描きや線画は、元に戻すでまた見えている。止めたときと同じく隠す。そのあと利用者が描いた物は隠さない
+            # 消えた工程が隠していた下描きや線画は、元に戻すでまた見えている。止めたときと同じく隠す。
+            # そのあと利用者が描いた物と、止めたあとに利用者が表示を替えた物は隠さない
             copy = kept.get(layer.uid, (0, None))[1]
-            if copy is not None and not copy.visible and layer.visible and layer.image.cacheKey() == copy.image.cacheKey():
+            if copy is not None and not copy.visible and layer.visible and layer.seen_at < mark and layer.image.cacheKey() == copy.image.cacheKey():
                 layer.visible = False
         self._pro_paused[k] = (live, self._pro_paused[k][1], None, *self._pro_paused[k][3:])   # 利用者の 1 手を、描き終わりの置き換えの 1 手にまとめない
         canvas.rebuild()
@@ -244,11 +273,14 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self.notify("元に戻した工程のレイヤーを足して続けます", "info",
                     f"「{'」「'.join(kind for kind, _layer in lost)}」を元の位置に足しました。あとから描いた物はそのままです")
 
-    def _pro_place_of(self, kind: str, layer, order: list, live: dict) -> int:
+    def _pro_place_of(self, kind: str, layer, order: list, live: dict, here: dict) -> int:
         """工程のレイヤーを足し戻す位置。止めたときにすぐ下にあった物の上、無ければすぐ上にあった物の下。止めたあとに筆が足した物は工程の順で決める"""
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
         at = {x.uid: i for i, x in enumerate(canvas.layers)}
+        for name, x in live.items():   # 止めたときの工程のレイヤーの代わりに前の物が戻っていれば、それを目印にする
+            if x.uid not in at and name in here:
+                at[x.uid] = at[here[name].uid]
         if layer.uid in order:
             n = order.index(layer.uid)
             place = next((at[uid] + 1 for uid in reversed(order[:n]) if uid in at), None)
@@ -256,7 +288,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 place = next((at[uid] for uid in order[n + 1:] if uid in at), None)
         else:
             me = pro.rank(kind)
-            under = [at[x.uid] + 1 for name, x in live.items()
+            under = [at[x.uid] + 1 for name, x in {**live, **here}.items()
                      if x.uid in at and me is not None and pro.rank(name) is not None and pro.rank(name) < me]
             place = max(under, default=None)
         place = len(canvas.layers) if place is None else place
@@ -441,6 +473,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     src[k] = image
             else:
                 self._pro_lost.append((k, l, image))
+        for k in [k for k in live if "（前" in k]:
+            # 描き直しで「アタリ（前）」に変えた名前が元に戻すで戻った。追跡の名前も戻す（戻さないと、次の筆が「アタリ」をもう 1 枚立てた）
+            stage = k.partition("（前")[0]
+            if live[k].name == stage and stage not in live:
+                live[stage] = live.pop(k)
+                if k in src:
+                    src[stage] = src.pop(k)
         # 種類の名前と数だけで比べると、新しい「塗り」が消えて前の「塗り」が戻った回に覚えを書き換えず、次に読んだときに両方を失った
         if len(live) != len(got) or any(got.get(k) is not l for k, l in live.items()):
             self._pro_layers, self._pro_src = live, src

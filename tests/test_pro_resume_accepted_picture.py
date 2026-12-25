@@ -265,6 +265,246 @@ class ProResumeAcceptedPictureTest(Flow):
                     want[shown[0]]=True
                 self.assertEqual({n:v for n,v,_ in self._look() if n!="自分"},want)
 
+    TOOLS={"構図ラフ":"pencil","アタリ":"color_pencil","線画":"pen","清書":"gpen"}
+
+    def _put_stage(self,name,mark):
+        """工程のレイヤーを本物の口（_tool_prepare）で立て、筆の代わりに mark の位置へ印を描く。返すのはそのレイヤー（直しなら直しのレイヤー）"""
+        from atelier.paint import pro_guard
+        w=self.w
+        picture=Image.new("RGB",(64,80),"white")
+        ImageDraw.Draw(picture).rectangle((4,4,58,74),fill=(90+mark*7%150,120,130)) if name not in self.TOOLS else \
+            ImageDraw.Draw(picture).line((5,5+mark*5%70,58,5+mark*5%70),fill="black",width=2)
+        before={l.uid for l in w.canvas.layers}
+        with pro_guard.drawing(w.canvas):
+            index,_job=w._tool_prepare(picture,name,self.TOOLS.get(name,"brush"),rounds=0)
+        layer=w.canvas.layers[index]
+        self.assertTrue(layer.uid not in before or name in self.TOOLS)
+        image=layer.image.copy()
+        for x in range(6):
+            image.setPixelColor(4+x,4+mark%70,QColor("#203040"))
+        layer.image=image
+        w.canvas.rebuild()
+        return layer
+
+    def _begin_stages(self,kinds):
+        w=self.w
+        choose(w,PRECISE)
+        w.settings.set("result_place","キャンバスに置く")
+        w.pin_action.setChecked(False)
+        w._reveal_end()
+        w.canvas.new_canvas(64,80)
+        w.canvas.undo_stack.clear()
+        w.canvas.undo_names.clear()
+        w._pro_paused,w._pro_paused_look={},{}
+        w._pro_reset()
+        for n,name in enumerate(kinds):
+            self._put_stage(name,n)
+
+    def _pause_and_resume(self,act):
+        """今の並びで止め、act（止めている間の操作）のあとに再開する。返すのは再開する直前の並び"""
+        w=self.w
+        with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)):
+            pause_keep.save("held","phases","試験",{"text":"still life","seeds":[7],"size":[64,80]},
+                            {"st":{"image":Image.new("RGB",(64,80),"white"),"layers":{}},"plan":{}})
+            w._pro_keep_paused("held")
+            act()
+            before=self._look()
+            self.assertTrue(w._pro_paused_live("held"))
+            self._resume("held")
+            w.activity.end("止めました")
+        return before
+
+    def _delete(self,name):
+        self._pick(name)
+        self.w.canvas.delete_layer()
+
+    def _stage_names(self):
+        from atelier.paint import pro_layers as pro
+        return [n for n in self._names() if pro.rank(n) is not None or n==pro.PAPER]
+
+    def test_the_older_stage_the_user_went_back_to_is_not_doubled(self):
+        """B-690: 消した工程を描き直してから止め、元に戻すで前の物に戻した回は、利用者が選んだ前の物を残し、新しい物を足さない"""
+        c=self.w.canvas
+        def touch(how):
+            if how=="描く":
+                c.snapshot()
+                c.layers[c.current].image.setPixelColor(30,30,QColor("#d02020"))
+            elif how=="足す":
+                self._draw_own()
+            elif how=="複製":
+                c.duplicate_layer()
+            elif how=="消す":
+                self._draw_own()
+                c.delete_layer()
+            else:
+                self._panel_toggle(0)
+        kinds=("構図ラフ","アタリ","線画","清書","塗り","影")
+        for name in ("アタリ","線画","清書","塗り","影"):
+            for how in ("描く","足す","複製","消す","表示"):
+                with self.subTest(name=name,how=how):
+                    self._begin_stages(kinds[:kinds.index(name)+1])
+                    old=self.w._pro_live()[name]
+                    self._delete(name)
+                    self._put_stage(name,40)
+                    def act():
+                        c.undo()
+                        c.undo()
+                        self.assertTrue(any(l is old for l in c.layers))
+                        touch(how)
+                    before=self._pause_and_resume(act)
+                    self.assertEqual(self._stage_names().count(name),1,self._names())
+                    self.assertIs(self.w._pro_live().get(name),old)
+                    self.assertEqual(self._look(),before)
+
+    def _panel_toggle(self,i):
+        """レイヤーの欄の目の印を押したのと同じ操作"""
+        c=self.w.canvas
+        c.set_visible(i,not c.layers[i].visible,record=True)
+
+    def test_a_redo_does_not_bring_a_second_stage_back(self):
+        """B-690: やり直すで戻せる回でも、キャンバスにある前の清書は残し、欠けた塗りだけを足す"""
+        self._begin_stages(("構図ラフ","線画","清書"))
+        old=self.w._pro_live()["清書"]
+        self._delete("清書")
+        self._put_stage("清書",40)
+        self._put_stage("塗り",50)
+        def act():
+            for _ in range(3):
+                self.w.canvas.undo()
+            self.assertTrue(any(l is old for l in self.w.canvas.layers))
+        self._pause_and_resume(act)
+        self.assertEqual(self._stage_names(),["構図ラフ","線画","清書","塗り"])
+        self.assertIs(self.w._pro_live().get("清書"),old)
+
+    def test_only_the_stage_at_the_pause_comes_back_when_two_are_gone(self):
+        """B-690: 止めたあとに消し、順番待ちの筆が描き直した工程も、止めたときの 1 枚だけを足す"""
+        for more in (0,1):
+            with self.subTest(more=more):
+                self._begin_stages(("構図ラフ","線画","清書","塗り"))
+                paused=self.w._pro_live()["塗り"]
+                def act():
+                    self._delete("塗り")
+                    self._put_stage("塗り",40)
+                    for _ in range(3+more):
+                        self.w.canvas.undo()
+                    self._draw_own()
+                self._pause_and_resume(act)
+                self.assertEqual(self._stage_names(),["構図ラフ","線画","清書","塗り"])
+                self.assertIs(self.w._pro_live()["塗り"],paused)
+
+    def test_a_mend_comes_back_only_with_its_own_stage(self):
+        """B-690: 直しのレイヤーは、直した相手の工程のレイヤーがあるときだけ足す"""
+        for swap in (False,True):
+            with self.subTest(swap=swap):
+                self._begin_stages(("構図ラフ","線画","清書","塗り"))
+                old=self.w._pro_live()["塗り"]
+                if swap:
+                    self._delete("塗り")
+                    self._put_stage("塗り",40)
+                self.assertEqual(self._put_stage("塗り",50).name,"塗り（直し）")
+                def act():
+                    for _ in range(3 if swap else 1):
+                        self.w.canvas.undo()
+                    self.assertTrue(any(l is old for l in self.w.canvas.layers))
+                    self._draw_own()
+                self._pause_and_resume(act)
+                self.assertEqual([n for n in self._stage_names() if n.startswith("塗り")],["塗り"] if swap else ["塗り","塗り（直し）"])
+
+    def test_a_guide_the_user_showed_is_not_hidden_again(self):
+        """B-690: 元に戻したあとに利用者が見せた下描きは、消えた工程を足しても見えたままにする。見せた手も元に戻していれば、止めたときの表示にする"""
+        for back in (False,True):
+            with self.subTest(back=back):
+                self._begin_stages(("構図ラフ","アタリ","線画","清書","塗り"))
+                c=self.w.canvas
+                guide=next(l for l in c.layers if l.name=="構図ラフ")
+                self.assertFalse(guide.visible)
+                def act():
+                    c.undo()
+                    self._panel_toggle(c.layers.index(guide))
+                    self.assertTrue(guide.visible)
+                    if back:
+                        c.undo()
+                    self._draw_own()
+                self._pause_and_resume(act)
+                self.assertIn("塗り",self._names())
+                self.assertEqual(guide.visible,not back)
+
+    def test_a_stage_redrawn_after_undoing_the_rename_is_not_doubled(self):
+        """B-690: 隠した工程を描き直すと前の物は「（前）」になる。元に戻して名前も戻ったあとにもう一度描き直しても、同じ名前を 2 枚にしない"""
+        self._begin_stages(("構図ラフ","アタリ","線画","清書"))
+        self._put_stage("アタリ",30)
+        self.assertIn("アタリ（前）",self._names())
+        self.w.canvas.undo()
+        self.assertEqual(self._names().count("アタリ"),1)
+        self._put_stage("アタリ",40)
+        self.assertEqual([n for n in self._names() if n.startswith("アタリ")],["アタリ（前）","アタリ"])
+
+    def test_random_edits_while_paused_keep_one_layer_per_stage(self):
+        """B-690: 止める前後の操作を乱数（種は固定）で並べても、再開したとき、同じ工程名の重複・工程の欠け・利用者の物の消失・例外が無い"""
+        import random
+        c=self.w.canvas
+        kinds=("構図ラフ","アタリ","線画","清書","塗り","影")
+        faults,added=[],0
+        for seed in range(150):
+            rng,log,own=random.Random(seed),[],[]
+            def stage(name):
+                self._put_stage(name,rng.randrange(70))
+            def edit():
+                op=rng.choice(("undo","undo","undo","redo","delete","toggle","add","copy","paint","stage"))
+                log.append(op)
+                mine=[i for i,l in enumerate(c.layers) if l.name in kinds]
+                if op=="undo" and len(c.undo_stack)>2:   # 紙が立つ前までは戻さない（Pro のレイヤーが無くなると、途中保存から組み直す別の道になる）
+                    c.undo()
+                elif op=="redo":
+                    c.redo()
+                elif op=="delete" and mine and sum(c.layers[i].uid in (paused.values() or [c.layers[i].uid]) for i in mine)>1:
+                    # 止めたときの工程を 1 枚は残す（全部消すと、途中保存から組み直す別の道になる）
+                    c.current=rng.choice(mine)
+                    c.delete_layer()
+                elif op=="toggle":
+                    self._panel_toggle(rng.randrange(len(c.layers)))
+                elif op=="add":
+                    self._draw_own()
+                    c.layers[c.current].name=f"自分{len(own)}"
+                    own.append(c.layers[c.current].uid)
+                elif op=="copy":
+                    c.current=rng.randrange(len(c.layers))
+                    c.duplicate_layer()
+                    own.append(c.layers[c.current].uid)
+                elif op=="paint" and any(l.uid in own for l in c.layers):
+                    c.current=rng.choice([i for i,l in enumerate(c.layers) if l.uid in own])
+                    c.snapshot()
+                    c.layers[c.current].image.setPixelColor(rng.randrange(64),rng.randrange(80),QColor("#d02020"))
+                elif op=="stage":
+                    stage(rng.choice([k for k in kinds if k in self._names()] or ["塗り"]))
+            paused={}
+            def act():
+                paused.update({k:l.uid for k,l in self.w._pro_live().items() if k in kinds})
+                log.append("止める")
+                for _ in range(rng.randrange(1,9)):
+                    edit()
+                seen.update({l.uid:(l.visible,bytes(l.image.constBits())) for l in c.layers if l.uid in own})
+                deleted.update(l.uid for e in c.undo_stack if e[0]=="all" for l in e[1])
+            seen,deleted={},set()
+            try:
+                self._begin_stages(kinds[:rng.randrange(3,7)])
+                for _ in range(rng.randrange(0,4)):
+                    edit()
+                before=self._pause_and_resume(act)
+                added+=len(c.layers)>len(before)
+            except Exception as e:   # noqa: BLE001  何番目の種の、どの並びで落ちたかを残す
+                faults.append((seed,"例外",repr(e),log))
+                continue
+            names=self._stage_names()
+            twice=sorted({n for n in names if names.count(n)>1})
+            here={l.uid:(l.visible,bytes(l.image.constBits())) for l in c.layers}
+            # 欠けてよいのは、利用者が消した工程（消す前の並びが、元に戻すに残っている）だけ
+            lack=[k for k,uid in paused.items() if k not in names and uid not in deleted]
+            if twice or lack or any(here.get(uid)!=look for uid,look in seen.items()):
+                faults.append((seed,"重複",twice,"欠け",lack,"利用者の物",[u for u,x in seen.items() if here.get(u)!=x],log))
+        self.assertEqual(faults,[])
+        self.assertGreater(added,20,"消えた工程を足す場面をほとんど通っていない")
+
     def test_a_stage_deleted_after_the_undo_stays_deleted(self):
         """B-690: 元に戻したあとに利用者が別の工程のレイヤーを消した回は、元に戻すで消えた工程だけを足す"""
         def act():
@@ -555,6 +795,8 @@ class ProResumeAcceptedPictureTest(Flow):
         w,drawn,slow=self.w,[],{102}
         choose(w,PRECISE)
         with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)), patch.object(phases,"draw",self._held_draw({101},drawn,slow)):
+            pause_keep.save("old","draw","前の別の続き",{"text":"still life","seeds":[8],"size":[64,96]})
+            os.utime(Path(d)/"old.json",(1000,1000))
             pause_keep.save("rest","draw","残りの 3 枚",{"text":"still life","seeds":[101,102,103],"size":[64,96]})
             w.offer_paused(quiet=True)
             w.activity.resume_tool.click()
@@ -562,11 +804,12 @@ class ProResumeAcceptedPictureTest(Flow):
             w.stop()
             self._wait_stopped()
             self.assertEqual(pause_keep.info("rest")["job"]["seeds"],[102,103])
+            self.assertEqual([r["label"][-4:] for r in pause_keep.listing()][1:],["1 の保留"[-4:],"別の続き"])   # 今の回の物が、前の別の続きより先
             self.assertIn("まだ描いていない 2 枚",w.activity.resume_tool.toolTip())
             slow.clear()
             self._press_resume()
             self.assertEqual(drawn,[101,102,102,103])
-            self.assertEqual([r["label"] for r in pause_keep.listing()],["101 の保留"])
+            self.assertEqual(sorted(r["label"] for r in pause_keep.listing()),["101 の保留","前の別の続き"])
 
     def test_a_picture_finished_just_before_the_stop_keeps_its_record(self):
         """B-741: 再開した 1 枚が描き終わり、画面に届く前に止めたら、記録を残してもう一度再開できる"""
@@ -597,16 +840,18 @@ class ProResumeAcceptedPictureTest(Flow):
                 self.assertTrue(w.activity.resume_tool.isHidden())
 
     def test_resume_is_offered_when_a_run_with_a_held_image_is_stopped(self):
-        """B-741: 初めの回で、保留の枚が出たあとの枚を描いている間に止めたときも、保留の枚の「再開」を出す"""
+        """B-741: 初めの回で、保留の枚が出たあとの枚を描いている間に止めたときも、保留の枚の「再開」を出す。前からある別の続きより先に出す"""
         from atelier.ai import phases
         w,drawn=self.w,[]
         with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)), patch.object(phases,"draw",self._held_draw({101},drawn,slow={102})):
+            pause_keep.save("old","draw","前の別の続き",{"text":"still life","seeds":[8],"size":[64,96]})
+            os.utime(Path(d)/"old.json",(1000,1000))
             self._ask_images(101,2)
             self._wait_drawing(drawn,102)
             w.stop()
             self._wait_stopped()
             self.assertFalse(w.activity.resume_tool.isHidden())
-            self.assertIn("101 の保留",w.activity.resume_tool.toolTip())
+            self.assertIn("続きから: 101 の保留",w.activity.resume_tool.toolTip())
 
     def test_resume_is_offered_when_a_run_with_a_held_image_fails(self):
         """B-742: 保留の枚が出たあとの枚で回が落ちて終わったときも、保留の枚の「再開」を出す"""

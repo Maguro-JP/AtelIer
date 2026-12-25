@@ -109,7 +109,7 @@ class PhasesPauseTest(KeepDir):
         self.assertEqual(len(got["history"]), done_before + (len(phases.PHASES) - i))
         begun = [int(s.split("/")[0].split()[1]) for s in said2 if s.startswith("工程 ") and not s.startswith("工程 0/")]
         self.assertEqual(begun, list(range(j, got["need"] + 1)), begun)
-        # 描き終えたら残した途中は消す。窓から再開した回（keep_record）は、窓が絵を受け取ってから消すので残す
+        # 描き終えたら残した途中は消す（keep_record の回だけは残す）
         self.assertEqual(pausekeep.info(k) is not None, bool(more.get("keep_record")))
         self.assertGreater(painter.n_paint, calls_before)
 
@@ -146,6 +146,10 @@ class PhasesPauseTest(KeepDir):
         self.run_with(membudget.MemoryDanger("危ない"))
 
     def test_timeout_pauses_and_resumes_same_phase(self):
+        self.run_with(TimeoutError("時間切れ"))
+
+    def test_record_stays_until_the_window_has_the_picture(self):
+        """B-741: 窓から再開した回（keep_record）は、描き終えても記録を消さない。窓が絵を受け取ってから消す"""
         self.run_with(TimeoutError("時間切れ"), keep_record=True)
 
     def test_atari_resumes_from_the_saved_thumbnail(self):

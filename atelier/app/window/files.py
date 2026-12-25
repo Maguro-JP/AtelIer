@@ -515,13 +515,10 @@ class FilesMixin:
 
     def _offer_after_halt(self, job):
         """止めた回のあとの「再開」。始めたときに隠したボタンを、残っている記録があれば出し直す。止めた回で保留になった枚があるときも出す。
-        ここでは描き始めない。止めた件は進めなかった件ではないので順を変えず、保留になった件だけを後ろに回す（_offer_after_resume と同じ）"""
-        from atelier.files import pause_keep as pausekeep
+        ここでは描き始めない。順も変えない: 記録は新しい順に並び、残りの枚の記録は保留の記録のあとに書き直してある（Job.received）ので、
+        まだ描いていない枚、今の保留、前からある別の件、の順になる"""
         self._resumed = None
-        held = getattr(job, "held", None) or ()
-        for k in held:
-            pausekeep.put_last(k)
-        if held or self.activity.resume_tool.isHidden():
+        if getattr(job, "held", None) or self.activity.resume_tool.isHidden():
             self.offer_paused(quiet=True, open_panel=False)
 
     def resume_paused(self, k: str) -> bool:
