@@ -46,6 +46,11 @@ def _files(root: Path) -> dict[str, str]:
     return out
 
 
+def _logs(lib: Library) -> list[Path]:
+    """置き場に残っている引っ越しの控え"""
+    return sorted(lib.root.glob("moves*.jsonl"))
+
+
 class DefaultPlaceTest(unittest.TestCase):
     def test_default_comes_from_pictures_location(self):
         from PySide6.QtCore import QStandardPaths
@@ -402,7 +407,7 @@ class WindowMoveTest(unittest.TestCase):
         self._assert_records(self.w.library, tagged)
         self._assert_records(Library(self.w.library.root), tagged)
         self.assertEqual(self.w.library_panel.works.count(), 6)   # 途中で並べ直した一覧にも、移した絵が全部戻る
-        self.assertFalse(self.w.library.moves_log.exists())
+        self.assertEqual(_logs(self.w.library), [])
 
     def test_a_move_that_breaks_halfway_keeps_ratings_and_tags(self):
         from tests.test_draw import wait_bg
@@ -494,7 +499,7 @@ class WindowMoveTest(unittest.TestCase):
     def test_moving_there_and_back_leaves_no_trace(self):
         lib = self._move_twice_and_close(self.old)
         self._assert_records(lib)
-        self.assertFalse(lib.moves_log.exists())
+        self.assertEqual(_logs(lib), [])
         (self.old / "2026-12-10" / "0.png").unlink()
         lib.sync(self.old)
         self.assertEqual(len(lib.listing()), 5)
@@ -568,7 +573,7 @@ class WindowMoveTest(unittest.TestCase):
             self.assertEqual(self.notes.count("ライブラリーの一覧を保存できませんでした"), 1)
         self._assert_records(lib)
         self._assert_records(Library(lib.root))   # 保存できないまま閉じても、控えから付いて行く
-        self.assertFalse(lib.moves_log.exists())
+        self.assertEqual(_logs(lib), [])
 
     def test_a_note_written_while_another_window_clears_the_log_is_kept(self):
         """閉じた窓の裏の糸（別の処理のこともある）が控えを書いている間に、開き直した側が控えを片付けても、書いた分を失わない"""
@@ -594,18 +599,78 @@ class WindowMoveTest(unittest.TestCase):
         for name, write in (("同じ処理", by_thread), ("別の処理", by_process)):
             with self.subTest(name):
                 lib.note_move(self.old / "x.png", self.new / "x.png")
+                lib.end_moves()
+                logs = _logs(lib)
                 real, writers[:] = Path.unlink, []
 
                 def unlink(p, *a, **kw):
-                    if p == lib.moves_log and not writers:
+                    if p in logs and not writers:
                         write()   # 読み終えてから消すまでの間
                     return real(p, *a, **kw)
                 with mock.patch.object(Path, "unlink", unlink):
                     lib.follow_moves()
                 self.assertTrue(writers)
                 (writers[0].join if name == "同じ処理" else writers[0].wait)(30)
-                self.assertIn("1.png", lib.moves_log.read_text(encoding="utf-8") if lib.moves_log.exists() else "")
-                lib.moves_log.unlink()
+                self.assertIn("1.png", "".join(p.read_text(encoding="utf-8") for p in _logs(lib)))
+                for p in _logs(lib):
+                    p.unlink()
+
+    def test_a_blocked_lock_place_does_not_slow_the_move(self):
+        """控えのために何かを待たない。前の作りの鍵の置き場がフォルダーで塞がれていても、移動も画面も止まらない"""
+        import time
+        from tests.test_draw import wait_bg
+        lib = self.w.library
+        for row in lib.listing():
+            lib.rate(row["id"], 1)
+        (lib.root / "moves.lock").mkdir()
+        self.w.settings.set("output_dir", str(self.new))
+        start = time.monotonic()
+        self.w.move_storage([self.old], [], self.new)
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        self.assertLess(time.monotonic() - start, 5)   # 鍵を待つ作りでは 70 秒かかった
+        self._assert_records(lib)
+        self._assert_records(Library(lib.root))
+
+    def _blocked_logs(self, name):
+        """控えのファイルに、name（open、unlink など）だけができない形"""
+        real = getattr(Path, name)
+
+        def blocked(p, *a, **kw):
+            if p.name.startswith("moves"):
+                raise PermissionError(f"使用中です: {p}")
+            return real(p, *a, **kw)
+        return mock.patch.object(Path, name, blocked)
+
+    def test_a_log_that_cannot_be_removed_is_not_followed_twice(self):
+        """消せずに残った控えで、あとから同じ名前で入った別の絵の評価を、前に移した絵へ付けない（開き直しても）"""
+        with self._blocked_logs("unlink"), self._blocked_logs("write_bytes"):
+            src, copy = self._move_with_one_locked()
+            self.assertTrue(_logs(self.w.library))
+            later = [src, self.old / "2026-12-10" / "1.png"]   # 元を消せなかった絵と、移し終えた絵の、前の道
+            for p in later:
+                _png(p, color="navy")
+            lib = Library(self.w.library.root)
+            lib.sync(self.old)
+            for p in later:
+                lib.rate(next(i for i in lib.items if storage.same(i["path"], p))["id"], -1)
+            for p in later:
+                p.unlink()
+            for lib in (lib, Library(lib.root)):
+                lib.sync(self.new)
+                self.assertEqual([i["path"] for i in lib.items if i["rating"] == -1], [])
+                self.assertEqual(sorted(i["rating"] for i in lib.items), [0, 1, 1, 1, 1, 1])
+
+    def test_a_log_that_cannot_be_written_keeps_the_ratings(self):
+        from tests.test_draw import wait_bg
+        with self._blocked_logs("open"):
+            go = self._start_half_move()
+            tagged = self._tag_while_moving()
+            go.set()
+            wait_bg(self.qapp, self.w)
+            wait_bg(self.qapp, self.w)
+        self._assert_records(self.w.library, tagged)
+        self._assert_records(Library(self.w.library.root), tagged)
 
 
 if __name__ == "__main__":

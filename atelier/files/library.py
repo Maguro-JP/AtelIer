@@ -21,8 +21,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections import Counter, defaultdict
-from contextlib import contextmanager
+from collections import Counter
 from pathlib import Path
 
 LIKE, NONE, DISLIKE = 1, 0, -1
@@ -34,6 +33,8 @@ AVOID_WEIGHT = {DISLIKE: 1, HATE: 2, UNPLEASANT: 3}
 # 好みとは別の軸の印。好みと一緒に付けられる。足すときはここに行を足す
 BROKEN = "broken"
 FLAGS = {BROKEN: "壊れてる"}
+MOVES_END = "end"          # 引っ越しの控えの、書き手が終わった印
+MOVES_KEEP = 7 * 86400     # 印の無い控え（途中で落ちた回の物）を残しておく秒数
 MIN_SEEN = 2   # 好みにするには、少なくとも 2 回出た言葉だけを使う（1 回だけの偶然に振り回されない）
 # 利用者が手で付ける完成・未完成の判定。AI の判定（ai_unfinished）とは別の欄に持ち、こちらを優先する
 FINISHED, UNFINISHED = "finished", "unfinished"
@@ -79,6 +80,8 @@ def _normalize(rows) -> list[dict]:
         row["unfinished"] = (verdict == UNFINISHED) if verdict else row["ai_unfinished"]
         if not isinstance(row.get("verdict_reason"), str):
             row["verdict_reason"] = ""
+        if type(row.get("placed")) is not int:
+            row["placed"] = 0   # 道が決まったときの番号（引っ越しの控えの、どこまでに付いて行ったか）
         for key in ("added", "text", "prompt", "style", "model", "note"):
             if not isinstance(row.get(key), str):
                 row[key] = ""
@@ -157,27 +160,17 @@ def _folder_reachable(item: dict) -> bool:
         return False
 
 
-class _Gate:
-    """1 つの置き場の控えの鍵と、最後に付けた番号。Library を開き直しても同じ物を使う"""
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.last = 0
-
-
-_GATES: dict[str, _Gate] = defaultdict(_Gate)   # 置き場の道 → 鍵
-
-
 class Library:
     def __init__(self, root: Path | None = None):
         from atelier.files.paths import HOME
         self.root = Path(root) if root else HOME / "library"
         self.index = self.root / "index.json"
         self.unfinished_index = self.root / "plus-unfinished.sqlite3"
-        self.moves_log = self.root / "moves.jsonl"   # 引っ越しの間だけある、移し終えた絵の元 → 先の控え
+        self.moves_log = self._new_moves_log()   # 引っ越しの間だけある、移し終えた絵の元 → 先の控え（この Library だけが書く）
         self._moves: list[tuple[int, str, str]] = []   # この処理が書いた控え（ファイルに書けなくても、開いている間は付いて行けるように）
-        self._followed: set[tuple[int, str, str]] = set()   # 行に映したが、まだ捨てられていない控え
         self.moves_unsaved = ""   # 控えを行に映したが、索引に書けていない訳（書けたら空）
-        self._gate = _GATES[os.path.normcase(os.path.abspath(str(self.root)))]
+        self._clock = 0                      # 最後に付けた・見た番号
+        self._clock_lock = threading.Lock()
         self.last_good = self.root / "index.last-good.json"   # 最後に正しく開けたときの索引の写し
         self.unsaved = self.root / "index.unsaved.json"       # 索引を読めない間の行。合わせたら消す
         self.unread = False           # 索引があるのに、今は読めない。この間は索引に書かない
@@ -192,13 +185,13 @@ class Library:
         waiting = self._read_unsaved()
         disk = self._read_index()
         self.unread = disk is None
-        self._followed.clear()   # 行を読み直したので、残っている控えをもう一度映す
         self.moves_unsaved = ""
         self._alias.clear()
         if disk is not None and waiting:
             self._join(disk, waiting)   # 前に読めないまま閉じた回の変更
         else:
             self.items = waiting if disk is None else disk
+        self._see_clock()
         self.follow_moves()   # 引っ越しの途中で閉じた・落ちたときの続き
         self._drop_redpen_results()
 
@@ -272,16 +265,15 @@ class Library:
 
     def _join(self, disk: list[dict], session: list[dict]):
         """前の一覧の行（disk）に、それを読めない間の行（session）の変更を足して、今の一覧にする"""
-        with self._moves_gate(2000) as locked:
-            log, moves = self._read_moves()
-            self._walk_moves(disk, sorted(moves))
-            self._walk_moves(session, sorted(moves - self._followed))
-            self._followed |= moves
-            self.items = self._merged(disk, session)
-            self.unread = False
-            self.verdict_undo.clear()   # 前の値を知らずに積んだ物で戻すと、前の一覧の判定を消す
-            self.moves_unsaved = "まだ保存していません"
-            self._settle_moves(locked, log)
+        moves, over = self._read_moves()
+        self._walk_moves(disk, moves)
+        self._walk_moves(session, moves)
+        self.items = self._merged(disk, session)
+        self._see_clock(moves)
+        self.unread = False
+        self.verdict_undo.clear()   # 前の値を知らずに積んだ物で戻すと、前の一覧の判定を消す
+        self.moves_unsaved = "まだ保存していません"
+        self._settle_moves(moves, over)
 
     def _merged(self, disk: list[dict], session: list[dict]) -> list[dict]:
         """同じ絵の行を 1 つにする。作品 ID は前の一覧の物にし、読めない間に付けた物だけを上に重ねる"""
@@ -294,6 +286,7 @@ class Library:
                 rows.append(new)
                 continue
             self._alias[new["id"]] = old["id"]
+            old["placed"] = max(old["placed"], new["placed"])
             if new["rating"] != NONE:
                 old["rating"] = new["rating"]
             for key in ("flags", "tags"):
@@ -409,7 +402,7 @@ class Library:
                 "text": meta.get("text", ""), "prompt": meta.get("prompt", ""), "style": meta.get("style_name", ""),
                 "model": meta.get("model", ""), "seed": meta.get("seed"), "rating": NONE, "flags": [], "tags": [],
                 "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "", "seen": True, "unfinished": unfinished,
-                "ai_unfinished": unfinished, "verdict": None, "verdict_reason": ""}
+                "ai_unfinished": unfinished, "verdict": None, "verdict_reason": "", "placed": self._tick()}
         self.items.insert(0, item)
         try:
             self.save()
@@ -451,6 +444,7 @@ class Library:
         返すのは、索引に無いファイルの新しい行（new）と、ファイルの無い作品の行（gone。id と、そのとき見た道）"""
         from atelier.files import storage
         from atelier.ai.finishers import embedded
+        placed = self._tick()   # ファイルを見る前の番号。見たあとに移った絵には、次に映すときに付いて行く
         rows = list(self.items)
         known = {storage._key(i["path"]) for i in rows}
         new = []
@@ -493,6 +487,8 @@ class Library:
                         "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "",
                         "seen": True, "unfinished": storage.is_unfinished(f, meta)})
         gone = {i["id"]: i["path"] for i in rows if i["kind"] == "work" and not exists(i) and _folder_reachable(i)}
+        for row in new:
+            row["placed"] = placed
         return {"new": new, "gone": gone}
 
     def apply(self, found: dict) -> bool:
@@ -546,98 +542,108 @@ class Library:
     # ---- 引っ越しの控え ----
     # 全部移し終えてから行の道を直すと、その前に並べ直した・止まった・閉じたときに、移し終えた絵が「消えた絵」とみなされ、
     # 評価・タグ・メモが消えた。1 枚ごとに、元を消す前に控えを書き、行はそれを見て移した先へ付いて行く。
-    # 控えは時の順の「元 → 先」で、元を消せなかった絵には「先 → 元」を続けて書く。読んだ控えは、その場で行に映して捨てる。
-    # 残しておくと、あとで同じ道に入った別の絵の評価が、前に移した絵へ付いた
-    @contextmanager
-    def _moves_gate(self, wait_ms: int):
-        """控えを書く・読んで捨てる間、同じ置き場を使うほかの Library（閉じた窓の裏の糸、開き直したアプリ）を待たせる。
-        待たせないと、読んでから捨てるまでに書かれた控えが消えた。鍵を取れたかを渡す（取れなくても引っ越しは止めない）"""
-        from PySide6.QtCore import QLockFile
-        with self._gate.lock:   # 同じ処理の中。鍵のファイルを奪い合うと、待つ側が 0.1 秒の単位で遅れる
-            key = QLockFile(str(self.moves_log.with_suffix(".lock")))
-            got = key.tryLock(wait_ms)
-            try:
-                yield got
-            finally:
-                if got:
-                    key.unlock()
+    # 控えは時の順に並ぶ番号の付いた「元 → 先」で、元を消せなかった絵には「先 → 元」を続けて書く。
+    # 行は、道が決まったときの番号（placed）を持ち、それより後の控えにだけ付いて行く。同じ控えを 2 度映さないので、控えが消せずに
+    # 残っても、あとで同じ道に入った別の絵の評価は、前に移した絵へ付かない。
+    # 控えのファイルは書き手ごとに分ける。1 つを分け合うと、片付ける側が書いている途中の分を消し、防ぐ鍵を待つ間は画面も止まった
+    def _tick(self) -> int:
+        """必ず増える番号。時計の刻みが粗い・戻ったときも、前に見た番号より大きくする"""
+        with self._clock_lock:   # 数えるだけの間で、ファイルは待たない
+            self._clock = max(self._clock + 1, time.time_ns())
+            return self._clock
 
     def note_move(self, src, dst):
         """src を dst へ写し終え、これから元を消すこと（元を消せなかったときは、その逆）を控える（引っ越しの裏の糸で呼ぶ）"""
+        move = (self._tick(), str(src), str(dst))
+        self._moves.append(move)
+        self._append_log(move)
+
+    def end_moves(self):
+        """引っ越しが 1 回終わった（失敗でも）。このファイルにはもう書かないので、行に映した後に片付けてよい"""
+        if self.moves_log.exists():
+            self._append_log(MOVES_END)
+        self.moves_log = self._new_moves_log()
+
+    def _new_moves_log(self) -> Path:
+        return self.root / f"moves-{os.getpid()}-{uuid.uuid4().hex[:8]}.jsonl"
+
+    def _append_log(self, row):
         try:
             self.root.mkdir(parents=True, exist_ok=True)
+            with self.moves_log.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
         except OSError:
             pass   # 空きを作るための引っ越しもあるので、控えを書けなくても止めない。開いている間は覚えで付いて行く
-        with self._moves_gate(10000):
-            # 時計の刻みが粗い・戻ったときも、書いた順に並ぶ番号にする
-            self._gate.last = max(self._gate.last + 1, time.time_ns())
-            move = (self._gate.last, str(src), str(dst))
-            self._moves.append(move)
+
+    def _read_moves(self) -> tuple[list[tuple[int, str, str]], list[Path]]:
+        """今ある控えを番号の順に並べた物と、書き手が終わっていて片付けてよいファイル"""
+        moves, over = set(self._moves), []
+        for path in self.root.glob("moves-*.jsonl"):
             try:
-                with self.moves_log.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(move) + "\n")
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                old = time.time() - path.stat().st_mtime > MOVES_KEEP
             except OSError:
-                pass
+                continue   # 今は読めない。次に読む
+            for line in lines:
+                try:
+                    at, src, dst = json.loads(line)
+                    moves.add((int(at), str(src), str(dst)))
+                except (ValueError, TypeError):
+                    continue   # 終わりの印か、書いている途中で落ちた行
+            if old or lines and lines[-1] == json.dumps(MOVES_END):
+                over.append(path)
+        return sorted(moves), over
 
     def follow_moves(self) -> int:
-        """控えのとおりに、移した絵の行の道を直し、読んだ控えを捨てる。直した数を返す。
-        索引に書けないときは落とさず、行だけを直して控えを残す（moves_unsaved に訳が入る）。書けるようになったら捨てる"""
-        if not (self._moves or self.moves_log.exists()):
+        """控えのとおりに、移した絵の行の道を直し、済んだ控えを片付ける。直した数を返す。
+        索引に書けないときは落とさず、行だけを直して控えを残す（moves_unsaved に訳が入る）"""
+        moves, over = self._read_moves()
+        if not moves and not over:
             return 0
-        with self._moves_gate(2000) as locked:
-            log, moves = self._read_moves()
-            n = self._walk_moves(self.items, sorted(moves - self._followed))   # 捨てられずに残った控えを、2 度は映さない
-            self._followed |= moves
-            if self.unread:   # 前の一覧の行はまだ映していないので、控えは捨てない
-                if n:
-                    try:
-                        self._write_rows(self.unsaved)
-                        self._unsaved_here = True
-                    except OSError:
-                        pass
-                return n
-            if n and not self.moves_unsaved:
-                self.moves_unsaved = "まだ保存していません"
-            self._settle_moves(locked, log)
+        n = self._walk_moves(self.items, moves)
+        self._see_clock(moves)
+        if self.unread:   # 前の一覧の行はまだ映していないので、控えは片付けない
+            if n:
+                try:
+                    self._write_rows(self.unsaved)
+                    self._unsaved_here = True
+                except OSError:
+                    pass
             return n
+        if n and not self.moves_unsaved:
+            self.moves_unsaved = "まだ保存していません"
+        self._settle_moves(moves, over)
+        return n
 
-    def _read_moves(self) -> tuple[bytes | None, set[tuple[int, str, str]]]:
-        """控えのファイルの中身（今は読めなければ None。捨てずに次に読む）と、控えの全部"""
-        log: bytes | None = b""
-        try:
-            log = self.moves_log.read_bytes()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            log = None
-        moves = set(self._moves)   # 自分の書いた控えは、ほかの窓がファイルの側を片付けても失わない
-        for line in (log or b"").splitlines():
-            try:
-                at, src, dst = json.loads(line)
-                moves.add((int(at), str(src), str(dst)))
-            except (ValueError, TypeError):
-                continue   # 書いている途中で落ちた行
-        return log, moves
-
-    def _settle_moves(self, locked: bool, log: bytes | None):
-        """行に映した控えを、索引に書けたら捨てる。書けなければ訳を moves_unsaved に置いて残す"""
+    def _settle_moves(self, moves, over: list[Path]):
+        """行に映した控えを、索引に書けたら片付ける。書けなければ訳を moves_unsaved に置いて残す"""
         if self.moves_unsaved:
             try:
                 self.save()
             except OSError as e:
                 self.moves_unsaved = str(e) or type(e).__name__
                 return
-            try:   # 控えはこのあと捨てるので、写しの道も移した先にそろえる。前の道のままだと、戻したときに評価が絵に付かない
+            try:   # 控えはこのあと片付けるので、写しの道も移した先にそろえる。前の道のままだと、戻したときに評価が絵に付かない
                 self._write_rows(self.last_good)
             except OSError:
                 pass
-        self._moves.clear()
-        if locked and log is not None and self._drop_log():
-            self._followed.clear()
+        done = set(moves)
+        self._moves[:] = [m for m in self._moves if m not in done]   # 映している間に裏の糸が足した分は残す
+        for path in over:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass   # 残っても、行の番号より前の控えなので 2 度は映らない
+
+    def _see_clock(self, moves=()):
+        """今ある行と控えの番号より後の番号を付けるようにする"""
+        seen = max([i["placed"] for i in self.items] + [m[0] for m in moves], default=0)
+        with self._clock_lock:
+            self._clock = max(self._clock, seen)
 
     @staticmethod
     def _walk_moves(items: list[dict], moves) -> int:
-        """順に並べた控えを、行ごとに最後までたどって道を直す（続けて移すと何段にもなる）。直した数を返す"""
+        """番号の順に並べた控えを、行ごとに最後までたどって道を直す（続けて移すと何段にもなる）。変えた行の数を返す"""
         from atelier.files import storage
         if not moves:
             return 0
@@ -645,33 +651,22 @@ class Library:
         for i in items:
             at_place.setdefault(storage._key(i["path"]), []).append(i)
         trail: dict[int, tuple[dict, list[str]]] = {}   # 動いた行と、たどった道
-        for _at, src, dst in moves:
-            rows = at_place.pop(storage._key(src), [])
-            for i in rows:
+        for at, src, dst in moves:
+            here = storage._key(src)
+            going = [i for i in at_place.get(here, ()) if i["placed"] < at]
+            if not going:
+                continue
+            at_place[here] = [i for i in at_place[here] if i["placed"] >= at]
+            for i in going:
                 trail.setdefault(id(i), (i, [i["path"]]))[1].append(dst)
-            at_place.setdefault(storage._key(dst), []).extend(rows)
-        n = 0
+                i["placed"] = at
+            at_place.setdefault(storage._key(dst), []).extend(going)
         for i, places in trail.values():
             back = places[::-1]
             # 絵のある一番後の道。どこにも無ければ、フォルダーごと見えない（外付けを外した）一番後の道。それも無ければ元のまま
-            new = (next((p for p in back if exists({"path": p})), None)
-                   or next((p for p in back if not _folder_reachable({"path": p})), i["path"]))
-            if new != i["path"]:
-                i["path"] = new
-                n += 1
-        return n
-
-    def _drop_log(self) -> bool:
-        """読んだ控えを捨てる（鍵を持っている間に呼ぶ）。捨てられたら True"""
-        try:
-            self.moves_log.unlink(missing_ok=True)
-            return True
-        except OSError:
-            try:
-                self.moves_log.write_bytes(b"")   # ほかのアプリが開いていて消せないときは、中身だけを空にする
-                return True
-            except OSError:
-                return False
+            i["path"] = (next((p for p in back if exists({"path": p})), None)
+                         or next((p for p in back if not _folder_reachable({"path": p})), i["path"]))
+        return len(trail)
 
     def add_doc(self, src: str, note: str = "", tags: list[str] | None = None) -> dict:
         """資料を足す。元のファイルが消えても困らないよう、ライブラリーの置き場に写しを取る"""
@@ -796,6 +791,8 @@ class Library:
     def put_back(self, items: list[dict]):
         """ごみ箱から戻した記録を一覧に戻す。新しい順の並びを保つため、足した時刻で並べ直す"""
         have = {i["id"] for i in self.items}
+        for i in items:
+            i["placed"] = self._tick()   # 今その道に戻した。ごみ箱にある間の控えには付いて行かない
         self.items.extend(i for i in items if i["id"] not in have)
         self.items.sort(key=lambda i: i.get("added", ""), reverse=True)
         self.save()
@@ -807,6 +804,7 @@ class Library:
             return False
         before = item["path"]
         item["path"] = str(path)
+        item["placed"] = self._tick()
         self.save()
         if item.get("verdict") == UNFINISHED:
             # 続きから描く一覧は道で引くので、旧い道の項目を外して新しい道で置き直す（旧い道の別の絵を開かないように）

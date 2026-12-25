@@ -127,7 +127,10 @@ class StorageMoveMixin:
             copied[str(src)] = str(to)
 
         def work():
-            return storage.move([Path(d) for d in dirs], [Path(p) for p in loose], Path(dst), on_copied=note)
+            try:
+                return storage.move([Path(d) for d in dirs], [Path(p) for p in loose], Path(dst), on_copied=note)
+            finally:
+                lib.end_moves()
 
         def settle(moved):
             """移し終えた絵に、ライブラリーの行と履歴を付いて行かせ、一覧を並べ直す（途中で並べ直した一覧には、移した絵が出ていない）"""
