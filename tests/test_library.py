@@ -312,6 +312,29 @@ class UnreadIndexTest(unittest.TestCase):
         self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], LIKE)
         self.assertFalse(unsaved.exists())
 
+    def test_an_unreadable_old_copy_does_not_stop_the_recovery(self):
+        Library(self.d / "library")   # 正しく開けた回。このときの一覧を控える
+        old = self.d / "library" / "index.broken-20260101-000000.json"
+        old.write_bytes(b"[")
+        self.index.write_bytes(b"{")
+        with self.blocked("read_bytes", old):
+            lib = Library(self.d / "library")
+        self.assertFalse(lib.unread)
+        self.assertEqual([i["rating"] for i in lib.items], [LIKE] * 4)
+
+    def test_a_change_after_another_window_joined_is_not_lost(self):
+        """読めない間の変更を別の窓が合わせたあと、元の窓がまだ読めないまま付けた評価も、次に開いたときに合わせる"""
+        self.locked = True
+        first = Library(self.d / "library")
+        first.sync(self.works)
+        first.rate(self.row(first, 1)["id"], -1)
+        self.locked = False
+        self.assertEqual(self.row(Library(self.d / "library"), 1)["rating"], -1)
+        self.locked = True
+        first.rate(self.row(first, 2)["id"], -1)
+        self.locked = False
+        self.assertEqual([self.row(Library(self.d / "library"), n)["rating"] for n in range(4)], [1, -1, -1, 1])
+
     def test_taking_over_does_not_replace_an_unreadable_index(self):
         from atelier.app import migrate
         src = self.d / "cd"

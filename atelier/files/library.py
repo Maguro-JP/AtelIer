@@ -186,7 +186,6 @@ class Library:
         self.unread = False           # 索引があるのに、今は読めない。この間は索引に書かない
         self.trouble = ""             # 索引を読めなかった・壊れていた訳。窓が 1 回だけ知らせて空にする
         self._unsaved_here = False    # self.unsaved の中身が、今の一覧に入っている
-        self._session = uuid.uuid4().hex[:12]   # self.unsaved に書く行に付ける、この回の名前
         self._alias: dict[str, str] = {}   # 読めない間に付けた作品 ID → 前の一覧の作品 ID（画面が覚えている分を通す）
         self.items: list[dict] = []
         self.verdict_undo: list[tuple[str, dict]] = []   # 判定の付け替えを戻すための前の値（新しい物が後ろ）
@@ -241,9 +240,8 @@ class Library:
         """壊れた索引の中身を別の名前で残し、最後に正しく開けたときの写しに替える。残せなければ、上書きしないよう None"""
         from atelier.files.storage import _free
         try:
-            broken = self.index.read_bytes()
             # 索引を置き換えられない間は、読み直すたびにここへ来る。同じ中身を何個も残さない
-            keep = next((p for p in self.root.glob("index.broken-*.json") if p.read_bytes() == broken), None)
+            keep = next((p for p in self.root.glob("index.broken-*.json") if _same_file(p, self.index)), None)
             if keep is None:
                 keep = _free(self.index.with_name(f"index.broken-{time.strftime('%Y%m%d-%H%M%S')}.json"))
                 shutil.copy2(self.index, keep)
@@ -273,9 +271,11 @@ class Library:
         return _normalize(raw) if isinstance(raw, list) else []
 
     def _write_unsaved(self):
-        """索引を読めない間の行を置く。合わせたかどうかを後で見分けられるよう、行にこの回の名前を付ける"""
+        """索引を読めない間の行を置く。合わせたかどうかを後で見分けられるよう、行に書くたびに変わる名前を付ける。
+        同じ名前を使い続けると、別の窓が合わせたあとの変更まで、合わせ済みとみなして捨てた"""
+        name = uuid.uuid4().hex[:12]
         for i in self.items:
-            i["session"] = self._session
+            i["session"] = name
         self._write_rows(self.unsaved)
         self._unsaved_here = True
 
@@ -309,7 +309,6 @@ class Library:
         self.items = self._merged(disk, session)
         self._see_clock(moves)
         self.unread = False
-        self._session = uuid.uuid4().hex[:12]
         self.verdict_undo.clear()   # 前の値を知らずに積んだ物で戻すと、前の一覧の判定を消す
         self.moves_unsaved = "まだ保存していません"
         self._settle_moves(moves, over)
@@ -646,13 +645,15 @@ class Library:
         went = self._walk_moves(self.items, moves)
         n = len(went)
         if went:
-            # 控えが書かれる前に、写しを新しい絵として並べていたら、付いて来た行 1 つにまとめる
+            # 控えが書かれる前に、写しを新しい絵として並べていたら、その行を捨てる。何か付いている行は、消した別の絵の
+            # 記録のこともあるので、移した絵に混ぜずに 2 行のまま残す
             from atelier.files import storage
-            ids, places = {id(i) for i in went}, {storage._key(i["path"]) for i in went}
-            twice = [i for i in self.items if id(i) not in ids and storage._key(i["path"]) in places]
-            if twice:
-                same = {id(i) for i in twice}
-                self.items = self._merged([i for i in self.items if id(i) not in same], twice)
+            places = {storage._key(i["path"]): i for i in went}
+            for i in list(self.items):
+                kept = places.get(storage._key(i["path"]), i)
+                if kept is not i and i["rating"] == NONE and not (i["tags"] or i["flags"] or i["note"] or i["verdict"]):
+                    self.items.remove(i)
+                    self._alias[i["id"]] = kept["id"]   # 画面が捨てた行を覚えている間に付けた評価も届かせる
         self._see_clock(moves)
         if self.unread:   # 前の一覧の行はまだ映していないので、控えは片付けない
             if n:

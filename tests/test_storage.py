@@ -713,13 +713,52 @@ class WindowMoveTest(unittest.TestCase):
             lib.rate(row["id"], 1)
         writer, other = Library(lib.root), Library(lib.root)
 
+        seen = {}
+
         def note(src, dst):
             other.sync(self.new)
+            seen.update({i["id"]: i["path"] for i in other.items if storage.same(i["path"], dst)})
             writer.note_move(src, dst)
         storage.move([self.old], [], self.new, on_copied=note)
         other.sync(self.new)
         self._assert_records(other)
         self._assert_records(Library(lib.root))
+        shown, path = next(iter(seen.items()))
+        other.rate(shown, -1)   # 画面がまだ覚えている、捨てた行の ID で付けた評価
+        self.assertEqual([i["rating"] for i in Library(lib.root).items if storage.same(i["path"], path)], [-1])
+
+    def _move_onto_an_old_row(self, forget):
+        """新しい保存先の 0.png に、好き以外の記録の付いた行を作って forget でファイルを消し、「いまいち」の 0.png をそこへ移す。
+        どちらの行の記録も、付けたままかを見る"""
+        import shutil
+        from tests.test_draw import wait_bg
+        lib = self.w.library
+        b = _png(self.new / "2026-12-10" / "0.png", color="navy")
+        old_id = lib.add_work(str(b))["id"]
+        lib.rate(old_id, -2)
+        lib.set_tags(old_id, ["other"], note="別の絵のメモ")
+        lib.set_verdict(old_id, "unfinished", "手が変")
+        forget(shutil, b)
+        mine = next(i["id"] for i in lib.items if storage.same(i["path"], self.old / "2026-12-10" / "0.png"))
+        lib.rate(mine, -1)
+        self.w.settings.set("output_dir", str(self.new))
+        self.w.move_storage([self.old], [], self.new)
+        wait_bg(self.qapp, self.w)
+        wait_bg(self.qapp, self.w)
+        for lib in (lib, Library(lib.root)):
+            row, other = lib.get(mine), lib.get(old_id)
+            self.assertTrue(storage.same(row["path"], b))
+            self.assertEqual((row["rating"], row["tags"], row["note"], row["verdict"]), (-1, [], "", None))
+            self.assertEqual((other["rating"], other["tags"], other["note"], other["verdict"]),
+                             (-2, ["other"], "別の絵のメモ", "unfinished"))
+
+    def test_a_row_of_an_unseen_folder_does_not_change_the_moved_picture(self):
+        """フォルダーごと見えなくなって索引に残った行の道へ、別の評価の絵を移しても、移した絵の評価は変わらない"""
+        self._move_onto_an_old_row(lambda shutil, b: shutil.rmtree(b.parent))
+
+    def test_a_row_of_another_removed_picture_does_not_change_the_moved_one(self):
+        """アプリの外で消した別の絵の行が残っている道へ移しても、その評価・タグ・メモ・判定は移した絵に付かない"""
+        self._move_onto_an_old_row(lambda shutil, b: b.unlink())
 
     def test_a_log_that_cannot_be_written_keeps_the_ratings(self):
         from tests.test_draw import wait_bg
