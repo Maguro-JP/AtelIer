@@ -1,5 +1,5 @@
 """線画が、線だけで形の分かる絵になるか。元の絵で続いている縁が線の途中で切れないこと、部屋の物の縁が灰色で残らないこと、
-鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-725）。
+鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733）。
 
 どれも、元の絵に無い線と、影と光の境の線を足さないことと対で見る。"""
 import os
@@ -62,6 +62,52 @@ class EdgeGoesOnTest(unittest.TestCase):
         image = image.filter(ImageFilter.GaussianBlur(0.8))
         got = trace_lines._carry_on(image, [[(5.0, 199.5), (290.0, 199.5)]])
         self.assertLess(max(x for x, _ in got[0]), 330)
+
+
+class ClothDetailTest(unittest.TestCase):
+    """紺の服の中の線。暗い布の線は浅く、白い飾り線は小さな輪になるので、どちらも形の線なのに落ちていた"""
+
+    @staticmethod
+    def _coat(draw):
+        big = Image.new("RGB", (1600, 1600), (30, 32, 58))
+        draw(ImageDraw.Draw(big))
+        return big.resize((800, 800), Image.LANCZOS)
+
+    @staticmethod
+    def _spots(image):
+        lines, _ = trace_lines.paths(image, figure=False)
+        return np.concatenate([np.asarray(trace_lines._dense([q[:2] for q in p])) for p in lines]) if lines else np.zeros((0, 2))
+
+    def _share(self, spots, along):
+        return float(np.mean([len(spots) > 0 and np.hypot(*(spots - np.asarray(q)).T).min() <= 2.5 for q in along]))
+
+    def test_a_dark_line_on_dark_cloth_is_drawn(self):
+        """上着の合わせのように、暗い布に描かれた浅い線（B-728）"""
+        image = self._coat(lambda d: d.line([(800, 300), (810, 1300)], fill=(22, 23, 43), width=4))
+        self.assertGreater(self._share(self._spots(image), [(400 + (y - 150) / 100, y) for y in range(160, 640)]), 0.9)
+
+    def test_a_shade_on_dark_cloth_is_not(self):
+        """同じ暗い布の、片側だけが暗い所（影の境）と、短いむらは線にしない"""
+        image = self._coat(lambda d: (d.rectangle([800, 0, 1600, 1600], fill=(24, 26, 48)),
+                                      d.line([(400, 400), (402, 440)], fill=(22, 23, 43), width=4)))
+        self.assertEqual(len(self._spots(image)), 0)
+
+    def test_a_white_stripe_on_dark_cloth_is_drawn(self):
+        """襟の白い線のような、短くて細長い輪（B-729）"""
+        image = self._coat(lambda d: d.line([(700, 700), (790, 790)], fill=(225, 226, 235), width=16))
+        self.assertGreater(self._share(self._spots(image), [(352 + t, 344 + t) for t in range(4, 40)] + [(344 + t, 352 + t) for t in range(4, 40)]), 0.9)
+
+    def test_a_ring_is_not_drawn_twice(self):
+        """途中で切れたボタンの輪は、切れた所だけを延ばして閉じる（同じ縁を 2 周しない。B-733）"""
+        image = Image.new("RGB", (400, 400), (30, 32, 58))
+        ImageDraw.Draw(image).ellipse([180, 180, 220, 220], fill=(225, 200, 140))
+        image = image.filter(ImageFilter.GaussianBlur(0.8))
+        turn = np.radians(np.arange(0, 300, 3))
+        ring = [(200 + 20.0 * float(np.cos(a)), 200 + 20.0 * float(np.sin(a))) for a in turn]
+        got, = trace_lines._carry_on(image, [ring], scene=True)
+        length = float(np.hypot(*np.diff(np.asarray(got), axis=0).T).sum())
+        self.assertGreater(length, 2 * np.pi * 20 * 0.93)
+        self.assertLess(length, 2 * np.pi * 20 * 1.12)
 
 
 class RoomBehindAFigureTest(unittest.TestCase):

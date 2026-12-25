@@ -19,6 +19,12 @@ DRAWN = 2.0                # 真ん中が両脇よりこれ（Lab の L）以上
 SHIFT = 3.5                # 色の段の縁を探す距離の上限（画素。太いぼかしで測った谷のずれより少し長く）
 STEP_LONG = 24             # 段の縁へ寄せるのは、これより長い線（画素）だけ。小さな線は隣の段へ引かれて形が崩れた（私の推測）
 TURN = 9                   # 折り返しを見る腕の長さ（拡大した絵の画素。私の推測）
+DIM = 30.0                 # 周りの明るさ（Lab の L）がこれより小さい所を、暗い布や髪の中とみる（私の推測）
+DIM_WEAK, DIM_STRONG = 0.3, 0.9   # 暗い所の谷の深さ。線はそれ以上暗くなれないので、明るい所と同じ深さにはならない（紺の上着の合わせで 0.9〜1.6。私の推測）
+DIM_DRAWN = 1.2            # 暗い所で描かれた線とみる、両脇との明るさの差（合わせ・ポケットの縁・ひだで 1.3〜2.9、影の境は 0.8 以下。私の推測）
+DIM_LEAST = 0.05           # 暗い所の浅い線は、これより長い物だけを拾う（割合、短い辺。布のむらと jpg のむらを拾わない。私の推測）
+DIM_GAP = 0.021            # 向きの揃った浅い線の切れをつなぐ距離の上限（割合、短い辺。trace_lines.LAST_GAP と同じ）
+DIM_FAR = 3                # もう取れた線からこの画素の内の浅い谷は、同じ線の裾とみる
 EIGHT = [[1, 1, 1]] * 3     # 斜めの隣もつながりとみる
 
 
@@ -66,7 +72,7 @@ def strokes(reference):
     thin = skeletonize(lines)
     label, count = ndimage.label(thin, structure=EIGHT)
     if not count:
-        return []
+        return _dim(rgb, value, top, [])
     size = np.bincount(label.ravel())
     size[0] = 0
     thin = np.isin(label, np.flatnonzero(size >= LEAST * FINE))
@@ -88,7 +94,38 @@ def strokes(reference):
             pieces.append((points, first or 0, last or 0))
     found = [[((x + 0.5) / FINE - 0.5, (y + 0.5) / FINE - 0.5) for y, x in figure_ink._smooth(points, FINE)]
              for points in _through(pieces)]
-    return _onto_steps(rgb, found)
+    found = _onto_steps(rgb, found)
+    return found + _dim(rgb, value, top, found)
+
+
+def _dim(rgb, value, top, found):
+    """暗い布と髪の中に描かれた線（紺の上着の合わせ、ポケットの上の縁、ひだ）の道。明るい所と同じ深さを求めると、暗い色の服は中の線が
+    全部落ち、外の輪郭だけになる。浅い谷には影の境と布のむらも入るので、両脇のどちらよりも暗く、長く続く物だけを拾う"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import color
+    from skimage.filters import apply_hysteresis_threshold
+    from skimage.morphology import skeletonize
+
+    from atelier.ai import figure_ink, trace_lines
+
+    light = color.rgb2lab(np.asarray(rgb, np.float32) / 255.0)[..., 0]
+    dark = ndimage.maximum_filter(ndimage.gaussian_filter(light, 1.5), 9) < DIM   # 明るい物との境の脇は入れない
+    if not dark.any():
+        return []
+    if found:
+        dark &= ndimage.distance_transform_edt(~skeleton(rgb, found)) > DIM_FAR
+    wide = np.ones((FINE, FINE), bool)
+    dark = np.kron(dark, wide)
+    lines = apply_hysteresis_threshold(np.where(top & dark, value, 0.0), DIM_WEAK, DIM_STRONG)
+    disk = np.hypot(*np.ogrid[-JOIN:JOIN + 1, -JOIN:JOIN + 1]) <= JOIN
+    lines |= ndimage.binary_closing(lines, disk) & (value > DIM_WEAK) & dark
+    unit = min(rgb.size)
+    runs = [[((x + 0.5) / FINE - 0.5, (y + 0.5) / FINE - 0.5) for y, x in figure_ink._smooth(path, FINE)]
+            for path in figure_ink._chains(skeletonize(lines)) if len(path) >= LEAST * FINE]
+    runs = [run for run, deep in zip(runs, darkness(rgb, runs)) if deep >= DIM_DRAWN]
+    runs = trace_lines._link(runs, DIM_GAP * unit, trace_lines.CORE_TURN)
+    return [run for run in runs if sum(math.dist(a, b) for a, b in zip(run, run[1:])) >= DIM_LEAST * unit]
 
 
 def _turns_back(line, more):

@@ -28,6 +28,10 @@ CORE_DOUBLE = 2       # 描かれた線のこの画素の内を並んで走る�
 REACH_TURN = 0.8      # 端を延ばす向きと、端の向きの揃い（cos）の下限（私の推測）
 LOOSE = 0.03          # どの線にも触れない線を、浮いた短い線とみる長さ（割合、短い辺。私の推測）
 LOOSE_FAR = 5.0       # 顔の外の浮いた短い線は、両脇よりこれ以上暗い物だけを引く（髪と布の中の濃淡のむらが、離れた切れ端になった。私の推測）
+CLEAR_STEP = 36.0     # 両脇の明るさの差（Lab の L）がこれより大きい縁は、短くても、離れていても、物の形（紺の襟の白い線 37〜44、髪と瓶の照り 34 まで。私の推測）
+CLEAR_SIDE = 2.5      # 明るさの差を読む、線からの距離（画素。私の推測）
+CLEAR_SURE = 50.0     # 小さな輪でも照りとみない明るさの差（スカートの裾の先 53、靴の照り 48。私の推測）
+CLEAR_LONG = 0.06     # CLEAR_STEP の輪を形とみる長さの下限（割合、短い辺。髪の照りは 45 画素まで。私の推測）
 LOOSE_DARK = 1.5      # 浮いた短い線は、両脇よりこれ（Lab の L）以上暗い物だけを引く（顔の見本の口 3.9・鼻 5.9。私の推測）
 CORE_BESIDE = 0.45    # 点のこの割合より多くが、置いた線の CORE_SCRAP 画素の内を走る線は 2 本目として引かない（私の推測）
 SHORT_DARK = 15.0     # はっきり描かれた短い線とみる暗さ（両脇との差、Lab の L。私の推測）
@@ -314,7 +318,9 @@ def paths(reference, figure=True, scale=None, scene=False, carry=True):
         if len(set(points)) < 2 or length < least:
             continue
         if _loop(points, length, unit) and _color_step(reference, points):
-            continue   # 照り・色の段の縁から生まれた小さな輪
+            height = _step_height(reference, points)
+            if height < CLEAR_STEP or (height < CLEAR_SURE and length < CLEAR_LONG * unit):
+                continue   # 照り・色の段の縁から生まれた小さな輪
         found.append((length >= MAJOR * unit, length, points))
     found = _without_scraps(reference, found, STUB * unit, along)
     found = _without_loose_steps(reference, found, LOOSE * unit, figure)
@@ -347,6 +353,7 @@ CARRY_MISS = 3        # 続きが見えない所をまたぐ長さの上限（�
 CARRY_MOST = 2.0      # 1 つの端から延ばす長さの上限（割合、短い辺。続きを測りながら進むので、回り続けないための止め）
 CARRY_ALONE = 0.02    # ほかの線に届かない続きは、これより長いときだけ延ばす（割合、短い辺。私の推測）
 CARRY_NEAR = 2.5      # ほかの線からこの画素の内に来たら、そこへ届いたとみて止める（並んで走る 2 本目にしない。私の推測）
+CARRY_ROUND = 36      # 自分の線でも、端から道のりでこれ（画素）より離れた所へ戻ったら、輪が閉じたとみて止める（私の推測）
 CARRY_BEND = 0.25     # 1 画素ごとに、続きの向きへ寄せる割合（私の推測）
 
 
@@ -363,6 +370,7 @@ def _carry_on(reference, lines, scene=False):
     lab = rgb2lab(np.asarray(reference.convert("RGB"), np.float32) / 255.0)
     slope = np.stack([[ndimage.gaussian_filter(lab[..., c], CARRY_SIGMA, order=o) for c in range(3)] for o in ((0, 1), (1, 0))]).astype(np.float32)
     owner = np.full((h, w), -1, np.int32)   # 画素ごとの、通っている線の番号
+    order = np.zeros((h, w), np.int32)      # 画素ごとの、その線の始まりからの道のり
     reach = math.ceil(CARRY_NEAR)
     disk = [(dy, dx) for dy in range(-reach, reach + 1) for dx in range(-reach, reach + 1) if math.hypot(dy, dx) <= CARRY_NEAR]
     disk.sort(key=lambda d: math.hypot(*d))
@@ -370,6 +378,7 @@ def _carry_on(reference, lines, scene=False):
     def lay(points, name):
         x, y = np.rint(np.asarray(points)).astype(int).T
         owner[y.clip(0, h - 1), x.clip(0, w - 1)] = name
+        order[y.clip(0, h - 1), x.clip(0, w - 1)] = np.arange(len(x))
     dense = [_dense([tuple(p[:2]) for p in line]) for line in lines]
     for i, d in enumerate(dense):
         lay(d, i)
@@ -382,17 +391,20 @@ def _carry_on(reference, lines, scene=False):
         got = (near[..., 0, 0] * (1 - fx) + near[..., 0, 1] * fx) * (1 - fy) + (near[..., 1, 0] * (1 - fx) + near[..., 1, 1] * fx) * fy
         return got[0] * nx + got[1] * ny
 
-    def other(x, y, own):
+    def other(x, y, own, tip=None):
+        """そばを通る、ほかの線の点。tip（端の道のり）を渡すと、自分の線のうち端から離れた所も数える"""
         for dy, dx in disk:
             yy, xx = int(round(y)) + dy, int(round(x)) + dx
-            if 0 <= yy < h and 0 <= xx < w and owner[yy, xx] >= 0 and owner[yy, xx] != own:
+            if 0 <= yy < h and 0 <= xx < w and owner[yy, xx] >= 0 and (
+                    owner[yy, xx] != own or (tip is not None and abs(int(order[yy, xx]) - tip) > CARRY_ROUND)):
                 return xx, yy
         return None
 
     def walk(i, at_end):
         d = dense[i] if at_end else dense[i][::-1]
         x, y = d[-1]
-        if other(x, y, i) is not None:
+        tip = len(d) - 1 if at_end else 0
+        if other(x, y, i, tip) is not None:
             return [], False   # もうほかの線に届いている
         tx, ty = _tangent(d, True, reach=10.0)
         back = d[-CARRY_BACK:]
@@ -422,7 +434,7 @@ def _carry_on(reference, lines, scene=False):
             run = math.hypot(tx, ty)
             tx, ty, x, y = tx / run, ty / run, px, py
             out.append((x, y))
-            hit = other(x, y, i)
+            hit = other(x, y, i, tip)
             if hit is not None:
                 out.append((float(hit[0]), float(hit[1])))
                 touched, good = True, len(out)
@@ -446,6 +458,7 @@ def _carry_on(reference, lines, scene=False):
                                                           or focus_lines.blurred(known[f[0]], known))]
     if found:
         shade = _shade_of(reference, [f[2] if len(f[2]) >= 3 else f[2] + [f[2][-1]] for f in found], scene)
+        closed = set()
         for (i, at_end, more, _), dark in zip(found, shade):
             if len(more) >= 6 and dark.mean() > 0.5:
                 continue   # 影と光の境の続き
@@ -453,6 +466,11 @@ def _carry_on(reference, lines, scene=False):
             if len(free) < 0.5 * (len(more) - 1):
                 continue
             more = [tuple(map(float, q)) for q in more]
+            at = tuple(int(round(v)) for v in more[-1])
+            if owner[min(max(at[1], 0), h - 1), min(max(at[0], 0), w - 1)] == i:   # 輪が閉じる線は、片方の端だけを延ばす（同じ縁を 2 周しない）
+                if i in closed:
+                    continue
+                closed.add(i)
             grown[i] = grown[i] + more if at_end else more[::-1] + grown[i]
             lay(more[:-1] or more, i)
     return [type(line)(p) if type(line) is not list else p for line, p in zip(lines, grown)]
@@ -845,7 +863,7 @@ def _without_loose_steps(reference, found, short, figure=True):
                 least = LOOSE_DARK
         around = {int(owner[j]) for near in tree.query_ball_point(dense[k], CORE_SCRAP + 1) for j in near}
         ring = math.dist(found[k][2][0], found[k][2][-1]) < 4.0   # ボタンや瞳のような閉じた小さな輪は形の線
-        if depth < least and around == {k} and not ring:
+        if depth < least and around == {k} and not ring and _step_height(reference, found[k][2]) < CLEAR_STEP:
             drop.add(k)
     return [item for k, item in enumerate(found) if k not in drop]
 
@@ -1359,6 +1377,22 @@ def _step_across(line, light, away):
     n = np.stack([-t[:, 1], t[:, 0]], 1)
     a, b = (map_coordinates(light, [q[:, 1], q[:, 0]], order=1, mode="nearest") for q in (r + away * n, r - away * n))
     return np.abs(gaussian_filter1d(a - b, 3.0, mode="nearest"))   # 1 点ずつの塗りのむらでなく、境に沿った続きで見る
+
+
+def _step_height(reference, points):
+    """線の両脇の明るさの差（Lab の L、線の点の中央の値）"""
+    import numpy as np
+    from skimage.color import rgb2lab
+
+    dense = _dense([tuple(p[:2]) for p in points])
+    if len(dense) < 3:
+        return 0.0
+    pad = 12
+    xs, ys = zip(*dense)
+    x0, y0 = max(0, int(min(xs)) - pad), max(0, int(min(ys)) - pad)
+    box = (x0, y0, min(reference.width, int(max(xs)) + pad + 1), min(reference.height, int(max(ys)) + pad + 1))
+    light = rgb2lab(np.asarray(reference.convert("RGB").crop(box), np.float32) / 255.0)[..., 0]
+    return float(np.median(_step_across([(x - x0, y - y0) for x, y in dense], light, CLEAR_SIDE)))
 
 
 def _soft_points(lines, light):
