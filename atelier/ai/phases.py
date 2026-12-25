@@ -1752,11 +1752,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return
         say(f"工程 {j}/{nn}「{head}／{what}」")
 
-    def pencil_picture(strokes_, size):
-        """ストロークをアプリの筆の部品で 1 本ずつ順に描いた絵（白い紙の上）。描けなければ None"""
+    def pencil_picture(strokes_, size, over=None):
+        """ストロークをアプリの筆の部品で 1 本ずつ順に描いた絵（白い紙の上。over があればその絵の上）。描けなければ None"""
         from atelier.paint import stroke_render
         try:
-            return stroke_render.render(strokes_, size)
+            return stroke_render.render(strokes_, size) if over is None else stroke_render.render(strokes_, size, paper=over.convert("RGB"))
         except Exception as e:   # noqa: BLE001  描けなくても工程は続ける。訳は知らせる
             say(f"ストロークを筆で描けませんでした（{type(e).__name__}: {e}）")
             return None
@@ -2645,31 +2645,86 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             truth = numpy.asarray(_Image.fromarray(truth).resize(tuple(size), _Image.Resampling.NEAREST))
         return truth
 
-    def with_ink_shadow(image, strokes, tool, size, numbers):
-        """線画の線（image と strokes）に、元絵の暗い面へのペンの斜線（ink_shadow.plan_any、「線で入れる影」）を足す。
-        ペンの線画のときだけ描き、頼みが影を断ったとき（「影なし」「ハッチングなし」）は描かない。返すのは (絵, ストローク)"""
+    def ink_shadow_marks(image):
+        """線だけの線画 image に足す影・明暗のペンの斜線（ink_shadow.plan_any、「線で入れる影」）の並び。元絵の暗い面から測り、image の線を避ける。
+        ペンの線画のときだけ描き、頼みが影を断ったとき（「影なし」「ハッチングなし」）は描かない（空を返す）。
+        並びは面ごとに粗く置いてから間を埋める順（ink_shadow._core_out）のまま。近い線から引く順（human_order）に並べ直すと、隣の行へ
+        1 本ずつ進むプリンターの動きに戻る"""
         from atelier.ai import ink_shadow
-
         raw = (st.get("base") or {}).get("image")
-        st.pop("ink_shadow_hatch", None)
-        if raw is None or tool not in ("pen", "gpen") or ink_shadow.declined(f"{original_request or ''}, {st['prompt']}"):
-            return image, strokes
+        if raw is None or pen_brush not in ("pen", "gpen") or ink_shadow.declined(f"{original_request or ''}, {st['prompt']}"):
+            return []
+        ref = raw.resize(image.size) if raw.size != image.size else raw
+        return in_medium(ink_shadow.plan_any(ref, image, pt.parts(raw))) or []
+
+    def lay_ink_shadow(i, row, last=False):
+        """線の工程 i の締めに、影の斜線を 1 回だけ引く。引くのは、輪郭・目鼻・髪・服・背景の線を全部引き終え、形の検品と直しも
+        済んだ絵の上。前は線と一緒に部位ごとに引き、全体の形が決まる前に影が入った（B-720）。斜線は今の絵の線（直した後の線）を避けて引き、
+        先に引いた線の画素は変えない。窓へは斜線だけを新しく引く絵として渡す（印の added）。
+        途中で止まっても斜線の覚え（st）は引き終えてから書くので、再開した回は抜けず、書いたあとの再開は 2 重に引かない。
+        last は線画で終わる頼みの、線の仕上げの後（引いたかは呼ぶ側が工程の記録で見る）"""
+        plain = st.get("image")
+        if plain is None or (st.get("ink_shadow_hatch") is not None and not last):
+            return   # 引き終えている（出口をやり直す回と、線と一緒に斜線を引いていた版の途中保存）
         stop()
-        ref = raw.resize(tuple(size)) if raw.size != tuple(size) else raw
-        marks = in_medium(ink_shadow.plan_any(ref, image, pt.parts(raw)))
-        if not marks:
-            return image, strokes
-        rendered = pencil_picture(strokes + marks, size)
-        if rendered is None:
-            return image, strokes
-        numbers.update({"strokes": len(strokes) + len(marks), "shadow_strokes": len(marks)})
+        marks = ink_shadow_marks(plain)
+        shaded = pencil_picture(marks, plain.size, over=plain) if marks else None
+        if shaded is None:
+            return
+        say(f"「{names[i]}」: 線を全部引き終えたので、最後に影の斜線を {len(marks)} 本引きます")
+        path = save_img(shaded, i, f"{names[i]}-影の斜線", strokes=marks, added=plain)
+
+        def with_marks(img):
+            return shaded if img.tobytes() == plain.tobytes() else pencil_picture(marks, img.size, over=img) or img
+
         # 足した斜線の画素を覚える。斜線は元絵の暗い面から測った線画の線で、清書の土台の見張り（ink_guard）が元の線に数える。
         # 数えないと、斜線が描き込みラフの調子の線と重なる所を「ラフ画・アタリにだけある線」と読み、風景の清書が止まった（B-417。
         # 256×320 の風景で 47 画素）
         from atelier.ai import ink_source
-        hatch = ink_source.ink(rendered) & ~ink_source.ink(image, rendered.size)
+        hatch = ink_source.ink(shaded) & ~ink_source.ink(plain, shaded.size)
         st["ink_shadow_hatch"] = Image.fromarray(hatch.astype("uint8") * 255, "L")
-        return rendered, human_order(strokes + marks, size, raw)   # 影の斜線も、その部位の線と一緒に描く（絵の最後にまとめない）
+        st["figure_ink_shadow"] = {"contours": plain, "line": shaded}   # 清書は斜線をなぞらず、斜線を足す前の線（contours）からなぞる
+        # 引いた道の組と、なぞったままの線（手を土台で測る物差し）も、斜線の入った線画と比べられるようにそろえる。そろえないと、
+        # 斜線を「線画を引いたあとに直した所」と読み、清書が斜線をなぞる
+        layout, trace, scene_plan = st.get("figure_ink_layout"), st.get("line_trace"), st.get("scene_pen_layout")
+        if layout is not None and layout[2].size == plain.size:
+            st["figure_ink_layout"] = (*layout[:2], with_marks(layout[2]))
+        if trace is not None and trace.size == plain.size:
+            st["line_trace"] = with_marks(trace)
+        if scene_plan is not None and scene_plan[0] == scene_identity(plain):
+            st["scene_pen_layout"] = (scene_identity(shaded), *scene_plan[1:])
+        st["image"] = shaded   # 門の外: 今の絵の上に測った斜線を足すだけで、先の線の画素は変えない
+        numbers_ = row["numbers"]
+        numbers_.update({"strokes": numbers_.get("strokes", 0) + len(marks), "shadow_strokes": len(marks)})
+        row.update({"image": path, "changed": True})
+
+    def lay_last_ink_shadow():
+        """線画だけを描く頼み（線の仕上げで終わる）の影の斜線。線の仕上げと最後の検品・直しが全部済んでから、仕上げた線の上に引く。
+        引く前の線で判定した結果をそのまま返す（斜線を線の途切れやゴミと読まない）。直し方を聞いて止まる回は、まだ線を直すので引かない"""
+        row = final.get(n - 1)
+        if not (prefer_quality and line_art) or asked or st.get("image") is None or row is None or row["numbers"].get("shadow_strokes"):
+            return False
+        if judged.get("image") is not st["image"]:
+            judged.update(v=judge(), image=st["image"])
+        if needs_review(judged["v"]):
+            return False
+        try:
+            lay_ink_shadow(n - 1, row, last=True)
+            if row["numbers"].get("shadow_strokes"):
+                judged["image"] = st["image"]
+                st["layers"] = {**st["layers"], "清書": st["image"]}
+                st["image"].save(keep / f"layer-{layer_file_no(n - 1):02d}-清書.png")
+        except OSError as e:   # 記録を書けないだけで、仕上げた線画を失わない
+            say(f"影の斜線の絵を保存できませんでした（{type(e).__name__}: {e}）")
+        return False
+
+    def bare_line(line):
+        """線画のレイヤー line から影の斜線を除いた、輪郭の線だけの絵。斜線の無い線画・前の版の途中保存は None"""
+        got = st.get("figure_ink_shadow") or {}
+        drawn = got.get("line")
+        if drawn is None or drawn.size != line.size or drawn.tobytes() != line.tobytes():
+            return None
+        return got["contours"]
 
     def hatch_at(size):
         """線画が足した影の斜線の画素（bool の配列、size の大きさ）。斜線が無ければ全部偽"""
@@ -2695,6 +2750,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 線画の紙は白い紙にし、今の絵（ラフ画とアタリから作った下描き）の画素は使わない（大きさだけをそろえる）
         if cleanup:
             canvas = cleanup_ink_source()
+            contour_ink = bare_line(canvas) or canvas   # なぞり直す元は、影の斜線を足す前の線（斜線を清書の線として拾わない）
             # 場面の線画は元絵の色の塊の境目もなぞるので、清書の元（線画のレイヤー）もその境目を元の線として比べる
             # 線画が元絵の暗い面に足した影の斜線（hatch_at）も、線画の線として元の線に数える
             ink_guard(canvas, "清書", allowed=scene_lines(ink_reference(), scene_ink_paths(ink_reference(), canvas.size)[0], canvas.size)
@@ -2709,7 +2765,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             else:
                 # A pixel-changing correction (or a legacy pause without
                 # paths) must not receive the earlier, now obsolete contour.
-                paths, major = figure_ink.paths(canvas, canvas)
+                paths, major = figure_ink.paths(contour_ink, contour_ink)
         else:
             # 前はアタリを直した回（atari_mended）に、ここで今の絵（ラフ画とアタリの下描き）を測ってなぞり、
             # ラフ画とアタリの線が線画に入った。直した回も元絵からなぞる（地平線を回した直しは元絵を回して写す）
@@ -2719,8 +2775,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if retrace_ink(cleanup, ink_retry, traced=cleanup and accepted is not None):
             # 検品で戻った回だけ短い線を捨てる（崩れに掛かる線だけが引き直した線に替わる）。ほかは線画の線を 1 本も捨てない（B-518）
-            traced = figure_ink.paths(canvas, canvas, ink_only=True, trim_short=True)[0] if ink_retry else figure_ink.every_line(canvas)
-            paths, major = keep_weights(traced, canvas)
+            traced = figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0] if ink_retry else figure_ink.every_line(contour_ink)
+            paths, major = keep_weights(traced, contour_ink)
         grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
         if cleanup:
             paths = list(paths) + missed_lines(ink_reference(), paths, canvas.size)   # 線画の道が落とした短い線も清書で引く
@@ -2747,9 +2803,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             ink_guard(image, "線画の線", allowed=scene_lines(traced_from, paths, canvas.size))
         numbers = {"brush": tool, "strokes": len(strokes), **redone}
         if not cleanup:
-            # 線画の影・明暗は、線画の工程の中でペンの斜線として線画のレイヤーに描く（頼みが影を断ったときだけ描かない）。
-            # 0.1.270 でこれを外したら、線画から影・明暗の線が消えた（デグレ）。清書は線画の道（影の線を含まない）からなぞる
-            image, strokes = with_ink_shadow(image, strokes, tool, canvas.size, numbers)
+            # 線画の影・明暗のペンの斜線は、ここでは引かない。線の検品と直しが済んだ工程の出口で最後に引く（lay_ink_shadow）。
+            # 0.1.270 で斜線そのものを外したら、線画から影・明暗の線が消えた（デグレ）。清書は線画の道（影の線を含まない）からなぞる
+            for key in ("ink_shadow_hatch", "figure_ink_shadow"):
+                st.pop(key, None)
             save_scene_plan("scene_pen_layout", image, paths, major)
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
@@ -2802,13 +2859,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = mended_layout(draft) or (None, 0)
         # 線画の道が全部残っているか、直した所だけを差し替えた道。どちらも、足りない線の足し直しはしない（線画で終えている）
         laid = same_ink or (cleanup and paths is not None and ink_layout is not None and not direct)
+        bare = bare_line(draft) if cleanup else None   # 影の斜線を足す前の線。前の版の途中保存では None
         if paths is None:
-            paths, major = figure_ink.paths(draft, draft)
+            paths, major = figure_ink.paths(bare or draft, bare or draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if retrace_ink(cleanup, ink_retry, traced=laid):
             # なぞり直す元は、線画の影の斜線を足す前の線（影の斜線を清書の線として拾わない）
             shadow = st.get("figure_ink_shadow") if same_ink else None
-            contour_ink = shadow["contours"] if shadow else draft
+            contour_ink = bare or (shadow["contours"] if shadow else draft)
             traced = figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0] if ink_retry else figure_ink.every_line(contour_ink)
             paths, major = keep_weights(traced, contour_ink)
         # 髪の線は根元から毛先へ払い、毛先を尖らせる。髪の形は元絵から測る（部位分けを読んだ絵ならその髪、無ければ色から。
@@ -2858,7 +2916,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from scipy.ndimage import binary_dilation
             from atelier.ai import ink_source
             shadow = st.get("figure_ink_shadow") if same_ink else None
-            keep = binary_dilation(ink_source.ink(shadow["contours"] if shadow else draft, draft.size), iterations=2)
+            keep = binary_dilation(ink_source.ink(bare or (shadow["contours"] if shadow else draft), draft.size), iterations=2)
         strokes = border_lines.soften(raw, strokes, draft.size, redone, split=cleanup, keep=keep)
         strokes = scene_strokes.fit_close(strokes, close, tool if cleanup else None)
         if cleanup:
@@ -2877,13 +2935,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             ink_guard(image, "線画の線", reference=raw)
         numbers = {"brush": tool, "strokes": len(strokes), **redone}
         if not cleanup:
-            # 線画の影・明暗は、線画の工程の中でペンの斜線として線画のレイヤーに描く（ink_scene と同じ。with_ink_shadow）
-            contours = image
-            image, strokes = with_ink_shadow(image, strokes, tool, draft.size, numbers)
-            if image is not contours:
-                st["figure_ink_shadow"] = {"contours": contours}
-            else:
-                st.pop("figure_ink_shadow", None)
+            # 影・明暗のペンの斜線は、線の検品と直しが済んだ工程の出口で最後に引く（ink_scene と同じ。lay_ink_shadow）
+            for key in ("ink_shadow_hatch", "figure_ink_shadow"):
+                st.pop(key, None)
             st["figure_ink_layout"] = (*layout, image)   # 清書は、線画で引いた道の全部を同じ形でなぞる
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
@@ -4428,7 +4482,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = line_drop(i)
         return got is None or got[1] >= got[0] - LINE_KEPT_DROP
 
-    def show_phase(img, i, layer=None, strokes=None, *, pending_save=False, back=False, split_next=False, go_on=False, line_mend=None):
+    def show_phase(img, i, layer=None, strokes=None, *, pending_save=False, back=False, split_next=False, go_on=False, line_mend=None, added=None):
         """構図ラフ・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（構図ラフ・アタリ・線画・清書・塗り）、
         tool は窓の筆の画材（tool_of）。渡すのは工程の絵そのもの（線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵は渡さない。
         アタリのレイヤーには色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡し、アタリの工程の鉛筆の下描き
@@ -4489,6 +4543,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                          **({"go_on": True} if go_on else {}),
                                          # 前に渡したアタリの線から消えた線と、新しく引く線（窓はこの線だけを直す）
                                          **({"line_mend": line_mend} if line_mend else {}),
+                                         # 前に渡した絵（added）は引いたままにし、strokes の線だけを足す（線画の締めの影の斜線）
+                                         **({"added": added} if added is not None else {}),
                                          # あとに清書が来る線画: 窓は初めの描き込みだけで終え、描き足しの回は清書に任せる（draft_line_job）
                                          **({"draft_line": True} if pro_cleanup_follows and names[i] == "線画" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
@@ -4589,7 +4645,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         show_phase(pic, i_atari, layer="アタリ", strokes=lines)
         return {"frame": fr.get("kind"), "count": rec["count"], "drawn": rec["drawn"]}
 
-    def save_img(img, i, name_tail, shown=None, publish=True, strokes=None, back=False):
+    def save_img(img, i, name_tail, shown=None, publish=True, strokes=None, back=False, added=None):
         """工程の絵を保存する。線画は保存用の薄いラフを敷く前の絵（shown）を窓に渡し、直しは確かめ直してから渡す。
         構図ラフはストロークで描いた絵を保存し、同じ絵とストロークを窓に渡す"""
         nonlocal total
@@ -4597,7 +4653,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         path = keep / f"{total:03d}-{i + 1:02d}-{name_tail}.png"   # 累計の順の名前。絵が変わった工程だけ保存する
         img.save(path)
         if publish:
-            show_phase(shown if shown is not None else img, i, strokes=strokes, back=back)
+            show_phase(shown if shown is not None else img, i, strokes=strokes, back=back, added=added)
         try:
             tell_count()   # 工程の途中の直しで描いた絵も、その場で累計に足して欄へ出す
         except Stopped:
@@ -5503,6 +5559,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             shades = [(got.get("figure_ink_shadow") or {}).get("contours") or got["figure_ink_layout"][2] for got in (kept, st)]
             if st.get("figure_ink_shadow") or kept.get("figure_ink_shadow"):
                 st["figure_ink_shadow"] = {"contours": _inside(shades[1], shades[0], line_mask)}
+        if kept.get("ink_shadow_hatch") is not None:   # 線と一緒に斜線を引いていた版の途中保存。今の線画に斜線が入っているので覚えを残す
+            st["ink_shadow_hatch"] = kept["ink_shadow_hatch"]
         if untouched:
             # 清書が引き直した線の道をそのまま使えるように、道の組の絵を採った線画にそろえる
             if st.get("figure_ink_layout"):
@@ -6461,6 +6519,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 row.pop("line_back", None)
         elif prefer_quality:
             remaining.pop(f"{names[i]}／やり直し", None)
+        if pro_cleanup_follows and i == LATE_FROM:
+            lay_ink_shadow(i, row)   # 線画の締め。形の確かめと直しが済み、線が決まったあと（線画で終わる頼みは lay_last_ink_shadow）
         if prefer_quality and i in (LATE_FROM, LATE_FROM + 1) and st.get("image") is not None:
             # Each ink stage owns its checked result, even if the run is
             # paused here or the request ends before the color stage.
@@ -6693,6 +6753,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 out.append((k, f"{lay}のレイヤーの大きさが最後の絵と違う（{pic.size[0]}×{pic.size[1]} と {img.size[0]}×{img.size[1]}）"))
         return out
 
+    def needs_review(v):
+        """最後の検品の結果 v で、直し方を聞く工程を足して保留にするか"""
+        def without_stage(flaw):
+            leading, sep, tail = flaw.partition(": ")
+            return tail if sep and leading in names else flaw
+
+        return (not v["complete"] and prefer_quality and pause_key and not only_draw and not asked and plan.done()
+                and not st.get("final_review_dismissed") and st.get("image") is not None
+                and (v["final_check"]["flaws"] or v["comparison_unreadable"] or v.get("layer_flaws")
+                     or any(items.item_of(without_stage(f)) in items.REGION_ITEMS for f in v["unresolved"])))
+
     judged: dict = {}         # again が完成と判定した結果。返すときに同じ絵を測り直さない（知らせも 2 度出さない）
     last_round: list = [None]   # 前の回に仕上げで直しを足したときの絵。絵が変わらないまま同じ直しを足し続けない
 
@@ -6800,6 +6871,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img = st.get("image")
         if img is not None and drawn.size != img.size:
             drawn = drawn.resize(img.size)
+        if k == LATE_FROM and pro_cleanup_follows and (marks := ink_shadow_marks(drawn)):
+            drawn = pencil_picture(marks, drawn.size, over=drawn) or drawn   # 描き直した線画にも、線のあとで影の斜線を引く
         st["layers"] = {**kept_layers, lay: drawn}
         # Pro は描き直した線を清書のレイヤーが持つ。色の絵へ線の切れ端を戻さない（B-430）
         if k in (LATE_FROM, LATE_FROM + 1) and img is not None and not prefer_quality:
@@ -6952,7 +7025,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     entry_step = dict(st)
     left_now: list = []
     try:
-        while not plan.done() or again():   # 済んでも検品を通っていなければ、直しの工程を足して続ける
+        while not plan.done() or again() or lay_last_ink_shadow():   # 済んでも検品を通っていなければ、直しの工程を足して続ける
             stop()
             s = plan.current()
             i, item, kind = s["phase"], s.get("item", ""), s["kind"]
@@ -7970,14 +8043,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     v = v or judge()
     final_check, base_rec, base_sev, final_sev = v["final_check"], v["base_rec"], v["base_sev"], v["final_sev"]
     comparison_unreadable, unresolved, complete = v["comparison_unreadable"], v["unresolved"], v["complete"]
-    def without_stage(flaw):
-        leading, sep, tail = flaw.partition(": ")
-        return tail if sep and leading in names else flaw
-
-    if (not complete and prefer_quality and pause_key and not only_draw and not asked and plan.done()
-            and not st.get("final_review_dismissed") and st.get("image") is not None
-            and (final_check["flaws"] or comparison_unreadable or v.get("layer_flaws") or any(items.item_of(without_stage(f)) in items.REGION_ITEMS
-                                                                      for f in unresolved))):
+    if needs_review(v):
         # 土台と比べられなかっただけの回も、絵と工程を残して最後の検品から続けられるようにする（#408）。
         # 前はこの分岐に入らず、再開の鍵を消して未完成の絵だけが残り、同じ作業を続けられなかった
         # A failure discovered with no planned steps left needs a live review
