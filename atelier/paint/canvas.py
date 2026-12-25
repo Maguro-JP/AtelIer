@@ -1345,10 +1345,6 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if self.tool == "redpen" and self.redpen.redo():
             self.history_changed.emit()
             return
-        self.redo_picture()
-
-    def redo_picture(self):
-        """絵のやり直すを 1 手。赤ペンの道具を持っていても、赤ペンの印ではなく絵の側を進める"""
         if self.redo_stack:
             self._apply(self.redo_stack.pop(), self.undo_stack)
             self.undo_names.append(self.redo_names.pop())

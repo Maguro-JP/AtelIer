@@ -175,26 +175,6 @@ class PhasesPauseTest(KeepDir):
 
         self.assertEqual(refine.call_args_list[0].args[2].tobytes(), thumb.tobytes())
 
-    def test_foundation_paused_before_it_was_drawn_still_follows_the_rough(self):
-        """B-693: 土台を描く途中で止まった Pro の回を再開すると、手本のラフを渡さずに別の絵の土台を描いた"""
-        from PIL import Image
-        seen = []
-
-        class Recorder(FailingPainter):
-            def paint(self, prompt, seed, on_step=None, **kw):
-                seen.append((kw.get("base"), kw.get("strength")))
-                if len(seen) > 1:
-                    raise membudget.MemoryDanger("続きの確かめはここまで")
-                return super().paint(prompt, seed, on_step=on_step, **kw)
-        rough = Image.new("RGB", (64, 96), "red")
-        painter = Recorder(1, membudget.MemoryDanger("危ない"))
-        C, _ = checks(False)
-        for resume in (False, True):
-            guide = {} if resume else dict(guide_base=rough, guide_strength=0.5)
-            with self.assertRaises(pausekeep.Paused):
-                phases.draw(painter, "1girl", 5, (64, 96), self.d / "k", checks=C, pause_key="k", pause_job={"text": "t"}, resume=resume, **guide)
-        self.assertEqual([(b is not None and b.tobytes() == rough.tobytes(), s) for b, s in seen], [(True, 0.5)] * 2)
-
     def test_emergency_stop_is_not_kept(self):
         C, _ = checks(False)
         k = pausekeep.key("phases", "stop")

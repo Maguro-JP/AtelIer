@@ -4384,9 +4384,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         moved.update(saved.get("moved") or ())
         st.clear()
         st.update(saved["st"])
-        if guide_base is None and reference is None and saved.get("guide"):
-            # 手本のラフ・参考画像。土台を描く前に止まった回が、手本を渡さずに別の絵の土台を描いた
-            guide_base, guide_strength, reference, ref_scale = saved["guide"]
         if saved.get("asked") and answer is not None:   # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）
             given = [answer]
             ask = lambda *_a: given.pop() if given else None   # noqa: E731
@@ -4685,8 +4682,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
                         "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
                         "need": plan.need(), "drawn": [*painter.made, *painter.ready], "stage_made": stage_made, "counts": counts_now(),
-                         "atari_live": dict(atari_live), "guide": (guide_base, guide_strength, reference, ref_scale),
-                         "round_best": dict(round_best), **(extra or {})})
+                        "atari_live": dict(atari_live), "round_best": dict(round_best), **(extra or {})})
 
     def phase_row(i):
         """今の工程（13 の工程の 1 つ）の記録。工程に入るたびに 1 つ作り、その中の確かめ・直しの結果を積む"""
