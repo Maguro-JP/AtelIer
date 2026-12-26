@@ -1716,7 +1716,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def keep_base_shape(img):
         """塗り以降の絵で、工程の計算で消えた形（指、目、小物。base_paint.lost_places）と、元の絵には無い（元の絵より重い）
         手・足・顔の崩れの囲みを、元の絵の色で細かく塗り重ねて直す。返すのは (絵, 塗り重ねた画素の数)。消えた形は検品の読みを待たずに
-        色の差で見つける（B-833）。仕上げは画風の筆が元の絵に無い色を置くので、色の差では決めず、検品が読んだ崩れだけを直す。
+        色の差で見つける（B-833）。手・足・顔の囲みの外まで見るのは、元の絵の色を写すだけの下塗りで、細部から後は描き足した筆を消さない。
+        塗り残し（紙のままの所）は、塗り残しの検品の直しに任せる。仕上げは画風の筆が元の絵に無い色を置くので、色の差では決めず、検品が読んだ崩れだけを直す。
         元の絵にもある崩れは、塗り重ねても同じ形にしかならないので触らない。アタリで消した物、直しや赤ペンで変えた所、清書の線は残す。
         計算なので、同じ絵に 2 度掛けても変わらない"""
         ref = shade_reference()
@@ -1726,11 +1727,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         was = base_hands() if figure else {}
         i, found = plan.current()["phase"] if not plan.done() else n - 1, 0
         if names[i] != "仕上げ":
+            import numpy as np
             from atelier.ai import base_paint
             hold, ink = kept_pixels(img)
-            skip = hold if ink is None else (ink if hold is None else hold | ink)
+            bare = pt.coverage_mask(img, ref)[0] if names[i] == "下塗り" else None
+            skip = np.zeros((img.height, img.width), bool)
+            for m in (hold, ink, None if bare is None else np.asarray(bare.convert("L")) > 0):
+                if m is not None:
+                    skip |= m
             parts = [p["box"] for key in ("hands", "feet", "faces") for p in was.get(key) or [] if p.get("box")]
-            area = base_paint.lost_places(img, ref, parts, skip)
+            area = base_paint.lost_places(img, ref, parts, skip, everywhere=names[i] == "下塗り")
             if area is not None:
                 img, found = paint_over(img, None, area)
         if not figure or not was.get("readable"):

@@ -45,10 +45,10 @@ def same_place(image, reference, box) -> bool:
     return not (_away(image, reference)[y0:y1, x0:x1] > FAR).any()
 
 
-def lost_places(image, reference, parts=(), skip=None):
+def lost_places(image, reference, parts=(), skip=None, everywhere=True):
     """工程の計算で形が消えた所（真偽の配列）。無ければ None。検品の読みを使わず、元の絵との色の差の固まりだけで決める。
     指が 1 本消えた手や、顔を見つけられない絵の消えた目は、検品が崩れと読まないことがある。
-    parts（元の絵の手・足・顔の囲み）の中は小さい差から、外ははっきりした差だけを拾う。skip の画素は数えない"""
+    parts（元の絵の手・足・顔の囲み）の中は小さい差から、外ははっきりした差だけを拾う（everywhere が偽なら、外は見ない）。skip の画素は数えない"""
     import numpy as np
     from scipy import ndimage
 
@@ -59,7 +59,9 @@ def lost_places(image, reference, parts=(), skip=None):
     for box in parts:
         x0, y0, x1, y1 = _clip(box, image.size)
         inside[y0:y1, x0:x1] = True
-    strong = (d > FAR_LOST) | (inside & (d > FAR_ALL))
+    strong = inside & (d > FAR_ALL)
+    if everywhere:
+        strong |= d > FAR_LOST
     labels, count = ndimage.label(strong)
     if not count:
         return None
