@@ -882,6 +882,74 @@ class PlusReplayIncomplete(RuntimeError):
         self.partial = partial
 
 
+class Ahead:
+    """窓の筆が今の段を描いている間に、次の段のなぞる線と塗り分けを裏で作っておく。
+    どの段も生成した絵 1 枚だけから決まるので、答えは段ごとに作るのと同じ。前は筆が段を描き終えてから次の段を作り始めたので、
+    768×1152 の絵の線画の前で 24 秒、下塗りの前で 6 秒（どちらも空いた機械の計算の秒）、筆が止まっていた（B-782）。
+    settled() は、裏の検品が済んだか。線を引く順は検品が読んだ部位分けで決まるので、線の段は検品のあとか、筆が下描きを
+    描き終えて線の段を求めたときに作り始める（前と同じ部位分けを使う）"""
+
+    def __init__(self, parts, last, stop, settled):
+        import queue
+        import threading
+        self.parts,self.last,self.stop,self.settled=parts,last,stop,settled
+        self.made=queue.SimpleQueue()
+        self.asked=threading.Event()
+        self.quit=threading.Event()
+
+    def _check(self):
+        self.stop()
+        if self.quit.is_set():
+            raise InterruptedError("先の段はもう使いません")
+
+    def _work(self, source):
+        try:
+            for k,part in enumerate(self.parts):
+                while k and not self.settled() and not self.asked.wait(.05):
+                    self._check()
+                for item in part(source,self._check):
+                    self.made.put(("段",item))
+                self.made.put(("組",None))
+            self._check()
+            self.made.put(("塗り",self.last(source)))
+        except BaseException as error:   # noqa: BLE001  描く側の糸で、その段を求めた所で投げ直す
+            self.made.put(("落ちた",error))
+
+    def _next(self):
+        import queue
+        while True:
+            self.stop()
+            try:
+                kind,value=self.made.get(timeout=.05)
+            except queue.Empty:
+                continue
+            if kind=="落ちた":
+                raise value
+            return kind,value
+
+    def read(self, source):
+        """段を順に渡す（trace と同じ形）。途中でやめたら、裏の計算も次の区切りでやめる"""
+        import threading
+        threading.Thread(target=self._work,args=(source,),name="plus-ahead",daemon=True).start()
+        done=False
+        try:
+            for _part in self.parts:
+                while True:
+                    kind,item=self._next()
+                    if kind=="組":
+                        self.asked.set()
+                        break
+                    yield item
+            done=True
+        finally:
+            if not done:
+                self.quit.set()
+
+    def steps(self):
+        """塗りの段の絵（light_steps.split_finish の答え）"""
+        return self._next()[1]
+
+
 def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _m:None,on_stage=None,stop=lambda:None,inspection_prompt=None,trace=None):
     """Trace the generation as-is. Inspection cannot edit Plus's source."""
     return _run(painter,prompt,seed,size,keep,be_inspected=be_inspected,say=say,on_stage=on_stage,stop=stop,
@@ -903,6 +971,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
     import json
     import time
     t_stage=time.perf_counter()
+    parts_of=None   # 既定のなぞりの 2 つの組（下描きの段、線の段）。渡された trace では None
     if trace is None:
         text=inspection_prompt or prompt
         portrait=bool(re.search(r"\bportrait\b|人物|肖像",text,re.I))
@@ -910,9 +979,11 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         if os.environ.get("ATELIER_EXPERIMENT_PLUS_SEPARATE_INK")=="1":
             from atelier.ai.plus_style import layout_for
             scene=layout_for(re.sub(r"\bmatte green pear\b","green pear",text,flags=re.I))
+        parts_of=(lambda image,stop: sketch_progress(image,stop,person=None),
+                  lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene))
         def trace(image,stop):
-            yield from sketch_progress(image,stop,person=None)
-            yield from trace_progress(image,stop,portrait=portrait,scene=scene)
+            for part in parts_of:
+                yield from part(image,stop)
     rows=[]
     from atelier.ai.phases import count_note
     # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」。見せる段に入ったその時に知らせる。前は段の絵を窓に渡して筆の再生を
@@ -1073,13 +1144,19 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
                     note("光と色の仕上げ",output)
         return output,review,log,time.perf_counter()-begin
 
+    ahead=None
+    if parts_of is not None and on_stage is not None:
+        def paint_steps(image):
+            from atelier.ai import light_steps
+            return light_steps.split_finish(image)
+        ahead=Ahead(parts_of,paint_steps,stop,lambda: work.done() or cancelled.is_set())
     trace_marks={}
     checked_stages=[]
     last_frame=[None]   # 確かめを通った線の段の最後の絵（線画・清書で止めるときに、作業途中として残す）
     lineless=set()      # 線にする所が無いので飛ばした線の段
     def replay_initial(source):
         seen=set()
-        for frame,ops,layer,tool in trace(source,stop):
+        for frame,ops,layer,tool in (ahead.read(source) if ahead is not None else trace(source,stop)):
             seen.add(layer)
             if not ops or frame is None:
                 if isinstance(ops,NoLines):
@@ -1123,7 +1200,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         # 塗り（下塗り）は陰影を抜いた固有色にし、影・明暗・ハイライト・仕上げはそれぞれ別のレイヤーに筆で描く（塗りに混ぜない）。
         # 仕上げは生成の絵そのものなので、重ねた見え方は前と同じ
         from atelier.ai import light_steps
-        steps=light_steps.split_finish(source)
+        steps=ahead.steps() if ahead is not None else light_steps.split_finish(source)
         # 色の段を人物の形の外の縁まで届かせる（固有色の絵は外の線を紙にまとめ、外の縁の内側に紙の白が残った）。
         # 埋めるのは塗りの段で、ほかの色の段は埋めた所を塗りと同じ色にする（影・明暗・ハイライトは外の縁に何も足さない）。
         # 塗りだけを届かせると、次の段が塗りより生成した絵から遠ざかった。段ごとに埋め方を決めると、影の段で外の縁に沿う
