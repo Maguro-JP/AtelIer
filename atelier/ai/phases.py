@@ -3501,7 +3501,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             stop()
             if drawn is None:
                 return raw, 0, "模型が描き込んだ絵を返しませんでした"
-            drawn = _inside(detail_draw.recolor(raw, drawn.resize(raw.size) if drawn.size != raw.size else drawn), raw, mask)
+            drawn = detail_draw.join(raw, drawn.resize(raw.size) if drawn.size != raw.size else drawn, mask)
             new, why = settle_details(raw, drawn, mask)
             if new is not raw:
                 break

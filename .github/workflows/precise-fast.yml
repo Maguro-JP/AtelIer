@@ -23,7 +23,7 @@ on:
         options: [draws, details]
         default: draws
       strengths:
-        description: 細部の描き込みの強さ（details の組だけ。コンマ区切り）
+        description: 細部の描き込みの「強さ:足す揺らぎ」（details の組だけ。コンマ区切り）
         default: "0.3"
   push:
     branches: ["claude/HOTFIX-precise-**"]

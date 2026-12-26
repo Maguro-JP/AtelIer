@@ -1930,12 +1930,12 @@ class Painter:
         return out
 
     def redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
-               ref_scale: float = 0.6, clean: bool = False, max_scale=None):
-        return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale),
+               ref_scale: float = 0.6, clean: bool = False, max_scale=None, grit: float = 0.0):
+        return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale, grit),
                             self._note)
 
     def _redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
-                ref_scale: float = 0.6, clean: bool = False, max_scale=None):
+                ref_scale: float = 0.6, clean: bool = False, max_scale=None, grit: float = 0.0):
         """image（PIL）の mask（PIL の L、白が直す所）の中だけを、元の絵を土台に少しだけ直して返す（微調整）。
 
         絵全体を upscale 倍（既定 1.5 倍）に広げて描かせ、元の大きさに戻して直す所だけを重ねる（hires_inpaint）。直す所の外の画素は 1 つも変えない。
@@ -1944,6 +1944,7 @@ class Painter:
         時間を理由に 1.0 で広げずに描いていた）。
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
         clean でも囲みを丸ごと消さず、強さも上げない（redraw_base の訳を見る）。
+        grit は、歩みの途中で足す揺らぎの割合（noise_level の訳を見る）。0 なら足さない。
         """
         import torch
         from atelier.models.catalog import family as fam, image_model
@@ -1971,6 +1972,7 @@ class Painter:
         if clip_skip_arg(info, info.family):
             args["clip_skip"] = clip_skip_arg(info, info.family)
         total = max(1, int(steps * strength))
+        more = torch.Generator("cpu").manual_seed(seed + 1)
 
         def step(p, i, _t, kw):
             progress_watch.beat()   # 拡散の 1 歩は進み
@@ -1978,6 +1980,10 @@ class Painter:
                 p._interrupt = True
             if on_step:
                 on_step(min(i + 1, total), total)
+            if grit and i < total - STILL and kw.get("latents") is not None:
+                now = kw["latents"]
+                level = noise_level(p.scheduler)
+                kw["latents"] = now + (torch.randn(now.shape, generator=more) * (grit * level)).to(now)
             return kw
         args["callback_on_step_end"] = step
         self._use_reference(self._inpaint, reference, ref_scale, args)
@@ -2079,6 +2085,20 @@ class Painter:
 def mb_rss() -> float:
     from atelier.ai.memory_budget import rss_gb
     return rss_gb()
+
+
+STILL = 2   # 描き直しの終わりのこの歩数には揺らぎを足さない（足すと、消し切れずにざらつきになる。私の推測）
+
+
+def noise_level(scheduler) -> float:
+    """今の歩で、絵に残っている揺らぎの強さ。弱い強さの描き直しは、模型が細かい所をならして岩肌や編み目を薄くした。揺らぎを、残っている
+    分に比例して少しだけ足すと、模型はその分も形として描く（grit）。揺らぎの強さを持たない描き方なら 0（足さない）"""
+    sigmas, k = getattr(scheduler, "sigmas", None), getattr(scheduler, "step_index", None)
+    if sigmas is None or k is None or k >= len(sigmas):
+        return 0.0
+    sigma = float(sigmas[k])
+    # 絵に揺らぎをそのまま足す描き方（Euler）は sigma のまま。絵の方を縮めて足す描き方（DPM など）は、縮めた分に直す
+    return sigma if float(getattr(scheduler, "init_noise_sigma", 1.0)) > 1.5 else sigma / math.sqrt(1 + sigma * sigma)
 
 
 def redraw_base(image, mask, clean: bool = False):

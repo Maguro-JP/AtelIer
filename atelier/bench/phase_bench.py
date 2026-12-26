@@ -273,12 +273,14 @@ def run_details(out: Path, painter, prompt: str, seed: int, size) -> dict:
     mask = detail_draw.area(one, hold)
     mask.save(d / "mask.png")
     rows = []
-    for strength in (float(x) for x in os.environ.get("BENCH_STRENGTHS", "0.3").split(",")):
+    # BENCH_STRENGTHS は「強さ」か「強さ:足す揺らぎ」をコンマで並べる
+    for word in os.environ.get("BENCH_STRENGTHS", "0.3").split(","):
+        strength, grit = (float(x) for x in (word.strip() + ":0").split(":")[:2])
         t, steps = time.perf_counter(), []
-        got = painter.redraw(prompt, seed + 811, one, mask, strength=strength, clean=True,
+        got = painter.redraw(prompt, seed + 811, one, mask, strength=strength, clean=True, grit=grit,
                              on_step=lambda i, n: steps.append((i, n)))
-        got.convert("RGB").save(d / f"drawn-{strength}.png")
-        rows.append({"strength": strength, "steps": len(steps), "seconds": round(time.perf_counter() - t, 1), "hold": hold})
+        got.convert("RGB").save(d / f"drawn-{word.strip()}.png".replace(":", "g"))
+        rows.append({"strength": strength, "grit": grit, "steps": len(steps), "seconds": round(time.perf_counter() - t, 1), "hold": hold})
         print("DETAIL " + json.dumps(rows[-1], default=float), flush=True)
     return {"way": "details", "prompt": prompt, "rows": rows}
 

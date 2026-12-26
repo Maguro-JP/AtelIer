@@ -8,13 +8,17 @@
   顔と手は前の工程で形を直し終えた物なので、囲みから外す
 - 採る単位（pieces・take）: 離れた囲みを 1 つずつ、丸ごと採るか、丸ごと元の絵のままにする。良くなった画素だけを拾って元の絵に混ぜると、
   ひだと髪の束が途中で食い違い、継ぎはぎになった（本物の模型の絵で、混ぜた絵は元の絵より悪かった）
-- 量の物差しは使わない。細かい起伏の量で比べると、粒の残った元の絵の方が描き込みが多いと数えた"""
+- 描き込みの濃さは、模型の粒より大きい起伏（band）で比べる。細かい起伏の量で比べると、粒の残った元の絵の方が描き込みが多いと数えた"""
 from __future__ import annotations
 
 FORM = 5.0        # 形のある所とみる、明るさの細かい起伏の平均（0〜255。私の推測）
 CELL = 1 / 48     # 起伏をならす広さ（短い辺の割合。768 の絵で 16 画素。私の推測）
 EDGE = 26.0       # 縁とみる明るさ・色の変わり（1 画素あたり、0〜255。私の推測）
 NEAR = 1 / 150    # 縁が動いたとみない離れ（短い辺の割合。768 の絵で 5 画素。私の推測）
+GRAIN = 1.5       # 模型の粒とみる細かさ（ぼかしの幅、画素。本物の模型の絵で、粒はこれより細かい所に出た）
+FIRM = 1.6        # 描き込みの濃さを元の絵に合わせるとき、濃くする倍率の上限（私の推測）
+FAINT = 0.95      # 合わせても編み目や筋の濃さがこの割合に届かない物は、ぼやけたとみて採らない（私の推測）
+SEAM = 1 / 64     # 囲みの縁で元の絵になじませる幅（短い辺の割合。768 の絵で 12 画素。私の推測）
 BROKEN = 0.12     # 囲みの中の濃い縁のうち、消えた・新しく出た物がこの割合を超えたら、形が変わったとみて採らない（私の推測）
 
 
@@ -37,7 +41,7 @@ def relief(a):
 
 
 def area(image, hold=(), off=()):
-    """描き込む囲み（L の絵、白が描き込む所）。hold は触らない枠（顔・手。楕円で外す）、off は触らない所の印（アタリで消した物、
+    """描き込む囲み（L の絵、白が描き込む所）。hold は触らない枠（顔・手。枠の隅まで入る楕円で外す）、off は触らない所の印（アタリで消した物、
     直した所。L の絵か bool の配列）。描き込める所が無ければ None"""
     import numpy as np
     from PIL import Image
@@ -50,7 +54,7 @@ def area(image, hold=(), off=()):
     on = _small_gaps(on, binary_fill_holes(on), side)
     yy, xx = np.mgrid[0:h, 0:w]
     for x0, y0, x1, y1 in hold:
-        rx, ry = max(1.0, (x1 - x0) / 2 * 1.2), max(1.0, (y1 - y0) / 2 * 1.2)
+        rx, ry = max(1.0, (x1 - x0) / 2 * 1.42), max(1.0, (y1 - y0) / 2 * 1.42)   # 枠の隅の指先まで入る大きさ
         on &= ((xx - (x0 + x1) / 2) / rx) ** 2 + ((yy - (y0 + y1) / 2) / ry) ** 2 > 1
     for m in off:
         m = m if isinstance(m, Image.Image) else Image.fromarray(np.uint8(m) * 255)
@@ -80,23 +84,52 @@ def _edges(a):
     return out
 
 
-def recolor(base, drawn):
-    """描き込んだ絵の大きな色むらを、元の絵に合わせる。細かい色まで合わせると、形の変わった所に前の物の色が残った"""
+def band(a):
+    """粒（1〜2 画素の揺れ）より大きく、面の濃淡より細かい起伏（編み目、髪の筋、しわ、スポークの太さ）"""
+    from scipy.ndimage import gaussian_filter
+    lum = _lum(a)
+    return gaussian_filter(lum, GRAIN) - gaussian_filter(lum, GRAIN * 4)
+
+
+def _firm(a, b, side):
+    """描き込んだ絵 b の、編み目や筋の濃さを元の絵 a に合わせる。模型の描き直しは形を整えるが、濃淡を薄くした
+    （編み物の絵で元の 0.82 倍）。濃くするだけで、薄くはしない"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter
+    was, now = (gaussian_filter(np.abs(band(x)), side * CELL) for x in (a, b))
+    gain = gaussian_filter(np.clip((was + 0.5) / (now + 0.5), 1, FIRM), side * CELL)[..., None]
+    soft = np.stack([gaussian_filter(b[..., c], GRAIN * 4) for c in range(3)], axis=2)
+    return soft + (b - soft) * gain
+
+
+def join(base, drawn, mask):
+    """描き込んだ絵を元の絵につないだ絵。大きな色むらは元の絵に合わせ（細かい色まで合わせると、形の変わった所に前の物の色が残った）、
+    囲みの縁では内側だけで元の絵になじませる（縁で切ると、平らな壁に薄い輪が見えた）。囲みの外は 1 画素も変えない"""
     import numpy as np
     from PIL import Image
-    from scipy.ndimage import gaussian_filter
+    from scipy.ndimage import distance_transform_edt, gaussian_filter
     a, b = _rgb(base), _rgb(drawn)
-    s = min(base.size) / 35
-    out = b + np.stack([gaussian_filter(a[..., c] - b[..., c], s) for c in range(3)], axis=2)
-    return Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8))
+    side = min(base.size)
+    on = np.asarray(mask.convert("L").resize(base.size, Image.Resampling.NEAREST)) > 0
+    if not on.any():
+        return base
+    b = _firm(a, b, side)
+    b = b + np.stack([gaussian_filter(a[..., c] - b[..., c], side / 35) for c in range(3)], axis=2)
+    if not on.all():
+        t = np.clip(distance_transform_edt(on) / max(2.0, side * SEAM), 0, 1)
+        b = a + (b - a) * (t * t * (3 - 2 * t))[..., None].astype(np.float32)
+    out = np.clip(np.rint(b), 0, 255).astype(np.uint8)
+    out[~on] = a[~on]
+    return Image.fromarray(out)
 
 
 def pieces(base, drawn, mask):
-    """囲みを離れた物ごとに分け、形が保たれた物の囲みだけを返す（L の絵のリスト。大きい順）"""
+    """囲みを離れた物ごとに分け、形が保たれ、ぼやけていない物の囲みだけを返す（L の絵のリスト。大きい順）"""
     import numpy as np
     from PIL import Image
     from scipy.ndimage import label, maximum_filter
-    ea, eb = _edges(_rgb(base)), _edges(_rgb(drawn))
+    a, b = _rgb(base), _rgb(drawn)
+    ea, eb, fa, fb = _edges(a), _edges(b), np.abs(band(a)), np.abs(band(b))
     r = 2 * max(1, round(min(ea.shape) * NEAR)) + 1
     lost = (ea > EDGE) & (maximum_filter(eb, r) < EDGE / 2)
     new = (eb > EDGE) & (maximum_filter(ea, r) < EDGE / 2)
@@ -105,6 +138,8 @@ def pieces(base, drawn, mask):
     for k in range(1, n + 1):
         on = lab == k
         if lost[on].sum() > BROKEN * max(1, (ea > EDGE)[on].sum()) or new[on].sum() > BROKEN * max(1, (eb > EDGE)[on].sum()):
+            continue
+        if fb[on].sum() < fa[on].sum() * FAINT:
             continue
         out.append((int(on.sum()), on))
     out.sort(key=lambda item: -item[0])
