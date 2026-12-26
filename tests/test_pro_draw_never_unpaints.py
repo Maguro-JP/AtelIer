@@ -298,6 +298,23 @@ class ColorStageTest(unittest.TestCase):
         got = shown(stage.canvas)[280:295, 80:200]
         self.assertLess(abs(float(got.mean()) - float(np.asarray(second.convert("L"))[280:295, 80:200].mean())), 12, "直しの色が塗れていない")
 
+    def test_undercoat_still_splits_faces_by_thin_lines(self):
+        """線画は清書を描き終えたときに隠れるが、下塗りの面は、清書の細い線の所でも分かれる。線画を見ないで分けると、半透明の細い線を
+        線とみなせず、隣の面と 1 つにまとまって、下塗りの色が工程の絵から離れた"""
+        from PIL import Image
+        stage = Stage()
+        stage.draw(self, [line(y) for y in (60, 280, 500)], kind="線画", tool="pen")
+        stage.previous, stage.rounds = None, 0
+        stage.draw(self, [line(60), line(280, 1.0, (80, 80, 80)), line(500)])
+        self.assertFalse(stage.win.live["線画"].visible)
+        # 上の面から下の面へ、線のまわりでなだらかに 20 暗くなる
+        img = np.full((*SIZE[::-1], 3), (236, 220, 200), float)
+        img[60:501, 60:361] = np.array([150, 100, 90.0]) - (np.clip(np.arange(60, 501) - 240, 0, 80) / 4.0)[:, None, None]
+        tag = {"phase": "下塗り", "no": 5, "need": 9, "total": 9, "layer": "塗り", "tool": "brush"}
+        _index, job = stage.win._tool_prepare(Image.fromarray(img.astype(np.uint8)), "塗り", "brush", parts_tag=tag, previous=None, rounds=0)
+        off = float(np.abs(np.asarray(job._make(), float) - img)[60:500, 60:360].mean())
+        self.assertLess(off, 0.6, "細い線の両側の面が、下塗りで 1 つにまとまった")
+
 
 class CoverOrderTest(unittest.TestCase):
     def test_covers_are_not_laid_first(self):

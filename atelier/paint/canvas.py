@@ -859,10 +859,11 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         self.changed.emit()
         return True
 
-    def flatten(self, rect: QRect | None = None, *, without=None) -> QImage:
+    def flatten(self, rect: QRect | None = None, *, without=None, also=()) -> QImage:
         """見えているレイヤーを重ねた絵。rect を渡すと、その四角だけを重ねる（全体を重ねたときのその四角と同じ画素）。
         without に渡したレイヤー（1 つか、その並び）は重ねない（表示を切り替えずに、そのレイヤーの下の見え方を計算する。
-        隠して重ねて出す往復は、Pro の見張り atelier/paint/pro_guard.py が例外にする）"""
+        隠して重ねて出す往復は、Pro の見張り atelier/paint/pro_guard.py が例外にする）。also に渡したレイヤーは、隠してあっても、
+        そのレイヤーの濃さで重ねる（同じ理由で、表示を切り替えずに計算する）"""
         if rect is None:
             w, h = self.size_px()
             rect = QRect(0, 0, w, h)
@@ -872,7 +873,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         painting = self._paint_index() if self.buffer is not None else -1
         skip = without if isinstance(without, (list, tuple)) else (without,)   # レイヤー 1 つか、その並び
         for i, layer in enumerate(self.layers):
-            if groups.shown(layer) and not any(layer is x for x in skip):
+            if (groups.shown(layer) or any(layer is x for x in also)) and not any(layer is x for x in skip):
                 p.setOpacity(groups.alpha(layer))
                 blend = self._stroke_blend()
                 if layer.mask is not None or layer.veil is not None:

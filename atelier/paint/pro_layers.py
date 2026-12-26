@@ -47,7 +47,7 @@ SKETCH_KINDS = tuple(_design.layer_of(name) for name in _design.SKETCHES)   # �
 FADE = {"アタリ": {"構図ラフ": 0.4}, "描き込みラフ": {"アタリ": 0.4},
         "線画": {"描き込みラフ": 0.15, "アタリ": 0.4, "構図ラフ": 0.15},
         "清書": {"線画": 0.3, "描き込みラフ": 0.1, "アタリ": 0.2, "構図ラフ": 0.1}}   # 清書を置くときの値は decisions.md 2026-12-05 の決まり
-HIDE = {"清書": SKETCH_KINDS, "塗り": SKETCH_KINDS}   # 色を置くときに隠す（消さない）レイヤー。清書があるときと清書を置くときは hide_for が線画も足す
+HIDE = {"清書": SKETCH_KINDS, "塗り": SKETCH_KINDS}   # 色を置くときに隠す（消さない）レイヤー。清書があるときは hide_for が線画も足す
 SAME_MOST = 2   # 「塗り」で、下の見え方と同じとみる色の差の上限（0〜255 の各色。私の推測の値。見えている絵との差の平均は 1 未満に収まる）
 FAINT = 3       # 線のレイヤーで、これより薄い不透明度は紙のむらとみて透明にする（私の推測の値）
 PAPER_NEAR = 48  # 紙の色の見積もりに使う画素: 四隅の紙の色との差がこれ以下（線ではない所。私の推測の値）
@@ -104,13 +104,12 @@ def insert_layer(canvas, at: int, layer):
 
 
 def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
-    """kind のレイヤーを新しく置くときに隠す（消さない）レイヤー。清書を置くときに、清書の元になった線画・構図ラフ・アタリ・
-    描き込みラフを隠す（同じ線が 2 重に見えないように）。線画は、清書の筆が通った所から消えていく（under_fade）。前は塗りに
-    入るときに線画を隠し、塗りの工程で描けている線を消していた（B-822）。色を置くときは清書の線を残す。清書が無ければ線画を残す"""
+    """kind のレイヤーを新しく置くときに隠す（消さない）レイヤー。色を置くときは、清書があれば清書の線を残し、
+    清書の元になった線画・構図ラフ・アタリ・描き込みラフを隠す（同じ線が 2 重に見えないように）。清書が無ければ線画を残す"""
     if kind == "塗り" and not keep_ink:
         return LINE_KINDS  # 写実などの塗りでは線画も清書も下絵として保管する
     got = HIDE.get(kind, ())
-    if kind == "清書" or (kind == "塗り" and "清書" in live):
+    if kind == "塗り" and "清書" in live:
         got = got + ("線画",)
     return got
 
@@ -474,9 +473,10 @@ def light_layer(picture: Image.Image, below: Image.Image) -> Image.Image:
 
 
 def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_picture: Image.Image | None = None,
-                 by_edges: bool = True) -> Image.Image:
+                 by_edges: bool = True, ink: Image.Image | None = None) -> Image.Image:
     """kind のレイヤーに描く手本（重ねたときにこう見えてほしい絵）。picture はその工程の絵、below はこのレイヤーの下の見え方、
     fill_picture は塗りの工程の絵（明暗で、塗りの工程の絵のハイライトを分けるのに使う）。どれも同じ大きさ。
+    ink は塗りの面を分ける線の見え方（隠した線画の線も重ねた物。_tool_prepare）。無ければ below の線で分ける
     - 塗り: 物ごとの固有色だけの絵（light_steps.base_split の flat）。塗りの工程の絵の陰影とハイライトは入れない
     - 細部: 工程の絵が塗りの工程の絵（fill_picture）と違う所だけ工程の絵、ほかは下の見え方のまま（描き足した所だけを持つ）
     - 影: 工程の絵のうち、下の見え方より暗い所だけ（粒をならした明るさで比べる。明るい所は下の見え方のまま。影のレイヤーに光を描かない）
@@ -498,7 +498,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         # 線は flat_shapes が面ごとに除く。ここで画素の太さだけを見て除くと、髪の細い房まで線とみて背景の色で埋めた
         # by_edges=False は Plus。塗りの段の絵は、もう固有色に分け終えている。元の絵の縁で分け直すと、物の縁のぼけに
         # 紙とも面とも違う色が残った
-        out = np.asarray(light_steps.base_split(Image.fromarray(calm), ink=below if by_edges else None)["flat"].convert("RGB"))
+        out = np.asarray(light_steps.base_split(Image.fromarray(calm), ink=(ink or below) if by_edges else None)["flat"].convert("RGB"))
         if not by_edges or np.asarray(below.convert("L")).min() >= light_steps.INK_CORE:
             # 清書の線がまだ無い絵では、線と髪の房を分ける手がかりが無い。塗りに線が出ないよう、細い暗い画素は外す
             out = without_lines(out)

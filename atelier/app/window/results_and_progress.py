@@ -801,7 +801,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                           exact_color=live_pro_color or (plus and kind in pro.COLOR_KINDS),
                           # Plus の keep_ink は「塗りの間に清書を隠さない」の印で、線を強調する画風の印ではない。Plus は生成の絵を
                           # そのままなぞるので、線の重ねを置くと描き終わりが生成の絵・保存した絵と違った（B-211）
-                          line_overlay=False if plus else (tag or {}).get("keep_ink"))
+                          line_overlay=False if plus else (tag or {}).get("keep_ink"), retire_line=not plus)
         except (OSError, ValueError) as e:
             if mandatory:
                 player.placing = False
@@ -921,7 +921,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         from atelier.paint.plus_reveal import ColorReplay, InkTraceReplay
-        from atelier.paint.stroke_marks import dilate
 
         canvas = self.canvas
         player = self._player()
@@ -1007,29 +1006,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
         presenting[0] = True
         original = qimage_to_pil(canvas.flatten()).convert("RGB")
-        # 筆が見せるのは、下のレイヤーを描き終わりの濃さにした見え方（before）から先の画素。確定と途中で止めた回は、元の見え方に
-        # 戻してから扱う（install が同じ見え方を付け直す）
+        # 人が清書の前に下描きを薄くするのと同じく、筆を入れる前に下のレイヤーの見え方だけを先に合わせる。
+        # 確定と途中で止めた回は、元の見え方に戻してから扱う（install が同じ見え方を付け直す）
         dimmed = [(item, item.visible, item.opacity) for item in canvas.layers
                   if id(item) in settled and settled[id(item)] != (item.visible, item.opacity)]
         for item, *_ in dimmed:
             item.visible, item.opacity = settled[id(item)]
         before = qimage_to_pil(canvas.flatten()).convert("RGB") if dimmed else original
-        # 見えているレイヤーは、筆の通った所から薄くする（under_fade）。前は筆を入れる前の 1 コマで丸ごと薄くし・隠し、描けていた
-        # 線がまとめて消えたように見えた（B-820）。清書から後に見せないと決めた下描き（構図ラフ・アタリ・描き込みラフ）だけは、
-        # 今までどおり清書に入るときに隠す
-        slow = [(item, visible, opacity) for item, visible, opacity in dimmed
-                if visible and opacity > 0 and not (item.name in pro.SKETCH_KINDS and not settled[id(item)][0])]
-        for item, visible, opacity in slow:
-            item.visible, item.opacity = visible, opacity
-        shows = {id(item) for item, *_ in slow}
-        dimmed = [d for d in dimmed if id(d[0]) not in shows]
-        fade = None
-        if slow:
-            from atelier.paint.under_fade import UnderFade
-            now, dim, goal = (np.asarray(x.convert("RGB"), np.int16) for x in (qimage_to_pil(canvas.flatten()), before, after))
-            needed = np.abs(now - goal).max(axis=2) < np.abs(dim - goal).max(axis=2)
-            fade = UnderFade(canvas, [(item, settled[id(item)][1] / opacity if settled[id(item)][0] else 0.0)
-                                      for item, _visible, opacity in slow], needed)
         # 筆が通った画素を描き込むレイヤー。覗く窓（show_overlay）を外したあと、筆の途中の絵の行き先が無く、
         # 筆の間はキャンバスが変わらず、描き終わりに工程の絵が一度に出ていた。確定と途中の保存の前に外す。
         # 同じ名前のレイヤーが既にある（同じ種類の工程をもう一度描く）ときは、名前を分けて 2 枚に見せない
@@ -1040,8 +1023,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         canvas.set_ai_brush_layer(brushed)   # レイヤーの欄で、筆が描き込んでいる行に鉛筆の印と光る縁を出す
 
         def undim():
-            if fade is not None:
-                fade.restore()
             for item, visible, opacity in dimmed:
                 # 筆の間に利用者が変えた表示と不透明度は、元に戻さない（戻すと、隠したレイヤーがまた出た）
                 if item.visible == settled[id(item)][0]:
@@ -1055,7 +1036,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 canvas.set_ai_brush_layer(None)
             shown = any(item is brushed for item in canvas.layers)
             canvas.drop_tool_layer(brushed)   # 筆の間に積んだ元に戻すの控えからも外す。残すと、戻したときに工程が 2 枚になった（B-710）
-            if shown or dimmed or fade is not None:
+            if shown or dimmed:
                 # 外す処理でレイヤーの知らせが出ても、筆を先に終わらせない（途中の保存より前に終わりの知らせが出ていた）
                 player.placing = True
                 try:
@@ -1111,15 +1092,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     px[..., :3] = now
                     px[..., 3] = np.where((now != before_rgb[y0:y1, x0:x1]).any(axis=2), 255, 0)
                 canvas.items[index].update(QRectF(x0, y0, x1 - x0, y1 - y0))
-            if fade is not None and box is not None:
-                r = fade.reach if kind in pro.LINE_KINDS else 0
-                x0, y0, x1, y1 = max(0, box[0] - r), max(0, box[1] - r), min(before.width, box[2] + r), min(before.height, box[3] + r)
-                part = brushed.image
-                drawn = np.frombuffer(part.constBits(), np.uint8).reshape(part.height(), part.bytesPerLine())[y0:y1, x0 * 4 + 3:x1 * 4:4] > 0
-                near = np.zeros(drawn.shape, bool)
-                near[box[1] - y0:box[3] - y0, box[0] - x0:box[2] - x0] = True
-                near = dilate(near & drawn, r) if r else drawn
-                fade.passed(near, drawn, (y0, y1, x0, x1))
             canvas.replay_frame_changed.emit()
 
         restored = {id(item): (visible, opacity) for item, visible, opacity in dimmed}
@@ -1346,7 +1318,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         """Pro の工程が線画から先へ進んだら、ラフ画とアタリのレイヤーを隠す。返りは隠した名前。
         清書に入ったとき（清書から後の種類が、清書より前の種類の次に来たとき）と、色の工程（塗り）に入ったときの、移り目の 1 回だけ隠す。
         見えたままだと、清書がラフ画とアタリの線まで清書しようとし、下塗りの間もラフ画が見え続けた。
-        清書の元の線画は、ここでは隠さない。清書を描き終えたときに隠してある（pro_tool_draw の _under_end。塗り以降は何も隠さない）。
+        清書の元の線画は、ここでは隠さない。道具で描く回は清書を描き終えたとき（pro_tool_draw の _under_end）、
+        絵を置く回は清書を置くとき（_pro_put の retire_line）に隠してある。塗り以降は何も隠さない。
         表示に戻すのは利用者だけで、同じ工程の中で利用者が出したレイヤーは隠し直さない。選んだレイヤーと並びには触らない。
         Pro の見張り（atelier/paint/pro_guard.py）があれば、ラフ画とアタリは見張りの通す口（retire_sketches）で隠す"""
         from atelier.paint import pro_layers as pro
@@ -1389,8 +1362,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         return self._retire_sketches(phases.layer_of(name), self._pro_live())
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
-                 exact_color: bool = False, line_overlay: bool | None = None, content_of=None):
+                 exact_color: bool = False, line_overlay: bool | None = None, content_of=None, retire_line: bool = False):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ。
+        retire_line（Pro）は、清書を置くときに元の線画も隠す（塗り以降は何も隠さない。B-822）。Plus は塗りを置くときに隠す。
         content_of は色の工程の中身の求め方（既定は _stage_layer_content）。Plus は裏の糸で先に求めた物を渡す"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
@@ -1435,7 +1409,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if name in live and live[name].opacity == previous:
                     live[name].opacity = value
             # 構図ラフ・アタリ・描き込みラフは線画までの物。清書から後は隠す（pro.HIDE。消さない）
-            for name in pro.hide_for(kind, live, keep_ink=keep_ink):
+            for name in pro.hide_for(kind, live, keep_ink=keep_ink) + (("線画",) if retire_line and kind == "清書" else ()):
                 if name in live:
                     live[name].visible = False
                     live[name].hid_for_result = False   # 工程の決まりで隠した物は、描き終わりに出し直さない

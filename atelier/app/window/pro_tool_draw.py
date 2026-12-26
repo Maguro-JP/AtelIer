@@ -648,12 +648,24 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             own = [x for x in canvas.layers if any(x is v for k, v in live.items() if k == kind or k.startswith(f"{kind}（直し"))]
             base_below = qimage_to_pil(canvas.flatten(without=[layer, *hide, *own])).convert("RGB")
 
+        # 塗りの面を分ける線は、清書を描き終えたときに隠した線画（_under_end）も重ねた見え方で決める。清書の細い線と線の縁の半透明の
+        # 画素（明るさ 130〜170）は、下に薄い線画があって初めて線（INK_CORE より暗い画素）とみなせる。見えている清書だけで分けると、
+        # 線とみる画素が 1,165 減り（768×1152）、面の分かれ方が変わって、下塗りの手本の 17,850 画素が変わった（工程の絵との差の平均
+        # 5.87 → 7.39。B-822）。使うのは面を分ける手がかりだけで、線画の表示も、塗りの下の見え方も変えない
+        walls = None
+        if kind == "塗り":
+            old = [x for k, x in live.items() if (k == "線画" or k.startswith("線画（直し")) and not x.visible
+                   and x.opacity == pro.FADE["清書"]["線画"]]
+            if old:
+                skip = [layer, *hide, *(own if mend else ())]
+                walls = qimage_to_pil(canvas.flatten(without=skip, also=old)).convert("RGB")
+
         # 影から後の明度の膜（影・明暗）とハイライトは、線の芯を、下の見え方が同じ面の色の隣からだけ埋める（pro.fill_under_lines の
         # under）。工程の絵が人物の外の紙を灰色に暗くした所から埋めると、外の線の所に白い膜が乗り、白い線になった（B-457）
         face_under = np.asarray(base_below) if kind in pro.SHADE_KINDS else None
 
         def target():
-            got = pro.layer_target(kind, sample_rgb, base_below, fill).convert("RGB")
+            got = pro.layer_target(kind, sample_rgb, base_below, fill, ink=walls).convert("RGB")
             ink = ink_of()
             # 仕上げは描き終わりの絵（模型の絵）に見分けられない所まで合わせるので、線の芯を面の色で埋めない。清書の線は不透明な
             # 塗りの下にあり見えないので、仕上げの手本で線の芯を埋めると、清書の線と重なる所だけ絵の外の線が消え、描き終わりで
