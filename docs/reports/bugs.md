@@ -4221,3 +4221,19 @@
 - 原因: 描き終わり（`_finish`）は、描き手の最後の 1 枚の状態だけを見て「再開」を出すかを決めていた。前の枚の状態は、次の枚を描くと上書きされる
 - 直し: 描く仕事（`Job.held`）が、保留になった枚の記録の鍵を枚ごとに覚える。終わったときに 1 枚でもあれば「再開」を出す。あとの枚で回が落ちて終わったときも同じ。保留の枚が無い回では出さない
 - 試験: tests/test_pro_resume_accepted_picture.py の test_resume_is_offered_when_only_an_earlier_image_is_held、test_resume_is_offered_when_a_run_with_a_held_image_fails（直す前のコードで落ちる）
+
+## B-750 清書の線を太らせた直しが「頼んだ物が壊れた」で毎回捨てられ、線の強弱の崩れが最後まで残る
+
+- 重さ: 重い／状態: 直した（claude/FIX-seisho-strength）／見つけた日: 2026-12-26／知った所: 本物の模型で描いた記録（種 7、768×1152）
+- 様子: 清書の「線の強弱が無い（外の輪郭が細く薄い）」の直しが 2 回とも捨てられ、崩れが残って絵が完成にならない
+- 原因: 直しのあとの検品で、タガーが頼みの一部か判断できない物を 1 つ多く読んだ（棚卸しの数 10 → 11）。直しを捨てるかの判定は、直しのあとに増えた崩れを全部その直しの責任にしていた。直した絵で変わったのは今ある線から 1.42 画素以内だけで、消えた線は 0 画素、線の強弱の検品も通っていた
+- 直し: 直しの前後の絵を画素で比べ（`phase_tools.only_thicker`）、変わったのが線の太さだけなら、物の有無・数の項目（人数、頼んだ物、物の重複、架空の物）を捨てる理由から外す（`phases` の `broken_by_mend`）。読まれた物は残った崩れとして数えたまま。物が増えた・線が消えた・目の中の白や指の間が埋まった直しと、手・足・顔などの崩れは、今までどおり捨てる
+- 試験: tests/test_pro_seisho_weight.py の test_reading_jitter_does_not_throw_away_thicker_lines（直す前のコードで落ちる）、test_only_thicker_lines_are_told_from_changed_shapes
+
+## B-751 測る台の最後の検品で、左右の目の色が毎回「読めない」になる
+
+- 重さ: 軽い／状態: 直した（claude/FIX-seisho-strength）／見つけた日: 2026-12-26／知った所: B-750 と同じ記録の bench.json
+- 様子: `eye_colors` が毎回 `TypeError: eye_colors() got an unexpected keyword argument 'person'` で、目の色の数字が残らない
+- 原因: `atelier/bench/phase_bench.py` が、人物の印（person）を受け取らない `phase_tools.eye_colors` に person を渡していた
+- 直し: Pro の最終チェックと同じ `atelier.qc.picture_flaws.eye_colors` を呼ぶ
+- 試験: tests/test_phase_bench.py の test_final_check_reads_eye_colors_like_pro（直す前のコードで落ちる）

@@ -339,6 +339,7 @@ FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
              "face": "correct face, anatomically correct face",
              "tire": "correct round tire, circular wheel, round tire",
              "perspective": "correct perspective, converging lines, vanishing point on horizon"}   # 枠の種類ごとの、直す内容の言葉
+WHOLE_READ_ITEMS = ("人数", "頼んだ物", "物の重複", "架空の物")   # 絵全体を読むタガー・検出器が答える、物の有無と数の項目
 COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
 # 絵全体の形・数・骨組みの項目。ラフ画とアタリで決め、線画から後（LATE_FROM 番目の工程から）は直さない（確かめて知らせるだけ）。
 # 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
@@ -6147,6 +6148,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got["boxes"] += [b for b in boxes if b not in got["boxes"]]
         got["flaws"] += [f for f in new if f not in got["flaws"]]
 
+    def broken_by_mend(item, before, res, tell=True):
+        """直しを捨てる理由になる、直しで壊れた項目（_broken_by_mend）。線の絵で、直しが変えたのが線の太さだけなら、物の有無・数の項目
+        （WHOLE_READ_ITEMS）は外す。線を太らせても物は増えないので、増えたのは絵全体を読むタガーの読みの揺れ。前はそれを直しの責任に
+        して太らせた線を毎回捨て、清書の線の強弱が最後まで崩れとして残った（B-750）。外すのは捨てる理由からだけで、読まれた物は
+        検品の結果に残り、残った崩れとして数える。手・足・顔などの項目と、形を変えた直しは、今までどおり捨てる"""
+        worse = _broken_by_mend(item, before[0], res)
+        read = [k for k in worse if k in WHOLE_READ_ITEMS]
+        if not read or not pt.only_thicker((before[1] or {}).get("image"), st.get("image")):
+            return worse
+        if tell:
+            say(f"「{item}」の直しのあとで「{'、'.join(read)}」の読みが増えましたが、変わったのは線の太さだけで、物の形と数は変わっていません。"
+                "直しは採り、読まれた物は残った崩れとして数えます")
+        return [k for k in worse if k not in read]
+
     def mend_side_repair(i, item, before, others_worse):
         """直しが別の項目（手・足・顔）を壊したとき、捨てる前に、壊した理由（壊れた手・足・顔の囲み）だけを直す前の絵へ戻して
         測り直す。壊した分が消えれば、戻した絵と測り直した結果を返す（直しは採る）。消えなければ None で、前と同じく直す前へ戻す。
@@ -6174,7 +6189,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None
         st["image"] = mended   # 門の外: 囲みの中は門を通った直す前の絵（pre）の画素を写すだけで新しい色を作らず、外は直しの出力のまま
         again = measure(i, fresh=True)
-        if _broken_by_mend(item, before[0], again):
+        if broken_by_mend(item, before, again, tell=False):
             st["image"] = cur   # 門の外: 戻した絵を採らず、直しの出力へ戻す
             measure(i, fresh=True)
             return None
@@ -7258,7 +7273,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
                         before = mend_before.pop((i, item), None)
                         if before is not None:
-                            others_worse = _broken_by_mend(item, before[0], res)
+                            others_worse = broken_by_mend(item, before, res)
                             side = mend_side_repair(i, item, before, others_worse) if others_worse else None
                             if side is not None:
                                 res = side
