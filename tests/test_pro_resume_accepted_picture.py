@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 from PIL import Image,ImageDraw
 from PySide6.QtCore import QThread
@@ -145,7 +146,6 @@ class ProResumeAcceptedPictureTest(Flow):
         """道具で描く本物の経路で工程のレイヤーを kinds まで置いて止め、act のあとに再開する。この経路は工程ごとに元に戻すを 1 手積む。
         between は、工程の名前ごとの、その工程が届く前に利用者がする操作。
         返すのは、止めたときの並び（名前・表示・画素）、レイヤーの実物、知らせの文"""
-        from types import SimpleNamespace
         w=self.w
         choose(w,PRECISE)
         w.settings.set("result_place",place)
@@ -495,6 +495,89 @@ class ProResumeAcceptedPictureTest(Flow):
                         names=self._stage_names()
                         self.assertEqual(len(names),len(set(names)),names)
                         self.assertEqual(self._tracking_faults(),[])
+
+    def _deliver(self,name,mark):
+        """工程の絵を本物の口（show_preview）で届けて描き終える。mark ごとに線の位置と塗りの色が違う。返すのは届けた絵"""
+        from atelier.ai import phases
+        from atelier.paint import pro_layers as pro
+        from tests.test_pro_draw_with_tools import drain
+        w=self.w
+        picture=Image.new("RGB",(64,80),"white")
+        if name in pro.COLOR_KINDS:
+            ImageDraw.Draw(picture).rectangle((8,30,50,70),fill=(230,180-mark*30,160))
+        y=(12+16*list(self.TOOLS).index(name) if name in self.TOOLS else 18)+mark*2
+        ImageDraw.Draw(picture).line((5,y,58,y),fill="black",width=2)
+        plain=picture.copy()
+        n=pro.KINDS.index(name)
+        picture.info[phases.PHASE_TAG]={"phase":name,"no":n+1,"need":14,"total":n+1,"layer":name,"tool":self.TOOLS.get(name,"brush")}
+        w.job=w._worker=SimpleNamespace(phased=True)
+        w.thread,w.job_kind=object(),"draw"
+        try:
+            w.show_preview(picture)
+            drain(w)
+        finally:
+            w.thread=None
+        return plain
+
+    def _begin_delivered(self,kinds):
+        self._begin_stages(())
+        self.w.PRO_TOOL_THREADED=False
+        self.w.mode.setCurrentIndex(0)
+        for name in kinds:
+            self._deliver(name,0)
+
+    def test_a_mend_reaches_the_older_stage_after_the_rename_is_undone(self):
+        """B-690: 隠した工程を描き直し、元に戻すで前の物に戻してから届いた直しの絵を、前の物に当てる（再開した回も、止めていない回も）"""
+        import numpy as np
+        from atelier.app.window.image_convert import qimage_to_pil
+        c,w=self.w.canvas,self.w
+        kinds=("構図ラフ","アタリ","線画","清書","塗り")
+        for name in ("線画","清書","塗り"):
+            for how in ("再開","描いて再開","普段"):
+                with self.subTest(name=name,how=how):
+                    self._begin_delivered(kinds[:kinds.index(name)+1])
+                    self._panel_toggle(self._names().index(name))
+                    self._deliver(name,1)
+                    self.assertIn(f"{name}（前）",self._names())
+                    def act():
+                        c.undo()
+                        c.undo()
+                        if how=="描いて再開":
+                            self._draw_own()
+                            c.layers[c.current].visible=False
+                    if how=="普段":
+                        act()
+                    else:
+                        self._pause_and_resume(act)
+                        w.thread=None
+                    self.assertIn(name,self._names())
+                    want=self._deliver(name,2)
+                    self.assertIn(f"{name}（直し）",self._names())
+                    if name=="塗り":
+                        now=np.asarray(qimage_to_pil(c.flatten()).convert("RGB"),int)
+                        off=int((np.abs(now-np.asarray(want,int)).max(axis=2)>24)[34:68,12:46].sum())
+                        self.assertLess(off,60,"直しの絵の色になっていない")
+
+    def test_a_kept_stage_renamed_by_the_user_stays_in_the_run(self):
+        """B-690: 利用者が「塗り（前）」を「塗り」と改名しても、今の塗りを追跡から外さず、利用者の付けた名前も戻さない"""
+        c,w=self.w.canvas,self.w
+        for resume in (False,True):
+            with self.subTest(resume=resume):
+                self._begin_stages(("構図ラフ","線画","清書","塗り"))
+                old=w._pro_live()["塗り"]
+                self._panel_toggle(self._names().index("塗り"))
+                new=self._put_stage("塗り",20)
+                c.rename_layer(next(i for i,l in enumerate(c.layers) if l is old),"塗り")
+                if resume:
+                    self._pause_and_resume(lambda: None)
+                self.assertIs(w._pro_live().get("塗り"),new)
+                self.assertEqual(self._put_stage("塗り",40).name,"塗り（直し）")
+                self._put_stage("影",50)
+                self.assertEqual(old.name,"塗り")
+                self.assertTrue(all(any(l is x for x in w._pro_live().values()) for l in (old,new)))
+                w._tool_replace()
+                self.assertTrue(all(any(l is x for x in c.layers) for l in (old,new)))
+                self.assertEqual(self._names(),["紙","構図ラフ","線画","清書","塗り","塗り","塗り（直し）","影"])
 
     def test_rebuilt_stages_stay_tracked_after_an_undo_and_a_redo(self):
         """B-690: 途中保存から組み直した直後に、元に戻す・やり直すを押しても、組み直した工程のレイヤーを続きの物として追う"""

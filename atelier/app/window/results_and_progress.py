@@ -481,16 +481,21 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 moved.append(now)   # 絵が丸ごと替わる手を戻してやり直すと、同じレイヤーが別の実物になる
             if any(now is x for x in live.values()):
                 continue
-            # 隠した工程を描き直すと前の物は「塗り（前）」に改名され、元に戻す・やり直すで名前だけが行き来する。追跡も今の名前に合わせる
-            # （合わせないと、次の筆が「塗り」をもう 1 枚立てた）。利用者が付けた名前には合わせない
+            # 隠した工程を描き直すと前の物は「塗り（前）」に付け直され、元に戻す・やり直すで行き来する。追跡もそれに合わせる（合わせないと、
+            # 次の筆が「塗り」をもう 1 枚立てた）。レイヤーの名前では見ない（利用者が「塗り」と改名すると、今の塗りとぶつかった）
             stage = k.partition("（前")[0]
-            k = now.name if now.name == stage or now.name.startswith(f"{stage}（前") else k
-            if k in live:
-                self._pro_lost.append((k, now, image))
-                continue
+            k, n = now.stage_key or stage, 1
+            while k in live:   # 画面にある物は追跡から外さない（外すと、描き終わりの置き換えが捨てた）
+                k, n = f"{stage}（前）" if n == 1 else f"{stage}（前{n}）", n + 1
             live[k] = now
             if image is not None:
                 src[k] = image
+        for k in [k for k in live if "（前" in k]:   # 今の塗りが無く、利用者が「塗り（前）」を「塗り」と改名したら、それを今の塗りにする
+            stage = k.partition("（前")[0]
+            if live[k].name == stage and stage not in live:
+                live[stage] = live.pop(k)
+                if k in src:
+                    src[stage] = src.pop(k)
         if moved:
             from atelier.paint import pro_guard
             pro_guard.adopt(self.canvas, moved)   # 見張りにも、Pro が立てたレイヤーとして覚え直させる

@@ -104,6 +104,9 @@ class Layer:
     hand: hand_ink.HandInk | None = field(default=None, compare=False, repr=False)   # 利用者が描き足した画素の覚え（Pro のアタリだけ）
     seen_at: int = field(default=0, compare=False, repr=False)   # 利用者がレイヤーの欄で表示を最後に替えたときの印（seen_mark と同じ数）
     mend_of: int = field(default=0, compare=False, repr=False)   # Pro の直しのレイヤーが、どの工程のレイヤー（uid）の直しか
+    # Pro が付け直した工程の名前（隠した物を描き直した「塗り（前）」）。空は付け直していない。名前と違い、利用者の改名では変わらず、
+    # 元に戻す・やり直すで一緒に戻るので、どの工程の物かをこれで見分ける
+    stage_key: str = field(default="", compare=False, repr=False)
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
@@ -117,7 +120,7 @@ class Layer:
                      dict(self.tone) if self.tone else None, self.uid,
                      group=self.group.copy() if self.group else None,
                      mask=QImage(self.mask) if self.mask is not None else None, mask_on=self.mask_on,   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
-                     lines=self.lines, hand=self.hand, seen_at=self.seen_at, mend_of=self.mend_of)
+                     lines=self.lines, hand=self.hand, seen_at=self.seen_at, mend_of=self.mend_of, stage_key=self.stage_key)
 
     def put_back(self, kept: "Layer"):
         """中身を、同じ番号の控え kept の物に戻す。元に戻すで別の物に入れ替えると、レイヤーを実物で見分けている所（Pro の工程の
