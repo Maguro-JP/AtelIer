@@ -46,9 +46,13 @@ _READER: dict = {}
 
 def looks(image, box) -> float | None:
     """手の見た目の点（大きいほど良い手）。模型が無ければ None"""
+    import importlib
     import json
     import numpy as np
-    from atelier.person import hand_judge
+    try:      # 後から増えた部品なので、名前で探して読む
+        hand_judge = importlib.import_module("atelier.person.hand_judge")
+    except ImportError:      # 拡張が無い、または見た目の点を持たない前の版
+        return None
     if "session" not in _READER:
         try:
             import onnxruntime as ort
