@@ -132,6 +132,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src, self._pro_lost = {}, {}, []
+        self._pro_under = None   # 描いている工程が薄くしている、下の線のレイヤー（_under_begin）
         self._pro_drawn = set()   # 今の絵で描いた工程（レイヤーの種類）。隠した工程のレイヤーが、この絵の物か前の絵の物かの見分け（B-696）
         self._pro_made = set()   # この回に道具が立てたレイヤーの番号（Layer.uid）の全部。消えた物も忘れない（_pro_added で利用者の物と見分ける）
         self._pro_left = {}   # 見張りが捨てて、まだ上から塗っていない工程（種類 → 工程の入り口の絵。pro_tool_draw）
@@ -901,6 +902,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         from atelier.paint.plus_reveal import ColorReplay, InkTraceReplay
+        from atelier.paint.stroke_marks import dilate
 
         canvas = self.canvas
         player = self._player()
@@ -986,13 +988,29 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
         presenting[0] = True
         original = qimage_to_pil(canvas.flatten()).convert("RGB")
-        # 人が清書の前に下描きを薄くするのと同じく、筆を入れる前に下のレイヤーの見え方だけを先に合わせる。
-        # 確定と途中で止めた回は、元の見え方に戻してから扱う（install が同じ見え方を付け直す）
+        # 筆が見せるのは、下のレイヤーを描き終わりの濃さにした見え方（before）から先の画素。確定と途中で止めた回は、元の見え方に
+        # 戻してから扱う（install が同じ見え方を付け直す）
         dimmed = [(item, item.visible, item.opacity) for item in canvas.layers
                   if id(item) in settled and settled[id(item)] != (item.visible, item.opacity)]
         for item, *_ in dimmed:
             item.visible, item.opacity = settled[id(item)]
         before = qimage_to_pil(canvas.flatten()).convert("RGB") if dimmed else original
+        # 見えているレイヤーは、筆の通った所から薄くする（under_fade）。前は筆を入れる前の 1 コマで丸ごと薄くし・隠し、描けていた
+        # 線がまとめて消えたように見えた（B-820）。清書から後に見せないと決めた下描き（構図ラフ・アタリ・描き込みラフ）だけは、
+        # 今までどおり清書に入るときに隠す
+        slow = [(item, visible, opacity) for item, visible, opacity in dimmed
+                if visible and opacity > 0 and not (item.name in pro.SKETCH_KINDS and not settled[id(item)][0])]
+        for item, visible, opacity in slow:
+            item.visible, item.opacity = visible, opacity
+        shows = {id(item) for item, *_ in slow}
+        dimmed = [d for d in dimmed if id(d[0]) not in shows]
+        fade = None
+        if slow:
+            from atelier.paint.under_fade import UnderFade
+            now, dim, goal = (np.asarray(x.convert("RGB"), np.int16) for x in (qimage_to_pil(canvas.flatten()), before, after))
+            needed = np.abs(now - goal).max(axis=2) < np.abs(dim - goal).max(axis=2)
+            fade = UnderFade(canvas, [(item, settled[id(item)][1] / opacity if settled[id(item)][0] else 0.0)
+                                      for item, _visible, opacity in slow], needed)
         # 筆が通った画素を描き込むレイヤー。覗く窓（show_overlay）を外したあと、筆の途中の絵の行き先が無く、
         # 筆の間はキャンバスが変わらず、描き終わりに工程の絵が一度に出ていた。確定と途中の保存の前に外す。
         # 同じ名前のレイヤーが既にある（同じ種類の工程をもう一度描く）ときは、名前を分けて 2 枚に見せない
@@ -1003,6 +1021,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         canvas.set_ai_brush_layer(brushed)   # レイヤーの欄で、筆が描き込んでいる行に鉛筆の印と光る縁を出す
 
         def undim():
+            if fade is not None:
+                fade.restore()
             for item, visible, opacity in dimmed:
                 # 筆の間に利用者が変えた表示と不透明度は、元に戻さない（戻すと、隠したレイヤーがまた出た）
                 if item.visible == settled[id(item)][0]:
@@ -1016,7 +1036,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 canvas.set_ai_brush_layer(None)
             shown = any(item is brushed for item in canvas.layers)
             canvas.drop_tool_layer(brushed)   # 筆の間に積んだ元に戻すの控えからも外す。残すと、戻したときに工程が 2 枚になった（B-710）
-            if shown or dimmed:
+            if shown or dimmed or fade is not None:
                 # 外す処理でレイヤーの知らせが出ても、筆を先に終わらせない（途中の保存より前に終わりの知らせが出ていた）
                 player.placing = True
                 try:
@@ -1072,6 +1092,15 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     px[..., :3] = now
                     px[..., 3] = np.where((now != before_rgb[y0:y1, x0:x1]).any(axis=2), 255, 0)
                 canvas.items[index].update(QRectF(x0, y0, x1 - x0, y1 - y0))
+            if fade is not None and box is not None:
+                r = fade.reach if kind in pro.LINE_KINDS else 0
+                x0, y0, x1, y1 = max(0, box[0] - r), max(0, box[1] - r), min(before.width, box[2] + r), min(before.height, box[3] + r)
+                part = brushed.image
+                drawn = np.frombuffer(part.constBits(), np.uint8).reshape(part.height(), part.bytesPerLine())[y0:y1, x0 * 4 + 3:x1 * 4:4] > 0
+                near = np.zeros(drawn.shape, bool)
+                near[box[1] - y0:box[3] - y0, box[0] - x0:box[2] - x0] = True
+                near = dilate(near & drawn, r) if r else drawn
+                fade.passed(near, drawn, (y0, y1, x0, x1))
             canvas.replay_frame_changed.emit()
 
         restored = {id(item): (visible, opacity) for item, visible, opacity in dimmed}

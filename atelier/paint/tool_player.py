@@ -55,6 +55,9 @@ class ToolJob:
                  plan=None, pace_x=None):
         # pace_x は描く様子の速さ（人の手の何倍か。tool_motion.stage_speed の工程と回数の表から窓が入れる）。無ければ PRO_SPEED
         self.pace_x = pace_x
+        self.aim_line = None   # 線の 1 本ごとに画素の濃さの上限を決める物（line_aim.LineAim）。窓が入れる
+        self.on_stroke = None   # 1 本引き終えるたびに、その操作を受け取る口（下の線を薄くする under_fade）。窓が入れる
+        self.owed = None   # 線の工程の終わりに描き足す画素を返す関数（under_fade.UnderFade.owed）。窓が入れる
         self.line_x = None   # 線の工程で人の手の速さ（LINE_SPEED）に掛ける倍率（tool_motion.line_ratio）。窓が入れる。無ければ 1
         # plan は描く側のストロークから作った初めの操作（pro_layers.stroke_ops）。あれば手本の絵をなぞり直さず、その順に引く
         self.plan = list(plan) if plan else None
@@ -182,7 +185,13 @@ class ToolJob:
         """仕上げの画素合わせ（refine_ops.finish_pixels）。描き足しの進みが止まったあとに、手本と違う画素を 1 つずつ拾って直す。
         比べる手本はならす前の手本（模型の絵そのもの）。線の工程は線の道具の質（紙の目・筆圧の濃さ）を残すので行わない（None）"""
         if self.kind != "fill":
-            return None
+            if self.owed is None:
+                return None
+            # 下の工程の線が描けていて、この工程の線がまだ届いていない画素。下の線を薄くする前に、細い線で描き足す（B-820）
+            from atelier.paint.line_mend_job import mask_strokes
+            left = self.owed(layer_rgba)
+            return ({**self.score(layer_rgba), "pixels": int(left.sum())},
+                    mask_strokes(left, self.tool, self.color or (0, 0, 0), 1.0, fine=True) if left.any() else [])
         self._prepare()
         px, ops = finish_pixels(layer_rgba, self.below, self.raw, self.tool, start, groups=self.gmap)
         # 回ごとの近さ（scores）の形は描き足しの回と同じにし、残った画素の数を足す。近さはならす前の手本で測る（ならした手本で
@@ -290,6 +299,7 @@ class ToolPlayer:
         self._ready: deque = deque(maxlen=1)
         self._token = 0
         self._last = None
+        self.stopped = False   # 描き終える前に止めたか
         self.paused = False
 
     # ---- 始める・止める ----
@@ -345,6 +355,7 @@ class ToolPlayer:
             return
         self.timer.stop()
         self._token += 1
+        self.stopped = True
         self._finish()
 
     def _finish(self):
@@ -585,7 +596,8 @@ class ToolPlayer:
         """描き足しの進みが止まったら、仕上げの画素合わせの回を裏で作る（ToolJob.finish が None を返す工程は行わない）。
         始めたら True"""
         job = self.job
-        if job is None or not hasattr(job, "finish") or (not self._pixels and getattr(job, "kind", None) != "fill"):
+        if job is None or not hasattr(job, "finish") or (
+                not self._pixels and getattr(job, "kind", None) != "fill" and getattr(job, "owed", None) is None):
             return False
         i = self.canvas.tool_work_layer()
         if i < 0:
@@ -775,8 +787,9 @@ class ToolPlayer:
                     # 筆は 1 本で、画面の 1 コマには 1 か所しか描かない。このコマで引き終えた線から離れた所の線は、次のコマから引く
                     # （運びはこのコマで終えてある。前は速めた回で、同じコマに離れた 2 か所の線が出た）
                     break
+                aim = getattr(self.job, "aim_line", None)
                 self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p,
-                                              lead=self.op.lead)
+                                              lead=self.op.lead, **({"aim": aim} if aim is not None else {}))
                 self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._paper_seconds(self.op), 0.0
                 self.pos = (x, y)
                 continue
@@ -792,6 +805,9 @@ class ToolPlayer:
                     break
                 self.canvas.tool_stroke_end()
                 self.strokes_done += 1
+                passed = getattr(self.job, "on_stroke", None)
+                if callable(passed):
+                    passed(self.op)
                 self._tick_end = self.pos
                 self._next()
                 # 速さの表で速めた回（直し・アタリ）も、その速さまでは 1 コマに 1 本のまま（跳ばない）

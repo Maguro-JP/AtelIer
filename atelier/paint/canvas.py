@@ -1815,11 +1815,13 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             raise ValueError(f"座標がキャンバスから遠く外れています: ({x}, {y})")
         return QPointF(x, y)
 
-    def tool_stroke_begin(self, x: float, y: float, brush: str, color, size: float, pressure: float = 1.0, lead: float = 0.0):
+    def tool_stroke_begin(self, x: float, y: float, brush: str, color, size: float, pressure: float = 1.0, lead: float = 0.0,
+                          aim=None):
         """1 本のストロークを (x, y) で紙に付けて始める。brush はブラシの欄の名前、color はこのストロークの 1 色、
         size は太さ（画素）。対称・虹色・ブラシの濃さの設定は人の描き方の設定なので、このストロークの間は外す。
         lead は、1 本の線の途中から続けるときの、線の始めからの長さ（画素）。渡すと、穂先の入り（G ペンの細い描き始め）を
-        やり直さない（線の途中から切り出して引き直す線が、切り口ごとに細く始まった）"""
+        やり直さない（線の途中から切り出して引き直す線が、切り口ごとに細く始まった）。
+        aim（atelier/paint/line_aim.py の LineAim）を渡すと、この 1 本は手本と合っている画素を変えない"""
         if getattr(self, "_tool_work", None) is None:
             raise RuntimeError("tool_work_begin を先に呼んでください")
         if getattr(self, "_tool_live", None) is not None or self.buffer is not None:
@@ -1847,6 +1849,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         self.brush_opacity = 1.0
         self.symmetry = ""
         self.begin_stroke()
+        self._tool_aim = aim
         self.stroke_len = max(0.0, float(lead))
         pr = min(1.0, max(0.0, float(pressure)))
         self.stroke(p, p, pr)
@@ -1868,7 +1871,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         try:
             self.end_stroke()   # _tool_live を残したまま重ねる（重ねる先は作業のレイヤー。利用者の選んだレイヤーではない）
         finally:
-            self._tool_live = None
+            self._tool_live = self._tool_aim = None
             (self.tool, self.brush, self.color, self.size, self.carry, self.stroke_len,
              self.color_mode, self.brush_opacity, self.symmetry) = live
             self._apply_cursor()
@@ -2313,6 +2316,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                 if box is not None:
                     self._smeared = True
                     self.items[self._paint_index()].update(QRectF(*box))
+        if not erase and getattr(self, "_tool_aim", None) is not None and self.buffer is not None:
+            self._tool_aim.hold(self.buffer, self._paint_target(), dirty, self.color.getRgb()[:3])
         if not erase and self._buffer_rect is not None:
             self._buffer_rect = self._buffer_rect.united(dirty)
         self.items[self._paint_index()].update(dirty)   # 線を引いた四角だけ描き直す

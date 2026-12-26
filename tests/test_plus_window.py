@@ -91,7 +91,10 @@ class PlusWindowTest(Flow):
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
 
     def test_plus_clean_ink_brushes_over_a_faded_line_art(self):
-        """清書を筆で描く間、下の線画は薄くなっている。濃いままの線画の上に清書の線が出て、二重線に見えた"""
+        """清書を筆で描く間、下の線画は、筆の通った所から薄くなる。濃いまま残すと、清書の線と二重線に見えた。描き始めに丸ごと
+        薄くすると、描けていた線がまとめて消えて見えた（B-822）"""
+        import numpy as np
+        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
         guide = Image.new("RGB", (240, 320), "ivory")
         ImageDraw.Draw(guide).rounded_rectangle((30, 70, 200, 260), radius=16, fill=(38, 125, 127),
                                                 outline=(22, 59, 63), width=6)
@@ -100,24 +103,44 @@ class PlusWindowTest(Flow):
         self.w.size_pick.addItem("240×320 test", guide.size)
         self.w.size_pick.setCurrentIndex(self.w.size_pick.count() - 1)
         choose(self.w, PLUS)
-        seen = []
+        canvas, seen, state = self.w.canvas, [], {}
         draw = self.w.show_phase_work
 
+        def look():
+            """(線画が見えている割合の平均, 描けていた線のうち消えて見える画素, 清書の描けた所の線画が薄くなった画素)"""
+            if not state.get("on") or not self.w._player().active():
+                return
+            line = self.w._pro_live().get("線画")
+            pen = canvas.layers[-1] if canvas.layers[-1].name.startswith("清書") else None
+            now = np.asarray(qimage_to_pil(canvas.flatten()).convert("L")).astype(int)
+            right = state.setdefault("right", (state["goal"] < 128) & (now < 128))
+            hide = np.zeros(now.shape, int) if line.mask is None else np.asarray(qimage_to_pil_rgba(line.mask))[..., 3]
+            drawn = np.zeros(now.shape, bool) if pen is None else np.asarray(qimage_to_pil_rgba(pen.image))[..., 3] > 0
+            seen.append((line.opacity * (1 - hide.mean() / 255), int((right & (now >= 170)).sum()), int((drawn & (hide > 0)).sum()),
+                         [layer.name for layer in canvas.layers]))
+
         def record(image, tag):
+            state["on"] = False
+            if tag.get("layer") == "清書":
+                state["goal"] = np.asarray(image.convert("L")).astype(int)
             out = draw(image, tag)
             if tag.get("layer") == "清書" and self.w._player().active():
-                names = [layer.name for layer in self.w.canvas.layers]
-                line = self.w._pro_live().get("線画")
-                seen.append((line.opacity if line is not None else None, names))
+                state["on"] = True
+                look()
             return out
         self.w.show_phase_work = record
+        canvas.replay_frame_changed.connect(look)
         with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("検品のテスト代替",))):
             self.draw("still life")
-        self.assertTrue(seen, "清書を筆で描く所を通っていない")
-        for opacity, names in seen:
-            self.assertIsNotNone(opacity)
-            self.assertLess(opacity, 1.0, "清書を筆で描く間、線画が濃いまま")
+        self.assertGreater(len(seen), 3, "清書を筆で描く所を通っていない")
+        self.assertGreater(int(state["right"].sum()), 500, "清書の始めに、線画の線が見えていない（丸ごと薄くした）")
+        self.assertEqual(1.0, seen[0][0], "筆を入れる前に線画を薄くした")
+        self.assertEqual(0, max(lost for _a, lost, _b, _n in seen), "描けていた線が、清書の途中で消えて見えた")
+        self.assertGreater(max(faded for _a, _l, faded, _n in seen), 500, "清書を筆で描く間、線画が濃いまま")
+        for _a, _l, _f, names in seen:
             self.assertLessEqual(names.count("清書"), 1, names)   # 工程のレイヤーと同じ名前を 2 枚並べない
+        line = self.w._pro_live().get("線画")
+        self.assertIsNone(line.mask, "描いている間だけの薄め（マスク）が残った")
         self.w._player().finish()
 
     def test_plus_pen_preview_never_displays_old_rough_or_colored_guides(self):
@@ -224,9 +247,9 @@ class PlusWindowTest(Flow):
             # 途中の絵はキャンバスに重ねない（覗く窓は外した）が、筆が通った所の色はキャンバスのレイヤーに
             # 塗られていく。前は筆の間ずっと下塗りの前の絵のままで、描き終わりに塗りが一度に出ていた。
             # 毎コマ、見えているキャンバスが変わるのは筆先の通った所だけで、工程の絵が先に置かれることは無い。
-            # 下の線画を隠すのは筆を入れる前に 1 度だけ（隠さないと、ずれた線と 2 本に見える）。筆はその絵から始める
+            # 下の線画も、筆が通った所から隠す。筆を入れる前に丸ごと隠すと、描けていた線がまとめて消えて見えた（B-822）
             previous = rgb(self.w.canvas.flatten())
-            self.assertEqual(previous.tobytes(), replay.before.tobytes())
+            self.assertEqual(previous.tobytes(), before.tobytes())
             changed = 0
             # 1 コマの間に筆が画素を置いた区切り。0.1.219 から、短い区切り（縁を 1 画素ずつなぞる筆）は続けて置いてから
             # 1 コマにまとめるので、1 コマで変わる所は最後の 1 区切りではなく、そのコマで置いた区切りを合わせた所になる

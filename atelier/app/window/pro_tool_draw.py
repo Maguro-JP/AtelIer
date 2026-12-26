@@ -54,6 +54,9 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         """工程を描き始めた（name）・描き終えたか止めた（None）。描き終えたときのキャンバスをタイムラプスに残す。
         前は工程の手本が届いた時点で手本を記録し、筆で描く前の絵がタイムラプスに入っていた"""
         if name is None:
+            player = self._pro_tool_queue.player
+            if not (player.stopped or player.error):
+                self._under_end()   # 止めた回は、止めた瞬間の見え方のまま残す
             from atelier.app.window.image_convert import qimage_to_pil
             self.recorder.add_presented(qimage_to_pil(self.canvas.flatten()))
         self._tool_progress(name)
@@ -243,7 +246,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             canvas.layers.append(live[pro.PAPER])
 
     def _tool_layer(self, kind: str, live: dict):
-        """kind のレイヤー（無ければ透明で立て、下の工程を薄くする）"""
+        """kind のレイヤー（無ければ透明で立てる。下の工程は、描きながら _under_begin が薄くする）"""
         from atelier.paint import hand_ink
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
@@ -251,19 +254,6 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         layer = live.get(kind)
         if layer is not None:
             return layer
-        earlier = pro.KINDS[:pro.KINDS.index(kind)]   # 分けたレイヤー（落ち影・トーン）も KINDS にある
-        for name, value in pro.FADE.get(kind, {}).items():
-            # 前の工程で薄くしたままの濃さのときだけ薄くする。利用者がレイヤーの欄で変えた濃さは残す（_pro_put と同じ決まり）
-            previous = 1.0
-            for stage in earlier:
-                if stage in live:
-                    previous = pro.FADE.get(stage, {}).get(name, previous)
-            if name in live and live[name].opacity == previous:
-                live[name].opacity = value
-                for mend in [k for k in live if k.startswith((f"{name}（直し", f"{name}（前"))]:   # 線の直しと、隠した前のレイヤーも一緒に薄くする
-                    if live[mend].opacity == previous:
-                        live[mend].opacity = value
-                self._hold_mended(name, live)
         # ラフ画とアタリは線画までの物。清書から後の工程に移るときに 1 回だけ隠す（消さない。確かめる間に隠して出すことはしない）
         from atelier.paint import pro_guard
         pro_guard.retire_sketches(live, kind)
@@ -274,6 +264,68 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         pro.insert_layer(canvas, pro.insert_at(canvas.layers, live, kind), layer)
         live[kind] = layer
         return layer
+
+    def _under_begin(self, kind: str, live: dict, layer, sample, job):
+        """kind を描く間、下の線の工程（pro.FADE）を、ペンの通った所のまわりから薄くする（under_fade）。レイヤーの不透明度を下げるのは、
+        描き終えたとき（_under_end）。前は描き始める 1 コマで丸ごと薄くし、描けていた線がまとめて消えたように見えた（B-820）"""
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.line_aim import lum
+        from atelier.paint.refine_ops import target_ink
+        from atelier.paint.under_fade import UnderFade
+        held = getattr(self, "_pro_under", None)
+        if held is not None and held[1] is not layer:
+            self._under_end()   # 前の工程を描き終える前に止めた回の分
+            held = None
+        if held is None:
+            if kind not in pro.FADE or getattr(layer, "under_done", False):
+                return
+            earlier = pro.KINDS[:pro.KINDS.index(kind)]   # 分けたレイヤー（落ち影・トーン）も KINDS にある
+            low = []   # [(工程の名前, レイヤー, 前の濃さ, 描き終わりの濃さ)]
+            for name, value in pro.FADE[kind].items():
+                # 前の工程で薄くしたままの濃さのときだけ薄くする。利用者がレイヤーの欄で変えた濃さは残す（_pro_put と同じ決まり）
+                previous = 1.0
+                for stage in earlier:
+                    if stage in live:
+                        previous = pro.FADE.get(stage, {}).get(name, previous)
+                if name in live and live[name].opacity == previous:
+                    # 線の直しと、隠した前のレイヤーも一緒に薄くする
+                    low += [(name, live[k], previous, value) for k in live
+                            if (k == name or k.startswith((f"{name}（直し", f"{name}（前"))) and live[k].opacity == previous]
+            if not low:
+                layer.under_done = True
+                return
+            fade = UnderFade(self.canvas, [(x, value / previous) for _name, x, previous, value in low], target_ink(sample),
+                             goal=lum(sample.convert("RGB")))
+            held = self._pro_under = (kind, layer, low, fade)
+        from PySide6.QtCore import QRect
+
+        def pixels(box):
+            import numpy as np
+            y0, y1, x0, x1 = box
+            return np.asarray(qimage_to_pil_rgba(layer.image.copy(QRect(x0, y0, x1 - x0, y1 - y0))))
+        if kind == "清書":
+            job.owed = held[3].owed
+        job.on_stroke = lambda op, fade=held[3]: fade.stroke(op, pixels)
+
+    def _under_end(self):
+        """工程を描き終えた。下の線の工程のレイヤーを、決まりの濃さにする（描いている間のマスクは外す）"""
+        held, self._pro_under = getattr(self, "_pro_under", None), None
+        if held is None:
+            return
+        _kind, layer, low, fade = held
+        fade.restore()
+        layer.under_done = True
+        live = self._run_layers()
+        for _name, x, previous, value in low:
+            if x.opacity == previous:   # 描いている間に利用者が変えた濃さは残す
+                x.opacity = value
+        for name in dict.fromkeys(name for name, *_ in low):
+            if name in live:
+                self._hold_mended(name, live)
+        self.canvas.rebuild()
+        if hasattr(self, "_refresh_layers"):
+            self._refresh_layers()
 
     @staticmethod
     def _hold_mended(name: str, live: dict):
@@ -331,36 +383,6 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         if not diff.any():
             return None
         return dilate(diff, self.LINE_MEND_GROW)
-
-    def _line_settle(self, kind: str, img, sample, previous, existing, added=None):
-        """線画・清書の直しの絵 sample から、描いてある線が 1〜2 画素揺れただけの所を外す（line_same）。返りは (前の手本, 今の手本)。
-        次の直しは、届いた絵ではなく、実際に描いた手本と比べる（届いた絵と比べると、小さな揺れが回ごとに積もって見落とす）"""
-        from hashlib import sha1
-        from atelier.paint import pro_layers as pro
-        if kind not in ("線画", "清書"):
-            return previous, sample
-
-        def key(pic):
-            return pic.size, sha1(pic.convert("RGB").tobytes(), usedforsecurity=False).digest()
-        shown = self.__dict__.setdefault("_pro_line_shown", {})
-        last = shown.get(kind)
-        if added is not None:
-            # 線を足すだけの回（影の斜線）は手本を替えない。描いた手本の覚えにだけ、足した線を写す
-            if last is not None and last[0] == key(added):
-                import numpy as np
-                from PIL import Image
-                from atelier.paint.tool_ops import rgb_on_white
-                now = rgb_on_white(sample)
-                put = (now != rgb_on_white(pro.fit(added, sample.size))).any(axis=2)
-                shown[kind] = (key(img), Image.fromarray(np.where(put[..., None], now, rgb_on_white(last[1])).astype(np.uint8)))
-            return previous, sample
-        if previous is not None and existing is not None and (existing[..., 3] > 0).any():
-            from PIL import Image
-            from atelier.paint.line_same import settle
-            previous = last[1] if last is not None and last[0] == key(previous) else pro.fit(previous, sample.size)
-            sample = Image.fromarray(settle(previous, sample))
-        shown[kind] = (key(img), sample)
-        return previous, sample
 
     def _added_onto(self, kind: str, live: dict, index: int, sample, plain, existing):
         """足す線（影の斜線）を描くレイヤーの番号と、同じ工程の見えている線（RGBA）。描くのは工程のレイヤー。直しのレイヤーの紙の色の
@@ -510,33 +532,23 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             plan = pro.stroke_ops(parts_tag, img.size, canvas.size_px(), tool, color=color) if parts_tag else None
             # ラフ画は消しゴムを使わない（描き重ねるだけ）。あとに清書が来る線画（印の draft_line）は初めの描き込みだけで終え、
             # 手本に合わせる描き足しの回は清書に任せる（draft_line_job。線画で清書しない）
-            previous, sample = self._line_settle(kind, img, sample, previous, None if fresh else existing, added)
             changed = self._line_mend_area(kind, previous, sample, existing) if not fresh and added is None else None
             gone = None
             if changed is not None:
-                from atelier.paint.line_mend_job import COVER_DONE, to_cover
-                from atelier.paint.refine_ops import target_ink
-                from atelier.paint.stroke_marks import dilate
-                # 覆うのは、直した所の中で今のレイヤーに描いてある線（前の直しのレイヤーの線も）のうち、今の手本の線でない所。
-                # 手本の線の差（target_ink）だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた
-                drawn = existing[..., 3] > 0
-                under = existing[..., 3].copy()   # 直しのレイヤーの下に見えている線の濃さ（工程のレイヤーと前の直しのレイヤー）
-                for name in [k for k in live if k.startswith(f"{kind}（直し")]:
-                    px = np.asarray(qimage_to_pil_rgba(live[name].image))
-                    ink, white = px[..., 3] > 0, px[..., :3].min(axis=2) >= 250
-                    drawn = (drawn | (ink & ~white)) & ~(ink & white)
-                    under = np.where(ink & white, np.where(px[..., 3] >= COVER_DONE, 0, under),
-                                     np.maximum(under, px[..., 3])).astype(np.uint8)
-                # 今の手本の線の隣 1 画素は、今の線の縁のにじみと見分けられないので、消えた線とみない（直しのレイヤーを立てるかは
-                # これで決める。線が 1 画素揺れただけの描き直しでレイヤーを増やさない）
-                now = target_ink(sample)
-                far = drawn & changed & ~dilate(now, 1)
-                gone = to_cover(far)
+                from atelier.paint.line_aim import lum, seen
+                from atelier.paint.line_mend_job import COVER_TOL, to_cover
+                # 今見えている線（工程のレイヤーと前の直しのレイヤー）の明るさ。直しのレイヤーの下に見える物
+                under = seen(existing)
+                for name in sorted((k for k in live if k.startswith(f"{kind}（直し") and live[k].visible), key=pro.rank):
+                    under = seen(np.asarray(qimage_to_pil_rgba(live[name].image)), under)
+                # 覆うのは、直した所の中で今見えている線が今の手本より暗い所のうち、手本の方が明るくなった所と、手本に線の無い所
+                # （手本の差だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた）。手本が変わらない線の、筆の
+                # 縁の太りだけの所は直しではないので入れない（線を足しただけの直しで、直しのレイヤーを増やさない）
+                goal, was = lum(sample), lum(pro.fit(previous, sample.size).convert("RGB"))
+                dark = changed & (goal - under > COVER_TOL)
+                gone = to_cover(dark & (goal - was > COVER_TOL))
                 if gone.any():
-                    # 直しのレイヤーを立てる回は、前の手本にだけ線があった画素を、今の線の隣でも覆う。消えた線そのものなので、
-                    # 覆わないと、消えた線・動いた線の縁が今の線の脇に残った（832×1216 の清書で、手本に無い暗い画素が 300。B-475）
-                    was = target_ink(pro.fit(previous, sample.size))
-                    gone = to_cover(far | (drawn & changed & was & ~now))
+                    gone = to_cover(dark)
             if gone is not None and gone.any():
                 # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの画素には
                 # 触らない（消しゴムが消してよいのは同じ工程がいま置いた誤りだけ。前の回の線を消すと出来ていた絵を壊した）。
@@ -566,8 +578,14 @@ class ProToolDrawMixin(ProAtariLinesMixin):
                 if (parts_tag or {}).get("draft_line"):
                     from atelier.paint.draft_line_job import DraftLineJob as make
                 job = make(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts, plan=plan, pace_x=pace_x)
+            if job.aim_line is None and kind in ("線画", "清書"):
+                # 薄い灰色の補足の線や、手本の紙の色の線が、描けている濃い線の上を通っても削らない（B-820）
+                from atelier.paint.line_aim import LineAim
+                job.aim_line = LineAim(sample.convert("RGB"))
+            self._under_begin(kind, live, live.get(kind, layer), sample, job)
             job.line_x = None if rounds is None else tool_motion.line_ratio(kind, speed_round)
             return index, job
+        self._under_end()   # 清書を描き終える前に止めた・失敗した回でも、色の工程では下の線を決まりの濃さにする
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md
         #   2026-12-05）。清書は色のレイヤーの下に置き、色で消えてよい。線を強調する画風は、描き終えたあとに一番上の
