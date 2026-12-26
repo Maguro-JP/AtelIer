@@ -11,11 +11,14 @@ NEAR = 4             # 線の縁を探す距離（同じ。私の推測）
 SOFT = 5.0           # 縁の幅がこれ以上ならぼけた縁（画素、短い辺 832 のとき。くっきりした線は 2〜4。私の推測）
 SOFTER = 1.6         # その絵の線の幅の中央の、これ倍以上であること（絵の全体が柔らかい絵では外さない。私の推測）
 FAINT = 3.0          # 縁の一番急な所の色の差（Lab、1 画素あたり）がこれより小さい線は、長くても物の縁とみない（私の推測）
+PALE = 3.5           # 一番急な所の色の差がこれより小さい縁を、淡い縁（木漏れ日、床と壁の影）とみる（巾木と窓の枠は 3.6〜11、床の影は 2.0〜3.4。私の推測）
+PALE_SHARE = 0.6     # 淡い縁とみるのは、その絵の線の急さの中央の、これ倍より緩いときだけ（私の推測）
 HARD = 8.0           # 一番急な所の色の差がこれ以上なら、くっきりした縁（ぼけた背景の縁は 7.6 まで。私の推測）
 DRAWN = 2.5          # 線の所が、両脇（NEAR 画素）よりこれ（Lab の L）以上暗ければ、元の絵に描かれた線とみて残す（私の推測）
 REACHES = 4.0        # 両端がくっきりした線からこの画素（短い辺 832 のとき）の内にある線は、くっきりした物の続きとして残す（私の推測）
 STRAIGHT = 0.06      # 両端を結ぶ直線からの離れが、両端の間のこの割合までを、まっすぐとみる（私の推測）
 LONG = 0.15          # これより長く（短い辺の割合）、色の差のある線は残す（私の推測）
+LONG_BEND = 0.15      # 長いぼけた線を残すのは、両端を結ぶ直線からの離れが、両端の間のこの割合までの物だけ（日だまりの縁は 0.22〜0.42。私の推測）
 
 
 def widths(reference, paths):
@@ -67,6 +70,39 @@ def blurred(got, known):
     return got is not None and bool(seen) and got[0] >= max(SOFT, SOFTER * statistics.median(seen)) and got[1] < HARD and got[3] < DRAWN
 
 
+def pale(got):
+    """淡い縁とみる線か（1 本の widths の値）。描かれた筋（両脇より暗い線）は、淡くても入れない"""
+    return got is not None and got[1] < PALE and got[3] < DRAWN
+
+
+def _pale_rooms(reference, lines, got, marks):
+    """線ごとの、人の外の淡い縁（壁と床に落ちた影、道の木漏れ日、遠くのぼけた枝葉）をなぞった線か。濃く引くと物の形に見える。
+    まっすぐで、両端が残す線か絵の端に届く物は、柔らかくても物の縁（黒板の枠の上の縁）なので入れない。
+    人の外と言えるのは、部位分けで分かるときだけ（色から分けた形は、背景と近い色の脚を背景に数える）"""
+    import statistics
+
+    from atelier.ai import trace_lines
+    steep = [g[1] for g in got if g]
+    if not steep:
+        return [False] * len(lines)
+    # 絵の全体が淡い絵（水彩のような絵）では、淡い縁も物の縁
+    usual = statistics.median(steep)
+    rooms = trace_lines._rooms(reference, lines)
+    keep = [mark or not (out and pale(g) and g[1] < PALE_SHARE * usual) for g, out, mark in zip(got, rooms, marks)]
+    if all(keep):
+        return [False] * len(lines)
+    held = _held(lines, keep, REACHES * max(1.0, min(reference.size) / 832), reference.size)
+    return [not k and not h for k, h in zip(keep, held)]
+
+
+def _bow(path):
+    """両端を結ぶ直線からの離れの最大の、両端の間に対する割合"""
+    import math
+    (ax, ay), (bx, by) = path[0][:2], path[-1][:2]
+    far = math.dist((ax, ay), (bx, by))
+    return max(abs((bx - ax) * (q[1] - ay) - (by - ay) * (q[0] - ax)) for q in path) / max(far, 1e-6) ** 2
+
+
 def _held(paths, keep, near, size):
     """線ごとに、離れた両端の片方が残す線（keep）から、もう片方も残す線か絵の端から、near 画素の内にある、まっすぐな線か。
     脚の輪郭の間に渡る、スカートの落ちた影の境は、両端が輪郭に届いていても丸みに沿って曲がるので、部屋の物の縁と分かれる"""
@@ -85,9 +121,7 @@ def _held(paths, keep, near, size):
             out.append(False)
             continue
         ends = [path[0][:2], path[-1][:2]]
-        (ax, ay), (bx, by) = ends
-        far = math.dist(*ends)
-        if max(abs((bx - ax) * (q[1] - ay) - (by - ay) * (q[0] - ax)) for q in path) > STRAIGHT * far * far:
+        if _bow(path) > STRAIGHT:
             out.append(False)
             continue
         on = tree.query(ends)[0] <= near
@@ -97,7 +131,7 @@ def _held(paths, keep, near, size):
 
 
 def sharp(reference, paths, major, size=None):
-    """ぼけた所の線を外した (道, 主の線の数)。paths は size（線画の紙）の座標。目・口などの印の線には触れない"""
+    """ぼけた所と、人の外の影の境の線を外した (道, 主の線の数)。paths は size（線画の紙）の座標。目・口などの印の線には触れない"""
     import statistics
     w, h = size or reference.size
     kx, ky = reference.width / w, reference.height / h
@@ -107,11 +141,15 @@ def sharp(reference, paths, major, size=None):
     if not known:
         return paths, major
     least = max(SOFT, SOFTER * statistics.median(known))
+    # 日だまりの丸い縁は、つながって長くなっても物の縁ではない。残す長い線は、生け垣の上の端や棚のような、まっすぐ渡る物だけ
     keep = [getattr(path, "mark", False) or g is None or g[0] < least or g[1] >= HARD or g[3] >= DRAWN
-            or (g[1] >= FAINT and g[2] > LONG * 832)
+            or (g[1] >= FAINT and g[2] > LONG * 832 and _bow(path) <= LONG_BEND)
             for path, g in zip(paths, got)]
     # 巾木や棚の縁のように、手前の物で区切られた短い線は、縁が柔らかくても物の形。ぼけた玉の輪は、くっきりした線の間を渡さない
     clear = [k and g is not None and g[0] < least for k, g in zip(keep, got)]
-    held = _held([[(p[0] * kx, p[1] * ky) for p in path] for path in paths], clear, REACHES * max(1.0, min(reference.size) / 832), reference.size)
+    at = [[(p[0] * kx, p[1] * ky) for p in path] for path in paths]
+    held = _held(at, clear, REACHES * max(1.0, min(reference.size) / 832), reference.size)
     keep = [k or (g is not None and g[1] >= FAINT and near) for k, g, near in zip(keep, got, held)]
+    shadow = _pale_rooms(reference, at, got, [getattr(path, "mark", False) for path in paths])
+    keep = [k and not s for k, s in zip(keep, shadow)]
     return [p for p, k in zip(paths, keep) if k], sum(keep[:major])

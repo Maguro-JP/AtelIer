@@ -1,5 +1,5 @@
 """線画が、線だけで形の分かる絵になるか。元の絵で続いている縁が線の途中で切れないこと、部屋の物の縁が灰色で残らないこと、
-鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733、B-743〜B-750）。
+鼻のような小さな線が消えないこと、目をなぞる所が本当の目に来ることを見る（B-721〜B-729、B-733、B-743〜B-750、B-790〜B-794）。
 
 どれも、元の絵に無い線と、影と光の境の線を足さないことと対で見る。"""
 import os
@@ -421,6 +421,104 @@ class RoomBesideTheOutlineTest(unittest.TestCase):
         wide = {x: 9.0 * p for x, _, p in outer["points"]}
         self.assertLessEqual(wide[150.0], 4.5)
         self.assertAlmostEqual(wide[300.0], 9.0)
+
+
+class CastShadowInTheRoomTest(unittest.TestCase):
+    """床に落ちた影や木漏れ日の淡い縁を、物の形のように濃く引かない（B-790）"""
+
+    def picture(self, floor):
+        image = Image.new("RGB", (832, 832), (222, 212, 200))
+        pen = ImageDraw.Draw(image)
+        pen.rectangle([0, 600, 500, 832], fill=floor)
+        for x in (200, 300, 640):
+            pen.line([(x, 100), (x, 780)], fill=(40, 30, 40), width=4)
+        image = image.filter(ImageFilter.GaussianBlur(1.0))
+        parts = np.zeros((832, 832), np.uint8)
+        parts[:, 600:] = 12
+        key = part_labels._key(image)
+        part_labels._SEG[key] = Image.fromarray(parts)
+        self.addCleanup(part_labels._SEG.pop, key, None)
+        return image
+
+    posts = [[(x, 110), (x, 770)] for x in (200, 300, 640)]
+
+    def test_the_edge_of_a_cast_shadow_goes_and_a_board_stays(self):
+        loose, held = [(20, 600), (150, 600)], [(203, 600), (297, 600)]
+        self.assertEqual(focus_lines.sharp(self.picture((210, 200, 188)), self.posts + [loose, held], 3)[0], self.posts + [held])
+        self.assertEqual(focus_lines.sharp(self.picture((120, 110, 100)), self.posts + [loose], 3)[0], self.posts + [loose])
+
+    def test_a_picture_that_is_pale_all_over_keeps_its_lines(self):
+        image = self.picture((210, 200, 188))
+        lines = [[(20, 600), (150, 600)], [(320, 600), (480, 600)]]
+        self.assertEqual(focus_lines.sharp(image, lines, 2)[0], lines)
+
+    def test_a_soft_pool_of_light_is_not_followed(self):
+        """日だまりの丸いぼけた縁は、つながって長くなっても残さない。まっすぐ渡るぼけた縁は残す"""
+        image = Image.new("RGB", (832, 832), (120, 110, 90))
+        pen = ImageDraw.Draw(image)
+        pen.ellipse([100, 100, 400, 400], fill=(230, 200, 120))
+        pen.rectangle([0, 600, 832, 832], fill=(230, 200, 120))
+        image = image.filter(ImageFilter.GaussianBlur(5))
+        pen = ImageDraw.Draw(image)
+        posts = [[(x, 450), (x, 580)] for x in (500, 600, 700)]
+        for a, b in posts:
+            pen.line([a, b], fill=(20, 20, 30), width=4)
+        t = np.linspace(0, np.pi, 60)
+        pool = [(250 + 150 * float(np.cos(v)), 250 + 150 * float(np.sin(v))) for v in t]
+        hedge = [(40.0, 600.0), (420.0, 600.0)]
+        self.assertEqual(focus_lines.sharp(image, posts + [pool, hedge], 3)[0], posts + [hedge])
+
+
+class PartsStayInTheirPlaceTest(unittest.TestCase):
+    """線の一部を替える処理が、替える所の外の輪郭を切らない（B-791、B-792）"""
+
+    EYES = {"left_eye": (240.0, 200.0), "right_eye": (160.0, 200.0)}
+
+    def test_new_bangs_do_not_cut_the_cheek_and_the_ear(self):
+        cheek = [(280.0, float(y)) for y in range(100, 301, 4)]
+        lock = [(200.0, float(y)) for y in range(100, 181, 4)]
+        tips = [(180.0, 180.0), (200.0, 160.0), (220.0, 180.0)]
+        ear = [(300.0, 200.0), (310.0, 180.0), (320.0, 200.0)]
+        kept, major = trace_lines.refringe([cheek, lock], [tips, ear], 1, self.EYES, (400, 400))
+        self.assertEqual(major, 1)
+        self.assertEqual(reach([[q[::-1] for q in p] for p in kept], 100, 300, 280), 1.0)
+        self.assertTrue(any(tuple(q) == (200.0, 160.0) for p in kept for q in p))
+        self.assertFalse(any(q[0] > 290 for p in kept for q in p))
+        self.assertFalse(any(abs(q[0] - 200) < 1 and q[1] < 150 for p in kept for q in p))
+
+    def test_only_a_hole_between_two_kept_ends_is_filled(self):
+        line = [(100.0, float(y)) for y in range(0, 201, 4)]
+        ends = [line[:20], line[30:]]
+        self.assertEqual(reach([[q[::-1] for q in p] for p in ends + trace_lines.unbroken([line], ends)], 0, 200, 100), 1.0)
+        self.assertEqual(trace_lines.unbroken([line], [line[:20]]), [])
+        self.assertEqual(trace_lines.unbroken([line], ends, [(80, 60, 120, 140)]), [])
+
+    def test_a_whole_eye_is_not_swapped_for_scraps(self):
+        """まぶたと瞳が長い線で取れている目は、大きくしたなぞりの切れ端に替えない。眉が無ければ足りていない"""
+        box = (100.0, 100.0, 184.0, 200.0)   # 目の間は 100
+        lid = [(float(x), 170.0) for x in range(105, 180, 3)]
+        scraps = [[(float(x), 172.0), (float(x) + 12, 178.0)] for x in range(105, 170, 15)]
+        brow = [(float(x), 130.0) for x in range(110, 170, 3)]
+        lock = [(140.0, float(y)) for y in range(102, 145, 3)]
+        self.assertTrue(trace_lines._enough([lid], scraps + [lock], box, 100.0))
+        self.assertFalse(trace_lines._enough([lid], scraps + [brow], box, 100.0))
+        self.assertFalse(trace_lines._enough(scraps, [lid], box, 100.0))
+
+
+class PupilTest(unittest.TestCase):
+    def test_the_measure_that_sees_the_pupils_is_used(self):
+        """顔の点で瞳孔が測れず、体の点で同じ瞳の瞳孔が測れたら、そちらを使う。違う所の瞳なら使わない（B-793）"""
+        from atelier.ai import phases
+        blank = [{"iris": (x, 100.0, 18.0, 24.0), "sparks": []} for x in (100.0, 200.0)]
+        seen = [dict(e, pupil_ring=(1, 2, 3, 4)) for e in blank]
+        off = [dict(e, iris=(e["iris"][0] + 20, *e["iris"][1:])) for e in seen]
+        self.assertIs(phases._with_pupils(blank, lambda: seen), seen)
+        self.assertIs(phases._with_pupils(blank, lambda: off), blank)
+        self.assertIs(phases._with_pupils(blank, lambda: None), blank)
+        self.assertIs(phases._with_pupils(seen, lambda: self.fail("測り直さない")), seen)
+        small = [{"iris": e["iris"]} for e in blank]
+        self.assertIs(phases._with_pupils(small, lambda: self.fail("測り直さない")), small)
+        self.assertIsNone(phases._with_pupils(None, lambda: self.fail("測り直さない")))
 
 
 if __name__ == "__main__":

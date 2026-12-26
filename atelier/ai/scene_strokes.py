@@ -939,6 +939,33 @@ def fit_close(strokes, close, bold=None):
     return out
 
 
+EYE_CLEAR = 0.08     # 目の線からこれ（目の幅の倍）より離れて通る線は、目の線と二重にならない（私の推測）
+
+
+def _beside_eyes(whole, cut, eyes):
+    """目の囲みの中で切られた線（cut）のうち、目の線に触れずに脇を通り抜ける所。目尻のすぐ外を下りる頬の輪郭が、囲みの角に
+    掛かっただけで切れ、顔の輪郭が目の高さで途切れた"""
+    import numpy as np
+
+    from atelier.ai import trace_lines
+    out = []
+    for run in trace_lines.unbroken(whole, cut):
+        at = np.asarray([q[:2] for q in run], float)
+        clear = True
+        for eye in eyes:
+            cx, cy, rx, ry = eye["iris"][:4]
+            a = np.linspace(0, 2 * np.pi, 48)
+            shapes = [np.stack([cx + rx * np.cos(a), cy + ry * np.sin(a)], 1)]
+            shapes += [np.asarray(line, float)[:, :2] for line in (eye["upper"], eye["lower"]) if len(line)]
+            shapes = np.concatenate(shapes)
+            far = np.hypot(at[:, None, 0] - shapes[None, :, 0], at[:, None, 1] - shapes[None, :, 1]).min(1)
+            inside = np.hypot((at[:, 0] - cx) / max(rx, 1e-6), (at[:, 1] - cy) / max(ry, 1e-6)) < 1
+            clear &= bool(((far > EYE_CLEAR * eye["width"]) & ~inside).mean() > 0.85)
+        if clear:
+            out.append(run)
+    return out
+
+
 def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None, even=False, close=None):
     """Trace the measured silhouettes with the app pen and explicit pressure.
     hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる。
@@ -948,7 +975,10 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
     close（trace_lines.close_up）を渡すと、目の線を顔の大きさに合う細さにする（ほかの線は fit_close が細くする）"""
     eyes = eye_strokes.for_ink(eyes)
     if eyes:
+        whole = paths
         paths, major_count = eye_strokes.cut_paths(paths, major_count, eyes, image.size)
+        beside = _beside_eyes(whole, paths, eyes)
+        paths, major_count = list(paths[:major_count]) + beside + list(paths[major_count:]), major_count + len(beside)
     if tool == "gpen":
         return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes, light=light, reference=reference, close=close)
     is_hair, root = _hair_of(paths, hair)

@@ -1042,6 +1042,19 @@ def _face_bad(res: dict) -> list[str]:
     return [f for f in res.get("bad", []) if not str(f).startswith("手")]
 
 
+def _with_pupils(eyes, again):
+    """eyes（顔の点から測った目）に瞳孔の縁が無ければ、again()（体の点から測り直した目）に両目ともあるときだけ、そちらを使う。
+    瞳の幅が 1 画素違うだけで瞳孔が読めたり読めなかったりし、点を替えただけで瞳の中が空の輪になった"""
+    if not eyes or all(e.get("pupil_ring") is not None for e in eyes) or any("sparks" not in e for e in eyes):
+        return eyes   # sparks の無い目は、瞳の中を見るには小さすぎる（測り直しても同じ）
+    other = again()
+    if not other or len(other) != len(eyes) or any(e.get("pupil_ring") is None for e in other):
+        return eyes
+    # 体の点は顔から外れることがあるので、同じ瞳を測っているときだけ
+    near = all(math.dist(a["iris"][:2], b["iris"][:2]) <= 0.25 * min(a["iris"][2:]) for a, b in zip(eyes, other))
+    return other if near else eyes
+
+
 def _inside(tried, img, mask):
     """直した絵を、囲みの中だけ採り、外は元の絵の画素のまま返す（外は 1 画素も変えない）"""
     from PIL import Image
@@ -2862,11 +2875,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if eyes is None and figure and prefer_quality:
             # 髪の束が目に触れた絵は、目が肌の穴にならず読めない。体の点の目の場所で、瞳の丸とまぶたの弧を測る（B-498）
             from atelier.person import eye_fit
-            eyes = eye_fit.measure(raw, line_points(raw))
+            eyes = _with_pupils(eye_fit.measure(raw, line_points(raw)), lambda: eye_fit.measure(raw, base_points(raw)))
         if figure and prefer_quality and not direct and not (cleanup and laid):
             # 前髪は、額の肌との境を毛先まで 1 続きの線で引く（なぞりは髪の中のむらを短く拾い、毛先の形を落とす。B-500）
             from atelier.person import bangs_lines
-            paths, major = bangs_lines.place(raw, paths, major, line_points(raw), eyes, draft.size)
+            traced, spots = paths, line_points(raw)
+            paths, major = bangs_lines.place(raw, traced, major, spots, eyes, draft.size)
+            if paths is not traced:
+                # 部品が替えてよいのは前髪の所だけ。目の脇の頬と耳の輪郭は、なぞった線のまま残す
+                from atelier.ai import trace_lines as _lines
+                kx, ky = draft.width / raw.width, draft.height / raw.height
+                paths, major = _lines.refringe(traced, paths, major, {k: (v[0] * kx, v[1] * ky) for k, v in spots.items()}, draft.size)
             # ぼけた背景の色の移り変わりをなぞった、形にならない輪と切れ端は引かない（B-501）
             from atelier.ai import focus_lines
             paths, major = focus_lines.sharp(raw, paths, major, draft.size)

@@ -367,6 +367,7 @@ CARRY_MOST = 2.0      # 1 つの端から延ばす長さの上限（割合、短
 CARRY_ALONE = 0.02    # ほかの線に届かない続きは、これより長いときだけ延ばす（割合、短い辺。私の推測）
 CARRY_NEAR = 2.5      # ほかの線からこの画素の内に来たら、そこへ届いたとみて止める（並んで走る 2 本目にしない。私の推測）
 CARRY_ROUND = 36      # 自分の線でも、端から道のりでこれ（画素）より離れた所へ戻ったら、輪が閉じたとみて止める（私の推測）
+CARRY_SOFT = 0.015    # ぼけた縁・淡い縁の上を、ほかの線に届くまで延ばす長さの上限（割合、短い辺。私の推測）
 CARRY_BEND = 0.25     # 1 画素ごとに、続きの向きへ寄せる割合（私の推測）
 CARRY_TURN, CARRY_TURN_RUN = 0.77, 10   # 人の絵で、この長さ（画素）の内に向きがこれ（cos、40 度）より曲がる続きは、照りや髪の隙間の先を回り込む所なので、曲がる前で止める（私の推測）
 
@@ -450,6 +451,23 @@ def _over_gaps(reference, lines):
         del out[j]
         used |= {(i, True), (i, False)}
     return [out[i] for i in sorted(out)]
+
+
+def _rooms(reference, lines):
+    """線ごとの、半分より多くが部位分けで人の外と分かる所か（部位分けの無い絵では、どれも偽）"""
+    import numpy as np
+
+    from atelier.ai import phase_tools as pt
+
+    labels = pt.parts_known(reference)
+    if labels is None or np.asarray(labels).shape != (reference.height, reference.width):
+        return [False] * len(lines)
+    outside = np.asarray(labels) == 0
+    out = []
+    for line in lines:
+        x, y = np.rint(np.asarray([p[:2] for p in line])).astype(int).T
+        out.append(bool(outside[y.clip(0, outside.shape[0] - 1), x.clip(0, outside.shape[1] - 1)].mean() > 0.5))
+    return out
 
 
 def _carry_on(reference, lines, scene=False):
@@ -553,10 +571,14 @@ def _carry_on(reference, lines, scene=False):
     found = [f for f in found if len(f[2]) >= 2 and (f[3] or len(f[2]) >= CARRY_ALONE * unit)]
     if found:
         from atelier.ai import focus_lines
-        # ぼけた背景の色の移り変わりは、続いていても物の線にならない（くっきりした縁の続きで、ほかの線まで届く短い物は、柔らかくても残す）
+        # ぼけた色の移り変わり（玉ぼけ、日だまりの縁、床の影、布の照り）は、続いていても物の線にならない。くっきりした縁の先の、
+        # ほかの線まであと少しの所だけは、柔らかくても届かせる。人の外では、淡い縁（木漏れ日、壁と床の影）の先へも延ばさない
         known, ahead = focus_lines.widths(reference, lines), focus_lines.widths(reference, [f[2] for f in found])
-        found = [f for f, g in zip(found, ahead) if not ((not f[3] or 2 * len(f[2]) > len(dense[f[0]])) and focus_lines.blurred(g, known)
-                                                          or focus_lines.blurred(known[f[0]], known))]
+        near = CARRY_SOFT * unit
+        room = _rooms(reference, [f[2] for f in found]) if not scene else [False] * len(found)
+        found = [f for f, g, out_ in zip(found, ahead, room) if not (
+            focus_lines.blurred(known[f[0]], known) or (focus_lines.blurred(g, known) and (not f[3] or len(f[2]) > near))
+            or (out_ and focus_lines.pale(g) and (not f[3] or len(f[2]) > near)))]
         if not scene:
             # ぼけた線（このあと focus_lines.sharp が外す）へはつながない。鼻筋の陰の境が、鼻の先の短い線と 1 本になって残った
             soft = {i for i, g in enumerate(known) if focus_lines.blurred(g, known)}
@@ -593,6 +615,11 @@ CLOSER_BROW = 0.25            # 目より上で、これ（目の間の倍）よ
 CLOSER_MOUTH = (0.65, 0.40, 0.25)   # 口の囲みの、目の間の真ん中から下への距離と、中心から縁まで（横、縦。目の間の倍。私の推測）
 CLOSER_BESIDE = 2.5    # 替えない線からこの画素の内を並んで走る、大きくしてなぞった線は、2 本目として引かない（私の推測）
 CLOSER_LOST = 4.0     # 大きくしてなぞったどの線からも、これ（画素）より離れている元の線は、拾えなかった別の線とみる（私の推測）
+CLOSER_IRIS = 0.24     # 目の中心から、瞳とまぶたの形がある所の縁まで（横。目の間の倍。私の推測）
+CLOSER_SURE = 0.3      # これ（目の間の倍）より長く続く線を、まぶた・瞳・眉の形になっている線とみる（私の推測）
+CLOSER_ENOUGH = 0.8    # 元のなぞりの長い線が、大きくしたなぞりのこれ倍あれば足りている（私の推測）
+CLOSER_BROWS = 0.5     # これ（目の間の倍）より長い、横に渡る線を眉とみる（私の推測）
+CLOSER_WHOLE = 0.3     # 囲みから出る所がこれ（目の間の倍）より短い線は、縁で切らない（私の推測）
 MOUTH_GAP = 0.2          # 口の線の切れ目としてつなぐ長さの上限（2 つの目の間の倍。私の推測）
 MOUTH_CORNER = 15.0    # 口の端の点とみる、上下の肌との明るさの差（私の推測）
 MOUTH_WIDE = 0.4         # 口の端の点までつなぐ長さの上限（2 つの目の間の倍。口の幅ほど。筋があることは肌と比べて確かめる。私の推測）
@@ -636,6 +663,37 @@ def _split_at(path, boxes, inside):
     if not any(keep):
         return []
     return [([tuple(q) for q in dense[i:j]], i > 0, j < len(dense)) for i, j in _runs(np.array(keep)) if j - i >= 2]
+
+
+def _enough(lines, fine, box, apart):
+    """元の大きさのなぞり（lines）で、目の囲み（box）の形が足りているか。まぶたと瞳が長い線で取れている目を、大きくしたなぞり（fine）の
+    短い線に替えると、画素の粗い絵では、まぶたと瞳の丸が斜めの切れ端の絡まりになった。大きくしたなぞりだけが拾った、横に渡る長い線
+    （眉。縦の線は前髪の筋）が 1 本でもあれば、足りていない"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    def runs(paths, zone, least=CLOSER_SURE):
+        found = [_dense(run) for p in paths for run, _, _ in _split_at(p, [zone], True)]
+        return [run for run in found if len(run) > least * apart]
+    x, y = (box[0] + box[2]) / 2, box[3] - CLOSER_EYE[2] * apart
+    core = (x - CLOSER_EYE[0] * apart, y - CLOSER_EYE[2] * apart, x + CLOSER_EYE[0] * apart, box[3])
+    if sum(map(len, runs(lines, core))) < CLOSER_ENOUGH * sum(map(len, runs(fine, core))):
+        return False
+    near = cKDTree([q[:2] for p in lines for q in _dense(p)])
+    across = [run for run in runs(fine, box, CLOSER_BROWS) if abs(run[-1][0] - run[0][0]) > abs(run[-1][1] - run[0][1])]
+    return all((near.query(np.asarray(run)[:, :2])[0] <= CLOSER_LOST).mean() > 0.5 for run in across)
+
+
+def _whole_or_split(path, boxes, reach):
+    """囲みの中が半分より多く、囲みの外へ出る所が reach より短い線は、切らずに 1 本のまま返す。ほかは _split_at と同じ。まぶたの線は
+    囲みの段（目の高さ）のちょうど上を渡るので、縁で切ると 1 本のまぶたが短い切れ端に割れた"""
+    runs = _split_at(path, boxes, True)
+    if not runs or not (runs[0][1] or runs[0][2]):
+        return runs
+    out = [len(run) for run, _, _ in _split_at(path, boxes, False)]
+    if max(out, default=0) <= reach and sum(len(run) for run, _, _ in runs) > sum(out):
+        return [(path, False, False)]
+    return runs
 
 
 def close_up(points, eyes, size, paper=None):
@@ -732,12 +790,16 @@ def closer(reference, lines, major, boxes):
     k = CLOSER_ZOOM
     part = reference.convert("RGB").crop((x0, y0, x1, y1)).resize(((x1 - x0) * k, (y1 - y0) * k), Image.BICUBIC)
     fine, _ = paths(part, scale=1)   # もう大きくしてあるので、絵の端で小さく切れた囲みも重ねて大きくしない
-    fine = [type(p)(((q[0] + 0.5) / k - 0.5 + x0, (q[1] + 0.5) / k - 0.5 + y0) for q in p) for p in fine]
+    # 元の大きさへ戻してから、線の合わせ直しをもう一度掛ける。大きくした絵の 0.6 画素は元の 0.3 画素なので、画素の段がそのまま線に残り、
+    # 前髪・頬・耳がぎざぎざの線になった
+    fine = [type(p)(fit([((q[0] + 0.5) / k - 0.5 + x0, (q[1] + 0.5) / k - 0.5 + y0) for q in p])) for p in fine]
     least = CORE_LEAST / k
     # 口の囲みの縁を横切る線（あご・マフラーの縁・髪）は口の線ではないので、元のまま残す。目の囲みでは、まぶたや瞳が
     # 顔や髪の線と 1 本につながってなぞられているので、縁で切って替える
     mouth = boxes[-1:]
-    eyes, apart = _eye_parts(boxes[:-1])
+    apart = max(b[2] - b[0] for b in boxes[:-1]) / (2 * CLOSER_EYE[0])
+    asked = [b for b in boxes[:-1] if not _enough(lines, fine, b, apart)]
+    eyes = _eye_parts(asked)[0] if asked else []
     roof = min(b[3] for b in boxes[:-1]) - 2 * CLOSER_EYE[2] * apart   # 目の形がある所の上の端（2 つの目の高い方）
     boxes = eyes + mouth
     passing = set()
@@ -749,7 +811,7 @@ def closer(reference, lines, major, boxes):
     kept = cKDTree(np.asarray(kept)) if kept else None
     inner = []
     for p in fine:
-        for run, start, end in _split_at(p, boxes, True):
+        for run, start, end in _whole_or_split(p, boxes, CLOSER_WHOLE * apart):
             length = sum(math.dist(a, b) for a, b in zip(run, run[1:]))
             if length < CLOSER_BROW * apart and all(q[1] < roof for q in run):
                 continue   # 目より上の短い切れ端（前髪の中の筋）。眉はこれより長い
@@ -775,6 +837,7 @@ def closer(reference, lines, major, boxes):
             return cut
         dense = np.asarray([q[:2] for q in _dense(p)])
         keep = ~np.array([any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in boxes) for x, y in dense])
+        keep &= traced.query(dense)[0] > CLOSER_BESIDE   # 囲みの縁で切らなかった線が、外でも同じ所を引いている
         for a, b in _runs(~keep & (dense[:, 1] < roof)):
             if (traced.query(dense[a:b])[0] > CLOSER_BESIDE).mean() > 0.5:
                 keep[a:b] = True
@@ -807,8 +870,97 @@ def closer(reference, lines, major, boxes):
                 if math.dist(to[:2], tip) <= CLOSER_SNAP:
                     run = run + [tuple(to[:2])] if at_end else [tuple(to[:2])] + run
             (first if i < major else second).append(type(p)(run))
+    # 頬・耳・前髪の束のように囲みを通り抜ける 1 本の線は、大きくしたなぞりが拾わなかった所で穴にしない
+    lids = [((b[0] + b[2]) / 2 - CLOSER_IRIS * apart, roof, (b[0] + b[2]) / 2 + CLOSER_IRIS * apart, b[3]) for b in asked]
+    second += unbroken(lines, first + second + [p for p, _, _ in inner], lids)
     # 目と口の線は印を付け、主の線の濃さのまま一番細いペンで引く
     return first + second + [ClosePath(p) for p, _, _ in inner], len(first)
+
+
+def within(before, after, major, box):
+    """after（before の一部を替えた道）のうち、替えた所を box の中だけにした (道, 主の線の数)。box の外では before の線を残す。
+    前髪の毛先を測る部品は、肌と髪の境をたどるので、目の脇まで見ると、耳と頬の輪郭まで毛先として引き直して切った"""
+    same = {id(p) for p in before}
+    kept = {id(p) for p in after}
+    out = []   # (主の線か, 道)
+    for i, path in enumerate(after):
+        if id(path) in same:
+            out.append((i < major, path))
+            continue
+        out += [(i < major, type(path)(run)) for run, _, _ in _split_at(path, [box], True)]
+    first = [p for m, p in out if m]
+    second = [p for m, p in out if not m]
+    ends = [q for p in first + second if id(p) not in same for q in (p[0], p[-1])]
+    for path in before:
+        if id(path) in kept:
+            continue
+        for run, start, end in _split_at(path, [box], False):
+            run = [tuple(q[:2]) for q in run]
+            if len(run) < 2:
+                continue
+            for cut, at_end in ((start, False), (end, True)):
+                tip = run[-1 if at_end else 0]
+                to = min(ends, key=lambda q: math.dist(q[:2], tip)) if cut and ends else None
+                if to is not None and 0 < math.dist(to[:2], tip) <= CLOSER_SNAP:
+                    run = run + [tuple(to[:2])] if at_end else [tuple(to[:2])] + run
+            second.append(type(path)(run))
+    return first + second, len(first)
+
+
+def refringe(before, after, major, points, size):
+    """前髪を引き直した道（after）を、前髪の所だけに収めた (道, 主の線の数)。points と size は道と同じ紙の座標。目の点が無い絵では
+    after のまま"""
+    box = brow_box(points, size)
+    if box is None:
+        return after, major
+    kept, first = within(before, after, major, box)
+    return kept + unbroken(before, kept), first
+
+
+def brow_box(points, size):
+    """前髪を引き直してよい囲み（目の高さから上、両目の外の端まで）。点がそろわない絵では None"""
+    a, b = (points or {}).get("left_eye"), (points or {}).get("right_eye")
+    if a is None or b is None:
+        return None
+    gap = math.dist(a[:2], b[:2])
+    left, right = min(a[0], b[0]) - CLOSER_EYE[0] * gap, max(a[0], b[0]) + CLOSER_EYE[0] * gap
+    return (max(0.0, left), 0.0, min(size[0] - 1.0, right), float(max(a[1], b[1])))
+
+
+def unbroken(before, after, skip=()):
+    """before の線のうち、両側は after の線に残っているのに、途中だけどの線も通らなくなった所を、元の道のまま返す。
+    線の一部を替える処理は、替えた先が拾わなかった所で 1 本の輪郭を切る。skip の囲みの中（目の形のように、作り直した所）は戻さない"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    if not before or not after:
+        return []
+    drawn = cKDTree(np.concatenate([np.asarray([q[:2] for q in _dense(p)]) for p in after if len(p) >= 2]))
+    out = []
+    for path in before:
+        if len(path) < 2:
+            continue
+        dense = np.asarray([q[:2] for q in _dense(path)])
+        far = drawn.query(dense)[0]
+        lost = far > CLOSER_BESIDE
+        if not lost.any() or lost.all():
+            continue
+        shut = math.dist(dense[0], dense[-1]) < 2.0
+        for a, b in _runs(lost):
+            if b - a < 2 or ((a == 0 or b == len(dense)) and not shut):
+                continue
+            run = dense[a:b]
+            if any(((run >= s[:2]) & (run <= s[2:])).all(1).mean() > 0.5 for s in skip):
+                continue
+            # 残っている線に触れる所まで、両側へ延ばす
+            while a > 0 and far[a] > 1.0 and far[a - 1] <= far[a]:
+                a -= 1
+            while b < len(dense) and far[b - 1] > 1.0 and far[b] <= far[b - 1]:
+                b += 1
+            run = [tuple(map(float, q)) for q in dense[a:b]]
+            ends = [tuple(map(float, drawn.data[drawn.query(q)[1]])) for q in (run[0], run[-1])]
+            out.append([ends[0]] + run + [ends[1]])
+    return out
 
 
 @figure.part("trace_lines.mouth_lines")
