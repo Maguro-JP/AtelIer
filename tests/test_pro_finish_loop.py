@@ -308,15 +308,28 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertEqual([], [m for m in log if any(b in m for b in back)])
 
     def test_pro_finish_mends_a_broken_hand_that_the_check_reports(self):
-        """仕上げの手本合わせが手を崩したら、手の囲みの中を元の絵の色で 1 回塗り重ね、測り直した検品が崩れを外す"""
+        """仕上げの手本合わせが手を崩したら、手の囲みの中を元の絵の色で 1 回塗り重ね、測り直した検品が崩れを外す。
+        潰した所は計算のすぐ後にも塗り重ねるので（下の試験）、ここではその見つけ方を外し、検品が読んだ崩れだけで直ることを見る"""
+        from atelier.ai import base_paint
         hands = []
-        log = self.run_pro(hands=hands)
+        with mock.patch.object(base_paint, "pushed_away", return_value=None):
+            log = self.run_pro(hands=hands)
         self.assert_finished_without_repeating(log)
         self.assert_never_goes_back(log)
         checks = [h[1] for h in hands if h[0] == "check" and h[1] is not None]
         self.assertTrue(any(g > HAND_GAP for g in checks), f"検品が手の崩れを 1 度も出していない: {checks}")
         self.assertEqual(1, len([m for m in log if "「仕上げ」" in m and "塗り重ねました" in m]), log[-20:])
         self.assertLessEqual(checks[-1], HAND_GAP, f"直したあとの検品にまだ手の崩れが出ている: {checks}")
+
+    def test_pro_finish_paints_over_a_hand_it_broke_before_any_check(self):
+        """仕上げの手本合わせが崩した手は、検品を待たずに塗り重ねる。検品は、崩れた手を 1 度も見ない（B-837）"""
+        hands = []
+        log = self.run_pro(hands=hands)
+        self.assert_finished_without_repeating(log)
+        self.assert_never_goes_back(log)
+        self.assertTrue(any(h[0] == "smear" and h[1] for h in hands), "手を崩していない")
+        self.assertEqual(1, len([m for m in log if "「仕上げ」の計算（手本合わせ）でつぶれた所を" in m]), log[-20:])
+        self.assertLessEqual(max(h[1] for h in hands if h[0] == "check" and h[1] is not None), HAND_GAP)
 
     def test_pro_finish_does_not_redo_a_fix_that_broke_a_hand(self):
         """直しや工程が手を壊したとき、壊した理由（壊れた手の囲み）を渡し、その囲みだけを前の絵へ戻して採る（B-421）。

@@ -751,6 +751,9 @@ def _same_place(a, b) -> bool:
     return inside(a, b) or inside(b, a)
 
 
+LOST_PART = "元の絵にあった形が見つからない"   # 塗り以降の絵で、元の絵で見つかっていた手・足・顔が見つからなくなった（B-837）
+
+
 def _nearest_box(parts, box):
     """囲み box に真ん中が一番近い手・足・顔の枠。重なって写ったもう片方の手を、同じ手と数えないために 1 つだけを選ぶ"""
     def away(b):
@@ -1670,6 +1673,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ref = shade_reference()
         return ref is not None and not line_art and not only_draw and "下塗り" in (st.get("layers") or {})
 
+    def taken_away(img, box):
+        """アタリで消した物の所か（囲みの半分以上）。消した手・足は、見つからなくて正しい"""
+        removed = st.get("removed")
+        return removed is not None and _share(removed.convert("L").resize(img.size).crop(tuple(int(v) for v in box))) >= 0.5
+
     def base_hands():
         """元の絵の手・足・顔の読み。元の絵が替わるまで使い回す"""
         raw = shade_reference()
@@ -1681,7 +1689,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def through_base(img, hr):
         """塗り以降の絵の手・足・顔の読み hr のうち、元の絵とほぼ同じ画素の所は、元の絵の読みにそろえる。指の数の読みは、同じ手でも
         周りの数画素の差で揺れ、元の絵と同じになった手を「新しい崩れ」と読んで、崩れていた前の絵へ戻していた（B-831）。
-        元の絵と違う所は、読んだとおりに返す"""
+        元の絵と違う所は、読んだとおりに返す。元の絵で見つかっていたのに見つからなくなった所は、崩れ（LOST_PART）として足す"""
         ref = shade_reference()
         if ref is None or img is None or img is ref or not over_base() or ref.size != img.size:
             return hr
@@ -1689,13 +1697,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         was = base_hands()
         if not was.get("readable"):
             return hr
-        out, took = dict(hr), False
+        out, took, finishing = dict(hr), False, plan.done() or names[plan.current()["phase"]] == "仕上げ"
         for key in ("hands", "feet", "faces"):
             now = list(hr.get(key) or [])
             for part in was.get(key) or []:
-                if not part.get("box") or not part.get("seen", True) or not base_paint.same_place(img, ref, part["box"]):
+                if not part.get("box") or not part.get("seen", True):
                     continue
                 same = [p for p in now if p.get("box") and _same_place(tuple(p["box"]), tuple(part["box"]))]
+                if not base_paint.same_place(img, ref, part["box"]):
+                    if not same and not taken_away(img, part["box"]):
+                        # 元の絵で見つかっていた所が、違う絵になって見つからない。直ったのではなく読めなくなった物なので、崩れとして残す（B-837）
+                        # 塗る前から崩れていた所は、仕上げの前の平らな塗りでは元の崩れのまま数え、塗り重ねる理由にはしない（形は変わらない）
+                        took, had = True, list(part.get("bad") or [])
+                        lost = [("顔: " if key == "faces" else "") + LOST_PART] if finishing or not had else []
+                        now.append({**part, "bad": had + lost})
+                    continue
                 if len(same) == 1 and (same[0].get("bad") or []) == (part.get("bad") or []):
                     continue
                 took = True
@@ -1757,10 +1773,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             found += px
         return img, found
 
-    def kept_pixels(img):
-        """塗り重ねで変えない画素（直し・赤ペンで変えた所、アタリで消した物）と、線を強調する画風の清書の線の画素。無ければ None"""
+    def kept_pixels(img, mended=True):
+        """塗り重ねで変えない画素（直し・赤ペンで変えた所、アタリで消した物）と、線を強調する画風の清書の線の画素。無ければ None。
+        mended が偽なら、直しで変えた所は守らない"""
         from numpy import asarray
-        removed, hold = st.get("removed"), st.get("mended")
+        removed, hold = st.get("removed"), st.get("mended") if mended else None
         hold = hold if hold is not None and hold.shape == (img.height, img.width) else None
         if removed is not None and removed.getextrema()[1] != 0:
             gone = asarray(removed.convert("L").resize(img.size)) > 0
@@ -1768,13 +1785,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line = (st.get("layers") or {}).get("清書")
         return hold, pt.line_pixels(line) if strong_lines and line is not None and line.size == img.size else None
 
-    def paint_over(img, boxes, area=None):
+    def mend_crushed(before, img, what, toward=False):
+        """仕上げの計算 what（before から img を作った物）が潰した形だけを、元の絵の色で塗り重ねる。返すのは直した絵。潰した所が無ければ img そのもの。
+        画風の筆は元の絵に無い色を置くので、元の絵との色の差では決めない。元の絵へ寄せるだけの計算（toward）は、遠ざかった所が壊れた所。
+        筆と網点は、元の絵にある線と縁が消えた所が壊れた所（base_paint.crushed）。検品が読めたかには頼らない（B-837）"""
+        ref = shade_reference()
+        if before is None or img is None or img is before or not over_base() or not (before.size == img.size == ref.size):
+            return img
+        from atelier.ai import base_paint
+        area = (base_paint.pushed_away if toward else base_paint.crushed)(before, img, ref)
+        if area is None:
+            return img
+        out, px = paint_over(img, None, area, within=base_paint.touched(before, img))
+        if px:
+            gate_log.append({"where": f"「仕上げ」の計算（{what}）", "why": [], "painted": px})
+            say(f"「仕上げ」の計算（{what}）でつぶれた所を、元の絵の色で塗り重ねました（{px} 画素）")
+        return out
+
+    def paint_over(img, boxes, area=None, within=None, mended=True):
         """元の絵の色で塗り重ねる（base_paint.repaint）。下塗りのレイヤーにも同じ所を塗る。boxes も area も None なら、
         絵の全体から崩れた所を拾う"""
         from atelier.ai import base_paint
-        ref, (hold, ink) = shade_reference(), kept_pixels(img)
+        ref, (hold, ink) = shade_reference(), kept_pixels(img, mended)
         i = plan.current()["phase"] if not plan.done() else n - 1
-        out, px = base_paint.repaint(img, ref, boxes, hold, ink, area, fine=names[i] in ("明暗", "ハイライト", "仕上げ"))
+        out, px = base_paint.repaint(img, ref, boxes, hold, ink, area, fine=names[i] in ("明暗", "ハイライト", "仕上げ"), within=within)
         if px and names[i] == "下塗り":
             st["layers"] = {**st["layers"], "下塗り": base_paint.repaint(st["layers"]["下塗り"], ref, boxes, hold, None, area)[0]}
             st["layers"]["下塗り"].save(keep / f"layer-{4 + 1:02d}-下塗り.png")
@@ -3694,6 +3728,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             labels = pt.parts(raw)
             fixed, restored = reference_restore.toward_reference(raw, img, labels=labels, keep=detail_keep(img))
             if restored:
+                fixed = mend_crushed(img, fixed, "手本合わせ", toward=True)
                 guide = raw if raw.size == img.size else raw.convert("RGB").resize(img.size, Image.Resampling.LANCZOS)
                 kept = admit(img, fixed, "仕上げの手本合わせ", ref=guide)
                 if kept is img:
@@ -3702,7 +3737,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     say(f"前の工程で手本から崩れた目・指・縁を、手本に寄せて戻しました（{restored} 画素）")
                     img = kept
         out, toned = tone_pattern(img)
-        if not toned:
+        if toned:
+            out = mend_crushed(img, out, "網点")
+        else:
             out = img   # 何も足さなかった回は前の絵そのものを返す（工程の出口は、入り口の絵と同じ物なら窓へ渡し直さない）
         # 頼みの網点は利用者が頼んだ柄。点の柄は物差しでは斑点に見えるので、工程の出口の門では比べない
         return {"image": out, "shown": out, "numbers": {"restored_px": restored, "tone": bool(toned)}, "gate": False,
@@ -4986,7 +5023,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if drawn is not None and any(items.item_of(f) == item for f in parts_of(drawn)):
                 return []   # 線画で直しきれずに持ち越した崩れ。線画へ戻しても消えないので、清書の線を崩さずに残った崩れにする
             if regs and k == 0 and drawn is not None:
-                return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "region_reference", "regions": regs})]
+                return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "region_reference", "regions": regs, "ref": "line"})]
             return []
         if item in items.REGION_ITEMS and res.get("regions"):
             # 枠は項目の種類で絞る。絞らないと手の直しに足の枠まで入り、同じ枠を
@@ -5745,10 +5782,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def model_parts_at(i):
         """手・足・顔の囲みを模型で描き直してよい工程か（Pro）。線画と色の工程（下塗りから仕上げの前まで）。清書は線の太さ・色・
-        きれいさだけを変える工程なので描き直さず、崩れた囲みを線画の形へ戻す（mends_for の region_reference）"""
+        きれいさだけを変える工程なので描き直さず、崩れた囲みを線画の形へ戻す（mends_for の region_reference の ref="line"）。
+        元の絵がある回の塗り以降も描き直さない（over_base）"""
         if not prefer_quality or line_art or not 0 <= i < n - 1:
             return False
-        return names[i] == "線画" or ("下塗り" in names and i >= names.index("下塗り"))
+        return names[i] == "線画" or ("下塗り" in names and i >= names.index("下塗り") and not over_base())
 
     def queue_fix(i, item, flaws, res, k, why=None):
         """崩れを囲みの中だけで直す工程と、その項目の確かめ直しを差し込む。囲めない・手を替え尽くした崩れは、
@@ -7335,6 +7373,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             op, before, ref, reserve=reserve_paper, conservative=retry,
                         )
                         candidate, _kept_lines = keep_guarded_lines(i, before, candidate)
+                        if strokes:
+                            candidate = mend_crushed(before, candidate, op.label)
                         out = admit(before, candidate, op.label, skip=LINE_SKIP if op.key in ("hard", "tint") else ())
                         if strokes and out is not before and out.tobytes() != before.tobytes():
                             st["image"] = out  # 門（admit）が採用した仕上げの絵
@@ -7527,6 +7567,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     how = s.get("how") or {}
                     op = how.get("op")
                     k = int(s.get("k", 0))
+                    if (i > LATE_FROM + 1 and item in items.REGION_ITEMS and how.get("regions") and over_base()
+                            and (op == "region_reference" or (op is None and how.get("mask") == "regions"))):
+                        # 0.2.24 までの途中保存に残る、塗り以降の手・足・顔の直し（手本の画素へ戻す直しと、模型の描き直し）。今は計画に
+                        # 足さない。どちらも、その囲みを元の絵の色で塗り重ねる直しとして続ける。線画の形へ戻すと、塗った絵に線だけの紙が
+                        # 貼られて残った（B-838）
+                        op, how = "region_reference", {"op": "region_reference", "regions": how["regions"], "ref": "base"}
                     if not prefer_quality and op == "erase_detached" and how.get("regions") and pt.detached_erasure_mask(cur) is None:
                         # 消せる欠片が無い（離れた物は全部、部位かもしれない大きさ）。
                         # 同じ消す直しを繰り返さず、囲みの描き直しに切り替える
@@ -7576,7 +7622,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                      "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す",
                                      "restore_perspective": "遠近の線を戻す", "hand_ghost": "指の間の薄い描き跡を除く",
                                      "join_lines": "途切れた線をつなぐ",
-                                     "flip_face": "顔の左右を直す", "region_reference": "線画の形へ戻す"}[op]
+                                     "flip_face": "顔の左右を直す",
+                                     "region_reference": "線画の形へ戻す" if how.get("ref") == "line" else "元の絵の色で塗り重ねる"}[op]
                         tried_key = None
                         if cur is not None and i > LATE_FROM + 1 and over_base():
                             import hashlib
@@ -7593,7 +7640,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             mask = _box_mask(cur.size, boxes)
                             raw_ref = (st.get("base") or {}).get("image")
                             tried, _hit = cur, 0
-                            if op == "region_reference":
+                            if op == "region_reference" and how.get("ref") != "line":
+                                say("崩れた手・足・顔の囲みの中を、元の絵の色で塗り重ねています: " + "、".join(s.get("flaws", [])[:3]))
+                                # 前の版の途中保存は、線画を直した跡も「直した所」に持っている。守ると、崩れた手のその画素だけが残った
+                                tried, _hit = paint_over(cur, boxes, mended=False) if over_base() else pt.restore_boxes_from_reference(cur, raw_ref, boxes)
+                            elif op == "region_reference":
                                 # 清書で崩れた囲みを、形を直しきった線画の画素へ戻す（清書は形を変えない）
                                 raw_ref = (st.get("layers") or {}).get("線画")
                                 say("清書で崩れた手・足・顔の囲みの中を、線画の形へ戻しています: " + "、".join(s.get("flaws", [])[:3]))
@@ -7830,7 +7881,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 fixes += 1
                                 moved.add(tkey(i, item))
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
-                                note_mend(cur, tried)
+                                if how.get("ref") != "base":   # 元の絵の色で塗り重ねた所は、守る直しではない
+                                    note_mend(cur, tried)
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if op == "rotate":
                                     st["horizon_rotation"] = st.get("horizon_rotation", 0.0) + angle

@@ -13,6 +13,10 @@ FAR_LOST = 60   # 囲みの外で、形が消えたとみる差。5 枚の普通
 NEAR = 1     # 明暗から後で、置いた色の周りの、元の絵と違うとみる差。明暗を終えた面は元の絵との差が 1 までなので、壊れていない面へは広がらない
 CORE = 4     # 形が消えたとみる固まりの芯（縁を 1 画素ずつ削って残る画素の数）。面をまとめた縁の細い違いは芯が残らず、
 #              消えた指 1 本は 142、消えた目は 148 残った。小さすぎて拾っても、元の絵の色に近づくだけで絵は悪くならない
+EDGE = 8     # 線・縁とみる明るさの勾配（Sobel を 8 で割った物。私の推測）
+EDGE_KEPT = 0.5   # 筆のあとに残った勾配が、前のこの割合に満たなければ線・縁が消えたとみる。画風の筆は濃さの半分しか置かないので線は透けて残る
+LOST_LINE = 8     # 消えた線の画素がこれだけ固まっていれば、形が潰れたとみる。5 枚の絵に油彩・水彩・ガッシュ・セルの筆を全部掛けて、固まりは最大 2 画素だった
+
 
 def _pair(image, reference):
     import numpy as np
@@ -93,11 +97,45 @@ def pushed_away(before, image, reference):
     return _with_edge(_solid(d - _away(before, reference) > FAR), d)
 
 
-def repaint(image, reference, boxes=None, hold=None, ink=None, area=None, fine=False):
+def _slope(image):
+    import numpy as np
+    from scipy import ndimage
+
+    lum = np.asarray(image.convert("RGB"), np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    return np.hypot(ndimage.sobel(lum, 0), ndimage.sobel(lum, 1)) / 8.0
+
+
+def touched(before, image):
+    """計算が変えた画素（真偽の配列）"""
+    return _away(image, before) > 0
+
+
+def crushed(before, image, reference):
+    """元の絵に無い色を置く計算（画風の筆、網点）が、元の絵にある線と縁を消した所（真偽の配列）。無ければ None。
+    元の絵との色の差では、良い筆と潰れた形を分けられない。良い筆は下の線を透かして残し、潰す計算は線ごと消すので、線と縁が残ったかで見分ける。
+    返すのは、消えた線とつながる、その計算が変えた所だけ。離れた所の筆は含めない"""
+    import numpy as np
+    from scipy import ndimage
+
+    had, ref = _slope(before), reference if reference.size == image.size else reference.convert("RGB").resize(image.size)
+    gone = (had > EDGE) & (ndimage.maximum_filter(_slope(ref), 3) > EDGE) & (ndimage.maximum_filter(_slope(image), 3) < had * EDGE_KEPT)
+    labels, count = ndimage.label(ndimage.binary_dilation(gone, iterations=2))
+    if not count:
+        return None
+    size = np.bincount(labels[gone], minlength=count + 1)
+    size[0] = 0
+    gone = gone & (size >= LOST_LINE)[labels] & touched(before, image)
+    if not gone.any():
+        return None
+    return ndimage.binary_propagation(gone, structure=np.ones((3, 3), bool), mask=touched(before, image))
+
+
+def repaint(image, reference, boxes=None, hold=None, ink=None, area=None, fine=False, within=None):
     """囲み（boxes。None なら絵の全体）か、area（真偽の配列）の中の、元の絵と色が違う所を、元の絵の色を細かく分けた色で塗り重ねる。
     hold（真偽の配列）の画素と、囲みの外は 1 画素も変えない。ink（清書の線の画素）は、元の絵の色が明るくても線の暗さを残す。
     fine（明暗から後）なら、色を段に分けずに置き、違う所の続きも差が無くなる所まで塗る。後の工程は小さい差をならさないので、
-    段と、塗った所の縁の差が、等高線のような縞になって仕上がりまで残った（B-835）。返すのは (絵, 変えた画素の数)"""
+    段と、塗った所の縁の差が、等高線のような縞になって仕上がりまで残った（B-835）。
+    within（真偽の配列）は、続きを塗ってよい所の限り（仕上げでは、潰した計算が変えた所。前の段の良い筆へ続きを広げない）。返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
     from scipy import ndimage
@@ -111,7 +149,7 @@ def repaint(image, reference, boxes=None, hold=None, ink=None, area=None, fine=F
         for box in boxes or ():
             x0, y0, x1, y1 = _clip(box, image.size)
             area[y0:y1, x0:x1] = True
-    within = area if boxes is not None else np.ones(area.shape, bool)
+    within = area if boxes is not None else np.ones(area.shape, bool) if within is None else within | area
     if hold is not None:
         area, within = area & ~hold, within & ~hold
     d = np.abs(a - b).max(axis=2)
