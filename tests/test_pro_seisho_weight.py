@@ -167,6 +167,56 @@ class ProSeishoWeightTest(unittest.TestCase):
         self.assertEqual(pt.weight_lines(out, figure=figure)[1], 0)   # 繰り返しても太り続けない
         self.assertTrue(pt.only_thicker(im, out))
 
+    def test_outline_changes_width_smoothly_along_each_line(self):
+        """指の並ぶ手の輪郭で、太い所と細い所が短い間隔で入れ替わらない。指の間の紙は残り、薄い線は真っ黒にならない（B-763）"""
+        import numpy as np
+        from PIL import Image, ImageDraw
+        from atelier.ai import phase_tools as pt
+        k = 4   # 大きく描いて縮め、本物の線と同じなめらかな縁にする
+        path = [(300, 900), (290, 580)]
+        for i in range(5):   # 上へ細くなる指。間は下へ狭まる
+            x = 290 + i * 40
+            path += [(x + 4, 330), (x + 12, 318), (x + 22, 318), (x + 30, 330), (x + 36, 560)]
+        path += [(490, 580), (480, 900)]
+        big = Image.new("L", (768 * k, 1152 * k), 255)
+        d = ImageDraw.Draw(big)
+        d.line([(x * k, y * k) for x, y in path], fill=0, width=3 * k, joint="curve")
+        d.line((300 * k, 900 * k, 480 * k, 900 * k), fill=150, width=3 * k)   # 下の縁は薄い線
+        im = big.resize((768, 1152), Image.LANCZOS).convert("RGB")
+        seg = Image.new("L", im.size, 0)
+        # 部位分けの縁は、線から出たり入ったりする
+        ImageDraw.Draw(seg).polygon([(x + (3 if n % 2 else -3), y + (2 if n % 3 else -3)) for n, (x, y) in enumerate(path)], fill=1)
+        out, hit = pt.weight_lines(im, figure=np.asarray(seg) > 0)
+        self.assertGreater(hit, 0)
+
+        def runs(image):
+            """指の高さの行ごとの、線の太さ（濃さの合計）の列"""
+            v = 1.0 - np.asarray(image.convert("L")).astype(float) / 255.0
+            rows = []
+            for y in range(345, 460):
+                on = np.flatnonzero(np.diff(np.concatenate(([0], (v[y] > 0.3).astype(int), [0]))))
+                rows.append([v[y, a:b].sum() for a, b in zip(on[::2], on[1::2])])
+            return rows
+        before, after = runs(im), runs(out)
+        self.assertEqual({len(r) for r in before}, {10})
+        self.assertEqual({len(r) for r in after}, {10})   # 線がつながらず、指の間の紙が残る
+        wide = np.array(after)
+        self.assertGreater(float((wide - np.array(before)).max()), 0.5)       # 太ってはいる
+        self.assertLess(float(np.abs(wide[5:] - wide[:-5]).max()), 1.3)       # 5 画素の間で太さが急に変わらない（前は 1.55）
+
+        def turns(width):
+            """太い・細いの入れ替わりの回数: 0.5 画素より大きく戻った回数"""
+            count, way, far = 0, 0, width[0]
+            for w in width:
+                if way * (w - far) > 0 or (way == 0 and abs(w - far) > 0.5):
+                    way, far = way or (1 if w > far else -1), w
+                elif way and way * (far - w) > 0.5:
+                    count, way, far = count + 1, -way, w
+            return count
+        self.assertEqual([turns(line) for line in wide.T], [0] * 10)
+        faint = np.asarray(out.convert("L"))[895:905, 330:450]
+        self.assertGreater(int(faint.min()), 80)
+
     def test_pro_measures_and_thickens_the_same_subject(self):
         """Pro の流れで、清書の検品と太らせる直しが、土台の部位分けの同じ範囲を使う。人物でない頼みでは渡さない（B-761）"""
         import numpy as np

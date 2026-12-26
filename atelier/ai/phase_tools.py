@@ -393,8 +393,12 @@ def subject_shape(image, figure):
     """線の絵での主役の形（真偽の配列。外の輪郭の線まで含む）。figure は元の絵の部位分けで読んだ主役の範囲。
     部位分けの縁は線から数画素ずれるので、縁のまわり（FIGURE_BAND）だけは絵の線に合わせる: 主役から離れた紙から、線を越えずに
     届く所を外とし、残りを主役とする。背景の線は細いので落とす。線と合わない範囲（縁に線が無い）・線の絵でない絵は None"""
+    import importlib.util
+
     import numpy as np
     from scipy import ndimage
+    if importlib.util.find_spec("skimage") is None:
+        return None   # 線を 1 本ずつたどるのに要る。無ければ、主役を分けずに太らせて測る
     if figure is None or figure.shape != (image.height, image.width) or not line_like(image):
         return None
     figure = ndimage.binary_fill_holes(figure)
@@ -434,11 +438,19 @@ def subject_shape(image, figure):
 
 
 def figure_strong(image, shape) -> bool:
-    """主役の外の輪郭（shape は subject_shape の形）に、線の強弱が付いているか。輪郭の半分以上が太く引けていれば付いている。
-    割合の物差し（LINE_WEIGHT_LEAST）は 2 画素の細い線で決めた値で、3 画素のそろった線も通すので、主役の輪郭は太さで見る"""
+    """主役の外の輪郭（shape は subject_shape の形）に、線の強弱が付いているか。太らせる余地のある所の太さの真ん中の値が、
+    LINE_THICK_LEAST に届いていれば付いている。割合の物差し（LINE_WEIGHT_LEAST）は 2 画素の細い線で決めた値で、3 画素のそろった線も
+    通すので、主役の輪郭は太さで見る。余地のある所が無い絵は、輪郭の線の全部の太さで見る"""
+    import numpy as np
+    from atelier.ai import outline_strokes
     lum = luminance(image)
-    dark = _line_dark(image, lum, silhouette(image))
-    return _outline_thick(lum, shape & ~_erode(shape, 1) & _dilate(dark, 2), share=50)
+    paper = float(np.percentile(lum, 90))
+    dark = np.clip((paper - lum.astype(np.float32)) / max(paper, 1.0), 0.0, 1.0)
+    wide = outline_strokes.outline_width(lum <= paper - LINE_CONTRAST_LEAST, dark, shape)
+    if wide is None:
+        dark = _line_dark(image, lum, silhouette(image))
+        return _outline_thick(lum, shape & ~_erode(shape, 1) & _dilate(dark, 2), share=50)
+    return wide >= LINE_THICK_LEAST * max(1.0, min(lum.shape) / 832.0)
 
 
 def outline_strong(image, figure=None) -> bool:
@@ -570,6 +582,24 @@ def outline_radius(image) -> int:
     return max(1, round(min(image.size) * OUTLINE_GROW))
 
 
+def _swell_outline(image, shape, r, a, lum, paper):
+    """主役の外の輪郭（shape）の線を、線 1 本ごとに太らせる（outline_strokes）。返すのは weight_lines と同じ (絵, 変えた画素の数)"""
+    import numpy as np
+    from PIL import Image
+    from atelier.ai import outline_strokes
+    v = np.clip((paper - lum.astype(np.float32)) / max(paper, 1.0), 0.0, 1.0)   # 線の濃さ
+    cover = outline_strokes.swell(lum <= paper - LINE_CONTRAST_LEAST, v, shape, r)
+    if not cover.any():
+        return image, 0
+    new = np.maximum(v, cover)
+    factor = (1.0 - new) / np.maximum(1.0 - v, 0.02) * (1.0 - (1.0 - OUTER_DARK) * cover)
+    changed = factor < 0.98
+    if not changed.any():
+        return image, 0
+    out = np.clip(a * np.minimum(factor, 1.0)[..., None], 0, 255).astype("uint8")
+    return Image.fromarray(out), int(changed.sum())
+
+
 def weight_lines(image, r=None, figure=None):
     """線の強弱: 外の輪郭に掛かっている線だけを暗くし、外の輪郭の線を太らせる（手前・外側を太く濃く、内側の細い線はそのまま）。
     太らせるのは線の周り（内側と外側の紙）。線画は細い線だけなので、内側だけでは太らせる所が無い。
@@ -631,6 +661,8 @@ def weight_lines(image, r=None, figure=None):
         if n:
             hit = np.isin(lab, np.unique(lab[hit & (lab > 0)])) & (lab > 0)
     r = outline_radius(image) if r is None else max(1, int(r))
+    if shape is not None:
+        return _swell_outline(image, shape, r, a, lum, paper)
     if not hit.any():
         return image, 0
     from scipy import ndimage
@@ -654,21 +686,11 @@ def weight_lines(image, r=None, figure=None):
     dist = ndimage.distance_transform_edt(dark & m)
     width_now = 4.0 * float(dist[dark & m].mean())
     src = v * soft
-    if shape is not None:
-        # 主役の輪郭は場所ごとの太さで止める。絵全体の平均では、背景の線や中の線が太い絵で、細いままの輪郭まで太らせなかった
-        line = lum <= paper - LINE_CONTRAST_LEAST
-        local = 2.0 * ndimage.maximum_filter(ndimage.distance_transform_edt(line), 7) - 1.0
-        src = np.where(local >= 4 * r + 3, 0.0, src)   # はっきり太い所だけ止める（狙いの太さちょうどで止めると、太る所と止まる所が交互に並び輪郭が波打つ）
-        width_now = 0.0
     spread = src
     if width_now < 2 * r + 3:
         yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
         disk = (xx * xx + yy * yy) <= (r + 0.5) ** 2   # 丸い形で広げる（四角く広げると、斜めの線の縁が階段になる）
         spread = ndimage.grey_dilation(src, footprint=disk)
-    if shape is not None:
-        # 指の間のような細い隙間は、両側の線が太っても真ん中を残す（隙間が埋まると 1 本の太い線になり、形が変わる）
-        far = ndimage.distance_transform_edt(~(lum <= paper - LINE_CONTRAST_LEAST))
-        spread = np.where((far > 0) & (far <= r + 1) & (far >= ndimage.maximum_filter(far, 3)), 0.0, spread)
     new = np.maximum(v, spread)
     # 外の輪郭の線を濃くする分。芯も広げた所も同じ割合で濃くする（芯だけ濃くすると、周りとの段が輪の跡になる）
     deepen = 1.0 - (1.0 - OUTER_DARK) * np.clip(spread, 0.0, 1.0)
