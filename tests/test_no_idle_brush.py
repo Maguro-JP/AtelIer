@@ -34,12 +34,13 @@ def guide(size=(200, 300)):
 class ProTracesWhileTheBrushDrawsTest(unittest.TestCase):
     def test_the_line_art_is_traced_while_the_detail_rough_is_drawn(self):
         started, seen, traced = threading.Event(), {}, []
-        real = trace_lines.paths
+        real, drawing = trace_lines.paths, threading.current_thread()
 
         def paths(raw, *args, **kw):
             if not args:   # 小さい絵を大きくしてなぞり直す内側の呼び出しは数えない
                 traced.append(raw.tobytes())
-                started.set()
+                if threading.current_thread() is not drawing:   # 描く側の糸は筆を待っているので、なぞるのは別の糸
+                    started.set()
             return real(raw, *args, **kw)
 
         class Painter(Rec):
@@ -52,7 +53,6 @@ class ProTracesWhileTheBrushDrawsTest(unittest.TestCase):
         def brush(image):
             layer = image.info[phases.PHASE_TAG]["layer"]
             if layer == "描き込みラフ" and "while" not in seen:
-                started.clear()
                 seen["while"] = started.wait(BRUSH)
                 seen["count"] = len(traced)
             if layer == "線画":
