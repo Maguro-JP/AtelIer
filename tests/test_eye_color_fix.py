@@ -11,7 +11,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from atelier.ai import eye_pair, phases  # noqa: E402
+from atelier.ai import iris_color, phases  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.qc import picture_flaws as pf  # noqa: E402
 
@@ -59,30 +59,15 @@ class EyeColorFixTest(unittest.TestCase):
     def test_eyes_in_different_light_are_matched_by_hue(self):
         """片目が影、片目が光の中でも、そろえた後の差は検品の線より小さく、瞳の明るさ（影・線）は変わらない。
         前は暗い目の弱い色をそのまま明るい目へ移して灰色にし、直しで差が開いた（本物の記録で 42.3 から 60.8。B-801）"""
-        for left, right in (((49, 11, 29), (155, 77, 93)), ((20, 36, 58), (190, 90, 60)), ((60, 110, 170), (62, 22, 20))):
+        for left, right in (((49, 11, 29), (165, 105, 60)), ((20, 36, 58), (190, 90, 60)), ((60, 110, 170), (62, 22, 20))):
             with self.subTest(left=left, right=right):
                 img = two_eyes(left=left, right=right)
                 before = pf.eye_colors(img, POINTS)
                 self.assertTrue(before["bad"], before)
                 out, _n = pt.match_eye_color(img, before["boxes"], "1girl")
                 self.assertLess(pf.eye_colors(out, POINTS)["diff"], 10)
-                a, b = (np.asarray(i).astype(float).mean(2) for i in (img, out))
-                self.assertLess(np.abs(a - b).max(), 1.5)
-
-    def test_a_pair_that_is_not_two_eyes_is_not_matched(self):
-        """片目と、前髪の先・眉・鼻の横を両目とみた組では、色をそろえない（正しい目や髪を塗る。B-801、B-803）"""
-        points = {"left_eye": (447, 143), "right_eye": (398, 169)}   # B-801 の記録の体の点と囲み
-        self.assertFalse(eye_pair.placed([(433, 160, 446, 173), (410, 145, 423, 158)], points))
-        self.assertTrue(eye_pair.placed([(424, 157, 453, 186), (358, 145, 387, 174)], points))
-        img = two_eyes()
-        left, right = sorted(pf.eye_colors(img, POINTS)["boxes"])
-        wide = left[2] - left[0]
-        brow = tuple(v + d for v, d in zip(left, (wide, -2 * wide, wide, -2 * wide)))
-        beside = tuple(v + d for v, d in zip(left, (wide, 0, wide, 0)))
-        for person in (True, False):
-            self.assertTrue(eye_pair.both_eyes(img, [left, right], POINTS, person), person)
-            self.assertFalse(eye_pair.both_eyes(img, [brow, right], POINTS, person), person)   # 目の並びに合わない所
-        self.assertFalse(eye_pair.both_eyes(img, [beside, right], POINTS, True))   # 並びは合うが、瞳の無い肌
+                a, b = (iris_color.to_lab(np.asarray(i))[..., 0] for i in (img, out))
+                self.assertLess(np.abs(a - b).max(), 2)
 
     def test_asked_color_decides_which_eye_is_kept(self):
         img = two_eyes()
@@ -95,6 +80,41 @@ class EyeColorFixTest(unittest.TestCase):
     def test_eye_color_is_mended_not_reported_only(self):
         self.assertNotIn("目の色", phases.REPORT_ONLY)
         self.assertIn("eye_color", phases.PURE_OPS)
+
+
+class RealIrisTest(unittest.TestCase):
+    """本物の絵の顔。瞳の形を見つけ、その中だけの色をそろえる（B-804）"""
+
+    def setUp(self):
+        folder = ROOT / "tests" / "fixtures"
+        self.two = Image.open(folder / "eyes-two-colors.png").convert("RGB")     # 画面の左が桃色、右が橙の瞳
+        self.same = Image.open(folder / "small-face-before.png").convert("RGB")   # 両目とも同じ赤茶の瞳
+        self.points = {"left_eye": (136, 83), "right_eye": (88, 90)}             # 体の点は、目から両目の間の半分ほど外れている
+
+    def test_two_colors_are_found_and_only_the_iris_is_painted(self):
+        before = pf.eye_colors(self.two, self.points, person=True)
+        self.assertTrue(before["bad"], before)
+        out, n = pt.match_eye_color(self.two, before["boxes"], "1girl")
+        after = pf.eye_colors(out, self.points, person=True)
+        self.assertFalse(after["bad"], after)
+        self.assertLess(after["diff"], before["diff"] / 2)
+        a, b = (np.asarray(i).astype(float) for i in (self.two, out))
+        ys, xs = np.nonzero((a != b).any(2))
+        self.assertGreater(n, 100)
+        # 変わるのは画面の左の瞳の中だけ。まぶた・眉・目の下の肌・前髪には掛からない
+        self.assertTrue(xs.min() >= 64 and xs.max() <= 88 and ys.min() >= 50 and ys.max() <= 86, (xs.min(), xs.max(), ys.min(), ys.max()))
+        self.assertLess(np.abs((a - b) @ np.array([0.299, 0.587, 0.114])).max(), 8)   # 陰と光の形は残る
+
+    def test_the_same_color_is_left_alone_wherever_the_points_fall(self):
+        for dx, dy in ((0, 0), (6, 4), (-6, 5)):
+            points = {"left_eye": (140 + dx, 95 + dy), "right_eye": (83 - dx, 105 + dy)}
+            result = pf.eye_colors(self.same, points, person=True)
+            self.assertTrue(result["readable"], result)
+            self.assertFalse(result["bad"], result)
+
+    def test_a_face_without_two_irises_is_not_painted(self):
+        """瞳の形が見つからない所を両目とみて、髪や肌を塗らない（B-803）"""
+        self.assertIsNone(iris_color.compare(self.same.crop((60, 0, 180, 60)).resize(self.same.size), (140, 95), (83, 105)))
 
 
 if __name__ == "__main__":

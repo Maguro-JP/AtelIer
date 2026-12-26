@@ -202,14 +202,21 @@ def edge_streaks(image, base=None) -> dict:
 
 
 def eye_colors(image, points: dict, person: bool = False) -> dict:
-    """左右の瞳の色と、その差。体の点の目のまわりの暗く色の付いた画素から中央値を取り、明るさをそろえて比べる。
-    点が目に乗っていない（目の囲みに瞳らしい画素が少ない、左右で瞳らしい画素の割合が大きく違う）ときは読めない。
+    """左右の瞳の色と、その差。瞳の楕円を見つけて、その中の色合いを比べる（atelier/ai/iris_color.py。left・right は明るさをそろえた色）。
+    楕円が見つからない顔は、体の点の目のまわりの暗く色の付いた画素から中央値を取り、明るさをそろえて比べる。点が目に乗っていない（目の囲みに瞳らしい画素が少ない、左右で瞳らしい画素の割合が大きく違う）ときは読めない。
     前は点が肌に乗った絵（差 95〜223）を、目の色の違いと読み違えた。返すのは {"readable", "left", "right", "diff", "bad"}。
     目の点が無い・絵の外の絵（後ろ姿・目の切れた絵）と、両目とも瞳が見えない絵（閉じた目）は、比べる瞳が無いので absent を添える。
     目の光の検品（phases の m_shine）が両目とも瞳の無い絵を崩れにしないのと同じ分け方で、片目だけ見つかった絵は読めなかった物のまま"""
     import numpy as np
     if not points or "left_eye" not in points or "right_eye" not in points:
         return {"readable": False, "absent": True, "reason": "目の点がありません"}
+    # 色は、瞳の形（楕円）を絵の中に見つけて、その中だけで比べる。四角の中の暗い画素の中央値は、まつ毛・まぶた・肌を混ぜるので、
+    # 桃色と橙の瞳を見逃し、体の点が外れた顔では、目と前髪を比べて「違う」と読んだ（B-804）
+    from atelier.ai import iris_color
+    same = iris_color.compare(image, points["left_eye"], points["right_eye"])
+    if same:
+        found = [(round(x - rx), round(y - ry), round(x + rx), round(y + ry)) for x, y, rx, ry in same["irises"]]
+        return {"readable": True, "left": same["colors"][0], "right": same["colors"][1], "diff": same["diff"], "bad": same["bad"], "boxes": found}
     a = np.asarray(image.convert("RGB")).astype(float)
     h, w = a.shape[:2]
     (lx, ly), (rx, ry) = points["left_eye"][:2], points["right_eye"][:2]
@@ -242,9 +249,10 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
     if min(shares) < EYE_IRIS_SHARE or min(shares) < max(shares) * 0.4:
         return {"readable": False, "reason": "目の点が瞳に乗っていません", "shares": [round(s, 2) for s in shares],
                 **({"absent": True} if seen == 0 else {})}
-    # Compare pigment at equal brightness. RGB distance on the original
-    # samples also counts the lighting across the face as a color change.
+    # 瞳の形が見つからない顔は、四角の中央値で見る。差が大きくても、両目を比べたのかを確かめられないので、違うとは言わない
     chroma = [col * (100.0 / col.mean()) for col in cols]
     diff = float(np.linalg.norm(chroma[0] - chroma[1]))
+    if diff > EYE_COLOR_MOST:
+        return {"readable": False, "reason": "瞳の形が見つからず、左右の色を比べられません", "shares": [round(s, 2) for s in shares]}
     return {"readable": True, "left": [round(float(v)) for v in cols[0]], "right": [round(float(v)) for v in cols[1]],
-            "diff": round(diff, 1), "bad": diff > EYE_COLOR_MOST, "shares": [round(s, 2) for s in shares], "boxes": boxes}
+            "diff": round(diff, 1), "bad": False, "shares": [round(s, 2) for s in shares], "boxes": boxes}

@@ -3487,62 +3487,18 @@ def asked_eye_rgb(prompt: str):
     return None
 
 
-def _iris_mask(part):
-    """目の囲みの中の瞳らしい画素（暗く、色の付いた画素）。picture_flaws.eye_colors と同じ選び方"""
-    import numpy as np
-    lum = part.mean(2)
-    sat = part.max(2) - part.min(2)
-    return (lum < np.percentile(lum, 60)) & (sat > 12) & (lum > 15) & (lum < 150)
-
-
 def match_eye_color(image, boxes, prompt: str = ""):
-    """目の色の直し: 左右の目の囲みのうち、色の違う方の瞳の画素だけを、もう片方の瞳の色合い（色相と鮮やかさ）に寄せる。
+    """目の色の直し: 左右の瞳（囲みに内接する楕円）のうち、色の違う方の色合いを、もう片方にそろえる（atelier/ai/iris_color.py）。
     明るさは元のままにするので、瞳の陰・光・線は残る。模型で目を描き直すと顔が崩れた（REPORT_ONLY に置いていた訳）ので、
-    純粋な操作にする。合わせる先は、頼みに目の色があればそれに近い目、無ければ瞳の画素の多い目（私の推測）。
-    囲みの中の瞳らしい画素の外は 1 画素も変えない。返すのは (絵, 変えた画素の数)"""
-    import numpy as np
-    from PIL import Image
+    純粋な操作にする。合わせる先は、頼みに目の色があればそれに近い目、無ければ見えている瞳の広い目（私の推測）。
+    瞳の楕円の外は 1 画素も変えない。返すのは (絵, 変えた画素の数)"""
+    from atelier.ai import iris_color
     if not boxes or len(boxes) != 2:
         return image, 0
-    a = np.asarray(image.convert("RGB")).astype(np.float32)
-    h, w = a.shape[:2]
-    parts, masks, cols = [], [], []
-    for box in boxes:
-        x0, y0, x1, y1 = (int(round(v)) for v in box[:4])
-        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
-        if x1 - x0 < 3 or y1 - y0 < 3:
-            return image, 0
-        part = a[y0:y1, x0:x1]
-        m = _iris_mask(part)
-        if m.sum() < 6:
-            return image, 0
-        parts.append((x0, y0, x1, y1))
-        masks.append(m)
-        cols.append(np.median(part[m], 0))
-    want = asked_eye_rgb(prompt)
-    if want is not None:
-        ref = int(np.argmin([np.linalg.norm(c - np.asarray(want, np.float32)) for c in cols]))
-    else:
-        ref = int(np.argmax([m.sum() for m in masks]))
-    off = 1 - ref
-    x0, y0, x1, y1 = parts[off]
-    part = a[y0:y1, x0:x1].copy()
-    m = masks[off]
-    # 色合いを移す: 画素ごとの明るさと、瞳の中の色の濃淡（陰・光）は保ち、色の向きの平均だけを合わせる先の平均にずらす。
-    # 色の向きは明るさで割って比べる（検品の picture_flaws.eye_colors と同じ物差し）。前は引き算の差をそのまま移したので、陰の中の
-    # 暗い目の弱い色を明るい目に移して灰色にし、差が 42.3 から 65.9 へ開いて、直しが毎回捨てられた（B-801）
-    src, dst = cols[off] / cols[off].mean(), cols[ref] / cols[ref].mean()
-    px = part[m]
-    lum = px.mean(1, keepdims=True)
-    far = px - lum + lum * (dst - src)
-    # 0〜255 に収まらない濃さは、明るさを保ったまま薄める（切り落とすと、その画素の明るさが変わる）
-    room = np.where(far > 0, 255 - lum, lum) / np.maximum(np.abs(far), 1e-3)
-    new = lum + far * np.minimum(1.0, room.min(1, keepdims=True))
-    part[m] = np.clip(new, 0, 255)
-    out = a.copy()
-    out[y0:y1, x0:x1] = part
-    changed = int((np.abs(out - a).max(2) >= 1).sum())
-    return Image.fromarray(out.round().astype(np.uint8)), changed
+    irises = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, (b[2] - b[0]) / 2, (b[3] - b[1]) / 2) for b in boxes]
+    if min(min(i[2:]) for i in irises) < 1.5:
+        return image, 0
+    return iris_color.even(image, irises, asked_eye_rgb(prompt))
 
 
 def smooth_streaks(image, boxes):

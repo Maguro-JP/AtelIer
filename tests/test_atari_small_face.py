@@ -141,62 +141,82 @@ class SmallFaceTest(unittest.TestCase):
 
 
 class FaceInkTest(unittest.TestCase):
-    """描き込んだ顔に線の濃さと瞳の色を戻し、線のぼけた絵を見つける。絵は本物の模型の描き直し（強さ 0.3）"""
+    """描き込んだ顔から、目だけを元の絵に入れる。絵は本物の模型の描き直し（強さ 0.3）"""
     POINTS = {"left_eye": (140, 95), "right_eye": (83, 105)}
-    EYES = [(140, 95), (83, 105)]
+    EYE = (120, 75, 160, 115)   # 画面の右の目
 
     def setUp(self):
         self.before, self.after, self.soft = (Image.open(Path(__file__).parent / "fixtures" / f"small-face-{n}.png").convert("RGB") for n in ("before", "after", "soft"))
         self.mask = Image.new("L", self.before.size, 0)
-        self.mask.paste(255, (10, 30, 215, 170))
+        ImageDraw.Draw(self.mask).ellipse((20, 20, 205, 175), fill=255)
 
-    def test_dark_lines_and_eye_color_come_back(self):
-        """描き直しで薄くなった一番暗い所と、瞳の鮮やかさが、元の絵に近づく。形（位置）は描き直した絵のまま、囲みの外は変えない"""
-        out = face_ink.restore(self.before, self.after, self.mask, self.EYES, 58)
-        old, drawn, new = (np.asarray(i.crop((60, 70, 165, 130))).astype(float) for i in (self.before, self.after, out))
-        dark = [np.percentile(v.mean(2), 3) for v in (old, drawn, new)]
-        self.assertGreater(dark[1] - dark[0], 8, dark)
-        self.assertLess(dark[2] - dark[0], 0.7 * (dark[1] - dark[0]), dark)
-        rich = [np.percentile((v.max(2) - v.min(2)), 95) for v in (old, drawn, new)]
-        self.assertGreater(rich[2], rich[1], rich)
-        self.assertEqual(face_shift.moved(self.after, out, self.POINTS), 0.0)
-        changed = np.asarray(ImageChops.difference(self.after, out)).max(2) > 0
-        self.assertTrue(changed.any())
-        self.assertFalse(changed[np.asarray(self.mask) == 0].any())
-        # 囲みの縁では効かせない（前髪の途中に横の段が出た）
-        self.assertLess(np.abs(np.asarray(out).astype(int) - np.asarray(self.after))[30:32, 10:215].max(), 12)
+    def take(self, after):
+        return face_ink.take_eyes(self.before, after, self.mask, self.POINTS, True)
 
-    def test_the_seam_runs_where_the_two_pictures_agree(self):
-        """円い囲みの縁で切り替えると、髪の筋が縁で食い違った。似た所をつないだ線で切り替え、囲みの外は変えない"""
-        ring = Image.new("L", self.before.size, 0)
-        ImageDraw.Draw(ring).ellipse((40, 30, 190, 180), fill=255)
-        out, hard = face_ink.put_in(self.before, self.after, ring, 58), Image.composite(self.after, self.before, ring)
-        a, b = (np.asarray(i).astype(float) for i in (self.before, self.after))
+    def spoiled(self, change):
+        """描き直した絵の、画面の右の目だけを change で壊した絵"""
+        out, eye = self.after.copy(), self.after.crop(self.EYE)
+        soft = Image.new("L", eye.size, 0)
+        ImageDraw.Draw(soft).ellipse((1, 1, eye.width - 2, eye.height - 2), fill=255)
+        out.paste(change(eye), self.EYE[:2], soft.filter(ImageFilter.GaussianBlur(2)))
+        return out
 
-        def across(image):
-            """切り替わる所での、2 枚の絵の色の差"""
-            new = np.abs(np.asarray(image) - b).max(2) < np.abs(np.asarray(image) - a).max(2)
-            edge = (new[:, 1:] != new[:, :-1])
-            gap = np.abs(a - b).max(2)
-            return float(np.minimum(gap[:, 1:], gap[:, :-1])[edge].mean())
+    def test_the_eyes_are_taken_and_the_other_lines_stay(self):
+        out, worse = self.take(self.after)
+        self.assertEqual(worse, [])
+        a, b, c = (np.asarray(i).astype(float) for i in (self.before, self.after, out))
+        self.assertFalse((a != c).any(2)[np.asarray(self.mask) == 0].any())   # 囲みの外は 1 画素も変えない
+        eye = np.s_[86:104, 132:148]
+        self.assertGreater(np.abs(a - c)[eye].mean(), 8)                      # 目は描き直した形
+        self.assertLess(np.abs(b - c)[eye].mean(), np.abs(a - c)[eye].mean())
+        # 髪の筋・鼻・口・マフラーの縁の線は、元の絵の濃さのまま（円い囲みを全部入れると薄くなった。B-805）
+        away = np.asarray(self.mask) > 0
+        away[60:128, 55:168] = False
+        light = np.array(face_ink.LIGHT, np.float32)
+        old, drawn, new = (face_ink._lines(v.astype(np.float32) @ light, 7) for v in (a, b, c))
+        lost = [int(((old > 30) & (v < 0.5 * old) & away).sum()) for v in (drawn, new)]
+        self.assertGreater(lost[0], 100, lost)
+        self.assertLess(lost[1], 0.1 * lost[0], lost)
+        self.assertLess(face_shift.moved(self.after, out, self.POINTS), phases.FACE_MOVED / 2)
+        # 瞳は元の絵の色合いのまま
+        from atelier.ai import iris_color, iris_shape
+        irises = [iris_shape.irises(i, *self.POINTS.values()) for i in (self.before, self.after, out)]
+        for k in (0, 1):
+            tints = [iris_color.tint(i, e[k]) for i, e in zip((self.before, self.after, out), irises)]
+            self.assertLess(np.hypot(*(tints[2] - tints[0])), np.hypot(*(tints[1] - tints[0])), tints)
 
-        self.assertLess(across(out), 0.7 * across(hard))
-        self.assertFalse((np.asarray(out) != np.asarray(self.before)).any(2)[np.asarray(ring) == 0].any())
-        self.assertEqual(out.getpixel((114, 105)), self.after.getpixel((114, 105)))
+    def test_a_blurred_lid_is_found(self):
+        self.assertTrue(any("まぶた" in w for w in self.take(self.soft)[1]))
 
-    def test_a_face_already_strong_is_not_weakened(self):
-        out = face_ink.restore(self.after, self.before, self.mask, self.EYES, 58)
-        a, b = (np.asarray(i.crop((60, 70, 165, 130))).astype(float).mean(2) for i in (self.before, out))
-        self.assertLess(np.percentile(b, 3), np.percentile(a, 3) + 1.5)
+    def test_spoiled_eyes_are_found(self):
+        def crush(eye):
+            g = np.asarray(eye.convert("L"))
+            return Image.composite(Image.new("RGB", eye.size, (25, 20, 25)), eye, Image.fromarray(((g < 150) * 255).astype(np.uint8)))
 
-    def test_blurred_lines_are_found(self):
-        good, soft = (face_ink.lines_left(self.before, i, self.EYES, self.POINTS) for i in (self.after, self.soft))
-        self.assertGreater(good[0], phases.LINES_LEFT, good)
-        self.assertGreater(good[1], phases.EYE_LEFT, good)
-        self.assertLess(soft[0], phases.LINES_LEFT, soft)
-        one = self.after.copy()   # 片目だけが溶けた絵
-        one.paste(one.crop((118, 74, 164, 118)).filter(ImageFilter.GaussianBlur(6)), (118, 74))
-        self.assertLess(face_ink.lines_left(self.before, one, self.EYES, self.POINTS)[1], phases.EYE_LEFT)
+        def small(eye):
+            out = Image.new("RGB", eye.size, self.after.getpixel((112, 100)))
+            out.paste(eye.resize((24, 24)), (8, 8))
+            return out
+
+        for name, change in {"鏡写し": ImageOps.mirror, "0.6 倍": small, "1.5 倍": lambda e: e.resize((60, 60)).crop((10, 10, 50, 50)),
+                             "40 度": lambda e: e.rotate(40, Image.BICUBIC, fillcolor=self.after.getpixel((112, 100))), "黒く潰れた": crush,
+                             "溶けた": lambda e: e.filter(ImageFilter.GaussianBlur(5)), "ぼけた": lambda e: e.filter(ImageFilter.GaussianBlur(2))}.items():
+            with self.subTest(name):
+                self.assertTrue(self.take(self.spoiled(change))[1])
+
+    def test_a_spoiled_mouth_or_iris_color_does_not_enter(self):
+        """口は元の絵のまま、瞳の色は元の絵の色合いに戻るので、描き直しで崩れても絵に入らない"""
+        def kept(picture):
+            return phases.keep_base_color(self.before, picture)   # 描き込みの流れと同じく、囲みの色を先に戻す
+
+        good = np.asarray(self.take(kept(self.after))[0]).astype(int)
+        mouth = self.after.copy()
+        mouth.paste(mouth.crop((85, 125, 135, 160)).filter(ImageFilter.GaussianBlur(6)), (85, 125))
+        blue = self.spoiled(lambda e: Image.fromarray(np.asarray(e)[..., ::-1].copy()))
+        for name, picture in {"口": mouth, "青い瞳": blue}.items():
+            with self.subTest(name):
+                out = np.asarray(self.take(kept(picture))[0]).astype(int)
+                self.assertLess(int((np.abs(out - good).max(2) > 24).sum()), 40)
 
 
 class FaceShiftTest(unittest.TestCase):
