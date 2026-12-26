@@ -301,8 +301,10 @@ LIFT_LEAST = 256      # 小さい顔の描き込み: 短い辺がこれより小
 LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
 TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
-FACE_MOVED = 0.25     # 小さい顔の描き込み: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
-FACE_ALIKE = 0.8       # 目の周りの絵を描き直しの前と後で見比べて、同じ目とみる相関（私の推測。同じ顔のままの 3 枚は 0.93 から）
+FACE_MOVED = 0.12     # 小さい顔の描き込み: 顔の中に、両目の間のこの割合より動いた所がある絵は採らない（face_shift で測る。本物の描き直し 5 枚は 0.05 まで、
+                      # 片目だけを 0.15 ずらした絵は 0.14〜0.15、別の顔は 0.44。体の点の読みで見ていたときは、読みの揺れのために 0.25 だった。私の推測）
+MOUTH_KEPT = 0.65     # 小さい顔の描き込み: 鼻と口の線が元の所に残る度合いがこれより低い絵は採らない（mouth_place で測る。本物の描き直し 5 枚は 0.74 から、
+                      # 鼻と口が両目の間の 0.18 倍から先へ動いた絵・消えた絵は 0.55 まで。私の推測）
 SHINE = 0.35          # 目の光の直し: 目の囲みの中だけを描き直す強さ
 DETAIL_LEAST = 0.03   # ディテール: 主役の内側の質感の密度がこれ未満なら、ディテールが薄い（私の推測）
 SPECKS_MOST = 8       # ディテール: 描き重ねで増えた新しい暗い塊（ゴミの線・点）がこれを超えたら採用しない
@@ -804,42 +806,11 @@ def keep_base_color(base, drawn):
     return Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8))
 
 
-def _same_face(before, after, raw=None, drawn=None) -> bool:
-    """描き直しの前と後の体の点で、目と鼻が同じ所にあるか。前の目が読めない絵（後ろ向き・動物）は比べる物が無いので真。
-    体の点は、溶けた瞳と髪に掛かった目を、実際の目から離れた所に読む。整った顔に描き直すほど読みが動き、同じ所にある良い顔を
-    「顔の位置」で 3 回とも捨てた（B-781）。前と後の絵（raw、drawn）があれば、点が動いた回だけ、目の所の画素がどこへ動いたかを測って決める"""
-    if not all(k in before for k in ("left_eye", "right_eye")):
-        return True
-    apart = max(8.0, math.dist(before["left_eye"][:2], before["right_eye"][:2]))
-    if all(k in after and math.dist(before[k][:2], after[k][:2]) <= FACE_MOVED * apart for k in ("left_eye", "right_eye", "nose") if k in before):
-        return True
-    if raw is None or drawn is None or raw.size != drawn.size:
-        return False
-    moved = [_moved_at(raw, drawn, before[k][:2], apart) for k in ("left_eye", "right_eye")]
-    return all(m is not None and m <= FACE_MOVED * apart for m in moved)
-
-
-def _moved_at(raw, drawn, at, apart):
-    """raw の点 at の周り（両目の間 apart の広さの四角）の絵が、drawn ではどれだけ離れた所にあるか（画素）。
-    平らで見比べられない所・似た所が見つからない（別の顔になった）ときは None"""
-    import numpy as np
-    from scipy import ndimage, signal
-    half, reach = max(4, round(apart / 2)), max(4, round(apart * 0.6))
-    a, b = (np.pad(ndimage.gaussian_filter(np.asarray(im.convert("L"), np.float32), half / 12), half + reach, mode="edge") for im in (raw, drawn))
-    x, y = round(at[0]) + half + reach, round(at[1]) + half + reach
-    if not (half + reach <= x < a.shape[1] - half - reach and half + reach <= y < a.shape[0] - half - reach):
-        return None
-    look = a[y - half:y + half + 1, x - half:x + half + 1]
-    if look.std() < 4:
-        return None
-    look, field = look - look.mean(), b[y - half - reach:y + half + reach + 1, x - half - reach:x + half + reach + 1]
-    field = field - field.mean()
-    ones = np.ones_like(look)
-    alike = signal.fftconvolve(field, look[::-1, ::-1], mode="valid")
-    spread = signal.fftconvolve(field * field, ones, mode="valid") - signal.fftconvolve(field, ones, mode="valid") ** 2 / look.size
-    alike = alike / np.sqrt(np.maximum(spread, 1.0) * float((look * look).sum()))
-    row, col = np.unravel_index(alike.argmax(), alike.shape)
-    return math.hypot(row - reach, col - reach) if alike[row, col] >= FACE_ALIKE else None
+def _face_moved(before, after, points) -> float:
+    """描き直しの前と後の絵で、顔のうち一番動いた所の動き（両目の間に対する割合）。points は前の絵の体の点。
+    前の目が読めない絵（後ろ向き・動物）と、模様の無い顔は、比べる物が無いので 0"""
+    from atelier.ai import face_shift
+    return face_shift.moved(before, after, points) or 0.0
 
 
 def _parts_missing(res) -> bool:
@@ -5559,6 +5530,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         一発の絵（Plus）と同じ止まりだった（F183）。絵を広げて顔の囲みの中だけを弱く描き直し、色は元の絵に戻す（keep_base_color）。
         囲みの外は 1 画素も変えない。体・服・背景まで描き込むと、折り目やしわが 5〜14% 薄くなり、正しかった所が悪くなった"""
         from PIL import ImageChops
+        from atelier.ai import mouth_place
         base = st.get("base") or {}
         raw = base.get("image")
         if base.get("kind") not in ("person", "face") or raw is None or base.get("face_drawn") or min(raw.size) < LIFT_LEAST or not hasattr(painter, "redraw") or not can_fix \
@@ -5590,8 +5562,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             blind = not old_parts.get("readable") and without_parts.CD in str(old_parts.get("reason") or "")
             if not blind and (not parts.get("readable") or broken_parts(old_parts, parts, mask)):
                 worse.append("手・足・顔")
-            if not _same_face(before, points(new), raw, new):
-                worse.append("顔の位置")
+            shift = _face_moved(raw, new, before)
+            if shift > FACE_MOVED:
+                worse.append(f"顔の位置（両目の間の {shift:.2f} 倍動いた）")
+            mouth = mouth_place.kept(raw, new, before, FACE_MOVED)
+            if mouth is not None and mouth < MOUTH_KEPT:
+                worse.append("鼻と口の位置")
             if pd.spots_added(raw, new) > SPECKS_MOST or admit(raw, new, "小さい顔の描き込み") is raw:
                 worse.append("汚れ")
             if worse:

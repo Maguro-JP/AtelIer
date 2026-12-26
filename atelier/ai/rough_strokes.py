@@ -1268,15 +1268,13 @@ def _loosen_line(pts, amp, rng):
     return out
 
 
-def _detail_lines(base, drawn, subject_full, lw, tidy=True):
-    """主役の内の線（顔の向き・目鼻口の位置、髪の形、服の形としわ、手と持ち物）と、背景の物の軽い形の線。
-    何を描いた絵か一目で分かる所まで描き、ハイライト・細かい質感・髪の 1 本ずつ（短い筋）は描かない。
-    主役の外の長い境目は背景の物として軽く描く。形の線の近くを通る線は描かない。返すのは (細部, 背景)"""
+def _detail_reads(base, drawn, subject_full):
+    """細部の線と背景の線を起こす元の読み。形の線（drawn）の近くと主役の内外を分けておく。
+    返すのは (読む大きさの絵, その倍率, 境目, 主役の内, 顔の高さ, 形の線の近く)"""
     import numpy as np
     from PIL import Image
     from scipy import ndimage
-    from skimage import color, feature, filters, morphology
-    from skimage.measure import approximate_polygon
+    from skimage import color, feature
     from skimage.draw import line as draw_line
     w, h = base.size
     L0 = max(w, h)
@@ -1287,10 +1285,6 @@ def _detail_lines(base, drawn, subject_full, lw, tidy=True):
     for c, wgt in ((0, 1.0), (1, 1.6), (2, 1.6)):
         edges |= feature.canny(lab[..., c] * wgt, sigma=DETAIL_SIGMA, low_threshold=EDGE_LOW, high_threshold=EDGE_HIGH,
                                use_quantiles=True)
-    # 絵の中の描線（まつ毛・目・口・髪の流れ・しわ）は細い暗い筋。境目（Canny）で読むと筋の両側の 2 本の線になり、
-    # 目や口が輪の塊に見えた。暗い筋の真ん中（Sato の尾根）を 1 本の線として読む
-    gray01 = np.asarray(small.convert("L"), np.float32) / 255.0
-    ridge = filters.sato(gray01, sigmas=RIDGE_SIGMAS, black_ridges=True)
     eh, ew = edges.shape
     inside = np.ones((eh, ew), bool)
     face = np.zeros((eh, ew), bool)
@@ -1300,11 +1294,6 @@ def _detail_lines(base, drawn, subject_full, lw, tidy=True):
         ys = np.nonzero(sub.any(axis=1))[0]
         if len(ys):   # 顔の高さ（主役の上の 1/5）。顔の向きと目鼻口の位置の短い線を落とさない
             face[ys[0]:ys[0] + max(1, (ys[-1] - ys[0]) // 5)] = True
-    sub_r = ridge[inside]
-    ridges = np.zeros((eh, ew), bool)
-    if sub_r.size:
-        ridges = (ridge > max(RIDGE_FLOOR, float(np.quantile(sub_r, RIDGE_SHARE)))) & inside
-        ridges = morphology.skeletonize(morphology.remove_small_objects(ridges, max_size=8))
     taken = np.zeros((eh, ew), bool)
     for s in drawn:
         pts = s["points"]
@@ -1314,20 +1303,55 @@ def _detail_lines(base, drawn, subject_full, lw, tidy=True):
             taken[rr[ok], cc[ok]] = True
     taken = ndimage.binary_dilation(taken, iterations=max(1, round(DETAIL_APART * max(eh, ew))))
     taken &= ~face   # 顔の中は、形の線のすぐ近くの目・口の線も描く（顔の輪郭と前髪の線の近くにあり、描かずに顔が空になった）
-    win = 0.5 * SMOOTH_SHARE * L0
-    details, back = [], []
+    return small, kd, edges, inside, face, taken
+
+
+def _back_lines(base, reads, lw, tidy=True):
+    """背景の物の軽い形の線。主役の外の長い境目を軽く描く。形の線の近くを通る線は描かない"""
+    _small, _kd, edges, inside, _face, taken = reads
+    return _pencil_lines(base, reads, [(p, BACK_LEAST, BACK_PRESSURE, "背景") for p in join_lines(trace_lines(edges & ~inside & ~taken))], lw, tidy)
+
+
+def _detail_lines(base, reads, lw, tidy=True):
+    """主役の内の線（顔の向き・目鼻口の位置、髪の形、服の形としわ、手と持ち物）。
+    何を描いた絵か一目で分かる所まで描き、ハイライト・細かい質感・髪の 1 本ずつ（短い筋）は描かない。形の線の近くを通る線は描かない"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import filters, morphology
+    small, _kd, edges, inside, _face, taken = reads
+    eh, ew = edges.shape
+    # 絵の中の描線（まつ毛・目・口・髪の流れ・しわ）は細い暗い筋。境目（Canny）で読むと筋の両側の 2 本の線になり、
+    # 目や口が輪の塊に見えた。暗い筋の真ん中（Sato の尾根）を 1 本の線として読む
+    gray01 = np.asarray(small.convert("L"), np.float32) / 255.0
+    ridge = filters.sato(gray01, sigmas=RIDGE_SIGMAS, black_ridges=True)
+    sub_r = ridge[inside]
+    ridges = np.zeros((eh, ew), bool)
+    if sub_r.size:
+        ridges = (ridge > max(RIDGE_FLOOR, float(np.quantile(sub_r, RIDGE_SHARE)))) & inside
+        ridges = morphology.skeletonize(morphology.remove_small_objects(ridges, max_size=8))
     lines_ = []   # 筋（尾根）を先に描き、そのすぐ近くを通る境目は同じ線の 2 重になるので描かない
     # 主役の内は、描線（顔の目鼻口・髪の形・服のしわ・手）と、形の境目（色の変わる所）。明暗だけの境目（ハイライト・影の境）は
     # 線にしない（物の線が光の所で途切れ、影の形の線が物の線に見えた）。明暗は調子で付ける
     form = shape_only(edges, small, DETAIL_SIGMA)
     for p in join_lines(trace_lines(ridges & ~taken)):
-        lines_.append((p, details, DETAIL_LEAST, DETAIL_PRESSURE, "細部"))
+        lines_.append((p, DETAIL_LEAST, DETAIL_PRESSURE, "細部"))
     ridge_near = ndimage.binary_dilation(ridges, iterations=max(1, round(DETAIL_APART * max(eh, ew))))
     for p in join_lines(trace_lines(form & inside & ~taken & ~ridge_near)):
-        lines_.append((p, details, DETAIL_LEAST, EDGE_DETAIL_PRESSURE, "細部"))
-    for p in join_lines(trace_lines(edges & ~inside & ~taken)):
-        lines_.append((p, back, BACK_LEAST, BACK_PRESSURE, "背景"))
-    for p, out, least, press, what in lines_:
+        lines_.append((p, DETAIL_LEAST, EDGE_DETAIL_PRESSURE, "細部"))
+    return _pencil_lines(base, reads, lines_, lw, tidy)
+
+
+def _pencil_lines(base, reads, found, lw, tidy):
+    """読んだ線（点の列, 長さの下限, 筆圧, 何の線か）を鉛筆のストロークにする。長い線から並べる"""
+    import numpy as np
+    from skimage.measure import approximate_polygon
+    _small, kd, edges, _inside, face, _taken = reads
+    w, h = base.size
+    L0 = max(w, h)
+    eh, ew = edges.shape
+    win = 0.5 * SMOOTH_SHARE * L0
+    out = []
+    for p, least, press, what in found:
         q = approximate_polygon(np.asarray(p), tolerance=SIMPLIFY)
         pts = [(float(x) / kd, float(y) / kd) for x, y in q]
         Ln = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
@@ -1341,9 +1365,8 @@ def _detail_lines(base, drawn, subject_full, lw, tidy=True):
         one = sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=press[0], high=press[1])
         if len(one["points"]) >= 2:
             out.append((Ln, one))
-    details.sort(key=lambda t: -t[0])   # 長い線から
-    back.sort(key=lambda t: -t[0])
-    return [s for _L, s in details], [s for _L, s in back]
+    out.sort(key=lambda t: -t[0])
+    return [s for _L, s in out]
 
 
 def _hatch_runs(mask, k, angle, gap, least, rng=None, phase=0.0):
@@ -1570,10 +1593,10 @@ def _face_lines(base, drawn, lw, *, skip_eyes=False):
     return out
 
 
-def pencil_plan(base, figure=True, tidy=True):
-    """模型の絵から、鉛筆のスケッチのストロークを、人の描く順（当たり・大きい形・探りの重ね線・細部・背景の物・調子）で返す。
-    tidy でないとき（Pro）は、当たり・形・細部の線をならさない（_sketch_passes の注）。
-    返すのは (ストローク, 内訳)。内訳は outline_plan の内訳に、段ごとの本数（stages）を足した物"""
+def pencil_parts(base, figure=True, tidy=True):
+    """鉛筆のスケッチを 2 つに分けて作る。1 つ目は構図の線（当たり・大きい形・探り・背景の物）、2 つ目は細部と調子。
+    Plus の構図ラフは 1 つ目だけで引けるので、細部を待たずに筆を動かし始められる（B-782）。
+    渡すのは ({段: ストロークの並び}, 内訳) を 2 回。線は pencil_plan で一度に作る物と同じ"""
     import numpy as np
     from PIL import Image
     from skimage import color
@@ -1590,14 +1613,25 @@ def pencil_plan(base, figure=True, tidy=True):
     subject_full = None
     if subject is not None:
         subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
-    details, back = _detail_lines(base, atari + forms, subject_full, lw, tidy)
+    reads = _detail_reads(base, atari + forms, subject_full)
+    yield {"当たり": atari, "形": forms, "探り": sketch, "背景": _back_lines(base, reads, lw, tidy)}, info
+    details = _detail_lines(base, reads, lw, tidy)
     # 目・眉・鼻・口の印は人物の部品。人物の写らない絵（figure が偽）では探さない（主役の上の方の暗い形を人の目にしない）
     marks = face_marks(base, lw) if figure else []
     details = marks + (_face_lines(base, atari + forms, lw, skip_eyes=bool(marks)) if figure else []) + details
-    tone = _tone_lines(base, subject, k, lw, rng)
-    out = atari + forms + sketch + details + back + tone
+    yield {"細部": details, "調子": _tone_lines(base, subject, k, lw, rng)}, info
+
+
+def pencil_plan(base, figure=True, tidy=True):
+    """模型の絵から、鉛筆のスケッチのストロークを、人の描く順（当たり・大きい形・探りの重ね線・細部・背景の物・調子）で返す。
+    tidy でないとき（Pro）は、当たり・形・細部の線をならさない（_sketch_passes の注）。
+    返すのは (ストローク, 内訳)。内訳は outline_plan の内訳に、段ごとの本数（stages）を足した物"""
+    lines, info = {}, {}
+    for part, info in pencil_parts(base, figure, tidy):
+        lines.update(part)
+    order = ("当たり", "形", "探り", "細部", "背景", "調子")
+    out = [s for name in order for s in lines[name]]
     info = dict(info)
     info.update({"source": "pencil", "count": len(out), "drawn": list(dict.fromkeys(s["what"] for s in out)),
-                 "stages": {"当たり": len(atari), "形": len(forms), "探り": len(sketch), "細部": len(details),
-                            "背景": len(back), "調子": len(tone)}})
+                 "stages": {name: len(lines[name]) for name in order}})
     return out, info

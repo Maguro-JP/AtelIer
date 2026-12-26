@@ -10,10 +10,10 @@ from unittest.mock import patch
 
 os.environ.setdefault("ATELIER_CHECK", "off")
 
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageChops, ImageDraw, ImageOps  # noqa: E402
 
 from atelier import without_parts  # noqa: E402
-from atelier.ai import phases  # noqa: E402
+from atelier.ai import face_shift, mouth_place, phases  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
 from tests.test_phase_tools import CLEAN_HAND, Clean, Rec  # noqa: E402
@@ -82,7 +82,7 @@ def run(spoil=None, points=FACE):
 
         @staticmethod
         def points(image):
-            moved = 20 if spoil in ("moved", "shifted reading", "eyes moved") and new else 0
+            moved = 20 if spoil in ("shifted reading", "eyes moved") and new else 0
             return {"readable": True, "points": {k: (x + moved, y) for k, (x, y) in points.items()}}
 
         @staticmethod
@@ -116,7 +116,7 @@ class SmallFaceTest(unittest.TestCase):
         self.assertLessEqual(abs(bases[-1].getpixel((100, 60))[2] - 180), 3, "模型の色ずれが残った")
 
     def test_a_worse_face_is_not_taken(self):
-        for spoil in ("dirt", "request", "moved", "face"):
+        for spoil in ("dirt", "request", "face"):
             with self.subTest(spoil):
                 bases, masks, said = run(spoil)
                 self.assertEqual(len(masks), phases.LIFT_TRIES, said[-5:])   # 種を替えて試す
@@ -152,6 +152,54 @@ class SmallFaceTest(unittest.TestCase):
         big = {**FACE, "left_eye": (178, 75), "right_eye": (78, 75)}
         _bases, masks, _said = run(points=big)
         self.assertEqual(masks, [])
+
+
+class FaceShiftTest(unittest.TestCase):
+    """顔が動いたかを、本物の模型の描き直し（強さ 0.3）の前と後の絵で測る"""
+    POINTS = {"left_eye": (141, 95), "right_eye": (83, 105), "nose": (114, 113)}
+    EYE = (128, 75, 165, 112)
+    MOUTH = (96, 108, 134, 146)   # 鼻と口
+    SWAYS = ((0, 0), (6, 0), (-6, 0), (0, 6), (0, -6))   # 体の点の読みの揺れ
+
+    def setUp(self):
+        self.before, self.after = (Image.open(Path(__file__).parent / "fixtures" / f"small-face-{n}.png").convert("RGB") for n in ("before", "after"))
+        self.skin = self.after.getpixel((112, 100))
+
+    def put(self, box, right=0, down=0, keep=True):
+        """box の中を (right, down) へ動かした絵。keep=False は消した絵"""
+        out = self.after.copy()
+        out.paste(self.skin, box)
+        if keep:
+            out.paste(self.after.crop(box), (box[0] + right, box[1] + down))
+        return out
+
+    def test_a_redrawn_face_in_the_same_place_is_the_same(self):
+        for right, down in self.SWAYS:
+            points = {k: (x + right, y + down) for k, (x, y) in self.POINTS.items()}
+            with self.subTest(right=right, down=down):
+                self.assertLess(face_shift.moved(self.before, self.after, points), phases.FACE_MOVED)
+                self.assertGreater(mouth_place.kept(self.before, self.after, points, phases.FACE_MOVED), phases.MOUTH_KEPT)
+
+    def test_a_moved_eye_a_lost_eye_and_another_face_are_found(self):
+        for name, face in {"片目が下がった": self.put(self.EYE, down=9), "片目が無い": self.put(self.EYE, keep=False),
+                           "顔が横へ動いた": ImageChops.offset(self.after, 9, 0), "鏡写し": ImageOps.mirror(self.after)}.items():
+            with self.subTest(name):
+                self.assertGreater(face_shift.moved(self.before, face, self.POINTS), phases.FACE_MOVED)
+
+    def test_a_moved_or_lost_nose_and_mouth_are_found(self):
+        """目は同じ所にあり、鼻と口だけが動いた・消えた顔も採らない"""
+        for name, face in {"右下": self.put(self.MOUTH, 20, 10), "左": self.put(self.MOUTH, -16), "下": self.put(self.MOUTH, down=12),
+                           "無い": self.put(self.MOUTH, keep=False)}.items():
+            for right, down in self.SWAYS:
+                points = {k: (x + right, y + down) for k, (x, y) in self.POINTS.items()}
+                with self.subTest(name, right=right, down=down):
+                    self.assertLess(mouth_place.kept(self.before, face, points, phases.FACE_MOVED), phases.MOUTH_KEPT)
+
+    def test_nothing_to_compare(self):
+        self.assertIsNone(face_shift.moved(self.before, self.after, {}))
+        self.assertIsNone(mouth_place.kept(self.before, self.after, {}, phases.FACE_MOVED))
+        flat = Image.new("RGB", self.before.size, SKIN)
+        self.assertIsNone(mouth_place.kept(flat, self.after, self.POINTS, phases.FACE_MOVED))
 
 
 if __name__ == "__main__":

@@ -613,24 +613,39 @@ def sketch_progress(reference, stop=lambda:None, *, person=None):
     from atelier.paint.stroke_render import render
 
     stop()
-    rough = []
+    # 構図ラフの線が出来たら、細部と調子の線を待たずに渡す。前は描き込みラフの線まで作り終えてから最初の筆が動いた（B-782）
+    parts = None
+    composition, detail = [], []
     try:
         from atelier.ai import rough_strokes
-        rough, _info = rough_strokes.pencil_plan(reference)
+        parts = rough_strokes.pencil_parts(reference)
+        lines, _info = next(parts)
+        composition = [line for name in ("当たり", "形", "探り", "背景") for line in lines[name]]
     except Exception:   # noqa: BLE001  線が作れない絵は、色の塊の境目から鉛筆の線を起こす（Pro の d_thumbs と同じ落とし方）
+        parts, composition = None, []
+
+    def detail_lines():
+        """描き込みラフの線（細部と調子）。作れなければ空（その段を飛ばす）"""
+        try:
+            lines, _info = next(parts)
+            return lines["細部"] + lines["調子"]
+        except Exception:   # noqa: BLE001
+            return []
+    if parts is not None and not composition:   # 大きい形の線が 1 本も無い絵は、細部の線を構図ラフにする
+        composition, parts = detail_lines(), None
+    if not composition:
         rough = []
-    if not rough:
         try:
             from atelier.ai import scene_strokes
             paths, _masses, ground = scene_strokes.composition(reference)
             rough = scene_strokes.pencil(reference, paths, ground)
         except Exception:   # noqa: BLE001
             rough = []
-    from atelier.ai.phases import ROUGH_DETAIL_ONLY
-    detail = [line for line in rough if line.get("what") in ROUGH_DETAIL_ONLY]
-    composition = [line for line in rough if line.get("what") not in ROUGH_DETAIL_ONLY]
-    if not composition:
-        composition, detail = rough, []
+        from atelier.ai.phases import ROUGH_DETAIL_ONLY
+        detail = [line for line in rough if line.get("what") in ROUGH_DETAIL_ONLY]
+        composition = [line for line in rough if line.get("what") not in ROUGH_DETAIL_ONLY]
+        if not composition:
+            composition, detail = rough, []
     rough = composition
     tool = pro_design.medium_of("構図ラフ")
     yield (render(rough, reference.size) if rough else None), rough, "構図ラフ", tool
@@ -653,6 +668,9 @@ def sketch_progress(reference, stop=lambda:None, *, person=None):
     tool = pro_design.medium_of("アタリ")
     yield (render(atari, reference.size) if atari else None), atari, "アタリ", tool
     stop()
+    if parts is not None:
+        detail = detail_lines()
+        stop()
     tool = pro_design.medium_of("描き込みラフ")
     yield (render(detail, reference.size) if detail else None), detail, "描き込みラフ", tool
 

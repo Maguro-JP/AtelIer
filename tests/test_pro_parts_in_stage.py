@@ -18,10 +18,11 @@ from unittest.mock import patch
 os.environ.setdefault("ATELIER_CHECK", "off")
 
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
 
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import phases  # noqa: E402
+from atelier.ai import scene_strokes  # noqa: E402
 from atelier.ai import trace_lines  # noqa: E402
 from atelier.ai.phases import FIXES, PART_TRIES  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
@@ -49,14 +50,68 @@ class ProPartsInStageTest(unittest.TestCase):
                 color = not pt.line_like(image)
                 return dict(HAND) if color and not state["fixed"] else dict(CLEAN_HAND)
 
+        flat_color = scene_strokes.flat_color
+
+        def other_shape(*args, **kw):
+            """下塗りが、手の囲みの中に元の絵に無い暗い形（余った指）を塗る"""
+            painted, rows = flat_color(*args, **kw)
+            painted = painted.copy()
+            ImageDraw.Draw(painted).rectangle((16, 12, 21, 28), fill=(40, 30, 60))
+            return painted, rows
+
         said = []
-        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), patch.object(pt, "same_shape", return_value=False):
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), patch.object(scene_strokes, "flat_color", other_shape):
             painter = Painter()
             got = pro_stop.draw(painter, "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
                                 prefer_quality=True, pause_key="parts-in-stage", say=said.append)
         self.assertTrue(state["fixed"], [s for s in said if "手" in s and not s.startswith("工程 ")])
         self.assertTrue(any(s.startswith("「下塗り／確かめ直す 手」") and "崩れは見つかりませんでした" in s for s in said),
                         [s for s in said if "下塗り" in s and "手" in s])
+        self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
+
+    def test_a_finger_lost_in_the_underpaint_is_painted_again(self):
+        """下塗りで指が 1 本消えた手を、読みの揺れとして採らない。囲みに濃い袖が入ると、背景と近い色の指が消えても「元の絵と同じ形」と
+        読み、指の欠けた手が塗りと細部のレイヤーに残った（B-780）。絵は本物の模型の手"""
+        base = Image.open(Path(__file__).parent / "fixtures" / "raised-hand.png").convert("RGB")
+        lost, box, flat_color, layers = [], [10, 9, 193, 205], scene_strokes.flat_color, {}
+
+        def finger_gone(image):
+            red, green, blue = image.convert("RGB").getpixel((88, 60))   # 人差し指の真ん中
+            return green > 200 and blue > 172
+
+        def lose_a_finger(*args, **kw):
+            painted, rows = flat_color(*args, **kw)
+            if not lost:
+                painted = painted.copy()
+                ImageDraw.Draw(painted).polygon([(79, 35), (97, 35), (97, 70), (93, 78), (77, 84)], fill=base.getpixel((65, 40)))
+            lost.append(finger_gone(painted))
+            return painted, rows
+
+        class Painter(Rec):
+            def paint(self, *args, **kw):
+                super().paint(*args, **kw)
+                return base.copy()
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                return image.convert("RGB")
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                bad = ["指が 4 本"] if not pt.line_like(image) and finger_gone(image) else []
+                return {**CLEAN_HAND, "bad": [f"手 1: {b}" for b in bad], "hands": [{"box": box, "bad": bad, "seen": True}]}
+
+        def seen(image):
+            layers[(image.info.get(phases.PHASE_TAG) or {}).get("layer")] = finger_gone(image)
+
+        self.assertFalse(finger_gone(base))
+        said = []
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                patch.object(scene_strokes, "flat_color", lose_a_finger):
+            got = pro_stop.draw(Painter(), "1girl, waving, red scarf", 7, base.size, Path(d) / "s", checks=Checks,
+                                prefer_quality=True, pause_key="lost-finger", say=said.append, on_preview=seen)
+        self.assertEqual([True, False], lost, [s for s in said if "下塗り" in s])
+        self.assertEqual([], [name for name, gone in layers.items() if gone and name in ("塗り", "細部", "影", "明暗", "ハイライト", "仕上げ")])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
     def flat_paint_hand(self, inherited):

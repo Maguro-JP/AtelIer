@@ -2908,14 +2908,35 @@ def follows_lines(image, trace, box) -> bool:
                 and (distance_transform_edt(~now)[was] <= reach).mean() >= FOLLOW_LEAST)
 
 
-SHAPE_SAME_MOST = 0.25     # 囲みの中の色の差のうち、3 画素より太い物が、囲みの明暗の幅のこの割合までなら、形は手本と同じとみる（私の推測。
-                           # 本物の模型の 3 枚で、下塗り・影・明暗の手と足は 0.18 まで、描き直して形の変わった手は 0.42 から）
+SHAPE_SAME_MOST = 0.25     # 囲みの中の色の差のうち、3 画素より太い物が、囲みの明暗の幅のこの割合より大きければ、形は手本と違う（私の推測）
 SHAPE_CONTRAST_LEAST = 12  # 囲みの明暗の幅がこれより小さければ、形を見比べられない（私の推測）
+SHAPE_EDGE_LEAST = 5.0     # 形の縁とみる色の傾き（1 画素あたり。色の 1 成分）。色の差 14 ほどの境目から数える（私の推測）
+SHAPE_EDGE_MOST = 0.04     # 手本に在って今の絵に無い（またはその逆の）縁の、ひと続きの長さ。囲みの短い辺のこの割合までは同じ形とみる（私の推測。
+                           # 本物の模型の 3 枚で、塗りの手は 0.03 まで。指の先が半分欠けた手で 0.05、指が 1 本消えた・くっついた・増えた手で 0.09 から）
+
+
+def _edges(area):
+    """色の境目の強さ（1 画素あたりの傾き。3 色で一番大きい物）"""
+    import numpy as np
+    from scipy import ndimage
+    # 色ごとに分けて測る（3 色を重ねたまま sobel に渡すと、隣の色まで混ぜて足す）
+    soft = [ndimage.gaussian_filter(area[..., c], 1) for c in range(3)]
+    return np.max([np.hypot(ndimage.sobel(s, 1), ndimage.sobel(s, 0)) for s in soft], axis=0) / 8
+
+
+def _edge_lost(was, now) -> int:
+    """was の境目のうち、3 画素の近さに半分の強さの境目も now に無い所の、ひと続きの長さ（画素）"""
+    import numpy as np
+    from scipy import ndimage
+    gone = (was >= SHAPE_EDGE_LEAST) & (ndimage.maximum_filter(now, size=7) < was / 2)
+    spots = ndimage.find_objects(ndimage.label(gone, np.ones((3, 3)))[0])
+    return max((max(s.stop - s.start for s in spot) for spot in spots), default=0)
 
 
 def same_shape(reference, image, box) -> bool:
-    """囲みの中の形が手本と同じか。陰を面の 1 色にまとめた塗りの、なだらかな色の差は形の違いに数えない。指が 1 本消える・増える・
-    くっつくと、3 画素より太い所の色が囲みの明暗の幅の 4 分の 1 より大きく変わる。大きさの違う絵・平らで比べられない囲みは偽"""
+    """囲みの中の形が手本と同じか。陰を面の 1 色にまとめた塗りの、なだらかな色の差は形の違いに数えない。大きさの違う絵・平らで比べられない
+    囲みは偽。形は境目の有る無しで見る。色の差だけを囲みの明暗の幅と比べると、囲みに濃い袖が入るだけで幅が広がり、
+    背景と近い色の指が 1 本消えても「同じ形」と読んだ（B-780）"""
     import numpy as np
     from scipy import ndimage
     if reference is None or image is None or reference.size != image.size:
@@ -2930,7 +2951,10 @@ def same_shape(reference, image, box) -> bool:
         return False
     gap = np.abs(ndimage.gaussian_filter(a, (1, 1, 0)) - ndimage.gaussian_filter(b, (1, 1, 0))).max(axis=2)
     thick = ndimage.grey_opening(gap, footprint=ndimage.generate_binary_structure(2, 1))   # 縁の 1〜2 画素のずれを外す
-    return float(thick.max()) <= SHAPE_SAME_MOST * width
+    if float(thick.max()) > SHAPE_SAME_MOST * width:
+        return False
+    was, now, most = _edges(a), _edges(b), max(2.0, SHAPE_EDGE_MOST * min(x1 - x0, y1 - y0))
+    return _edge_lost(was, now) <= most and _edge_lost(now, was) <= most
 
 
 def restore_boxes_from_reference(image, reference, boxes, keep_lines=True):

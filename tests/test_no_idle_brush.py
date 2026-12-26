@@ -14,7 +14,7 @@ os.environ.setdefault("ATELIER_CHECK", "off")
 
 from PIL import Image, ImageDraw  # noqa: E402
 
-from atelier.ai import phases, plus_pipeline, scene_strokes, trace_lines  # noqa: E402
+from atelier.ai import phases, plus_pipeline, rough_strokes, scene_strokes, trace_lines  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
 from tests.test_phase_tools import Clean, Rec  # noqa: E402
@@ -92,6 +92,25 @@ class PlusTracesWhileTheBrushDrawsTest(unittest.TestCase):
         with patch.object(plus_pipeline, "trace_progress", trace):
             self.run_plus(brush)
         self.assertEqual(seen, [True], "筆が構図ラフを描いている間に、線画のなぞりが始まらない")
+
+    def test_the_first_rough_does_not_wait_for_the_detail_lines(self):
+        """構図ラフの筆は、描き込みラフの線（細部と調子）が出来るのを待たずに動き始める。線は 1 度に作った物と同じ"""
+        made, seen, real = threading.Event(), [], rough_strokes._tone_lines
+
+        def tone(*args, **kw):
+            made.set()
+            return real(*args, **kw)
+
+        with patch.object(rough_strokes, "_tone_lines", tone):
+            stages = plus_pipeline.sketch_progress(guide(), person=None)
+            _image, rough, layer, _tool = next(stages)
+            seen.append(made.is_set())
+            rest = {name: ops for _i, ops, name, _t in stages}
+        self.assertEqual("構図ラフ", layer)
+        self.assertEqual([False], seen, "描き込みラフの線まで作り終えてから、最初の線を渡している")
+        whole, _info = rough_strokes.pencil_plan(guide())
+        self.assertEqual([s for s in whole if s["what"] not in phases.ROUGH_DETAIL_ONLY], rough)
+        self.assertEqual([s for s in whole if s["what"] in phases.ROUGH_DETAIL_ONLY], rest["描き込みラフ"])
 
     def test_the_lines_wait_for_the_inspection_but_never_hold_the_brush(self):
         """線を引く順は検品の読んだ部位で決まるので、検品の間は始めない。検品が長引いても、筆が求めたら作る"""
