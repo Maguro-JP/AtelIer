@@ -926,7 +926,7 @@ class ProResumeAcceptedPictureTest(Flow):
             self._wait_stopped()
             self.assertEqual({r["key"] for r in pause_keep.listing()},{"first","rest"})
             self.assertFalse(w.activity.resume_tool.isHidden())
-            self.assertEqual(len(w.activity.resume_tool.menu().actions()),2)   # どちらの枚も選べる
+            self.assertEqual((w.activity.resume_pick.count(),w.activity.resume_pick.isHidden()),(2,False))   # どちらの枚も選べる
             self.assertIsNone(w.thread)
             self.assertEqual(drawn,[7])
             slow.clear()
@@ -1059,7 +1059,7 @@ class ProResumeAcceptedPictureTest(Flow):
             self.assertEqual([r["key"] for r in pause_keep.listing()],["rest"])
             self.assertFalse(w.activity.resume_tool.isHidden())
             self.assertIn("続きから: 残りの枚",w.activity.resume_tool.toolTip())
-            self.assertIsNone(w.activity.resume_tool.menu())
+            self.assertTrue(w.activity.resume_pick.isHidden())
 
     def test_resume_is_offered_when_only_an_earlier_image_is_held(self):
         """B-742: 初めの回で途中の枚だけが保留になり、最後の枚が描けて終わったときも「再開」を出す"""
@@ -1108,17 +1108,63 @@ class ProResumeAcceptedPictureTest(Flow):
                 pause_keep.save(key,"draw",f"R&B {key}",{"text":"still life","seeds":[8],"size":[64,96]})
             w.offer_paused(quiet=True)
             tool=w.activity.resume_tool
-            rows=tool.menu().actions()
-            self.assertEqual(sorted(x.text()[:8] for x in rows),["R&&B a　2"[:8],"R&&B b　2"[:8],"R&&B c　2"[:8]])
-            next(x for x in rows if x.text().startswith("R&&B b")).trigger()
+            pick=w.activity.resume_pick
+            rows=[pick.itemText(i) for i in range(pick.count())]
+            self.assertEqual(sorted(x[:5] for x in rows),["R&B a","R&B b","R&B c"])
+            pick.setCurrentIndex(next(i for i,x in enumerate(rows) if x.startswith("R&B b")))
+            self.assertEqual(picked,[])   # 選んだだけでは始まらない
+            w.offer_paused(quiet=True)
+            self.assertTrue(pick.currentText().startswith("R&B b"))   # 出し直しても選んだ物のまま
+            tool.click()
             self.assertEqual(picked,["b"])
             self.assertTrue(tool.isHidden())
             pause_keep.clear("a")
             pause_keep.clear("b")
             w.offer_paused(quiet=True)
-            self.assertIsNone(tool.menu())
+            self.assertTrue(pick.isHidden())
+            self.assertTrue(w.activity.resume_name.text().startswith("R&B c"))
             tool.click()
             self.assertEqual(picked,["b","c"])
+
+    def test_the_list_of_paused_pictures_is_wide_and_away_from_the_stop_button(self):
+        """B-756: 止めた絵を選ぶ一覧は、左の自分の行に中身の読める幅で出す。前は緊急停止のすぐ左の細い矢印だけだった"""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QApplication
+        w=self.w
+        with TemporaryDirectory() as d, patch.object(pause_keep,"ROOT",Path(d)):
+            for key in ("a","b"):
+                pause_keep.save(key,"draw",f"雪の騎士 {key}",{"text":"still life","seeds":[8],"size":[64,96]})
+            w.offer_paused(quiet=True)
+            w.activity.stop_tool.show()
+            view=w.activity.progress_view
+            view.window().show()
+            for _ in range(5):
+                QApplication.processEvents()
+            box=lambda x: (x.mapTo(view,QPoint(0,0)),x.size())
+            (pick,size),(stop,_),(tool,_)=box(w.activity.resume_pick),box(w.activity.stop_tool),box(w.activity.resume_tool)
+            self.assertGreaterEqual(size.width(),160)
+            self.assertLess(pick.x(),view.width()//3)
+            self.assertGreater(pick.y(),stop.y()+w.activity.stop_tool.height()-1)
+            self.assertLessEqual(tool.x()-(pick.x()+size.width()),12)   # 選んだ絵と「再開」が離れない
+            pause_keep.clear("a")
+            w.offer_paused(quiet=True)
+            for _ in range(5):
+                QApplication.processEvents()
+            (name,size),(tool,_)=box(w.activity.resume_name),box(w.activity.resume_tool)
+            self.assertFalse(w.activity.resume_name.isHidden())
+            self.assertLessEqual(tool.x()-(name.x()+size.width()),12)
+        from atelier.panels.activity_panel import ActivityPanel
+        panel=ActivityPanel()
+        view=panel.progress_view
+        self.addCleanup(view.close)
+        panel.stop_tool.setText("■ 緊急停止")
+        panel.stop_tool.show()
+        panel.offer_resume("続きから",None,[("雪の騎士 a　12/26",None),("雪の騎士 b　12/26",None)])
+        view.show()
+        view.resize(165,view.height())
+        QApplication.processEvents()
+        head,row=(view.layout().itemAt(i).minimumSize().width() for i in (0,1))
+        self.assertLessEqual(row,head)   # 狭い欄でも、この行のせいで緊急停止が欄の外へ出ない
 
     def test_resume_draws_from_the_kept_rough(self):
         """B-693: ラフ・参考画像を元にした回の続きは、残した元の絵と強さで描く。元の絵の控えが読めなければ、別の絵を描かずに知らせる"""

@@ -481,7 +481,7 @@ class FilesMixin:
         if not got:
             self.activity.offer_resume(None)
             return False
-        more = f"（ほかに {len(got) - 1} 件。横の矢印から選べます）" if len(got) > 1 else ""
+        more = f"（ほかに {len(got) - 1} 件。左の一覧から選べます）" if len(got) > 1 else ""
         self.activity.offer_resume(f"続きから: {got[0]['label']}{more}　{got[0]['at']}", lambda: self._resume_picked(got[0]["key"]),
                                    [(f"{r['label']}　{r['at']}", lambda k=r["key"]: self._resume_picked(k)) for r in got])
         dock = self.findChild(QDockWidget, "progress")
