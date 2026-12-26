@@ -359,6 +359,31 @@ class PictureFlawsTest(unittest.TestCase):
         self.assertEqual(pf.stray_text(got["image"])["boxes"], [])
 
 
+    def test_marks_on_top_of_objects_are_not_filled(self):
+        """棚の食器のような物の並びは文字の行と同じ形に読める。周りの色で埋めると物が消えるので、1 画素も変えずに知らせる（B-834）"""
+        import numpy as np
+        from PIL import ImageDraw
+        row = (150, 20, 256, 36)
+
+        class ShelfPainter(Painter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                im = super().paint(prompt, seed, on_step=on_step, **kw)
+                d = ImageDraw.Draw(im)
+                d.rectangle((120, 0, 255, 60), fill=(240, 240, 238))   # 壁
+                d.rectangle((120, 35, 255, 54), fill=(228, 214, 186))   # 棚の板
+                return sign(im, int(im.width * 0.55), 20, 12, fill=(60, 60, 60))
+        from atelier.ai import phase_tools as pt
+        from atelier.qc import picture_flaws as pf
+        painter = ShelfPainter()
+        got, said = run(painter, make_checks(), size=(256, 384))
+        self.assertTrue(pf.stray_text(got["image"])["boxes"])
+        for box in pf.stray_text(got["image"])["boxes"]:
+            self.assertFalse(pt.on_plain_ground(got["image"], box))
+        self.assertEqual(mends(got, "文字"), [])
+        self.assertTrue([f for f in got["left"] if "文字" in str(f)], got["left"])
+        self.assertGreater(np.asarray(got["image"].convert("L").crop(row)).std(), 20)
+
+
 class TestNetTest(unittest.TestCase):
     """7. マージ前の試験（.claude/hooks/test.sh）と CI の regression が、空ではなく torch の要らない試験の全部を流す"""
 

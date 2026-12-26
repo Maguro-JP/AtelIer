@@ -4,6 +4,7 @@
 「新しい崩れ」として捨てて平らな手へ戻した。元の絵をそのまま塗る Plus には無い壊れ方だった。確かめること:
 - 元の絵と同じになった手を、読みの揺れで捨てない
 - 工程の計算で崩れた手・消えた物は、線だけの絵にも前の絵にも戻さず、模型も呼ばず、元の絵の色で 1 回塗り重ねて直る
+- 指 1 本・目のような小さい所が消えても、検品が読めたかに関わらず、その工程で元の絵の形に戻る（B-833）
 - 元の絵にもある崩れは、隠さずに残った崩れとして 1 回だけ数え、直しの回を足さずに描き終わる
 """
 import os
@@ -15,9 +16,9 @@ from unittest.mock import patch
 os.environ.setdefault("ATELIER_CHECK", "off")
 
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
 
-from atelier.ai import base_paint, phase_dirt, phase_tools as pt, phases, scene_strokes  # noqa: E402
+from atelier.ai import base_paint, finish_recipes, phase_dirt, phase_tools as pt, phases, scene_strokes  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
 from tests.test_phase_tools import Clean, Rec  # noqa: E402
@@ -160,6 +161,57 @@ class ProPaintOverTest(unittest.TestCase):
         fingers = [f for f in got["left"] if any(x in str(f) for x in HAND["bad"])]
         self.assertEqual(len(fingers), len(HAND["bad"]), got["left"])   # 隠さず、工程の数だけ重ねない
         self.assertFalse(got["complete"])
+
+    def test_a_small_lost_part_comes_back_even_when_no_check_reads_it(self):
+        """顔の囲みを取れない絵や、指が 1 本消えた手は、検品が崩れなしと読む。読みに頼らず、消えた形を色の差で見つける"""
+        gone = (30, 40, 36, 47)
+        got, painter, said, pics, layer = run(Clean, "red apple", fill=lambda out, _ref: (out.paste(RED, gone), out)[1])
+        self.assert_painted_over(painter, said)
+        for picture in (pics["下塗り"], layer, got["image"]):
+            self.assertFalse((np.asarray(picture.convert("RGB").crop(gone)) == RED).all(axis=2).any())
+
+    def test_damage_smaller_than_a_finger_is_read_and_fixed_in_the_finish(self):
+        """仕上げの筆が手の囲みの 1% だけを壊した絵。前は「元の絵とほぼ同じ」として元の絵の読みに差し替え、崩れを隠した"""
+        spot = (BOX[0] + 3, BOX[1] + 3, BOX[0] + 5, BOX[1] + 5)
+        hits = []
+
+        def finish(op, image, _source, **_kw):
+            if op.key != "edges":
+                return image, [], "not needed"
+            out = image.convert("RGB").copy()
+            out.paste(RED, spot)
+            hits.append(op.key)
+            return out, [object()], None
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                if image.convert("RGB").getpixel(spot[:2]) == RED:
+                    return dict(HAND)
+                return {**HAND, "bad": [], "hands": [{"box": list(BOX), "bad": [], "seen": True}]}
+
+        with patch.object(finish_recipes, "render_pass", side_effect=finish):
+            got, painter, said, _pics, _layer = run(Checks, "1girl, waving, oil painting", gate_open=True)
+        self.assertTrue(hits)
+        self.assert_painted_over(painter, said)
+        self.assertNotEqual(got["image"].convert("RGB").getpixel(spot[:2]), RED)
+        self.assertFalse([f for f in got["left"] if "指" in str(f)], got["left"])
+
+    def test_one_missing_finger_is_not_the_same_picture(self):
+        src = Image.new("RGB", (200, 200), (90, 120, 160))
+        d = ImageDraw.Draw(src)
+        for x in range(30, 170, 30):
+            d.line((x, 20, x, 120), fill=(240, 205, 185), width=11)
+        lost = src.copy()
+        ImageDraw.Draw(lost).line((150, 20, 150, 60), fill=(90, 120, 160), width=11)
+        box = (10, 10, 190, 190)
+        self.assertLess((np.asarray(src) != np.asarray(lost)).any(axis=2).mean(), 0.02)
+        self.assertFalse(base_paint.same_place(lost, src, box))
+        area = base_paint.lost_places(lost, src, [box])
+        back, _px = base_paint.repaint(lost, src, area=area)
+        self.assertTrue(base_paint.same_place(back, src, box))
+        self.assertIsNone(base_paint.lost_places(back, src, [box]))
+        self.assertIsNone(base_paint.lost_places(lost, src, [box], skip=area))   # 直しや赤ペンで変えた所は、消えた形に数えない
 
     def test_repaint_only_moves_differing_pixels_toward_the_source(self):
         rng = np.random.default_rng(3)

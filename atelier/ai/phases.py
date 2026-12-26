@@ -1714,15 +1714,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return out
 
     def keep_base_shape(img):
-        """塗り以降の絵で、元の絵には無い（元の絵より重い）手・足・顔の崩れを、その囲みの中だけ元の絵の色で細かく塗り重ねて直す。
-        返すのは (絵, 塗り重ねた画素の数)。元の絵にもある崩れは、塗り重ねても同じ形にしかならないので触らない。
-        アタリで消した物、直しや赤ペンで変えた所、清書の線は残す。計算なので、同じ絵に 2 度掛けても変わらない"""
+        """塗り以降の絵で、工程の計算で消えた形（指、目、小物。base_paint.lost_places）と、元の絵には無い（元の絵より重い）
+        手・足・顔の崩れの囲みを、元の絵の色で細かく塗り重ねて直す。返すのは (絵, 塗り重ねた画素の数)。消えた形は検品の読みを待たずに
+        色の差で見つける（B-833）。仕上げは画風の筆が元の絵に無い色を置くので、色の差では決めず、検品が読んだ崩れだけを直す。
+        元の絵にもある崩れは、塗り重ねても同じ形にしかならないので触らない。アタリで消した物、直しや赤ペンで変えた所、清書の線は残す。
+        計算なので、同じ絵に 2 度掛けても変わらない"""
         ref = shade_reference()
-        if img is None or not over_base() or ref.size != img.size or not (_is_person() or _has_face()):
+        if img is None or not over_base() or ref.size != img.size:
             return img, 0
-        was, now = base_hands(), hands_of(img, st.get("base_tags"))
-        if not was.get("readable"):
-            return img, 0
+        figure = _is_person() or _has_face()
+        was = base_hands() if figure else {}
+        i, found = plan.current()["phase"] if not plan.done() else n - 1, 0
+        if names[i] != "仕上げ":
+            from atelier.ai import base_paint
+            hold, ink = kept_pixels(img)
+            skip = hold if ink is None else (ink if hold is None else hold | ink)
+            parts = [p["box"] for key in ("hands", "feet", "faces") for p in was.get(key) or [] if p.get("box")]
+            area = base_paint.lost_places(img, ref, parts, skip)
+            if area is not None:
+                img, found = paint_over(img, None, area)
+        if not figure or not was.get("readable"):
+            return img, found
+        now = hands_of(img, st.get("base_tags"))
         boxes = [b for b, _k in broken_parts(was, now)]
         for key in ("hands", "feet", "faces"):
             for part in now.get(key) or []:
@@ -1732,23 +1745,31 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 same = [p for p in was.get(key) or [] if p.get("box") and _same_place(box, tuple(p["box"]))]
                 if not same or any(b == tuple(p["box"]) for p in same for b in boxes):
                     boxes.append(box)   # 元の絵には無い所の手、または崩れた手の今の囲み
-        return paint_over(img, boxes) if boxes else (img, 0)
+        if boxes:
+            img, px = paint_over(img, boxes)
+            found += px
+        return img, found
 
-    def paint_over(img, boxes):
-        """元の絵の色で塗り重ねる（base_paint.repaint）。下塗りのレイヤーにも同じ所を塗る。boxes が None なら絵の全体から崩れた所を拾う"""
+    def kept_pixels(img):
+        """塗り重ねで変えない画素（直し・赤ペンで変えた所、アタリで消した物）と、線を強調する画風の清書の線の画素。無ければ None"""
         from numpy import asarray
-        from atelier.ai import base_paint
-        ref, removed, hold = shade_reference(), st.get("removed"), st.get("mended")
+        removed, hold = st.get("removed"), st.get("mended")
         hold = hold if hold is not None and hold.shape == (img.height, img.width) else None
         if removed is not None and removed.getextrema()[1] != 0:
             gone = asarray(removed.convert("L").resize(img.size)) > 0
             hold = gone if hold is None else hold | gone
         line = (st.get("layers") or {}).get("清書")
-        ink = pt.line_pixels(line) if strong_lines and line is not None and line.size == img.size else None
-        out, px = base_paint.repaint(img, ref, boxes, hold, ink)
+        return hold, pt.line_pixels(line) if strong_lines and line is not None and line.size == img.size else None
+
+    def paint_over(img, boxes, area=None):
+        """元の絵の色で塗り重ねる（base_paint.repaint）。下塗りのレイヤーにも同じ所を塗る。boxes も area も None なら、
+        絵の全体から崩れた所を拾う"""
+        from atelier.ai import base_paint
+        ref, (hold, ink) = shade_reference(), kept_pixels(img)
+        out, px = base_paint.repaint(img, ref, boxes, hold, ink, area)
         i = plan.current()["phase"] if not plan.done() else n - 1
         if px and names[i] == "下塗り":
-            st["layers"] = {**st["layers"], "下塗り": base_paint.repaint(st["layers"]["下塗り"], ref, boxes, hold)[0]}
+            st["layers"] = {**st["layers"], "下塗り": base_paint.repaint(st["layers"]["下塗り"], ref, boxes, hold, None, area)[0]}
             st["layers"]["下塗り"].save(keep / f"layer-{4 + 1:02d}-下塗り.png")
         return out, px
 
@@ -5054,7 +5075,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 同じ入力から同じ絵しか出ないので 1 段だけ。Pro でない描き方は今までどおり下の汎用の直し（模型の描き直し）で直す
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "join_lines"})]
         if item == "文字":
-            regs = [[list(b), t] for b, t in res.get("regions", []) if t == "text"]
+            found = [[list(b), t] for b, t in res.get("regions", []) if t == "text"]
+            regs = [r for r in found if pt.on_plain_ground(st["image"], r[0])]
+            if len(regs) < len(found):
+                # 棚の食器や髪の艶の並びも、文字の行と同じ形に読める。物や模様の上を周りの色で埋めると、元の絵で描けていた物が
+                # 縞になって消えた（B-834）。埋めても跡の残らない平らな地の上だけを消し、ほかは触らず、残った崩れとして知らせる
+                say(f"文字のように見える所のうち {len(found) - len(regs)} か所は、物や模様の上にあるので消しません（埋めると描けている物が消えます）")
+            if found and not regs:
+                return []
             if regs:
                 # 頼んでいない文字は、囲んだ所を周りの背景で埋めて消す（模型で描き直さない。描き直すと別の文字が出る）
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "fill_text", "regions": regs})]
@@ -7189,7 +7217,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         img, put_px = keep_base_shape(img)   # 門の外: 元の絵の色を、元の絵と違う所にだけ置く
                         if put_px:
                             row["shape_painted"] = row.get("shape_painted", 0) + put_px
-                            say(f"「{names[i]}」の計算で細い所がつぶれた手・足・顔を、元の絵の色で塗り重ねました（{put_px} 画素）")
+                            say(f"「{names[i]}」の計算で細い所がつぶれた形を、元の絵の色で塗り重ねました（{put_px} 画素）")
                             if got.get("shown") is not None:
                                 got["shown"] = img
                     d = diff(before, img) if img is not None else {"mean": None}
