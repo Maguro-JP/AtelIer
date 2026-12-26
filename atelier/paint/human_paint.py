@@ -93,6 +93,82 @@ def todo_of(cur, goal, allow_white=False, smooth=False):
     return todo
 
 
+TONE = 2.0          # 広いなだらかな面（_wide_smooth）で、選んだ色と手本の差の上限。色の段がこの倍ほどになる（1 では筆の道のりが増えるだけで、見える段は変わらない）
+TONE_WIDE = 12.0    # 広いなだらかな面とみる、面の縁から一番奥までの距離の下限（832 画素の絵での画素。私の推測）
+TONE_K = (32, 64, 128, 256, 384)   # 広いなだらかな面のために試す色の数（私の推測）
+TONE_LAY = 5.0      # 広いなだらかな面で、今の見え方と手本のならした差がこれを超える所を塗る（私の推測）
+TONE_REDO = 6.0     # 広いなだらかな面で、選んだ色とこれより違う画素だけ、次の回で塗り直す（私の推測）
+TONE_CALM = 3       # 広いなだらかな面の色を選ぶ前に、模型の絵の粒をならす半径（私の推測）
+TONE_LEAST = 60     # これより小さい段の広がりは、隣の段に含める（画素の数。私の推測）
+TONE_OVER = 14.0    # なだらかな面の筆が、隣の色の段へはみ出してよい色の差（あとの段の筆が上から塗る。私の推測）
+SPLIT_NEAR = 3.0    # 同じ色の所を続けて塗る近さ（一番細い筆の半径のこの倍の、さらに倍のすき間まで。_split_faces。私の推測）
+
+
+def _wide_smooth(goal: np.ndarray) -> np.ndarray:
+    """広いなだらかな面（壁・空・布・肌の、色が少しずつ変わる所。bool の (h, w)）。縁の近くまで入れる（奥だけにすると、縁の内側に
+    色の段の輪が出る）。広い面の色の段は長い縁になって目に付くが、小さな面と細い所の段は形に紛れる"""
+    flat = _smooth_area(goal)
+    least = max(4.0, TONE_WIDE * min(goal.shape[:2]) / 832)
+    core = _inside_dist(flat, least) >= least
+    if not core.any():
+        return core
+    return flat & (_inside_dist(~core, 2 * least) <= 2 * least)
+
+
+def _tone_faces(labels, pending, feat, centers, h, w):
+    """広いなだらかな面の色の段の、TONE_LEAST 画素より小さい広がりを、一番近い大きな広がりの色にする（画素ごとの色の番号）。
+    替えるのは、色が TONE_REDO の内の画素だけ。段の境の粒を 1 つずつ細い筆で塗ると、ストロークの数が倍になった"""
+    from scipy import ndimage
+    grid = np.full(h * w, -1, np.int64)
+    grid[pending] = labels
+    grid = grid.reshape(h, w)
+    big = np.zeros((h, w), bool)
+    for j, box in enumerate(ndimage.find_objects(grid + 1, len(centers))):
+        if box is None:
+            continue
+        got, _n = ndimage.label(grid[box] == j, np.ones((3, 3)))
+        size = np.bincount(got.reshape(-1))
+        size[0] = 0
+        big[box] |= size[got] >= TONE_LEAST
+    if not big.any():
+        return labels
+    near = ndimage.distance_transform_edt(~big, return_distances=False, return_indices=True)
+    to = grid[near[0], near[1]].reshape(-1)[pending]
+    ok = np.abs(feat[pending] - centers[to]).max(axis=1) <= TONE_REDO
+    return np.where(ok & ~big.reshape(-1)[pending], to, labels)
+
+
+def _near_tone(fine, fit, value):
+    """広いなだらかな面（fine）の中で、色が value から TONE_OVER の内の画素を四角ごとに返す関数"""
+    h, w = fine.shape
+    grid = fit.reshape(h, w, -1)
+
+    def near(y0, y1, x0, x1):
+        return fine[y0:y1, x0:x1] & (np.abs(grid[y0:y1, x0:x1] - value).max(axis=2) <= TONE_OVER)
+    return near
+
+
+def _split_faces(labels, pending, count: int, gap: int, h, w):
+    """色ごとの画素を、離れた所どうし（すき間が gap の倍より広い所）で分けた広がりの番号と、広がりごとの色の番号。
+    色の番号のまま塗ると、壁と肌のように離れた所にある同じ色を続けて塗り、筆が絵の端から端へ何度も渡って、その間は画面が
+    変わらなかった。近くの粒は 1 つの広がりのままにして、筆を上げずに続けて塗る"""
+    from scipy import ndimage
+    grid = np.full(h * w, -1, np.int64)
+    grid[pending] = labels
+    grid = grid.reshape(h, w)
+    out, color, k = np.zeros((h, w), np.int64), [], 0
+    for j, box in enumerate(ndimage.find_objects(grid + 1, count)):
+        if box is None:
+            continue
+        m = np.pad(grid[box] == j, gap)
+        got, n = ndimage.label(ndimage.maximum_filter(m, 2 * gap + 1) if gap else m, np.ones((3, 3)))
+        got = got[gap:m.shape[0] - gap, gap:m.shape[1] - gap]
+        out[box] = np.where(grid[box] == j, got - 1 + k, out[box])
+        color += [j] * n
+        k += n
+    return out.reshape(-1)[pending], np.array(color)
+
+
 def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None, values=None, below=None,
          exact: bool = False, cover: bool = False, smooth: bool | None = None, soft=None, rounds: list | None = None):
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
@@ -133,6 +209,13 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     # （白い星・白い鎧）の下で清書の線が塗り残しになって透け、境がひび割れのように見えた（剣士 570×700 で 50 画素）。
     # 人物の外の線は、手本（layer_target）が下の見え方のままにするので塗らない
     todo = todo_of(cur, goal, allow_white or cover, smooth=smooth)
+    fine = np.zeros((h, w), bool) if smooth else _wide_smooth(goal)   # smooth の工程は SMOOTH_FIT で合わせ切るので分けない
+    if fine.any():
+        # 広いなだらかな面は、わずかな差の所も塗る。NEED で切ると、膜の縁が NEED の高さの段になって、なだらかな面に帯の縁が出た
+        off = fine & (np.abs(_blur((cur - goal).astype(np.float32), 3)).max(axis=2) > TONE_LAY)
+        if not (allow_white or cover):
+            off &= ~((goal.min(axis=2) >= PAPER) & (cur.min(axis=2) < PAPER))
+        todo |= off
     if values is None:
         values = np.concatenate([np.clip(goal, 0, 255), np.full((h, w, 1), 255, np.int16)], axis=2)
     values = np.asarray(values, np.float32)
@@ -154,6 +237,16 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         flat_px = _smooth_area(goal).reshape(-1)
         fit = np.where((near & flat_px)[:, None], soft, feat).astype(np.float32)
         fit_tol[flat_px] = SMOOTH_FIT
+    fine = fine.reshape(-1)
+    if fine.any():
+        # 広いなだらかな面の色は、粒をならした値から TONE の細かさで選ぶ（粒のまま細かく選ぶと、粒の点ごとの筆になる）
+        calm = values if soft is None or np.shape(soft)[:2] != (h, w) else np.asarray(soft, np.float32)
+        inside = fine.reshape(h, w, 1).astype(np.float32)
+        calm = _blur(calm * inside, TONE_CALM) / np.maximum(_blur(inside, TONE_CALM), 1e-3)   # 面の中だけでならす（縁の向こうの色を混ぜない）
+        calm = _features(calm.reshape(-1, 4))
+        # ならした値が 1 画素の値と FINISH より違う所（縁のぼけの裾、小さな点）は、広いなだらかな面に数えない（ならすと形が消える）
+        fine &= np.abs(calm - feat).max(axis=1) <= FINISH
+        fit = np.where(fine[:, None], calm, feat).astype(np.float32)
     under = np.zeros((h, w), bool) if under is None or np.shape(under) != (h, w) else np.asarray(under, bool)
     base = (cur if below is None or np.shape(below)[:2] != (h, w) else np.asarray(below)[..., :3]).reshape(-1, 3)
     base = base.astype(np.float32)
@@ -206,9 +299,18 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             centers, labels = uniq.astype(np.float32), inv.reshape(-1)
         else:
             basis = fit[pending]
-            centers, labels = _palette(basis, pick, fit_tol[pending])
+            wide = fine[pending]
+            centers, labels = np.zeros((0, 4), np.float32), np.zeros(len(pending), np.int64)
+            if not wide.all():
+                centers, labels[~wide] = _palette(basis[~wide], pick, fit_tol[pending[~wide]])
+                if rnd == 0:
+                    labels[~wide] = _settle(labels[~wide], pending[~wide], fit, centers, h, w)
+            if wide.any():
+                more, own = _palette(basis[wide], pick, TONE, TONE_K)
+                own = _tone_faces(own, pending[wide], fit, more, h, w)
+                labels[wide] = own + len(centers)
+                centers = np.concatenate([centers, more])
         if rnd == 0 and not faces:
-            labels = _settle(labels, pending, fit, centers, h, w)
             # ならしたあとの面の色は、その面の画素の平均にする（ならしで移った画素の分だけ、面の色を選び直す）
             sums = np.zeros_like(centers)
             np.add.at(sums, labels, fit[pending])
@@ -236,6 +338,8 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             placed = _features(np.array(chosen, np.float32))
             err = np.maximum(np.abs(basis - placed[labels]).max(axis=1),
                              _composite_err(basis, placed[labels], base[pending]))
+            if not smooth:
+                err = np.where(fine[pending], err * (redo / TONE_REDO), err)   # 広いなだらかな面は、段を作る差の所を次の回で塗り直す
             if smooth:
                 # ならした値に SMOOTH_FIT の内でも、1 画素の値と REDO より違う画素は残す（描き終わりの 1 画素の差を FINISH の内に収める）
                 raw = np.maximum(np.abs(feat[pending] - placed[labels]).max(axis=1),
@@ -248,8 +352,13 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
                 spread = _blur(spread.reshape(h, w), 1).reshape(-1)[pending]
                 err = np.where(flat_px[pending], spread, err)
                 err = np.where(raw > redo, np.maximum(err, raw), err * (redo / fit_tol[pending]))
+        near_first = faces
+        if not faces and not stuck:
+            labels, own = _split_faces(labels, pending, len(chosen), max(1, int(rmin * SPLIT_NEAR)), h, w)
+            chosen, near_first = [chosen[c] for c in own], True
         count = np.bincount(labels, minlength=len(chosen))
-        order = _face_order(labels, pending, count, pos, w) if faces else np.argsort(-count, kind="stable")
+        # 広い面（絵の 1/40、1/200 より広い所）から塗る。人と同じく、大きい筆で地を塗ってから細い所へ移る
+        order = _face_order(labels, pending, count, pos, w, FACE_SIZES if faces else (*FACE_SIZES[1:], max(501, h * w // 200), max(502, h * w // 40))) if near_first else np.argsort(-count, kind="stable")
         # 色を足す回（2 回目から）は、一番太い筆を使わない（残りは選んだ色と違う所の小さな集まり）。どの回も、筆はその場の面の幅に
         # 収まる太さの段からだけ塗る（_paint_face）。前は色を足す回をどれも縁の筆（基の半径の 0.3 倍）だけで塗った
         sizes = ladder if rnd == 0 else ladder[1:]
@@ -262,6 +371,9 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             rounds.append(len(rows))
         rows = rows[np.argsort(labels[rows], kind="stable")]
         ends = np.cumsum(np.bincount(labels[rows], minlength=len(chosen)))
+        later = np.zeros((h, w), bool)   # 広いなだらかな面の、この回でこれから塗る画素
+        if not faces and not stuck:
+            later.reshape(-1)[pending[wide & fresh]] = True
         for c in order:
             sel = pending[rows[ends[c - 1] if c else 0:ends[c]]]
             if not len(sel):
@@ -269,10 +381,22 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             mask = canvas_mask
             mask.reshape(-1)[sel] = True   # _paint_face が、塗った画素から False へ戻す（塗り終えると全部 False）
             value = chosen[c]
+            near, over = None, None
+            if later.reshape(-1)[sel[0]]:
+                later.reshape(-1)[sel] = False
+                near = _near_tone(fine.reshape(h, w), fit, _features(np.array([value], np.float32))[0])
+                over = later.copy()
             for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=(sel // w, sel % w),
-                                     rmin=rmin, cap=cap, spread=exact):
+                                     rmin=rmin, cap=cap, spread=exact, near=near):
                 if event[0] == "move":
                     pos = event[1][:2]
+                    if over is not None and event[3]:
+                        # 同じなだらかな面の、これから塗る隣の段へはみ出して塗る（あとの段の筆が上から塗る）。
+                        # 段の形に切り抜いた筆の跡にしない
+                        a, b, r = event[3][0]
+                        more = _seg(over, a, b, r, w, h, keep=near)
+                        if len(more):
+                            event = (*event[:2], np.concatenate([event[2], more]), *event[3:])
                 yield event
         left = pending[err > redo]
         if watch:
@@ -487,15 +611,17 @@ def _film_faces(goal, base, pending, h, w, cost: float, clear: bool, allow_white
     return labels, [_paint_value(f, allow_white) for f in feat]
 
 
-def _face_order(labels, pending, count, pos, w):
+def _face_order(labels, pending, count, pos, w, sizes=FACE_SIZES):
     """仕上げの広がりを塗る順。広い所から塗り、同じくらいの広さの中では、今の筆の一番近くの広がりへ移る（広さの順だけで並べると、
     1 本ごとに絵の端から端へ筆を運び、その間は画面が変わらなかった）。順は広さの組ごとに、その組を塗る番になってから決める
     （小さい広がりは数万あり、先に全部の順を決めると描き始めが遅れる）"""
     first = np.empty(len(count), np.int64)
     first[labels[::-1]] = pending[::-1]   # 広がりの初めの画素
     at = np.stack([first % w, first // w], axis=1).astype(np.float64)
-    size = np.digitize(count, FACE_SIZES)
-    for s in range(len(FACE_SIZES), -1, -1):
+    size = np.digitize(count, sizes)
+    if pos is None and len(count):
+        pos = at[int(np.argmax(count))]   # 描き始めは一番広い所から（大きい筆から塗る）
+    for s in range(len(sizes), -1, -1):
         some = np.flatnonzero(size == s)
         for i in _nearest_walk(at[some], pos):
             yield some[i]
@@ -611,15 +737,15 @@ def _unique_rows(x: np.ndarray):
     return r[first].astype(np.int32), inv.reshape(-1)
 
 
-def _palette(x: np.ndarray, rng, tol: float = FINISH):
+def _palette(x: np.ndarray, rng, tol: float = FINISH, counts: tuple = PALETTE_K):
     """x（画素の _features）から選ぶ色と、画素ごとの色の番号。値の種類が少なければ、値ごとに 1 色にする。
     色の数は、選んだ色と tol より違う画素が PALETTE_ERR 以下になるまで増やす（仕上げは _film_faces が選ぶ）"""
     uniq, inv = _unique_rows(x)
     inv = inv.reshape(-1)
-    if len(uniq) <= PALETTE_K[0]:
+    if len(uniq) <= counts[0]:
         return uniq.astype(np.float32), inv
     best = None
-    for k in PALETTE_K:
+    for k in counts:
         if k >= len(uniq):
             return uniq.astype(np.float32), inv
         c = _kmeans(x, k, rng)
@@ -692,13 +818,15 @@ def _room(m: np.ndarray, radius: float, rmin: float) -> np.ndarray:
     return np.maximum(_inside_dist(grown, radius + g) - g, 0.0)
 
 
-def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=None, rmin=None, cap=None, spread=False):
+def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=None, rmin=None, cap=None, spread=False,
+                near=None):
     """mask の面を value の 1 色で塗る運び。筆の段（sizes。太い順の半径）を太い方から使い、筆の丸がその場の面の幅に収まる所
     （面の外までの距離が筆の半径以上で、色の変わり目の込み入り（cap）が許す所）だけを形の流れに沿って長く塗る。広い所を太い筆で
     塗ってから、細い所・境目・角を細い筆で塗り、最後の残りを、その場の幅に合う細い筆（_mend）で拾う。
     mask は塗った画素から False にする（塗り終えると全部 False。絵の大きさの写しを色ごとに作らない）。
     どのストロークも value の 1 色で、mask の外には色を置かない。at は mask の画素の (行, 列)（行の順。無ければ数える）。
-    spread は _mend に渡す（仕上げの値ごとの色）"""
+    spread は _mend に渡す（仕上げの値ごとの色）。near(y0, y1, x0, x1) は、同じなだらかな面の、色がほとんど同じ画素（広いなだらかな面の
+    色だけ）。筆の太さをその広がりで選び、色の段より太い筆で塗る（段の幅で選ぶと、なだらかな面を細い筆で塗る遅い筆になった）"""
     left = mask
     ctuple = tuple(int(v) for v in value)
     ys0, xs0 = np.nonzero(mask) if at is None else at
@@ -711,6 +839,8 @@ def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, 
     if len(ys0) >= SMALL_FACE:
         room = np.zeros((h, w), np.float32)
         room[y0:y1, x0:x1] = _room((mask | under)[y0:y1, x0:x1], float(radius), rmin)
+        if near is not None:
+            room[y0:y1, x0:x1] = np.maximum(room[y0:y1, x0:x1], _inside_dist(mask[y0:y1, x0:x1] | near(y0, y1, x0, x1), float(radius)))
         if cap is not None:
             room[y0:y1, x0:x1] = np.minimum(room[y0:y1, x0:x1], cap[y0:y1, x0:x1])
     top = float(room[y0:y1, x0:x1].max()) if len(ys0) >= SMALL_FACE else 0.0

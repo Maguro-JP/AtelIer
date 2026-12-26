@@ -53,9 +53,9 @@ SHEET = 235           # 四隅の色がこれより明るければ紙とみて�
 SHEET_NEAR = 24       # 紙とみる画素の、紙の色との差の上限（各色の差の最大。light_steps.PAPER_NEAR と同じ）
 SHEET_SAME = 8.0      # 絵の縁につながらない面を紙とみる、紙の色との差の上限（白い肌の顔は 20 ほど）
 
-LEVEL_REACH = 40.0    # _level: 段をならす幅（画素）
-LEVEL_SOFT = 1.0      # _level: 隣の画素との色の差がこれ以下の所は、なだらかとみる
-LEVEL_STOP = 1.5      # _level: なだらかを超えた差の合計がこれだけあれば、越えない（物の縁）
+LEVEL_REACH = 40.0    # level: 段をならす幅（画素）
+LEVEL_SOFT = 1.0      # level: 隣の画素との色の差がこれ以下の所は、なだらかとみる
+LEVEL_STOP = 1.5      # level: なだらかを超えた差の合計がこれだけあれば、越えない（物の縁）
 
 LINE_DEPTH = 25.0     # 線とみる、周りより暗い差（0〜255）
 LINE_LUM = 128.0      # 線とみる明るさの上限（0〜255）
@@ -206,7 +206,7 @@ def flat_shapes(rgb: np.ndarray, ink: np.ndarray):
     sheet, paper = _sheet(a, lab)
     lines = _lines(a, lab3, lab)
     lab, shaded = _one_object(a, lab3, lab, ink)
-    out = _level(_tones(a, lab, shaded), lab3)
+    out = level(_tones(a, lab, shaded), lab3)
     lab = lab + 1
     lab[sheet] = 0
     if lines.any():
@@ -343,7 +343,7 @@ def _soft_tone(px: np.ndarray, here: np.ndarray, tone: np.ndarray, sigma: float)
                      for c in range(3)], 2)
 
 
-def _level(out: np.ndarray, lab3: np.ndarray) -> np.ndarray:
+def level(out: np.ndarray, lab3: np.ndarray) -> np.ndarray:
     """面の境目の段のうち、元の絵の色がなだらかに変わる所の段をならす（元の絵の縁は越えない）。返すのは uint8"""
     u = out.copy()
     # 隣の画素との間の「遠さ」。なだらかな所は 1、縁では LEVEL_STOP の差ごとに LEVEL_REACH だけ遠くなる

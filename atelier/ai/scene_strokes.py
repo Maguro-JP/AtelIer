@@ -1062,7 +1062,7 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
     # The last soft touch is a brush edge, not a repair of steps (those are drawn above). On a
     # picture of flat colours the paint would otherwise equal the reference to the pixel, and the
     # reference itself must never be shown (tests/test_design_lock, rule 4).
-    done = Image.fromarray(_edges_like(np.asarray(layer), ids, full))
+    done = Image.fromarray(_edges_like(_one_wash(np.asarray(layer), full), ids, full))
     if ink_guide is not None:   # a one-pixel ink line keeps its exact colour
         return done, drawn
     return done.filter(ImageFilter.GaussianBlur(0.25 if protect_edges else 0.30)), drawn
@@ -1217,6 +1217,17 @@ def _even_tones(ids, full, stop):
             tone = spread(np.where(mask, color[..., c] - flat[c], 0))
             paint[box][..., c][mask] = np.clip(tone[mask] / np.maximum(weight[mask], 1e-6) + flat[c], 0, 255).round().astype(np.uint8)
     return paint
+
+
+def _one_wash(paint, full):
+    """Take out the steps between areas where the reference has no border. Each area has its
+    own pigment, so a wall, a sleeve or skin that changes slowly was cut along the grain of the
+    picture, and the cuts showed as stacked bands. A border of the reference is never crossed."""
+    import numpy as np
+    from skimage.color import rgb2lab
+    from atelier.ai.flat_shapes import level
+
+    return level(paint.astype(np.float32), rgb2lab(full.astype(np.float32) / 255.0).astype(np.float32))
 
 
 def _edges_like(paint, ids, full):
