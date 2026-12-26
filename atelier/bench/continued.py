@@ -91,6 +91,18 @@ def outcome(out: Path) -> str:
     return before(out)["state"] or "done"   # state.json を書かない台（face_bench）は、終了コードだけで見る
 
 
+def why_failed(out: Path) -> str:
+    """failed の訳。落ちた台は終了コードと記録の最後の行、終わりの記録が無い回は、分かっている所まで（混ぜて言うと、長い記録を開くまで分からない）"""
+    log = out / "run.log"
+    if not log.exists():
+        return "台は始まっていません（この前の段で落ちたか、起動できませんでした）"
+    lines = [x for x in log.read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+    last = lines[-1] if lines else "何も書いていません"
+    if not (out / "exit").exists():   # 時間切れと、起動役ごとの強制終了は、残った物からは見分けられない
+        return f"台の終わりの記録がありません（時間切れか、起動役ごと強制終了されました）。記録の最後の行: {last}"
+    return f"台が終了コード {(out / 'exit').read_text().strip()} で落ちました: {last}"
+
+
 def passed(out: Path) -> bool:
     """bench.json の検品の結果。hires_bench は passed_all_checks、phase_bench は工程の回の summary"""
     got = json.loads((out / "bench.json").read_text(encoding="utf-8"))
@@ -119,7 +131,7 @@ def main(what: str, out: Path) -> int:
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                 f.write(f"state={end}\n")
         print({"paused": "時間の上限の前で止めました。絵はまだ描き終わっていません。次のジョブが続きから描きます",
-               "done": "台は最後まで動きました", "failed": "台が落ちたか、時間内に終わりませんでした"}[end])
+               "done": "台は最後まで動きました"}.get(end) or why_failed(out))
         return int(end == "failed")
     if end != "done":
         print(f"絵は描き終わっていません（{end}、{was['parts']} 回に分けて {was['seconds'] / 60:.0f} 分）")

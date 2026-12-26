@@ -301,8 +301,10 @@ def _pascal(name: str) -> bytes:
 
 
 def _unicode_name(name: str) -> bytes:
-    """日本語のままの名前（luni）。これが無いと、作画ソフトでレイヤーの名前が「?」になる"""
-    body = struct.pack(">I", len(name)) + name.encode("utf-16-be")
+    """日本語のままの名前（luni）。これが無いと、作画ソフトでレイヤーの名前が「?」になる。
+    長さは UTF-16 の 16 ビットの数。絵文字は 1 文字で 2 つ分を使うので、文字の数で書くと名前の末尾が欠けた（#648）"""
+    raw = name.encode("utf-16-be")
+    body = struct.pack(">I", len(raw) // 2) + raw
     body += b"\0" * (-len(body) % 4)
     return b"8BIMluni" + struct.pack(">I", len(body)) + body
 
@@ -336,6 +338,22 @@ def psd_snapshot(canvas) -> dict:
     return {"size": (w, h), "layers": layers, "merged": canvas.flatten().copy()}
 
 
+def _merged_planes(img: QImage) -> list[bytes]:
+    """重ねた 1 枚の板。透明な所があれば R・G・B・透明度の 4 枚、全部が不透明なら R・G・B の 3 枚。
+    透明な所があるときの色は、PSD の作法どおり白を敷いた値にする（読む側は透明度を使って白を引く。敷かずに書くと半透明の色が
+    ずれる）。透明度を読まないソフトでも、透明な背景が黒ではなく白に見える"""
+    from PySide6.QtGui import QPainter
+    r, g, b, a = _planes(img)
+    if a.count(255) == len(a):
+        return [r, g, b]
+    flat = QImage(img.size(), QImage.Format_RGB32)
+    flat.fill(0xFFFFFFFF)
+    qp = QPainter(flat)
+    qp.drawImage(0, 0, img)
+    qp.end()
+    return _planes(flat)[:3] + [a]
+
+
 def write_psd(snap: dict, path: str | Path):
     w, h = snap["size"]
     records, data = b"", b""
@@ -353,18 +371,21 @@ def write_psd(snap: dict, path: str | Path):
         records += struct.pack(">I", len(extra)) + extra
         for plane in (a, r, g, b):
             data += struct.pack(">H", 0) + plane
-    info = struct.pack(">h", len(snap["layers"])) + records + data
+    merged = _merged_planes(snap["merged"])
+    # 数を負で書くのは、重ねた 1 枚の 4 枚目の板が透明度だという印。書かないと、レイヤーを読まないソフトで透明な背景が
+    # 不透明になった（#589）
+    count = len(snap["layers"]) * (-1 if len(merged) == 4 else 1)
+    info = struct.pack(">h", count) + records + data
     info += b"\0" * (len(info) % 2)
     layer_info = struct.pack(">I", len(info)) + info
     section = layer_info + struct.pack(">I", 0)
-    r, g, b, _a = _planes(snap["merged"])
     # 既にある PSD の上書きで、途中で空き容量が尽きても前の PSD を切り詰めないよう、書きかけに書いてから替える（#495）
     def fill(f):
-        f.write(b"8BPS" + struct.pack(">H6xHIIHH", 1, 3, h, w, 8, 3))
+        f.write(b"8BPS" + struct.pack(">H6xHIIHH", 1, len(merged), h, w, 8, 3))
         f.write(struct.pack(">I", 0))              # 色の表（RGB では空）
         f.write(struct.pack(">I", 0))              # 画像の資源（無し）
         f.write(struct.pack(">I", len(section)) + section)
-        f.write(struct.pack(">H", 0) + r + g + b)  # 重ねた 1 枚（読み込むだけのソフト向け）
+        f.write(struct.pack(">H", 0) + b"".join(merged))  # 重ねた 1 枚（読み込むだけのソフト向け）
     _write_replacing(path, fill)
 
 

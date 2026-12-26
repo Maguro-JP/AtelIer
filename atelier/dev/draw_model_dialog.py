@@ -170,8 +170,9 @@ class DrawModelDialog(QDialog):
         return True
 
     def stop(self):
-        if self.advisor is not None:
-            self.advisor.stop()
+        if self._worker is not None:
+            # 今の問い合わせの相手を止める。self.advisor は、窓を開き直すと別の物に替わっている
+            self._worker.advisor.stop()
         self._asked += 1   # このあとに届く答えは捨てる
         self._worker = None
         self.result.setText("止めました。候補はありません")
@@ -308,7 +309,8 @@ class DrawModelDialog(QDialog):
         except Exception as e:   # noqa: BLE001  記録の失敗で描くのを止めない
             self._note(f"記録を書けませんでした: {e}")
 
-    def closeEvent(self, e):
+    def shut(self):
+        """問い合わせを止め、候補と記録を片付ける。隠れている窓には closeEvent が届かないので、外からも呼べるようにする"""
         if self._worker is not None:
             self.stop()
         self.drop()
@@ -319,4 +321,7 @@ class DrawModelDialog(QDialog):
             pass
         if getattr(self.main, "_dev_dialog", None) is self:
             self.main._dev_dialog = None
+
+    def closeEvent(self, e):
+        self.shut()
         super().closeEvent(e)

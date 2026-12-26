@@ -73,6 +73,12 @@ def _rgba(img: QImage):
 
 
 _LAYER_UID = itertools.count(1)
+_SEEN = itertools.count(1)
+
+
+def seen_mark() -> int:
+    """今の時点の印。これより後に利用者が表示を替えたレイヤーは、Layer.seen_at がこれより大きい"""
+    return next(_SEEN)
 
 
 @dataclass
@@ -94,8 +100,13 @@ class Layer:
     mask_on: bool = True   # False は一時的に無効（マスクは残したまま、全部見せる）
     # 元に戻す・やり直すで中身を戻した回数。筆で見せ終えたあとに絵を書く所が、見せている間に戻されたかをこれで見分ける
     put_backs: int = field(default=0, compare=False, repr=False)
+    # 加工の結果を見せるために place_result が隠したか（利用者が隠した物と見分ける）。元に戻すの控えにも入れて、並びと一緒に行き来させる。
+    # キャンバスの側に番号と戻した回数で控えると、元に戻す・やり直すのあとに合わなくなり、隠れたまま仕上がった（B-710）
+    hid_for_result: bool = field(default=False, compare=False, repr=False)
     lines: tuple = field(default=(), compare=False, repr=False)   # Pro のアタリで、このレイヤーに引くと決めた線（pro_atari_lines）
     hand: hand_ink.HandInk | None = field(default=None, compare=False, repr=False)   # 利用者が描き足した画素の覚え（Pro のアタリだけ）
+    seen_at: int = field(default=0, compare=False, repr=False)   # 利用者がレイヤーの欄で表示を最後に替えたときの印（seen_mark と同じ数）
+    mend_of: int = field(default=0, compare=False, repr=False)   # Pro の直しのレイヤーが、どの工程のレイヤー（uid）の直しか
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
@@ -109,7 +120,7 @@ class Layer:
                      dict(self.tone) if self.tone else None, self.uid,
                      group=self.group.copy() if self.group else None,
                      mask=QImage(self.mask) if self.mask is not None else None, mask_on=self.mask_on,   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
-                     lines=self.lines, hand=self.hand)
+                     hid_for_result=self.hid_for_result, lines=self.lines, hand=self.hand, seen_at=self.seen_at, mend_of=self.mend_of)
 
     def put_back(self, kept: "Layer"):
         """中身を、同じ番号の控え kept の物に戻す。元に戻すで別の物に入れ替えると、レイヤーを実物で見分けている所（Pro の工程の
@@ -227,6 +238,15 @@ def with_buffer(image: QImage, buffer: QImage, r: QRect, opacity: float, blend: 
     p.drawImage(0, 0, buffer, r.x(), r.y(), r.width(), r.height())
     p.end()
     return out
+
+
+def _plain(img: QImage) -> bool:
+    """絵が無い（空か、1 色の紙だけ）か"""
+    if img.isNull():
+        return True
+    one = img.copy()
+    one.fill(img.pixelColor(0, 0))
+    return one == img
 
 
 class Canvas(MaskOps, GroupOps, QGraphicsView):
@@ -460,7 +480,14 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
     # ---- 書類 ----
     def _leave_document(self):
         self.document_epoch += 1
+        self._drop_pending()
         self.document_leaving.emit()
+
+    def _drop_pending(self):
+        """絵を替えるときに、置きかけの多角形（図形と選択）をやめる。残すと、Enter だけで前の絵の図形が新しい絵に描かれた（#628）"""
+        if self.shape_points or self.poly_points:
+            self.shape_points = []
+            self.set_selection(self.selection, self.selection_shape)   # 置きかけの選択もやめ、線の見せ方を今の選択に戻す
 
     def size_px(self) -> tuple[int, int]:
         return (self.layers[0].image.width(), self.layers[0].image.height()) if self.layers else (0, 0)
@@ -523,6 +550,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         else:
             if hide_below:   # 透過の結果: 下の絵を隠して透明の所を見せる（消さない。目の印で戻せ、元に戻すでも戻る）
                 for layer in self.layers:
+                    if layer.visible:
+                        layer.hid_for_result = True
                     layer.visible = False
             self.layers.append(Layer(name, img, path=str(path)))
         self.current = len(self.layers) - 1   # 置いた結果（一番上）を選ぶ
@@ -550,6 +579,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
 
     def _clear_marks(self):
         """絵を替えたら赤ペンの印（枠・番号・指示）と、やり直すの控えを消す。前の絵の印が新しい絵の上に残っていた"""
+        self._drop_pending()   # 元に戻すの 1 手を積み直さずに絵を替える回（Plus の描き終わりの置き換え）は、_leave_document を通らない
         if hasattr(self, "redpen"):
             self.redpen.undone.clear()
             self.redpen.ops.clear()   # 前の絵で消した印を、新しい絵で元に戻さない
@@ -571,8 +601,16 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if (self.undo_stack and self.undo_stack[-1][0] != "all") or self.redo_stack:
             self.snapshot_all()
         cur_layer = self.layers[self.current] if 0 <= self.current < len(self.layers) else None
-        for old in getattr(self, "_phase_layers", []):
-            self.layers[:] = [l for l in self.layers if l is not old]   # 実物で見分ける（同じ名前・同じ絵のレイヤーと取り違えない）
+        old = getattr(self, "_phase_layers", [])
+        rest = [l for l in self.layers if not any(l is x for x in old)]   # 実物で見分ける（同じ名前・同じ絵のレイヤーと取り違えない）
+        # 利用者が前の回の絵を見える形にしていて、外すと見えている絵が無くなる（残るのは空か 1 色の紙だけ）なら、それが利用者の絵。
+        # 外すと絵が消え、隠れた新しい絵に替わる。レイヤーがそれしか無いときは、大きさまで 0×0 になる（B-740）
+        shown = [l for l in self.layers if any(l is x for x in old) and groups.shown(l)]
+        below = self.flatten(without=old) if shown else None
+        if below is not None and _plain(below) and self.flatten() != below:
+            rest = [l for l in self.layers if any(l is x for x in rest) or any(l is x for x in shown)]
+        if rest:
+            self.layers[:] = rest
         w, h = self.size_px()
         added = []
         for name, path in items:
@@ -992,7 +1030,9 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         AI の工程が裏で切り替える分まで積むと、元に戻すが見えない切り替えで埋まる）"""
         if 0 <= i < len(self.layers):
             if record and self.layers[i].visible != on:
-                self._push(("vis", i, self.layers[i].visible))
+                self._push(("vis", i, self.layers[i].visible, self.layers[i].hid_for_result, self.layers[i].seen_at))
+                self.layers[i].seen_at = seen_mark()
+            self.layers[i].hid_for_result = False   # ここからは利用者の決めた表示
             self.layers[i].visible = on
             self.items[i].update()
 
@@ -1044,6 +1084,8 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         marks = [[QPointF(q.x() + left, q.y() + top) for q in pts] for pts in pen.marks]
         shapes = [None if sh is None else sh.translated(left, top) for sh in pen.shapes]
         texts, hidden = list(pen.texts), list(pen.hidden)
+        # 置きかけの多角形（図形と選択）も、同じ絵の続きなので一緒にずらす
+        pending, picking = ([QPointF(q.x() + left, q.y() + top) for q in pts] for pts in (self.shape_points, self.poly_points))
         sel_rect = None if self.selection is None else self.selection.translated(left, top)
         sel_shape = None if self.selection_shape is None else self.selection_shape.translated(left, top)
         self.snapshot_all(whole=True)
@@ -1072,6 +1114,12 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         pen._changed()
         if sel_rect is not None:
             self.set_selection(sel_rect, sel_shape)
+        if pending:
+            self.shape_points = pending
+            self._shape_preview()
+        if picking:
+            self.poly_points = picking
+            self._show_points(picking)
         if self.sym_center is not None:
             self.sym_center = QPointF(self.sym_center.x() + left, self.sym_center.y() + top)
         self.view_changed.emit()
@@ -1257,6 +1305,34 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             return entry[2].sizeInBytes()
         return sum(layer.image.sizeInBytes() for layer in entry[1])
 
+    def drop_tool_layer(self, gone: Layer):
+        """道具が見せる間だけ置いたレイヤーを、今の並びと、元に戻す・やり直すの記録の全部から外す（番号 uid で見分ける）。
+        今の並びからだけ外すと、見せている間に積んだ控えに残り、元に戻すで普通のレイヤーとして戻った（B-710）。
+        ("one"・"vis") の記録は並びの番号で持つので、外したレイヤーより上の番号を詰める"""
+        def place(layers):
+            return next((i for i, layer in enumerate(layers) if layer.uid == gone.uid), None)
+
+        def closed(current, at, count):
+            return current - 1 if current > at else max(0, min(current, count - 1))
+        now = place(self.layers)
+        for stack, names in ((self.undo_stack, self.undo_names), (self.redo_stack, self.redo_names)):
+            at = now   # 記録は新しい順に、1 つ上の並びの丸ごとの番号を指す
+            for k in range(len(stack) - 1, -1, -1):
+                entry = stack[k]
+                if entry[0] == "all":
+                    at = place(entry[1])
+                    if at is not None:   # 記録はほかの絵の覚えも持つので、中身を書き換えずに作り直す
+                        kept = [layer for i, layer in enumerate(entry[1]) if i != at]
+                        stack[k] = ("all", kept, closed(entry[2], at, len(kept)), *entry[3:])
+                elif at is not None and entry[0] in ("one", "vis"):
+                    if entry[1] == at:
+                        del stack[k], names[k]
+                    elif entry[1] > at:
+                        stack[k] = (entry[0], entry[1] - 1, *entry[2:])
+        if now is not None:
+            del self.layers[now]
+            self.current = closed(self.current, now, len(self.layers))
+
     def _note_bodies(self):
         """今の並びのレイヤーの実物を番号で控える（弱い参照。持ち主が無くなれば消える）"""
         for layer in self.layers:
@@ -1269,10 +1345,11 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             self.set_selection(entry[1], entry[2])
             return
         if entry[0] == "vis":
-            _, i, on = entry
+            _, i, on, hid, seen_at = entry
             if 0 <= i < len(self.layers):
-                other.append(("vis", i, self.layers[i].visible))
-                self.layers[i].visible = on
+                layer = self.layers[i]
+                other.append(("vis", i, layer.visible, layer.hid_for_result, layer.seen_at))
+                layer.visible, layer.hid_for_result, layer.seen_at = on, hid, seen_at
                 self.items[i].update()
                 self.changed.emit()
             return
@@ -1321,17 +1398,21 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             self.history_changed.emit()
             return
         if self.undo_stack:
+            self.redo_names.append(self.undo_names.pop())   # 並びの知らせ（_apply の中）で記録を直す所があるので、名前を先に移してそろえる
             self._apply(self.undo_stack.pop(), self.redo_stack)
-            self.redo_names.append(self.undo_names.pop())
             self.history_changed.emit()
 
     def redo(self):
         if self.tool == "redpen" and self.redpen.redo():
             self.history_changed.emit()
             return
+        self.redo_picture()
+
+    def redo_picture(self):
+        """絵のやり直すを 1 手。赤ペンの道具を持っていても、赤ペンの印ではなく絵の側を進める"""
         if self.redo_stack:
-            self._apply(self.redo_stack.pop(), self.undo_stack)
             self.undo_names.append(self.redo_names.pop())
+            self._apply(self.redo_stack.pop(), self.undo_stack)
             self.history_changed.emit()
 
     def go_to(self, done: int):

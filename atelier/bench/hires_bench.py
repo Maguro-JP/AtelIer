@@ -263,16 +263,22 @@ def fetch_checkers():
 
 def fetch_painter(model: str):
     """絵の模型を先に取る。窓は手元に無い模型では描き始めない（「模型を取る」を促して止まる）ので、
-    Actions の新しい機械では、利用者が「模型を取る」で取ったのと同じ物を先に置く"""
+    Actions の新しい機械では、利用者が「模型を取る」で取ったのと同じ物を先に置く。
+    名前の形をしていない物は取りに行かない。取れなければ、どの模型かを言って止める（ほかの模型には替えない。違う模型の数字を残すため）"""
     from huggingface_hub import snapshot_download
     from atelier.files.paths import HUB
-    from atelier.models.catalog import SINGLE_BASE, image_model, is_local, single_base_files
+    from atelier.models.catalog import SINGLE_BASE, catalog_images, image_model, is_local, single_base_files
     if is_local(model):
         return
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", model, re.ASCII) and all(m.repo != model for m in catalog_images()):
+        raise ValueError(f"絵の模型の名前「{model}」が違います。目録の名前か、Hugging Face の「持ち主/名前」を書いてください（BENCH_MODEL）")
     info = image_model(model)
-    snapshot_download(info.hub, cache_dir=str(HUB), **info.files)
-    if info.file and info.family in SINGLE_BASE:
-        snapshot_download(SINGLE_BASE[info.family], cache_dir=str(HUB), **single_base_files(info.family))
+    try:
+        snapshot_download(info.hub, cache_dir=str(HUB), **info.files)
+        if info.file and info.family in SINGLE_BASE:
+            snapshot_download(SINGLE_BASE[info.family], cache_dir=str(HUB), **single_base_files(info.family))
+    except Exception as e:   # noqa: BLE001  401 や 404 の写しだけでは、名前の違いか、網の不調かを追えなかった
+        raise RuntimeError(f"絵の模型「{model}」を取れませんでした（{type(e).__name__}: {' '.join(str(e).split())[:300]}）") from e
 
 
 def on_paper(rgba):
@@ -340,21 +346,21 @@ def keep_window(w, key: str, folder: Path) -> None:
     （アプリを閉じて開き直したときの動き）。数えるのは筆で描いたキャンバスなので、同じ窓で再開したのと同じ形で続ける"""
     import pickle
     from atelier.files import project_file
-    live, src, _undo, left = (getattr(w, "_pro_paused", None) or {}).get(key) or ({}, {}, None, {})
+    live, src, _undo, left, drawn, *_ = (getattr(w, "_pro_paused", None) or {}).get(key) or ({}, {}, None, {}, set())
     at = {kind: next(i for i, x in enumerate(w.canvas.layers) if x is layer) for kind, layer in live.items()}
     folder.mkdir(parents=True, exist_ok=True)
     project_file.save(w.canvas, folder / "window.atelier")
-    (folder / "window.pickle").write_bytes(pickle.dumps((at, src, left)))
+    (folder / "window.pickle").write_bytes(pickle.dumps((at, src, left, drawn)))
 
 
 def same_window(w, key: str, folder: Path) -> None:
     """keep_window が残したキャンバスを開き、止めた窓でそのまま再開する形にする"""
     import pickle
     from atelier.files import project_file
-    at, src, left = pickle.loads((folder / "window.pickle").read_bytes())   # noqa: S301  前のジョブの同じ台が書いた物だけを読む
+    at, src, left, drawn = pickle.loads((folder / "window.pickle").read_bytes())   # noqa: S301  前のジョブの同じ台が書いた物だけを読む
     project_file.load(w.canvas, folder / "window.atelier")
     if at:
-        w._pro_paused = {key: ({kind: w.canvas.layers[i] for kind, i in at.items()}, src, None, left)}
+        w._pro_paused = {key: ({kind: w.canvas.layers[i] for kind, i in at.items()}, src, None, left, drawn)}
 
 
 def default_model() -> str:

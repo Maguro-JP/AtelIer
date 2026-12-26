@@ -156,6 +156,50 @@ class ShapeToolsTest(Base):
         QTest.keyClick(self.c, Qt.Key_Return)
         self.assertTrue(ink(self.c, 100, 30))
 
+    def test_pending_polygon_does_not_go_to_another_picture(self):
+        """置きかけの多角形の図形は、絵を替えたら（新しいキャンバス・絵を開く・前の絵へ戻る）やめる。前は角が残り、
+        Enter だけで前の絵の図形が新しい絵に描かれた（B-698、#628）"""
+        import tempfile
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        c, w, h = self.c, *self.c.size_px()
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "a.png"
+        c.flatten().save(str(path))
+        self.tool("polyshape")
+        for name, change in (("新しいキャンバス", lambda: self.w.new_blank(w, h)), ("前の絵へ戻る", c.undo),
+                             ("やり直す", c.redo), ("絵を開く", lambda: c.show_image(str(path)))):
+            with self.subTest(name):
+                for p in ((30, 30), (170, 30), (100, 160)):
+                    click(c, p)
+                self.assertEqual(len(c.shape_points), 3)
+                change()
+                before, undo = [x.image.copy() for x in c.layers], len(c.undo_names)
+                self.assertFalse(c.sel_path_item.isVisible())
+                QTest.keyClick(c, Qt.Key_Return)
+                self.assertEqual([x.image for x in c.layers], before)
+                self.assertEqual(len(c.undo_names), undo)
+        # 対照: 替えたあとの絵で置いた多角形は、今までどおり Enter で描ける
+        for p in ((30, 30), (170, 30), (100, 160)):
+            click(c, p)
+        QTest.keyClick(c, Qt.Key_Return)
+        self.assertTrue(ink(c, 100, 30))
+
+    def test_pending_polygon_moves_with_the_margin(self):
+        """余白を足すのは同じ絵の続きなので、置きかけの多角形は残し、絵と一緒にずらす（B-698）"""
+        self.tool("polyshape")
+        for p in ((30, 30), (170, 30), (100, 160)):
+            click(self.c, p)
+        self.c.add_margin(10, 20, 0, 0)
+        self.assertEqual([(round(q.x()), round(q.y())) for q in self.c.shape_points], [(40, 50), (180, 50), (110, 180)])
+        self.assertTrue(self.c.sel_path_item.isVisible())
+        # 選択の多角形も同じ
+        self.tool("polygon")
+        for p in ((30, 30), (170, 30), (100, 160)):
+            click(self.c, p)
+        self.c.add_margin(10, 20, 0, 0)
+        self.assertEqual([(round(q.x()), round(q.y())) for q in self.c.poly_points], [(40, 50), (180, 50), (110, 180)])
+        self.assertTrue(self.c.sel_path_item.isVisible())
+
 
 class RulerTest(Base):
     def wobbly(self, a, b, n=30, amp=6):

@@ -105,7 +105,7 @@ class ProAtariLinesMixin:
                     break
         return out
 
-    def _atari_draw(self, img, tool: str, tag: dict, previous=None, rounds=None):
+    def _atari_draw(self, img, tool: str, tag: dict, previous=None, rounds=None, own: bool = True):
         """ToolQueue の prepare。アタリの線のうち、まだ引き終えていない線だけを引く。返りは _tool_prepare と同じ（引く線が無ければ None）。
         止めた筆の続きは、その線を引いていたレイヤーに引く。新しい線は直しのレイヤーに引き、引けている線には触らない
         （色鉛筆は薄く重なるので、同じ線をなぞり直すと、そこだけ濃くなる）"""
@@ -116,7 +116,7 @@ class ProAtariLinesMixin:
         live = self._run_layers()
         base = live.get("アタリ")
         if base is None or not (base.visible or base.locked):
-            got = self._tool_prepare(img, "アタリ", tool, parts_tag=tag, previous=previous, rounds=rounds)
+            got = self._tool_prepare(img, "アタリ", tool, parts_tag=tag, previous=previous, rounds=rounds, own=own)
             self._pro_live()["アタリ"].lines = tuple(lines)
             return got
         layers = self._atari_layers(live)

@@ -66,7 +66,7 @@ class AiDrawingMixin:
         """ライブラリーと保存先のフォルダーから参考画像をタグで探し、いちばん合う物を参考画像に置く"""
         from atelier.ai import references as refs
         folders = [self.settings.get("output_dir")] + [str(p) for p in (self.settings.store.value("reference_dirs", []) or [])]
-        items = self.library.works() + self.library.docs() if hasattr(self, "library") else []
+        items = list(self.library.present(self.library.works() + self.library.docs())) if hasattr(self, "library") else []
 
         def done(got):
             if isinstance(got, BaseException) or not got:
