@@ -58,6 +58,8 @@ class ToolJob:
         self.aim_line = None   # 線の 1 本ごとに画素の濃さの上限を決める物（line_aim.LineAim）。窓が入れる
         self.on_stroke = None   # 1 本引き終えるたびに、その操作を受け取る口（下の線を薄くする under_fade）。窓が入れる
         self.owed = None   # 線の工程の終わりに描き足す画素を返す関数（under_fade.UnderFade.owed）。窓が入れる
+        self._owed_drawn = False   # その描き足しは 1 回だけ（残った点を追う回を重ねると、清書の時間が 1.5 倍になった）
+        self.weave = None   # 初めの操作の間に、下の線を消す 1 本ずつを入れる関数（under_fade.UnderFade.weave）。窓が入れる
         self.line_x = None   # 線の工程で人の手の速さ（LINE_SPEED）に掛ける倍率（tool_motion.line_ratio）。窓が入れる。無ければ 1
         # plan は描く側のストロークから作った初めの操作（pro_layers.stroke_ops）。あれば手本の絵をなぞり直さず、その順に引く
         self.plan = list(plan) if plan else None
@@ -190,8 +192,14 @@ class ToolJob:
             # 下の工程の線が描けていて、この工程の線がまだ届いていない画素。下の線を薄くする前に、細い線で描き足す（B-820）
             from atelier.paint.line_mend_job import mask_strokes
             left = self.owed(layer_rgba)
+            if self._owed_drawn:
+                return {**self.score(layer_rgba), "pixels": int(left.sum())}, []
+            self._owed_drawn = True
+            # 切れ目より太い線で 1 回で埋める。手本の濃さで止まる（aim_line）ので、まわりの線は太らない
+            if self.aim_line is not None:
+                self.aim_line.both = True
             return ({**self.score(layer_rgba), "pixels": int(left.sum())},
-                    mask_strokes(left, self.tool, self.color or (0, 0, 0), 1.0, fine=True) if left.any() else [])
+                    mask_strokes(left, self.tool, self.color or (0, 0, 0), 2.0, fine=True) if left.any() else [])
         self._prepare()
         px, ops = finish_pixels(layer_rgba, self.below, self.raw, self.tool, start, groups=self.gmap)
         # 回ごとの近さ（scores）の形は描き足しの回と同じにし、残った画素の数を足す。近さはならす前の手本で測る（ならした手本で
@@ -320,7 +328,8 @@ class ToolPlayer:
             return
         px = tool_motion.px_per_mm(self.canvas.size_px())
         self.px_mm = px
-        self._compute(lambda: job.first_ops(self.pos))
+        weave = getattr(job, "weave", None)
+        self._compute(lambda: weave(job.first_ops(self.pos)) if callable(weave) else job.first_ops(self.pos))
         self.phase = "wait"
         if self.threaded:
             self._last = None
@@ -787,7 +796,7 @@ class ToolPlayer:
                     # 筆は 1 本で、画面の 1 コマには 1 か所しか描かない。このコマで引き終えた線から離れた所の線は、次のコマから引く
                     # （運びはこのコマで終えてある。前は速めた回で、同じコマに離れた 2 か所の線が出た）
                     break
-                aim = getattr(self.job, "aim_line", None)
+                aim = getattr(self.op, "aim", None) or getattr(self.job, "aim_line", None)
                 self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p,
                                               lead=self.op.lead, **({"aim": aim} if aim is not None else {}))
                 self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._paper_seconds(self.op), 0.0

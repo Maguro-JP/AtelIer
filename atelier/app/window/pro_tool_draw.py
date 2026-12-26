@@ -55,8 +55,10 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         前は工程の手本が届いた時点で手本を記録し、筆で描く前の絵がタイムラプスに入っていた"""
         if name is None:
             player = self._pro_tool_queue.player
-            if not (player.stopped or player.error):
-                self._under_end()   # 止めた回は、止めた瞬間の見え方のまま残す
+            if player.stopped or player.error:
+                self._under_drop()
+            else:
+                self._under_end()
             from atelier.app.window.image_convert import qimage_to_pil
             self.recorder.add_presented(qimage_to_pil(self.canvas.flatten()))
         self._tool_progress(name)
@@ -102,7 +104,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         if why is None:
             self._tool_progress(queue.current)
             return
-        self.statusBar().showMessage(f"「{queue.current}」: {why}（その間、筆は止まっています）", 0)
+        self.statusBar().showMessage(f"「{queue.current}」: {why}", 0)
 
     def _tool_drawing(self) -> bool:
         """道具の順番待ちに、描いている工程か描き始めていない工程が残っているか（描き手はこれが False になるまで待つ）"""
@@ -122,12 +124,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         queue = getattr(self, "_pro_tool_queue", None)
         behind = getattr(self.activity, "behind", None)
         if self.thread is not None and behind:
-            self.statusBar().showMessage(behind, 0)   # 秒は次の刻みで付く
+            from atelier.ui.phase_display import plain
+            self.statusBar().showMessage(plain(behind), 0)
             return
         if queue is not None and queue.log and self.thread is not None:
-            # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は止まるので、その理由を出す
-            self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程の絵を模型が描いています"
-                                         "（届くまで筆は止まっています）", 0)
+            # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は動かないので、していることを出す
+            self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程を描いています", 0)
             return
         if queue is not None and queue.log:
             from atelier.paint.tool_player import near_text
@@ -231,13 +233,14 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
         from atelier.app.window.image_convert import qimage_to_pil_rgba
-        from atelier.paint import pro_layers as pro
+        from atelier.paint import hand_ink, pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         canvas = self.canvas
+        self._pro_know_prior()
         if pro.is_blank(qimage_to_pil_rgba(canvas.flatten())):
             if getattr(getattr(self, "mode", None), "currentIndex", lambda: 0)() == 0 and canvas.size_px() != tuple(img_size):
                 for layer in canvas.layers:
-                    layer.image = layer.image.scaled(img_size[0], img_size[1], Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                    hand_ink.reshape(layer, lambda image: image.scaled(img_size[0], img_size[1], Qt.IgnoreAspectRatio, Qt.FastTransformation))
                 canvas.rebuild()
                 canvas.fit()
         else:
@@ -275,7 +278,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         from atelier.paint.under_fade import UnderFade
         held = getattr(self, "_pro_under", None)
         if held is not None and held[1] is not layer:
-            self._under_end()   # 前の工程を描き終える前に止めた回の分
+            self._under_drop()   # 描き終えなかった工程の分
             held = None
         if held is None:
             if kind not in pro.FADE:
@@ -306,11 +309,21 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             y0, y1, x0, x1 = box
             return np.asarray(qimage_to_pil_rgba(layer.image.copy(QRect(x0, y0, x1 - x0, y1 - y0))))
         if kind == "清書":
-            job.owed = held[3].owed
+            job.owed, job.weave = held[3].owed, held[3].weave
         job.on_stroke = lambda op, fade=held[3]: fade.stroke(op, pixels)
 
+    def _under_drop(self):
+        """工程を描き終えずに止めた・失敗した・次の回に入った。描いている間の薄めを外し、下の線の工程を描き始める前の見え方に戻す
+        （濃さと表示は変えない）。再開した回は、また筆の通った所から薄くする。前は途中の薄めがレイヤーのマスクに残り、再開した回が
+        それを元からのマスクと覚えて、描き終えた線画が穴だらけになった"""
+        held, self._pro_under = getattr(self, "_pro_under", None), None
+        if held is not None:
+            held[3].restore()
+            for item in self.canvas.items:
+                item.update()
+
     def _under_end(self):
-        """工程を描き終えた。下の線の工程のレイヤーを、決まりの濃さにする（描いている間のマスクは外す）。清書の元の線画は隠す（濃さは
+        """工程を描き終えた。下の線の工程のレイヤーを、決まりの濃さにする（描いている間の薄めは外す）。清書の元の線画は隠す（濃さは
         決まりの値にしておき、利用者が出したときに見える）。前は塗りに入る 1 コマで隠していた。塗り以降は、隠す・薄くする動きをしない（B-822）"""
         held, self._pro_under = getattr(self, "_pro_under", None), None
         if held is None:
@@ -592,8 +605,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             self._under_begin(kind, live, live.get(kind, layer), sample, job)
             job.line_x = None if rounds is None else tool_motion.line_ratio(kind, speed_round)
             return index, job
-        # 清書を描き終える前に止めた・失敗した回の線画は、いまの見え方のまま残す（塗り以降は、下の線を薄くしない・隠さない。上から塗る）
-        self._pro_under = None
+        # 清書を描き終える前に止めた・失敗した回の線画は、描き始める前の見え方のまま残す（塗り以降は、下の線を薄くしない・隠さない。上から塗る）
+        self._under_drop()
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md
         #   2026-12-05）。清書は色のレイヤーの下に置き、色で消えてよい。線を強調する画風は、描き終えたあとに一番上の
@@ -910,7 +923,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         return pro.ink_core(px, self.INK_KEEP)
 
     def _tool_replace(self):
-        """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーだけにする。
+        """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーと、
+        描いている間に利用者が足した・描き足した物（_pro_added）だけにする。並びは描いていたときのまま（見え方を変えない）。
         並びの丸ごとを 1 手で積むので、元に戻すで前の絵に戻る。前の工程を描き終えてから行う（描いている途中にレイヤーの番号を変えない）。
         白いだけのキャンバスから描いた回も同じ形（紙と工程のレイヤー）にそろえる"""
         from PySide6.QtGui import QColor
@@ -919,14 +933,17 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         live = self._run_layers()
         canvas = self.canvas
         # 工程のレイヤーは、いまの並びのまま残す（工程の表の順。直しのレイヤーは直した工程のすぐ上、線の重ねは一番上）
-        kinds = [x for x in canvas.layers if x is not live.get(pro.PAPER) and any(x is v for v in live.values())]
-        if not kinds:
+        if not any(x is v for k, v in live.items() if k != pro.PAPER for x in canvas.layers):
             return None
         canvas.snapshot_all(whole=True)
+        added = self._pro_only_drawn(self._pro_added(live))   # 選んでいたレイヤーも、描き足した分だけの物に替わっていることがある
+        kept = [x for x in canvas.layers if any(x is v for v in [*live.values(), *(y for y, _under in added)])]
         canvas._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない（place_result の置き換えと同じ）
         paper = live.get(pro.PAPER) or Layer(pro.PAPER, blank(*canvas.size_px(), QColor("white")))
         selected = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
-        canvas.layers = [paper] + kinds
+        canvas.layers = kept if pro.PAPER in live else [paper] + kept   # 紙より下にあった物は、紙の下のまま
+        if self._pro_prior is not None:   # 残した物は、次の絵の描き終わりでも外さない
+            self._pro_prior -= {x.uid for x, _under in added}
         live[pro.PAPER] = paper
         canvas.set_selection(None)
         # 選んでいたレイヤーが外れたときは、一番上の色の工程のレイヤーを選ぶ（一番上は線の重ねのことがある）

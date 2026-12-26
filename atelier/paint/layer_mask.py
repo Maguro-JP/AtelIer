@@ -60,18 +60,22 @@ def baked(layer) -> QImage:
 def compose(layer, r: QRect, buffer: QImage | None = None, opacity: float = 1.0, blend: str = "normal",
             on_mask: bool = False) -> QImage | None:
     """四角 r の見え方（r の大きさ）。描いている途中の線 buffer があれば、on_mask ならマスクへ、ほかは絵へ重ねて見せる。
-    効いているマスクが無ければ None（呼び手は今までの描き方のまま描く。マスクの無いレイヤーの見え方を 1 画素も変えないため）"""
-    hide = active(layer)
-    if hide is None:
+    描いている間だけの薄め（layer.veil。atelier/paint/under_fade.py）も、マスクのあとに削る。
+    どちらも無ければ None（呼び手は今までの描き方のまま描く。マスクの無いレイヤーの見え方を 1 画素も変えないため）"""
+    hide, veil = active(layer), getattr(layer, "veil", None)
+    if hide is None and veil is None:
         return None
     from atelier.paint.canvas import with_buffer
     if buffer is not None and on_mask:
-        hide_part = with_buffer(hide, buffer, r, opacity, "normal")
+        hide_part = with_buffer(hide, buffer, r, opacity, "normal") if hide is not None else None
         img_part = layer.image.copy(r)
     else:
-        hide_part = hide.copy(r)
+        hide_part = hide.copy(r) if hide is not None else None
         img_part = with_buffer(layer.image, buffer, r, opacity, blend) if buffer is not None else layer.image.copy(r)
-    return cut(img_part, hide_part)
+    for part in (hide_part, None if veil is None else veil.copy(r)):
+        if part is not None:
+            img_part = cut(img_part, part)
+    return img_part
 
 
 def to_gray(hide: QImage) -> QImage:

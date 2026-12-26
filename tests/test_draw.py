@@ -135,7 +135,7 @@ class WindowTest(unittest.TestCase):
             for _ in range(400):
                 app.processEvents()
                 # 描き終わり（finish）と、裏の処理（模型を調べる・ライブラリーへ保存）の終わりまで待つ。
-                # 裏で動いている間は「裏の処理中」と出るのが正しい
+                # 裏で動いている間は「処理中」と出るのが正しい
                 if w.images and not w.thread and not w.activity.background:
                     break
                 w.thread and w.thread.wait(10)

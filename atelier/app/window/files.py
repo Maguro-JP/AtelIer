@@ -481,9 +481,11 @@ class FilesMixin:
         if not got:
             self.activity.offer_resume(None)
             return False
-        more = f"（ほかに {len(got) - 1} 件。横の矢印から選べます）" if len(got) > 1 else ""
+        if not quiet:
+            self.activity.picked_key = None   # 「続きから始められます」と知らせる絵と、「再開」で始まる絵をそろえる
+        more = f"（ほかに {len(got) - 1} 件。左の一覧から選べます）" if len(got) > 1 else ""
         self.activity.offer_resume(f"続きから: {got[0]['label']}{more}　{got[0]['at']}", lambda: self._resume_picked(got[0]["key"]),
-                                   [(f"{r['label']}　{r['at']}", lambda k=r["key"]: self._resume_picked(k)) for r in got])
+                                   [(f"{r['label']}　{r['at']}", lambda k=r["key"]: self._resume_picked(k), r["key"]) for r in got])
         dock = self.findChild(QDockWidget, "progress")
         if open_panel and dock is not None and dock.isHidden():
             dock.show()   # 利用者が閉じていた欄でも、残した件があることに気づけるように出す
@@ -496,6 +498,8 @@ class FilesMixin:
         （押したボタンは隠れるので、出し直さないとほかの件にも届かない）"""
         from atelier.files import pause_keep as pausekeep
         waiting = self.thread is not None   # 描いている間に押した。その件が進めないのではないので、順は変えない
+        if not waiting:
+            self.activity.picked_key = None   # 描いている間に断ったときだけ、選んだ絵を覚えておく
         if not self.resume_paused(k):
             if not waiting:
                 pausekeep.put_last(k)

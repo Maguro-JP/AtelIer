@@ -102,6 +102,20 @@ def woven(covers: list, draws: list) -> list:
     return out
 
 
+def swept(shape, ops) -> np.ndarray:
+    """操作の穂先が通る所（bool。shape は高さと幅）。ops は [(操作, 穂先の半径)]"""
+    from PIL import Image, ImageDraw
+    got = Image.new("L", (shape[1], shape[0]), 0)
+    draw = ImageDraw.Draw(got)
+    for op, r in ops:
+        pts = [(float(x), float(y)) for x, y in np.asarray(op.points)[:, :2]]
+        if len(pts) > 1:
+            draw.line(pts, fill=255, width=int(np.ceil(2 * r)), joint="curve")
+        for x, y in (pts[0], pts[-1]):   # 線の端の丸み
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=255)
+    return np.asarray(got) > 0
+
+
 def mask_strokes(mask, tool: str, color, margin: float, fine: bool) -> list:
     """mask（bool）を、太さを margin だけ足した同じ太さの線でなぞる操作。fine は道を 1 画素の升でたどる"""
     from atelier.paint.stroke_paths import cell_size, centered, pieces, trace
@@ -177,18 +191,7 @@ class LineMendJob(ToolJob):
 
     def _swept(self, ops: list, bleed: float) -> np.ndarray:
         """操作の穂先が通る所（bool）。bleed は穂先の縁のにじみとして、線の太さの外へ足す幅（画素）"""
-        from PIL import Image, ImageDraw
-        h, w = self.changed.shape
-        swept = Image.new("L", (w, h), 0)
-        draw = ImageDraw.Draw(swept)
-        for op in ops:
-            pts = [(float(x), float(y)) for x, y in np.asarray(op.points)[:, :2]]
-            r = op.size / 2.0 + bleed
-            if len(pts) > 1:
-                draw.line(pts, fill=255, width=int(np.ceil(2 * r)), joint="curve")
-            for x, y in (pts[0], pts[-1]):   # 線の端の丸み
-                draw.ellipse((x - r, y - r, x + r, y + r), fill=255)
-        return np.asarray(swept) > 0
+        return swept(self.changed.shape, [(op, op.size / 2.0 + bleed) for op in ops])
 
     def _uncovered(self, layer_rgba) -> np.ndarray:
         """消えた線のうち、見えている絵がまだ手本より暗い画素"""

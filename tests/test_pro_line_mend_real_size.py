@@ -112,8 +112,13 @@ def mended(strokes, tool):
 def window(canvas):
     """窓の道具の立て方（_tool_prepare）だけを持つ、小さな窓"""
     from atelier.app.window.pro_tool_draw import ProToolDrawMixin
+    from atelier.app.window.results_and_progress import ResultsAndProgressMixin
 
     class Win(ProToolDrawMixin):
+        # 描く前からあるレイヤーの覚えは、本物の窓の物をそのまま使う
+        _pro_know_prior = ResultsAndProgressMixin._pro_know_prior
+        _pro_watch = ResultsAndProgressMixin._pro_watch
+
         def __init__(self):
             self.canvas = canvas
             self.live = {}

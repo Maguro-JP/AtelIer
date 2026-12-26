@@ -197,7 +197,7 @@ class AiDrawingMixin:
             return
         self._send_after(text, None, once is not None)   # 模型に聞けないときは言葉の決まりで選ぶ
 
-    def in_background(self, work, done, name: str = "裏の処理"):
+    def in_background(self, work, done, name: str = "処理"):
         """work を裏の糸で動かし、答えを画面の糸の done に渡す。work が例外を出したら、その例外を渡す"""
         import threading
         key = self._bg_register(done, name)
@@ -210,7 +210,7 @@ class AiDrawingMixin:
             self._bg_emit(key, v)
         threading.Thread(target=run, daemon=True).start()
 
-    def _bg_register(self, done, name: str = "裏の処理") -> int:
+    def _bg_register(self, done, name: str = "処理") -> int:
         """答えの受け手を画面の糸で覚え、番号を返す。裏の糸には番号だけを渡す。
         前は呼ぶたびに Bridge（QObject）を作って裏の糸に渡していた。裏の糸がその最後の参照を手放すと、
         Python の側の後片付けが裏の糸で走り、画面の糸で落ちた（Shiboken の runDeletionInMainThread で Segmentation fault）"""
@@ -362,6 +362,7 @@ class AiDrawingMixin:
         # Pro と Plus は確かめを裏で行い、進み具合の欄には見出しの 1 行と直しの短い 1 行だけを出す
         self.activity.quiet = self.job_kind == "draw" and getattr(self.job_studio, "way", None) in ("phases", "plus")
         self._pro_reset()   # Pro モードの工程のレイヤーの覚えを空にする（回ごとに新しく足す）
+        self._pro_watch()
         self.before_heavy(self.job_studio.painter)
         self.thread = QThread()
         size = self.size_pick.currentData()

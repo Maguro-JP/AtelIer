@@ -37,6 +37,12 @@ def shown(canvas):
     return np.asarray(qimage_to_pil(canvas.flatten()).convert("L")).astype(int)
 
 
+def cuts(mask):
+    """線が切れて見える画素の数。目に見えない 1〜2 画素の点（線の端の角など）は、直しの対象にもしない（refine_ops.SPECK）ので数えない"""
+    from atelier.paint.line_mend_job import to_cover
+    return int(to_cover(mask).sum())
+
+
 class Stage:
     """小さな窓で、線の工程の絵を順に描く"""
 
@@ -46,6 +52,7 @@ class Stage:
         self.canvas = make_canvas(*SIZE)
         self.win = window(self.canvas)
         self.previous, self.rounds = None, 0
+        self.on_frame = None
 
     def draw(self, case, lines, strokes=True, kind="清書", tool="gpen", image=None):
         """lines を描く。返りは (描く前の見え方, 描き終わりの見え方, 手本, 描けていたのに途中で消えて見えた画素)"""
@@ -62,7 +69,9 @@ class Stage:
             now = shown(self.canvas)
             lost |= right & (now >= PAPER)
             right |= (goal < INK) & (now < INK)
-            self.frames.append(int((right & (now >= PAPER)).sum()))
+            self.frames.append(cuts(right & (now >= PAPER)))
+            if callable(self.on_frame):
+                self.on_frame(now)
         index, job = self.win._tool_prepare(img, kind, tool, parts_tag=tag, previous=self.previous, rounds=self.rounds)
         look()
         player = tp.ToolPlayer(self.canvas, threaded=False)
@@ -138,10 +147,88 @@ class CleanInkTest(unittest.TestCase):
         before, end, goal, lost = stage.draw(self, lines)
         self.assertGreater(int(((goal < INK) & (before < INK)).sum()), 5000, "線画が描けていない")
         self.assertEqual(0, max(stage.frames), "描けていた線画の線が、清書の途中のコマで薄くなって消えて見えた")
-        self.assertEqual(0, int(lost.sum()))
+        self.assertEqual(0, cuts(lost))
         live = {x.name: x for x in stage.canvas.layers}
         self.assertAlmostEqual(pro.FADE["清書"]["線画"], live["線画"].opacity, places=2)
-        self.assertIsNone(live["線画"].mask, "描いている間だけの薄め（マスク）が残った")
+        self.assertIsNone(live["線画"].mask, "描いている間だけの薄めが、レイヤーマスクに残った")
+        self.assertIsNone(live["線画"].veil, "描いている間だけの薄めが残った")
+
+    def test_dropped_line_art_is_erased_one_by_one(self):
+        """清書で無くした線画の線は、描き終わりの 1 コマでまとめて消えず、途中で 1 本ずつ消える。増える本数は、その線の分だけ"""
+        kept = [line(y) for y in (60, 560)]
+        dropped = [line(y) for y in range(140, 500, 60)]
+        stage = Stage()
+        stage.draw(self, kept + dropped, kind="線画", tool="pen")
+        stage.previous, stage.rounds = None, 0
+        dark = []
+
+        def look(now):
+            dark.append(int((now[110:510] < INK).sum()))
+        look(shown(stage.canvas))
+        one = dark[0] / len(dropped)
+        self.assertGreater(one, 800, "線画が描けていない")
+        stage.on_frame = look
+        begun = []
+        import atelier.paint.canvas as cmod
+        real = cmod.Canvas.tool_stroke_begin
+
+        def begin(canvas, *a, **k):
+            begun.append(tuple(a[3])[:3])
+            return real(canvas, *a, **k)
+        cmod.Canvas.tool_stroke_begin = begin
+        try:
+            _b, end, goal, lost = stage.draw(self, kept)
+        finally:
+            cmod.Canvas.tool_stroke_begin = real
+        self.assertEqual(0, dark[-1], "清書で無くした線が残った")
+        self.assertLess(max(a - b for a, b in zip(dark, dark[1:])), one * 1.2, "無くした線が、1 コマで何本も消えた")
+        self.assertEqual(0, cuts(lost))
+        self.assertEqual(len(dropped), begun.count((255, 255, 255)), "無くした線を、1 本につき 1 回で消していない")
+        alpha = {x.name: x for x in stage.canvas.layers}["清書"].image
+        self.assertEqual(0, alpha.pixelColor(200, 260).alpha(), "下の線を消す 1 本が、清書のレイヤーに紙の色を置いた")
+
+    def test_stopping_and_resuming_leaves_the_line_art_whole(self):
+        """清書を途中で止めた回・失敗した回・途中の控えに、描いている間の薄めを残さない。再開して描き終えた線画を出し直しても、穴が無い"""
+        lines = [line(y) for y in range(80, 560, 60)]
+        for how in ("止める", "失敗"):
+            with self.subTest(how):
+                stage = Stage()
+                stage.draw(self, lines, kind="線画", tool="pen")
+                whole = shown(stage.canvas)
+                art = next(x for x in stage.canvas.layers if x.name == "線画")
+                moved = [line(y + 6, 3.0) for y in range(80, 560, 60)]
+                tag = {"phase": "清書", "no": 1, "need": 5, "total": 1, "layer": "清書", "tool": "gpen", "strokes": moved}
+                # 本物の窓の知らせの経路（_tool_phase_changed）を通す。帯の文とタイムラプスだけは、この小さな窓に無いので受け流す
+                stage.win._tool_progress = stage.win._tool_failed = stage.win._tool_wait = lambda *a: None
+                stage.win._tool_idle = stage.win._tool_painted = lambda *a: None
+                stage.win.recorder = type("Recorder", (), {"add_presented": lambda self, img: None})()
+                queue = stage.win._tool_queue()
+                queue.threaded = queue.player.threaded = queue.player.paced = False
+                queue.add("清書", lambda: stage.win._tool_prepare(picture(moved), "清書", "gpen", parts_tag=tag, previous=None, rounds=0))
+                queue.player.timer.stop()
+                while queue.active() and queue.player.strokes_done < 3:
+                    queue.step(0.05)
+                self.assertIsNotNone(art.veil, "清書を引いても、下の線画が薄くならない")
+                self.assertIsNone(art.share().veil, "元に戻すの控えに、途中の薄めが入った")
+                self.assertIsNone(art.mask, "途中の薄めがレイヤーマスクに入った（作業ファイルに保存される）")
+                if how == "失敗":
+                    queue.player.job.refine = None   # 次の比べの計算が失敗する
+                    while queue.active():
+                        queue.step(0.05)
+                    self.assertTrue(queue.failures)
+                else:
+                    queue.finish()
+                self.assertEqual((None, None, True, 1.0), (art.veil, art.mask, art.visible, art.opacity))
+                self.assertEqual(0, int(((whole < INK) & (shown(stage.canvas) >= PAPER)).sum()), "止めたあとの線画に穴が残った")
+                stage.previous, stage.rounds = None, 0
+                stage.draw(self, moved)
+                self.assertEqual((None, None, False), (art.veil, art.mask, art.visible))
+                for x in stage.canvas.layers:
+                    if x.name.startswith("清書"):
+                        x.visible = False
+                art.visible, art.opacity = True, 1.0
+                stage.canvas.rebuild()
+                self.assertEqual(0, int((shown(stage.canvas) != whole).sum()), "表示に戻した線画が、描いた時と違う")
 
     def test_moved_line_art_is_faded_near_the_pen(self):
         """清書が線画から 4 画素ずれて引かれたとき、描いた所の下の線画は、描き終わりを待たずに薄くなる（線が 2 本に見えない）"""
@@ -175,7 +262,7 @@ class ColorStageTest(unittest.TestCase):
         stage.draw(self, lines + [line(400, x1=200)], kind="線画", tool="pen")
         stage.previous, stage.rounds = None, 0
         _b, end, _g, lost = stage.draw(self, lines)
-        self.assertEqual(0, int(lost.sum()))
+        self.assertEqual(0, cuts(lost))
         self.assertEqual(0, int((end[390:411] < 230).sum()), "清書に無い線画の線が、清書を描き終えても見えている")
 
         def look():

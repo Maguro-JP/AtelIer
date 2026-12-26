@@ -254,7 +254,7 @@ class PreciseTest(LW.Base):
         else:
             self.assertEqual(w.images, [])
             self.assertEqual(Path(w.batch[0]).name, "review-preview.png")
-        # 描き終わったあとの裏の処理が残っている間は「裏の処理中」と出る。終わるのを待ってから、待機中に戻ることを見る
+        # 描き終わったあとの裏の処理が残っている間は「処理中」と出る。終わるのを待ってから、待機中に戻ることを見る
         end = time.time() + 60
         while (w.activity.background or w.stop_button.isEnabled()) and time.time() < end:
             self.pump(100)

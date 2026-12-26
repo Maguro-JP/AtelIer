@@ -35,12 +35,17 @@ class ProLineMendOnCanvasTest(unittest.TestCase):
     def test_line_art_mend_erases_the_removed_finger(self):
         from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
         from atelier.app.window.pro_tool_draw import ProToolDrawMixin
+        from atelier.app.window.results_and_progress import ResultsAndProgressMixin
         from atelier.paint import tool_player as tp
         from tests.test_pro_draw_with_tools import make_canvas
 
         canvas = make_canvas(W, H)
 
         class Win(ProToolDrawMixin):
+            # 描く前からあるレイヤーの覚えは、本物の窓の物をそのまま使う
+            _pro_know_prior = ResultsAndProgressMixin._pro_know_prior
+            _pro_watch = ResultsAndProgressMixin._pro_watch
+
             def __init__(self):
                 self.canvas = canvas
                 self.live = {}

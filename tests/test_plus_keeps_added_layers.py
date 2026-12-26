@@ -232,6 +232,60 @@ class PlusKeepsAddedLayersTest(Flow):
         self.assertEqual(self.layer("USER").image.pixelColor(10, 10), QColor(10, 200, 30))
         self.assertEqual(self.seen().tobytes(), guide.tobytes())
 
+    def paint_on(self, layer, box, color=(200, 10, 30)):
+        """利用者がレイヤーを選んで四角を描く（道具と同じ順。選ぶ、控えを積む、選んでいるレイヤーに描く）"""
+        canvas = self.w.canvas
+        canvas.select(next(i for i, x in enumerate(canvas.layers) if x is layer))
+        canvas.snapshot()
+        q = QPainter(canvas.layers[canvas.current].image)
+        q.fillRect(*box, QColor(*color))
+        q.end()
+        canvas.rebuild()
+
+    def drawn(self, layer):
+        """描いてある画素の数と色"""
+        image = layer.image
+        got = [image.pixelColor(x, y) for y in range(image.height()) for x in range(image.width()) if image.pixelColor(x, y).alpha()]
+        return len(got), {c.getRgb() for c in got}
+
+    def test_what_the_user_drew_on_a_layer_from_before_stays(self):
+        """描く前からあるレイヤーに描いた物が、前の絵の物として外された。残すのは描いた分だけで、紙の白は持ってこない"""
+        for name, at in (("レイヤー 1", "構図ラフ"), ("背景", "構図ラフ"), ("レイヤー 1", "影")):
+            with self.subTest((name, at)):
+                guide = self.draw_and(lambda: self.paint_on(self.layer(name), (4, 4, 20, 20)), at)
+                self.assertEqual(self.names().count(name), 1, self.names())
+                self.assertEqual(self.drawn(self.layer(name)), (400, {(200, 10, 30, 255)}))
+                self.assertFalse({"背景", "レイヤー 1"} - {name} & set(self.names()), self.names())
+                self.assertOnePerStage()
+                self.assertEqual(self.seen().tobytes(), guide.tobytes())
+
+    def test_an_undone_stroke_on_a_layer_from_before_is_not_kept(self):
+        def act():
+            self.paint_on(self.layer("レイヤー 1"), (4, 4, 20, 20))
+            self.w.canvas.undo()
+        self.draw_and(act)
+        self.assertFalse({"背景", "レイヤー 1"} & set(self.names()), self.names())
+
+    def test_what_the_user_drew_on_the_brush_layer_stays(self):
+        """筆の途中の仮のレイヤーは、筆を上げるときに外す。そこを選んで描いた線まで一緒に外れた"""
+        def paint():
+            self.paint_on(self.w.canvas.ai_brush_layer, (4, 4, 20, 20))
+
+        def stroke():
+            canvas = self.w.canvas
+            canvas.select(next(i for i, x in enumerate(canvas.layers) if x is canvas.ai_brush_layer))
+            canvas.draw_stroke([(10, 10), (60, 10)], color="#c80a1e", size=7)
+
+        for act in (paint, stroke):
+            with self.subTest(act.__name__):
+                guide = self.draw_and(act)
+                stages = {"紙", "構図ラフ", "アタリ", "描き込みラフ", "線画", *COLORS}
+                mine = [x for x in self.w.canvas.layers if x.name.split("（")[0] not in stages]
+                self.assertEqual(len(mine), 1, self.names())
+                self.assertAlmostEqual(mine[0].image.pixelColor(12, 10).red(), 200, delta=2)
+                self.assertOnePerStage()
+                self.assertEqual(self.seen().tobytes(), guide.tobytes())
+
     def scramble(self, seed, count):
         """レイヤーの操作を seed の順に行う。返りは（工程 → 操作の表、利用者の物の番号、利用者が隠した物の番号と名前、行った操作の名前）"""
         rng, canvas = random.Random(seed), self.w.canvas

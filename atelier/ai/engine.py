@@ -2737,7 +2737,7 @@ class Studio:
                 self.chosen = (m.name, "前の模型で描けなかったので替えた")
                 over = dict(size=low_memory_size(size0)) if heavy else {}
             else:
-                say(f"{why[-1]}。{label}で描き直します")
+                say(f"{why[-1]}。{label}で描きます")   # 大きさや種が頼んだ物から変わるので、訳と一緒に出す
             if light:
                 try:
                     self.painter.low_memory = True
