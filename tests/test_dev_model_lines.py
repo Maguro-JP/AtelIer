@@ -64,10 +64,47 @@ class ModelLines(unittest.TestCase):
         self.assertTrue(dark[260, 260])
         self.assertFalse(dark[222, 222] or dark[100, 100])
 
-    def test_blend_keeps_a_line_that_every_map_has(self):
-        out = read_lines.blend([ring(), ring()])
-        self.assertGreater(out[240, 398:402].max(), 0.6)
-        self.assertLess(out[240, 240], 0.02)
+    def test_three_line_stages_share_one_shape_and_add_nothing(self):
+        # 目が 2 つあり、切れ目の薄い輪郭が 1 本につながった絵。線画・清書・ラフは、描いてある所から離れない
+        from scipy import ndimage as nd
+        dark = ring(960, 400, gap=True)
+        big = np.asarray(drawn(dark)).copy()
+        y, x = np.mgrid[:960, :960]
+        eyes = [(320, 440), (640, 440)]
+        for cx, cy in eyes:
+            big[np.hypot(x - cx, y - cy) < 40] = 6
+            dark[np.hypot(x - cx, y - cy) < 40] = 1
+        big = Image.fromarray(big)
+        got = read_lines.from_map(big.resize((240, 240), 4), big, np.asarray(Image.fromarray(dark).resize((480, 480), 4)),
+                                  {"left_eye": (160, 110), "right_eye": (80, 110)}, True)
+        far = nd.distance_transform_edt(dark < 0.05)
+        for name, made in (("清書", got.clean), ("線画", got.pen), ("描き込みラフ", got.rough)):
+            at = np.array([q[:2] for s in made for q in s["points"]]) * 4
+            self.assertLess(far[at[:, 1].astype(int).clip(0, 959), at[:, 0].astype(int).clip(0, 959)].max() / 4, 2.5, name)
+            for cx, cy in eyes:
+                self.assertTrue((np.hypot(*(at - (cx, cy)).T) < 48).any(), name)
+        self.assertEqual([[q[:2] for q in s["points"]] for s in got.pen], [[q[:2] for q in s["points"]] for s in got.clean])
+        rim = [s for s in got.clean if s["what"] != "まつ毛"]
+        self.assertGreater(max(np.hypot(*np.diff([q[:2] for q in s["points"]], axis=0).T).sum() for s in rim), 0.95 * 2 * np.pi * 100)
+
+    def test_a_wrong_weight_is_not_used_and_the_picture_is_still_made(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from atelier.dev.pro_flow import line_net, stages
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "from.bin"
+            fake.write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                line_net.take(fake.as_uri(), Path(d) / "w.pth", line_net.SHA)
+            self.assertEqual([f.name for f in Path(d).iterdir()], ["from.bin"])   # 違う物を残さない
+            lacking = []
+            picture = drawn(ring()).resize((160, 160), 1)
+            with mock.patch.object(line_net, "widen", lambda _p: line_net.take(fake.as_uri(), Path(d) / "c.pth", line_net.WIDEN_SHA)):
+                got = stages.build(picture, person=False, lacking=lacking)
+        self.assertEqual(len(lacking), 1)
+        self.assertEqual(got[-1].seen.tobytes(), picture.tobytes())
+        self.assertTrue(got[4].strokes)
 
 
 if __name__ == "__main__":

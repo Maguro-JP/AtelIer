@@ -26,10 +26,16 @@ GAP_SEEN = 0.35       # つなぐ間の濃さの下限（線とみる弱い方�
 TURN = 0.75           # つなぐ向きのずれの上限（ラジアン）
 CORNER = 0.9          # 角とみる曲がり（ラジアン。角はならさない）
 CALM = 5.0            # 線をならす幅
-WIDTHS = (1.3, 4.6)   # ストロークの太さの範囲（2 倍の紙の画素）
+RULED = 45.0          # まっすぐなら定規で引いた線とみる長さ（元の絵の画素）
+WIDTHS = (1.1, 4.2)   # ストロークの太さの範囲（2 倍の紙の画素）
 INK = (24, 22, 26)
-SHADE_DEEP, SHADE_ALIKE, SHADE_FREE, SHADE_FAINT = 1.5, 0.6, 60.0, 0.42   # 影の境とみる浅さ（明るさ）、色みの違い（ラジアン）、長さ、強さ
+SHADE_DEEP, SHADE_ALIKE, SHADE_STEP, SHADE_FREE = 3.0, 8.0, 25.0, 60.0   # 影の境とみる、筋の浅さ（明るさ）、両脇の色みの差、明るさの差、道の途中でも切る長さ
+BETWEEN, DOUBLE = 10.0, 5.6   # 2 本の線に挟まれたとみる距離と、二重線とみる距離
+CLOSE = 9.0           # 込み合った所で、弱い方を間引く隣との距離
+EDGE = (20.0, 32.0)   # 物の縁とみる、両脇の色みの差と明るさの差
+SCRAP = 32.0          # 宙に浮いた切れ端とみる長さ
 FURROW = (1.8, 2.8, 4.4)   # 描かれた線の筋を見る幅（4 倍に広げた絵の画素）
+PLAIN = 2.6           # 線のふつうの深さがこれより浅い絵は、線を描かずに塗った絵とみる
 FULL = (2.2, 8.0)     # 一番濃い線とみる筋の深さの範囲（明るさ 0〜100 のうち）
 
 
@@ -275,13 +281,15 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0):
     small = nd.gaussian_filter(deep[::4, ::4] ** 2, 20, mode="nearest")   # まわりの筋の深さ。暗い絵の浅い筋も拾う
     drawn = deep[::4, ::4][gate[::4, ::4] > 0.6]
     usual = float(np.percentile(drawn, 60)) if drawn.size else FULL[1]   # この絵の線の、ふつうの深さ
+    if read is not None and usual < PLAIN:
+        return _from_map(read, strong, weak, calm)
     full = np.clip(2.6 * np.sqrt(np.repeat(np.repeat(small, 4, 0), 4, 1)[:deep.shape[0], :deep.shape[1]]),
                    np.clip(usual, *FULL), FULL[1])
     deep = nd.gaussian_filter(np.minimum(deep / full, 1.6) * gate, 1.0)
     on, dy, dx = _tops(deep, ny, nx, weak)
     if read is not None:
         marks, n = nd.label(on, np.ones((3, 3), int))
-        line = (nd.maximum(deep, marks, np.arange(n + 1)) > strong) & (np.bincount(marks.ravel(), minlength=n + 1) > 24)
+        line = (_tallest(deep, marks) > strong) & (np.bincount(marks.ravel(), minlength=n + 1) > 24)
         line[0] = False
         rows, cols = np.nonzero(line[marks])
         near = np.zeros((deep.shape[0] // 4 + 1, deep.shape[1] // 4 + 1), bool)
@@ -290,42 +298,154 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0):
         near[:6] = near[-7:] = near[:, :6] = near[:, -7:] = True   # 模型は絵の縁そのものも線と読むので、縁も補わない
         rest = np.where(np.repeat(np.repeat(near, 4, 0), 4, 1)[:deep.shape[0], :deep.shape[1]], 0, 1.6 * read).astype(np.float32)
         _r, my, mx = furrows(read, (2.5,))
-        for part, across in ((np.s_[:56], my), (np.s_[-56:], my), (np.s_[:, :56], mx), (np.s_[:, -56:], mx)):
-            rest[part][np.abs(across[part]) > 0.95] = 0   # 縁のすぐ内側の、縁と平行な線も、絵の縁の写り
+        _no_frame(rest, my, mx)
         more = rest > np.maximum(deep, weak)
         deep[more], ny[more], nx[more] = rest[more], my[more], mx[more]
         on, dy, dx = _tops(deep, ny, nx, weak)
-    return _no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), lab, 2.0)
+    return _no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)))
 
 
-def _no_shades(paths, lab, unit):
-    """影と光の境だけの線を外す。描かれた線は両脇のどちらより暗い。片側より暗いだけで、両脇が同じ色みで、
-    端がどこにもつながらない薄い線は、物の縁ではなく影の境とみる。柱や床のまっすぐな長い線は残す"""
+def _no_frame(deep, ny, nx):
+    """絵の縁のすぐ内側で縁と平行に走る線は、模型が読んだ絵の縁そのものなので消す"""
+    for part, across in ((np.s_[:56], ny), (np.s_[-56:], ny), (np.s_[:, :56], nx), (np.s_[:, -56:], nx)):
+        deep[part][np.abs(across[part]) > 0.95] = 0
+
+
+def _from_map(read, strong, weak, calm):
+    """線を描いていない絵（明暗だけで塗った室内や風景）の道。物の縁に暗い筋が無いので、模型の線の図の尾根をそのままなぞる。
+    暗い筋を拾うと、縁ではなく影の溝が線になり、燭台と階段の形が崩れた"""
+    from scipy import ndimage as nd
+    deep, ny, nx = furrows(read, (2.5,))
+    rows = np.sqrt(nd.gaussian_filter(deep[::4, ::4] ** 2, 24, mode="nearest"))   # まわりの線の濃さ。光のまわりの薄い線も拾う
+    usual = float(np.percentile(deep[deep > 0.02], 85)) if (deep > 0.02).any() else 1.0
+    full = np.clip(np.repeat(np.repeat(3.2 * rows, 4, 0), 4, 1)[:deep.shape[0], :deep.shape[1]], 0.45 * usual, 1.2 * usual)
+    deep = nd.gaussian_filter(np.minimum(deep / full, 1.6), 1.0)
+    deep[:6] = deep[-6:] = 0
+    deep[:, :6] = deep[:, -6:] = 0
+    _no_frame(deep, ny, nx)
+    on, dy, dx = _tops(deep, ny, nx, weak)
+    return _thinned(_no_scraps(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), 2.0), 2.0)
+
+
+def _no_shades(paths, lab, unit, deep=1.0):
+    """描かれた線ではない道（影と光の境、照りの縁、隣の線の写り）を、点ごとに見て切り落とす。
+    描かれた線は両脇のどちらより暗い。そうでない（浅い）所のうち、次の物を線にしない。
+    - 両脇が同じ色みで明るさの差も小さく、端が抜けているか、道の全部がそう見える所（服と髪の影の境）
+    - 並んだ 2 本の線の間に挟まれた所（指の照りの縁）と、深い線のすぐ脇を並んで走る所（二重線）
+    柱や床のまっすぐな長い線は残す。deep はこの絵の線のふつうの深さ（はっきり描かれた絵を 1 とする）"""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
+    paths = [(p, band) for p, band in paths if len(p) > 3]
     if len(paths) < 2:
         return paths
     soft = [nd.gaussian_filter(lab[..., c], 1.0) for c in range(3)]
+    whole = [p for p, _b in paths]
+    owner = np.concatenate([np.full(len(p), i) for i, p in enumerate(whole)])
+    along = np.concatenate([np.arange(len(p)) for p in whole])
+    every, way = np.concatenate(whole), np.concatenate([_headings(p) for p in whole])
+    side = np.stack([-way[:, 1], way[:, 0]], 1)
+
+    def seen(r):
+        return np.stack([nd.map_coordinates(c, (every + r * side).T, order=1, mode="nearest") for c in soft])
+
+    def ease(x):
+        return np.concatenate([nd.gaussian_filter1d(x[at[i]:at[i + 1]], 5 * unit, mode="nearest")
+                               for i in range(len(whole))])
+    at = np.concatenate([[0], np.cumsum([len(p) for p in whole])])
+    a, b = (np.mean([seen(k * r * unit) for r in (3, 4, 5)], 0) for k in (1, -1))
+    valley = ease(np.minimum(a[0], b[0]) - np.minimum.reduce([seen(r * 0.5 * unit)[0] for r in (-1, 0, 1)]))
+    shallow = valley < SHADE_DEEP * deep
+    hue, step = ease(np.hypot(a[1] - b[1], a[2] - b[2])), ease(np.abs(a[0] - b[0]))
+    alike = (hue < SHADE_ALIKE) & (step < SHADE_STEP)
+    tree = cKDTree(every)
+    far, near = tree.query(every, k=64, distance_upper_bound=BETWEEN * unit)
+    here = np.minimum(near, len(every) - 1)
+    apart = every[here] - every[:, None]
+    off = (apart * side[:, None]).sum(-1)
+    beside = (np.isfinite(far) & (np.abs((way[here] * way[:, None]).sum(-1)) > 0.85) & (np.abs(off) > 0.8 * far) & (far > 1.5)
+              & ((owner[here] != owner[:, None]) | (np.abs(along[here] - along[:, None]) > 4 * BETWEEN * unit)))
+    between = (beside & (off > 0)).any(1) & (beside & (off < 0)).any(1)
+    double = (beside & (far < DOUBLE * unit) & (valley[here] > valley[:, None] + 2 * deep)).any(1)
+    extra = shallow & (between | double) & (hue < EDGE[0]) & (step < EDGE[1])   # 両脇が大きく違えば、込んでいても物の縁
+    kept = []
+    for i, (p, band) in enumerate(paths):
+        k = slice(at[i], at[i + 1])
+        size = _length(p)
+        if size > SHADE_FREE * unit and np.hypot(*(p[-1] - p[0])) > 0.995 * size and not extra[k].mean() > 0.6:
+            kept.append((p, band))
+            continue
+        loose = [all(owner[j] == i for j in tree.query_ball_point(p[-e], 6 * unit)) for e in (0, 1)]
+        shade = _runs(shallow[k] & alike[k], 3 * unit)
+        bad = _runs(extra[k], 3 * unit)
+        for s, e in _spans(shade):
+            open_end = (s == 0 and loose[0]) or (e == len(p) and loose[1])
+            if open_end or e - s > 0.7 * len(p) or e - s > SHADE_FREE * unit:
+                bad[s:e] = True
+        if not bad.any():
+            kept.append((p, band))
+            continue
+        kept += [(p[s:e], band[s:e]) for s, e in _spans(~bad) if _length(p[s:e]) > SHORT * unit]
+    return _thinned(_no_scraps(kept, unit), unit)
+
+
+def _thinned(paths, unit):
+    """込み合った所の、隣より弱く短い線を間引く（髪の筋）。弱い線から順に、外しても隣の強い線が残る所だけを外す"""
+    from scipy.spatial import cKDTree
+    if len(paths) < 2:
+        return paths
+    whole = [p for p, _b in paths]
+    owner = np.concatenate([np.full(len(p), i) for i, p in enumerate(whole)])
+    every, way = np.concatenate(whole), np.concatenate([_headings(p) for p in whole])
+    far, near = cKDTree(every).query(every, k=40, distance_upper_bound=CLOSE * unit)
+    here = np.minimum(near, len(every) - 1)
+    same = np.isfinite(far) & (owner[here] != owner[:, None]) & (np.abs((way[here] * way[:, None]).sum(-1)) > 0.85)
+    score = np.array([float(np.median(b[:, 0])) * min(1.0, 0.3 + _length(p) / (100 * unit)) for p, b in paths])
+    alive = np.ones(len(paths), bool)
+    start = np.concatenate([[0], np.cumsum([len(p) for p in whole])])
+    for i in np.argsort(score):
+        k = slice(start[i], start[i + 1])
+        rival = owner[here[k]]
+        if (same[k] & alive[rival] & (score[rival] > 1.15 * score[i])).any(1).mean() > 0.6:
+            alive[i] = False
+    return [q for q, ok in zip(paths, alive) if ok]
+
+
+def _runs(mask, width):
+    """点ごとの判定から、短い途切れと短い飛び地をならす"""
+    from scipy import ndimage as nd
+    return nd.gaussian_filter1d(mask.astype(np.float32), width, mode="nearest") > 0.5
+
+
+def _spans(mask):
+    """真の続く区間（始め, 終わりの次）"""
+    edge = np.flatnonzero(np.diff(np.concatenate([[0], mask.astype(np.int8), [0]])))
+    return list(zip(edge[::2], edge[1::2]))
+
+
+def _no_scraps(paths, unit):
+    """ほかの線に囲まれて宙に浮いた、短い切れ端を外す（髪の間の点、照りのかけら）。まわりに線の無い短い線（鼻、口）は残す"""
+    from scipy.spatial import cKDTree
+    if len(paths) < 2:
+        return paths
     owner = np.concatenate([np.full(len(p), i) for i, (p, _b) in enumerate(paths)])
     tree = cKDTree(np.concatenate([p for p, _b in paths]))
     kept = []
     for i, (p, band) in enumerate(paths):
-        head = _headings(p)
-        side = np.stack([-head[:, 1], head[:, 0]], 1)
-        a, b = (np.mean([[nd.map_coordinates(c, (p + k * r * unit * side).T, order=1, mode="nearest") for c in soft]
-                         for r in (3, 4, 5)], 0) for k in (1, -1))
-        lower = np.median(np.minimum(a[0], b[0]) - nd.map_coordinates(soft[0], p.T, order=1, mode="nearest"))
-        gray = np.minimum(np.hypot(a[1], a[2]), np.hypot(b[1], b[2])) < 6
-        turn = np.abs(np.angle(np.exp(1j * (np.arctan2(a[2], a[1]) - np.arctan2(b[2], b[1])))))
-        alike = np.median(np.where(gray, np.hypot(a[1] - b[1], a[2] - b[2]) / 30, turn))
-        loose = [all(owner[j] == i for j in tree.query_ball_point(p[-e], 6 * unit)) for e in (0, 1)]
-        size = _length(p)
-        straight = size > SHADE_FREE * unit and np.hypot(*(p[-1] - p[0])) > 0.995 * size
-        faint = np.median(band[:, 0]) < (SHADE_FAINT if all(loose) else 0.8 * SHADE_FAINT)
-        if faint and lower < SHADE_DEEP and alike < SHADE_ALIKE and not straight and (all(loose) or any(loose) and size < SHADE_FREE * unit):
-            continue
+        if _length(p) < SCRAP * unit:
+            def others(q, r):
+                return any(owner[j] != i for j in tree.query_ball_point(q, r * unit))
+            if not others(p[0], 4) and not others(p[-1], 4) and others(p[len(p) // 2], SCRAP):
+                continue
         kept.append((p, band))
     return kept
+
+
+def _tallest(a, marks):
+    """印ごとの一番大きい値。nd.maximum は全画素を並べ替えるので、4 倍の絵では何秒もかかる"""
+    out = np.zeros(int(marks.max()) + 1, np.float32)
+    on = marks > 0
+    np.maximum.at(out, marks[on], a[on])
+    return out
 
 
 def _follow(power, dy, dx, on, level, dark, strong, weak, calm, unit):
@@ -335,7 +455,7 @@ def _follow(power, dy, dx, on, level, dark, strong, weak, calm, unit):
     keep = on & (power > weak)
     marks, _n = nd.label(keep, np.ones((3, 3), int))
     seen = np.minimum(power, level) if level is not power else power
-    top = nd.maximum(seen, marks, np.arange(marks.max() + 1))
+    top = _tallest(seen, marks)
     many = np.bincount(marks.ravel(), minlength=marks.max() + 1)
     mean = nd.sum(seen, marks, np.arange(marks.max() + 1)) / np.maximum(many, 1)
     good = ((top > strong) & (many >= 4)) | ((many >= LONG_FAINT * unit) & (mean > 1.4 * weak))
@@ -517,6 +637,13 @@ def _headings(p):
     return t / np.maximum(np.hypot(*t.T), 1e-6)[:, None]
 
 
+def _bow(p):
+    """両端を結ぶ直線からの、道の離れの最大"""
+    way = p[-1] - p[0]
+    long = float(np.hypot(*way))
+    return float(np.abs((p - p[0]) @ np.array([-way[1], way[0]])).max() / long) if long > 1e-6 else np.inf
+
+
 def strokes(paths, picture, scale, paper=2.0, widths=WIDTHS, color=INK):
     """道を、元の絵の paper 倍の紙に引くストロークにする。入りと抜きは線の端で細くし、ほかの線に突き当たる端はあまり細くしない"""
     from scipy.spatial import cKDTree
@@ -532,10 +659,13 @@ def strokes(paths, picture, scale, paper=2.0, widths=WIDTHS, color=INK):
     out = []
     for i, ((p, band), w) in enumerate(zip(paths, heavy)):
         size = _length(p)
-        wide = band[:, 1] * k * (0.62 + 0.5 * w)   # 元の絵で太い線は太く。外の輪郭は少し太く、中の線は少し細く
+        wide = band[:, 1] * k * (0.36 + 0.62 * w)   # 元の絵で太い線は太く。外の輪郭は少し太く、中の線は少し細く
         wide = np.clip(wide, *widths) * np.clip(band[:, 0] / 0.45, 0.45, 1)   # 薄れる所は細く抜く
         wide *= min(1.0, 0.7 + 0.3 * size / (30 * scale))   # 短い線は細く
         wide = np.minimum(wide, np.maximum(np.maximum(THIN, 0.55 * wide), CROWD * k * room[i]))
+        ruled = size > RULED * scale and _bow(p) < 0.012 * size
+        if ruled:   # 柱や窓枠のように長くまっすぐな線は、途中で細らせず、同じ太さで引く
+            wide = np.full(len(p), float(np.clip(np.median(wide), 1.15 * widths[0], widths[1])))
         u = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
         for end in (0, 1):
             tip = p[-1] if end else p[0]
@@ -543,6 +673,8 @@ def strokes(paths, picture, scale, paper=2.0, widths=WIDTHS, color=INK):
             free = all(o == i for o in near)
             away = u[-1] - u if end else u
             reach = min((34 if end else 16) * scale, (0.5 if end else 0.3) * size) if free else min(5 * scale, 0.2 * size)
+            if ruled:
+                reach = min(reach, 6 * scale)
             low = 0.16 if free else 0.85
             wide = wide * (low + (1 - low) * np.clip(away / max(reach, 1e-6), 0, 1) ** 0.8)
         most = float(wide.max())
@@ -635,7 +767,8 @@ def eye_shapes(big, z, points):
         keep[0] = False
         dark = keep[marks]
         holes, n = nd.label(~dark)
-        dark |= (np.bincount(holes.ravel(), minlength=n + 1) < (0.014 * gap) ** 2)[holes]
+        dark |= (np.bincount(holes.ravel(), minlength=n + 1) < (0.025 * gap) ** 2)[holes]
+        dark = nd.gaussian_filter(dark.astype(np.float32), 0.0045 * gap) > 0.5   # まつ毛の塊の縁のちぎれをならす
         shape[y0:y1, x0:x1] |= dark
     return shape
 

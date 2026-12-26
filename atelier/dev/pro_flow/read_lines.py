@@ -1,100 +1,46 @@
-"""塗った絵を、線を読む模型（ONNX）に読ませて、清書のストロークを作る入口。画面は使わない。
+"""塗った絵の線を 1 回だけ読み、描き込みラフ・線画・清書の 3 つの工程に、同じ形の線を渡す。画面は使わない。
 
-元の絵の線は 1〜2 画素しか無くにじんでいるので、先に網で 4 倍に広げ、半分に縮めた物を 3 つの模型に読ませる。
-模型は `tools/line_models/convert.py` が作る物で、まだアプリは自分で取りに行かない（置き場は呼ぶ側が渡す）。
-どの模型も 1 つでは欠けや点々が出るので、3 つの図をそろえて平均し、1 つだけに出た屑を弱くする（blend）。
+元の絵の線は 1〜2 画素しか無くにじんでいるので、先に網で 4 倍に広げ、その暗い筋を線の芯と太さにする。
+線を読む網（`line_net.py`）は、どの筋が線かを選ぶのに使う。線を描かずに塗った絵では、網の図の線をそのままなぞる。
+網を取れないとき（通信が無い、描く部品が無い）は None を返し、呼ぶ側（`stages.py`）が元の大きさの読み方で続ける。
 """
 from __future__ import annotations
 
-import os
+import logging
+import math
+from dataclasses import dataclass
 
 import numpy as np
 
-USE = ("informative-1", "anilines-detail", "anime2sketch-improved")   # 4 枚の見比べで、線がつながり屑の少なかった 3 つ
-BIGGER = "realesr-animevideov3"
-GATE = (0.03, 0.28)    # 模型の図が前より薄ければ線にせず、後ろより濃ければ筋の濃さのまま
-SIDE, OVER = 1024, 96   # 一度に読む大きさと、隣の升との重なり（大きい絵で記憶を使い切らない）
+GATE = (0.03, 0.28)    # 網の図が前より薄ければ線にせず、後ろより濃ければ筋の濃さのまま
+ZOOM = 4               # 道の座標は、元の絵のこの倍
+PEN = (22, 22, 25)
+PEN_THICK = (0.62, 1.15)   # 線画の細いペンの太さ（元の絵の画素）。清書の太さの違いは、この狭い幅に縮める
+SWEEP = (46.0, 90.0)   # 描き込みラフの、鉛筆で一息に引く長さ（元の絵の画素）
+SWAY = 0.9             # 描き込みラフの手の揺れ（元の絵の画素）
 
 
-def _session(path, threads):
-    import onnxruntime as ort
-    o = ort.SessionOptions()
-    o.intra_op_num_threads = threads
-    o.enable_cpu_mem_arena = False   # 読み終えた後まで記憶をつかまない
-    return ort.InferenceSession(path, o, providers=["CPUExecutionProvider"])
+@dataclass
+class Lines:
+    whole: list      # 引く線の道の全部 [(点 (y, x), 図の濃さと太さ)]
+    clean: list      # 清書のストローク（元の絵の画素）
+    pen: list        # 線画のストローク。清書と同じ形で、太さと色だけが違う
+    rough: list      # 描き込みラフの鉛筆のストローク。同じ道を、一息の長さに分けて引く
 
 
-def _given(name, picture):
-    """模型ごとの入力（学んだときの形に合わせる）"""
-    from scipy import ndimage as nd
-    a = np.asarray(picture.convert("RGB"), np.float32)
-    if name == "anilines-detail":   # 明るさと、明るさの変わり目の 2 枚
-        g = np.round(a @ np.array([0.299, 0.587, 0.114], np.float32))
-        s = np.hypot(nd.sobel(g, 1, mode="mirror"), nd.sobel(g, 0, mode="mirror"))
-        s = 255 - np.floor((s - s.min()) / max(float(s.max() - s.min()), 1e-6) * 255)
-        return np.stack([g, s]) / 255
-    a = a.transpose(2, 0, 1)
-    return a / 127.5 - 1 if name.startswith("anime2sketch") else a / 255
-
-
-def read(name, path, picture, scale=1, threads=2):
-    """模型 1 つに読ませる。返すのは絵の scale 倍の濃さの図"""
-    from PIL import Image
-    if scale != 1:
-        picture = picture.resize((picture.width * scale, picture.height * scale), Image.Resampling.BICUBIC)
-    x = _given(name, picture)
-    unit = 256 if name.startswith("anime2sketch") else 16
-    _c, h, w = x.shape
-    tall, wide = -(-h // unit) * unit, -(-w // unit) * unit
-    x = np.pad(x, ((0, 0), (0, tall - h), (0, wide - w)), mode="reflect" if tall - h < h and wide - w < w else "edge")
-
-    def starts(n):
-        if n <= SIDE:
-            return [0], n
-        k = -(-(n - OVER) // (SIDE - OVER))
-        return [round(i * (n - SIDE) / (k - 1) / 16) * 16 for i in range(k)], SIDE
-
-    def ramp(n, first, last):   # 升の継ぎ目が見えないよう、端の重みを下げる
-        r, edge = np.ones(n, np.float32), np.linspace(0.02, 1, OVER // 2)
-        a, b = OVER // 4, OVER // 4 + OVER // 2
-        if not first:
-            r[:a], r[a:b] = 0.001, edge
-        if not last:
-            r[-a:], r[-b:-a] = 0.001, edge[::-1]
-        return r
-    (ys, sh), (xs, sw) = starts(tall), starts(wide)
-    total, weight = np.zeros((tall, wide), np.float32), np.zeros((tall, wide), np.float32)
-    session = _session(os.fspath(path), threads)
-    for y in ys:
-        for q in xs:
-            got = session.run(None, {"image": x[None, :, y:y + sh, q:q + sw].astype(np.float32)})[0][0, 0]
-            got = (got + 1) / 2 if name.startswith("anime2sketch") else got
-            k = ramp(sh, y == ys[0], y == ys[-1])[:, None] * ramp(sw, q == xs[0], q == xs[-1])[None]
-            total[y:y + sh, q:q + sw] += (1 - np.clip(got, 0, 1)) * k
-            weight[y:y + sh, q:q + sw] += k
-    return (total / weight)[:h, :w]
-
-
-def enlarge(path, picture, threads=2):
-    """元の絵をはっきり 4 倍に広げる（Real-ESRGAN の realesr-animevideov3。アプリの拡大と同じ重み）。
-    元の絵の線は 1〜2 画素しか無く、にじんでいる。広げた絵では、線が両脇より暗い 1 本の筋に戻る"""
-    from PIL import Image
-    x = np.asarray(picture.convert("RGB"), np.float32).transpose(2, 0, 1)[None] / 255
-    session = _session(os.fspath(path), threads)
-    got = session.run(None, {session.get_inputs()[0].name: x})[0][0]
-    return Image.fromarray(np.uint8(np.clip(got, 0, 1).transpose(1, 2, 0) * 255 + 0.5))
-
-
-def blend(maps, fat=3):
-    """模型の図（同じ大きさ）の濃さをそろえて平均する。線の芯は模型ごとに 1〜2 画素ずれるので、少し（fat）太らせてから重ねる"""
-    from scipy import ndimage as nd
-    out = 0
-    for a in maps:
-        a = np.asarray(a, np.float32)
-        seen = a[a > 0.08]
-        full = float(np.percentile(seen, 90)) if seen.size else 1.0
-        out = out + nd.gaussian_filter(nd.grey_dilation(np.clip((a - 0.04) / (max(0.2, full) - 0.04), 0, 1), fat), 1.0)
-    return out / max(1, len(maps))
+def read(picture, points=None, person=False, stop=lambda: None):
+    """picture の線を読む。網が使えなければ None。person は人物の絵か（目を、体の点のまわりの濃い形で塗る）"""
+    from atelier.dev.pro_flow import line_net
+    try:
+        big = line_net.widen(picture)
+        stop()
+        seen = line_net.look(big.resize((big.width // 2, big.height // 2), 4), stop)   # 4 = BOX
+    except Exception:   # noqa: BLE001  網が無くても線は引ける。訳は記録に残し、呼ぶ側が画面に出す
+        stop()   # 止めたための例外は、網が無いこととして扱わない
+        logging.getLogger(__name__).warning("線を読む網を使えませんでした", exc_info=True)
+        return None
+    stop()
+    return from_map(picture, big, seen, points, person, stop)
 
 
 def wide(a, size):
@@ -102,23 +48,71 @@ def wide(a, size):
     return np.asarray(Image.fromarray(np.asarray(a, np.float32)).resize(size, Image.Resampling.BILINEAR))
 
 
-def gate(maps, size):
-    """模型の図から、線と読んだ度合い（0〜1）。size は返す図の (幅, 高さ)"""
-    return wide(np.clip((blend(maps) - GATE[0]) / (GATE[1] - GATE[0]), 0, 1), size)
+def even(seen, fat=1):
+    """図の濃さをそろえる。fat は、筋の芯と 1〜2 画素ずれても重なるように太らせる幅"""
+    from scipy import ndimage as nd
+    on = seen[seen > 0.08]
+    full = float(np.percentile(on, 90)) if on.size else 1.0
+    return nd.gaussian_filter(nd.grey_dilation(np.clip((seen - 0.04) / (max(0.2, full) - 0.04), 0, 1), fat), 1.0)
 
 
-def draw(picture, folder, points=None, threads=2):
-    """元の絵 1 枚から、2 倍の紙に引く清書のストローク。folder は模型（名前.onnx）の置き場、points は体の点（目を濃い形で塗るのに使う）"""
-    from PIL import Image
-    big = enlarge(os.path.join(folder, BIGGER + ".onnx"), picture, threads)
-    two = big.resize((big.width // 2, big.height // 2), Image.Resampling.BOX)
-    return from_maps(picture, big, [read(n, os.path.join(folder, n + ".onnx"), two, 1, threads) for n in USE], points)
-
-
-def from_maps(picture, big, maps, points=None):
-    """4 倍に広げた絵と、その半分の大きさで読んだ模型の図から、清書のストローク"""
+def from_map(picture, big, seen, points=None, person=False, stop=lambda: None):
+    """4 倍に広げた絵 big と、その半分の大きさで読んだ図 seen から Lines"""
     from atelier.dev.pro_flow import model_lines
-    paths = model_lines.trace_furrows(big, gate(maps, big.size), wide(blend(maps, 1), big.size))
-    dark = model_lines.eye_shapes(big, 4, points) if points else model_lines.black_dots(big, 4)
-    shapes, paths = model_lines.ink_shapes(dark, 4, paths, 4)
-    return model_lines.strokes(paths, picture, 4) + shapes
+    gate = wide(np.clip((even(seen, 3) - GATE[0]) / (GATE[1] - GATE[0]), 0, 1), big.size)
+    whole = model_lines.trace_furrows(big, gate, wide(even(seen), big.size))
+    stop()
+    if person:
+        dark = model_lines.eye_shapes(big, ZOOM, points)
+    else:
+        dark = model_lines.black_dots(big, ZOOM)
+    shapes, paths = model_lines.ink_shapes(dark, ZOOM, whole, ZOOM)
+    stop()
+    clean = [scaled(s, 0.5) for s in model_lines.strokes(paths, picture, ZOOM) + shapes]   # 2 倍の紙の太さで決めてから戻す
+    return Lines(whole, clean, [fine(s) for s in clean], sketch(whole, picture.size))
+
+
+def scaled(stroke, k):
+    """ストロークを k 倍の紙に置き直す"""
+    return {**stroke, "width": stroke["width"] * k, "points": [((x + 0.5) * k - 0.5, (y + 0.5) * k - 0.5, p) for x, y, p in stroke["points"]]}
+
+
+def fine(stroke):
+    """清書のストロークを、同じ形のまま細いペンの線にする。塗りつぶす所（まつ毛と瞳）は形が変わらないよう太さも同じ"""
+    if stroke["what"] == "まつ毛":
+        return {**stroke, "color": PEN}
+    low, high = PEN_THICK
+    return {**stroke, "color": PEN, "width": low + (high - low) * min(1.0, stroke["width"] / 2.0),
+            "points": [(x, y, 0.35 + 0.65 * p) for x, y, p in stroke["points"]]}
+
+
+def sketch(paths, size):
+    """描き込みラフ。清書と同じ道を、鉛筆で一息ずつ、少し揺らし、継ぎ目を重ねて引く"""
+    from scipy import ndimage as nd
+    from atelier.ai import rough_strokes
+    from atelier.dev.pro_flow import model_lines
+    rng = np.random.default_rng(5)
+    unit = min(size)
+    width = max(rough_strokes.MIN_WIDTH, unit * rough_strokes.WIDTH_SHARE)
+    out = []
+    for p, band in paths:
+        q = model_lines.resample((p + 0.5) / ZOOM - 0.5)
+        if len(q) < max(8, 0.012 * unit):   # 小さい所は線画で描く
+            continue
+        head = model_lines._headings(q)
+        side = np.stack([-head[:, 1], head[:, 0]], 1)
+        sway = nd.gaussian_filter1d(rng.normal(0, 1, len(q)), 12, mode="nearest") * math.sqrt(12 * 2 * math.sqrt(math.pi)) * SWAY / 2
+        q = q + side * sway[:, None]
+        at = 0
+        while at < len(q) - 6:
+            end = min(len(q), at + int(rng.uniform(*SWEEP)))
+            end = len(q) if len(q) - end < 16 else end
+            run = q[at:end:3] if (end - 1 - at) % 3 == 0 else np.concatenate([q[at:end:3], q[end - 1:end]])
+            t = np.linspace(0, 1, len(run))
+            press = 0.5 + 0.35 * np.sin(math.pi * np.clip(t, 0.06, 0.94)) ** 0.5 * min(1.0, 0.5 + float(np.median(band[:, 0])) / 2)
+            out.append({"tool": rough_strokes.TOOL, "color": rough_strokes.COLOR, "width": width, "what": "細部",
+                        "points": [(float(x), float(y), float(v)) for (y, x), v in zip(run, press)]})
+            if end == len(q):
+                break
+            at = end - int(rng.uniform(4, 9))
+    return out

@@ -563,7 +563,7 @@ def skin_of(picture, boxes):
 
 
 def clothed(picture, points):
-    """部位分けの無い人物の絵で、影の斜線を引いてよい所（胴と手足の、肌でない所）だけを残し、ほかを白くした絵。
+    """部位分けの無い人物の絵で、影の斜線を引いてよい所（胴と手足の、肌でない所）（真偽の配列）。
     体の点が足りなければ None（人物と壁を見分けられないので、斜線を引かない）"""
     from PIL import Image, ImageDraw
     from atelier.ai import subject_shape
@@ -581,5 +581,4 @@ def clothed(picture, points):
                 a, b = p.get(f"{side}_{a}"), p.get(f"{side}_{b}")
                 if a and b:
                     pen.line([a, b], fill=255, width=max(1, round(2 * half)))
-    keep = (np.asarray(sheet) > 0) & ~subject_shape.skin(picture)
-    return Image.fromarray(np.where(keep[..., None], np.asarray(picture), 255).astype(np.uint8))
+    return (np.asarray(sheet) > 0) & ~subject_shape.skin(picture)

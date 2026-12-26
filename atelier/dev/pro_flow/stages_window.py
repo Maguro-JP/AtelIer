@@ -40,9 +40,12 @@ class _View(QGraphicsView):
         self.item = self.scene().addPixmap(QPixmap())
         self.fitted = True
 
-    def put(self, pixmap):
+    def put(self, pixmap, width=0):
+        """width は元の絵の幅。線の工程の絵は元の絵より細かいので、拡大したまま工程を変えても同じ所が見えるように縮めて置く"""
         self.item.setPixmap(pixmap)
-        self.scene().setSceneRect(self.item.boundingRect())
+        self.item.setScale(width / pixmap.width() if width and pixmap.width() else 1.0)
+        self.item.setTransformationMode(Qt.SmoothTransformation)
+        self.scene().setSceneRect(self.item.sceneBoundingRect())
         self.fit()
 
     def fit(self):
@@ -162,7 +165,7 @@ class StagesWindow(QDialog):
             parts = read_parts.read(picture, stop, lambda what: self.bridge.step.emit(turn, f"絵の中の{what}を読んでいます"))
             stop()
             got = stages.build(picture, points=parts.points, labels=parts.labels, boxes=parts.boxes,
-                               person=bool(parts.person), stop=stop,
+                               person=bool(parts.person), stop=stop, lacking=parts.lacking,
                                say=lambda name: self.bridge.step.emit(turn, name))
             self.bridge.done.emit(turn, got, parts.lacking)
         except _Stopped:
@@ -210,7 +213,7 @@ class StagesWindow(QDialog):
 
     def _show(self, row):
         if 0 <= row < len(self.stages):
-            self.view.put(_pixmap(self.stages[row].seen))
+            self.view.put(_pixmap(self.stages[row].seen), self.stages[row].image.width)
 
     def _whole(self):
         self.view.fitted = True

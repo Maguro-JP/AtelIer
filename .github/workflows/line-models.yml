@@ -1,24 +1,23 @@
-# 塗った絵から線を読む模型と、先に絵を広げる網を、作者の重みから ONNX に変える（tools/line_models/convert.py）。手元に torch を入れないための物。
-# 1 つ 3〜5 分（私の見積もり）。変え方を直したときだけ、線画の開発のブランチで動く
+# 新しい Pro（Dev）の線の読みを、作者の置き場から重みを取る所から全工程の絵まで、本物の入口で通す（tools/line_models/check.py）。
+# 描く部品（torch）が開発の手元に無いため。線を読む所を変えたときだけ、線画の開発のブランチで動く
 name: line-models
 on:
   workflow_dispatch:
   push:
     branches: [claude/DEV-line-art]
-    paths: [tools/line_models/convert.py, .github/workflows/line-models.yml]
+    paths: [tools/line_models/check.py, .github/workflows/line-models.yml, atelier/dev/pro_flow/line_net.py]
 permissions:
   contents: read
 concurrency:
   group: line-models-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  convert:
+  check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        model: [realesr-animevideov3, informative-1, anilines-detail, anime2sketch-improved]   # read_lines.py が使う物だけ
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,12 +25,13 @@ jobs:
           python-version: "3.12"
       - name: 部品
         run: |
-          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
-          pip install -q onnx onnxruntime numpy pillow gdown
-      - name: 変える
-        run: python -u tools/line_models/convert.py ${{ matrix.model }} line-models
+          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -e ".[finish]" huggingface_hub
+      - name: 重みを取り、線を読み、全工程の絵を作る
+        run: python -u tools/line_models/check.py line-check library/daily/2026-10-13/03-fox.png tests/fixtures/no_worse/hall.jpg
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.model }}
-          path: line-models
-          retention-days: 30
+          name: line-check
+          path: line-check
+          retention-days: 14
