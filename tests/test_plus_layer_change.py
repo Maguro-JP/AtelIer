@@ -117,6 +117,34 @@ class PlusLayerChangeTest(unittest.TestCase):
         self.assertEqual(2, self.run_stage(mark))
         self.assertEqual(got["key"], self.w.canvas.layers[0].image.cacheKey(), "利用者の描き足しが消えた")
 
+    def test_an_effect_placed_while_drawing_redraws_the_stage(self):
+        """加工（背景を消す・透過・エフェクト）の結果は、筆を終わらせてから新しいレイヤーに置く（_reveal_end）。
+        その工程を、加工の結果を残したまま描き直す（B-708）"""
+        from PIL import Image as Picture
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        got = folder / "加工.png"
+        Picture.new("RGBA", SIZE, (0, 0, 0, 0)).save(got)
+
+        def effect(c):
+            self.w._reveal_end()
+            c.place_result(str(got), "加工の結果")
+            self.w._refresh_layers()
+        self.assertEqual(2, self.run_stage(effect))
+        names = [item.name for item in self.w.canvas.layers]
+        self.assertIn("加工の結果", names)
+        self.assertFalse([name for name in names if "途中" in name], names)   # 描き直すので、途中の絵のレイヤーは残さない
+
+    def test_stopping_does_not_start_the_stage_again(self):
+        """利用者が止めたときは、描き直さずに終える"""
+        from atelier.ai.engine import STOP
+        self.addCleanup(STOP.clear)
+
+        def stop(_c):
+            STOP.set()
+            self.w._phase_player.finish()
+        with self.assertRaisesRegex(AssertionError, "筆の表示が中断されました"):
+            self.run_stage(stop)
+
 
 if __name__ == "__main__":
     unittest.main()

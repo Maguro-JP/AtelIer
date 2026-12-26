@@ -78,7 +78,7 @@ jobs:
     needs: list
     if: needs.list.outputs.repos != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 180   # SDXL を 5 枚で 約 60 分。前の 330 分では止まった模型が枠を食い続けた
+    timeout-minutes: 330   # GitHub の機械は当たり外れがあり、SDXL の 1 歩が 8〜87 秒と 10 倍違う。遅い機械で 35 歩を 5 枚描くと約 254 分
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -98,7 +98,7 @@ jobs:
       - name: 分野の部品（各 Designer の拡張。人物・服を、利用者が拡張を入れたときと同じに描く）
         run: python scripts/extensions.py fetch
       - name: 描く
-        timeout-minutes: 150
+        timeout-minutes: 300   # 150 分では、遅い機械に当たった模型が描いている途中で切られていた
         env:
           LLM_HOME: ${{ runner.temp }}/llm
           ATELIER_HOME: ${{ runner.temp }}/cd

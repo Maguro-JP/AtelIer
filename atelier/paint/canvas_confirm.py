@@ -20,6 +20,7 @@ HUE = 24         # 色味の差（明るさをそろえた成分の差の大き�
 AREA_SHARE = 0.0002   # 崩れとみる塊の面積の下限（絵の画素の割合。832×1216 で 202 画素）。筆の縁のにじみの細い塊は数えない
 THIN_PER = 300   # 線とみて除く筋の幅: 絵の短い辺 300 画素ごとに 2 画素（832 で 7 画素の窓。私の推測）
 AREA_MIN = 12         # 小さな絵でも、これより小さい塊は崩れとみない（画素）
+PROGRESS = 0.1        # 塗り直しで、残りの違う画素のこの割合以上が減れば、直しが進んだとみる（私の推測）
 W8 = np.array([0.299, 0.587, 0.114], np.float32)
 SHADE_FROM = "影"          # 色味を工程の絵と比べ始める工程
 FULL_FROM = "ハイライト"    # 色を工程の絵そのものと比べ始める工程
@@ -101,7 +102,7 @@ def inspect(kind: str, canvas, aimed=None, stage=None, inside=None) -> dict:
     full = bad
     bad = ndimage.binary_opening(bad, structure=np.ones((k, k), bool))
     lab, n = ndimage.label(bad, structure=np.ones((3, 3), bool))
-    least = max(AREA_MIN, round(AREA_SHARE * h * w))
+    least = least_px(h, w)
     regions, mask = [], np.zeros((h, w), bool)
     if n:
         sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
@@ -123,6 +124,19 @@ def inspect(kind: str, canvas, aimed=None, stage=None, inside=None) -> dict:
     paint = full & _near(mask, k)
     return {"regions": regions, "px": int(mask.sum()), "mask": mask,
             "target": np.where(paint[..., None], target, c).astype(np.uint8)}
+
+
+def least_px(h: int, w: int) -> int:
+    """崩れとみる塊の、一番小さい大きさ（画素）"""
+    return max(AREA_MIN, round(AREA_SHARE * h * w))
+
+
+def progressed(last: int, found: dict) -> bool:
+    """塗り直しで直しが進んだか。前の回の違う画素の数 last から、塊 1 つ分（least_px）か、残りの PROGRESS の割合以上減ったとき。
+    1 画素でも減れば進みとみていたので、筆の揺れで数画素ずつ減る所があると、その画素の数だけ確かめと塗り直しを繰り返した
+    （400 画素が 1 画素ずつ減ると 401 回。実寸では 1 回に 3 秒ほどの比べと新しい直しのレイヤーが付く）"""
+    drop = last - found["px"]
+    return drop > 0 and (drop >= least_px(*found["mask"].shape) or drop >= PROGRESS * last)
 
 
 def _near(mask: np.ndarray, reach: float) -> np.ndarray:

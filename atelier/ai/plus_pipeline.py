@@ -657,6 +657,11 @@ def sketch_progress(reference, stop=lambda:None, *, person=None):
     yield (render(detail, reference.size) if detail else None), detail, "描き込みラフ", tool
 
 
+class NoLines(list):
+    """線の段のストロークの代わりに返す、空の印。線を起こすのに失敗したのではなく、絵のどこにも線にする所が無い
+    （真っ白・1 色・霧のようになだらかな絵）。描く側は、この段を飛ばして塗りへ進んでよい"""
+
+
 def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     """Replay real pen paths on blank paper, labeled as generated-guide tracing."""
     from atelier.ai import scene_strokes
@@ -668,6 +673,10 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     # already-supported line extractor before skipping both ink stages.
     old_ink,old_ops=legacy_trace(reference,"gpen",scene=scene)
     if not paths and not old_ops:
+        # 面の境も描かれた線も、2 つの測り方のどちらにも 1 本も無い。前は何も渡さずに終えたので、線を起こし損ねた絵と
+        # 見分けられず、真っ白な絵や霧の絵が線画の前で未完了になった
+        for layer,tool in (("線画","pen"),("清書","gpen")):
+            yield None,NoLines(),layer,tool
         return
     # Major contours first. Keep tracing a short visual pass, not a second
     # drawing pipeline. Longer paths tend to carry the silhouette.
@@ -848,6 +857,22 @@ def mend_fill(steps, reference):
         a[bad]=r[bad]
         out[layer]=Image.fromarray(a)
     return out,count
+
+
+def mend_lines(layer, ops, reference):
+    """確かめ（stage_check）に落ちた線の段を、線のストロークだけから描き直す。返すのは (絵, ストローク, 確かめ)。
+    影・斜線のストロークは除く（影は影の段だけが描く）。描ける線が 1 本も無ければ None"""
+    from atelier.paint.stroke_render import render
+    lines=[op for op in ops if op.get("points") and not any(w in str(op.get("what","")) for w in SHADE_WORDS)]
+    if not lines:
+        return None
+    frame=render(lines,reference.size)
+    return frame,lines,stage_check(layer,frame,lines,reference)
+
+
+def one_color(image):
+    """絵が 1 色だけか（各成分の開きが 2 以内。圧縮の揺れを除く。私の推測）"""
+    return all(high-low<=2 for low,high in image.convert("RGB").getextrema())
 
 
 class PlusReplayIncomplete(RuntimeError):
@@ -1050,17 +1075,31 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
 
     trace_marks={}
     checked_stages=[]
-    last_frame=[None]   # 描いた線の段の最後の絵（線画・清書が欠けて止めるときに、作業途中として残す）
+    last_frame=[None]   # 確かめを通った線の段の最後の絵（線画・清書で止めるときに、作業途中として残す）
+    lineless=set()      # 線にする所が無いので飛ばした線の段
     def replay_initial(source):
         seen=set()
         for frame,ops,layer,tool in trace(source,stop):
             seen.add(layer)
             if not ops or frame is None:
+                if isinstance(ops,NoLines):
+                    lineless.add(layer)
                 drop(PLUS_STAGE+layer)
                 continue
+            check=stage_check(layer,frame,ops,source)
+            if layer in ("線画","清書") and check["problems"]:
+                # 落ちた線画・清書のまま次の工程へ進まない（#627）。線のストロークから描き直して確かめ直す
+                first=check["problems"]
+                mended=mend_lines(layer,ops,source)
+                if mended is not None and not mended[2]["problems"]:
+                    frame,ops,check=mended
+                    check["mended_before"]=first
+                elif not processing:
+                    why="確かめを通りません: "+"、".join(first[:2])
+                    say(f"Plus の{layer}が確かめを通らなかったので、次の工程へ進まずに止めました（{'、'.join(first[:2])}）")
+                    raise PlusReplayIncomplete(layer,why,partial=last_frame[0])
             trace_marks[layer]=ops
             last_frame[0]=frame
-            check=stage_check(layer,frame,ops,source)
             checked_stages.append((layer,check))
             stage(PLUS_STAGE+layer,frame,strokes=len(ops),source="generated_guide",
                   preview_only=True,display_layer=layer,tool=tool,drawing_strokes=ops,
@@ -1071,7 +1110,8 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         # 線画と清書は、塗りの前に必ず描く工程（docs/knowledge/plus-stage-boundaries.md）。描けなかったら、欠けた工程の名前と
         # 理由を知らせて止め、下塗りへ進まない。前は欠けた工程を数から外すだけで下塗りから仕上がりの確認まで進み、
         # 欠けたことがどこにも残らなかった（#401）。描いたところまでの絵は、作業途中として残す（engine が別のファイルに置く）
-        if not processing:
+        # 線にする所が無い絵（NoLines）は、描く線が無いだけなので止めずに塗りへ進み、飛ばしたことを確かめの記録に残す
+        if not processing and not {"線画","清書"}<=lineless:
             for layer in ("線画","清書"):
                 if layer not in trace_marks:
                     why="線を起こせませんでした" if layer in seen else "線の工程が出ませんでした"
@@ -1152,6 +1192,11 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
     defects = [d.note for d in review.defects]
     defects += [f"工程の確かめ（{name}）: {problem}" for name,check in checked_stages for problem in check["problems"]]
     unknown = list(review.unknown)
+    if one_color(out):
+        # 描く模型が何も描かなかった絵かもしれない。最後まで描くが、できあがりとして黙って渡さない
+        defects.append("生成した絵が 1 色だけです。描く物が出ていないときは、もう一度描いてください")
+    if lineless:
+        unknown.append("線にする所の無い絵なので、線画と清書は描いていません")
     if not defects and not unknown:
         unknown = ["仕上がりの目視確認は未実施"]
     notes = defects + unknown
