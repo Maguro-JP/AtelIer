@@ -361,6 +361,14 @@ class LineArtIsSteady(unittest.TestCase):
         self.assertTrue(around(250, 212))
         self.assertTrue(around(140, 288))   # 照りと同じく中が明るい白目は、色味が違うので描く
 
+    @staticmethod
+    def _middle(ref, points):
+        """端と端を結んだ輪の中の色（中央値）"""
+        from PIL import ImageDraw
+        mask = Image.new("1", ref.size)
+        ImageDraw.Draw(mask).polygon([tuple(q[:2]) for q in points], fill=1)
+        return np.median(np.asarray(ref, float)[np.asarray(mask)], 0)
+
     def test_knight_lines_are_steady(self):
         """騎士の絵: 波打ち 0.9 以下（直す前 1.354）、色の段の小さな輪 0（直す前は 12 個の輪を全部描いた）、
         正解の線の再現率 0.80 以上（直す前 0.824）"""
@@ -372,7 +380,10 @@ class LineArtIsSteady(unittest.TestCase):
         self.assertLessEqual(got["flips_per_100px"], 0.9, got)
         u = min(ref.size)
         loops = [p for p in paths if trace_lines._loop(p, sum(math.dist(a, b) for a, b in zip(p, p[1:])), u)]
-        self.assertEqual([p[0] for p in loops if trace_lines._color_step(ref, p)], [])
+        # 中が背景の色の輪は、鎧の板の間の切れ込みで、体の外の輪郭（スカートの裾の先と同じで、線画に要る。B-729）
+        paper = np.median(np.asarray(ref.crop((0, 200, 40, 500)), float).reshape(-1, 3), 0)
+        self.assertEqual([p[0] for p in loops if trace_lines._color_step(ref, p)
+                          and np.abs(self._middle(ref, p) - paper).max() > 12], [])
         img = Image.new("RGB", ref.size, "white")
         d = ImageDraw.Draw(img)
         for p in paths:

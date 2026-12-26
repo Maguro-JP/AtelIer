@@ -31,6 +31,8 @@ LOOSE_FAR = 5.0       # 顔の外の浮いた短い線は、両脇よりこれ�
 CLEAR_STEP = 36.0     # 両脇の明るさの差（Lab の L）がこれより大きい縁は、短くても、離れていても、物の形（紺の襟の白い線 37〜44、髪と瓶の照り 34 まで。私の推測）
 CLEAR_SIDE = 2.5      # 明るさの差を読む、線からの距離（画素。私の推測）
 CLEAR_SURE = 50.0     # 小さな輪でも照りとみない明るさの差（スカートの裾の先 53、靴の照り 48。私の推測）
+CLEAR_GLINT = 70.0   # 中が白く飛んだ（明るさ CLEAR_WHITE 以上）小さな輪を、照りでなく物の形とみる明るさの差（鎧の照り 63、服の白い星 80。私の推測）
+CLEAR_WHITE = 90.0
 CLEAR_LONG = 0.06     # CLEAR_STEP の輪を形とみる長さの下限（割合、短い辺。髪の照りは 45 画素まで。私の推測）
 LOOSE_DARK = 1.5      # 浮いた短い線は、両脇よりこれ（Lab の L）以上暗い物だけを引く（顔の見本の口 3.9・鼻 5.9。私の推測）
 CORE_BESIDE = 0.45    # 点のこの割合より多くが、置いた線の CORE_SCRAP 画素の内を走る線は 2 本目として引かない（私の推測）
@@ -327,7 +329,8 @@ def paths(reference, figure=True, scale=None, scene=False, carry=True):
             continue
         if _loop(points, length, unit) and _color_step(reference, points):
             height = _step_height(reference, points)
-            if height < CLEAR_STEP or (height < CLEAR_SURE and length < CLEAR_LONG * unit):
+            white = _inside(reference, points)[2][0] >= CLEAR_WHITE
+            if height < CLEAR_STEP or (height < CLEAR_SURE and length < CLEAR_LONG * unit) or (white and height < CLEAR_GLINT):
                 continue   # 照り・色の段の縁から生まれた小さな輪
         found.append((length >= MAJOR * unit, length, points))
     found = _without_scraps(reference, found, STUB * unit, along)
