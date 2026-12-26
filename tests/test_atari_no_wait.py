@@ -58,6 +58,8 @@ def run(mended_by=None, stop_after=None, resume=False, folder=None, moved=0, res
             return img
 
         def redraw(self, prompt, seed, image, mask, on_step=None, strength=None, **kw):
+            if kw.get("grit"):
+                return image   # 細部の描き込み（tests/test_pro_detail_lands.py が見る）は、手の描き直しに数えない
             state["calls"] += 1
             log.append(("redraw", time.monotonic(), strength))
             for i in (1, 2):

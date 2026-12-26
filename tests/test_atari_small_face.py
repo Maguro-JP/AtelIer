@@ -47,7 +47,7 @@ def run(spoil=None, points=FACE):
             return img
 
         def redraw(self, prompt, seed, image, mask, on_step=None, strength=None, **kw):
-            if strength != phases.LIFT:
+            if strength != phases.LIFT or kw.get("grit"):   # 細部の描き込み（tests/test_pro_detail_lands.py が見る）は、顔の描き込みに数えない
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, strength=strength, **kw)
             masks.append(mask)
             out = tint(image.convert("RGB"))

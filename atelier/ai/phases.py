@@ -3482,6 +3482,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         raw = base.get("image")
         if raw is None or base.get("detail_tried") or min(raw.size) < LIFT_LEAST or not can_fix or not hasattr(painter, "redraw"):
             return 0
+        st.pop("detail_drawn", None)   # 描き直す前の元の絵に用意した描き込みは、今の元の絵には当てはまらない
         st["base"] = {**base, "detail_tried": True}   # 1 枚の元の絵に 1 回だけ（止めて続けたときも重ねて掛けない）
         hold = []
         if base.get("kind") in ("person", "face"):
@@ -3514,7 +3515,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         drawn = pd.without_new_spots(raw, drawn)   # 新しく出た孤立した斑点だけは、前の絵の画素のまま
         parts = detail_draw.pieces(raw, drawn, mask)
         if not parts:
-            return raw, "描き込みで形が前の絵から変わったので、採りません"
+            return raw, "描き込みで形が変わるか、細部が薄く・まだらになったので、採りません"
         was, whys = checks.request(raw, st["prompt"]), []
 
         def bad(new):

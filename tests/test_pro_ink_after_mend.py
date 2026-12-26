@@ -53,6 +53,8 @@ class InkAfterMendTest(unittest.TestCase):
                 return raw.copy()
 
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                if kw.get("grit"):
+                    return image   # 細部の描き込み（tests/test_pro_detail_lands.py が見る）は、線画の直しに数えない
                 masks.append(mask)
                 if len(masks) > 1:
                     return image   # 手のほかの直し（線の途切れなど）は、何も変えない
