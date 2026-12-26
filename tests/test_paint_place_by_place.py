@@ -124,7 +124,7 @@ class PaintPlaceByPlaceTest(unittest.TestCase):
         gone = np.abs(out - np.asarray(after, np.int16).reshape(-1, 3)).max(axis=1)
         numbers = {"塗り漏れ": float(np.mean(leaks)), "紙の上": drawn, "上げて移る": lifted, "筆": strokes,
                    "塗り直し": int((times > 1).sum()), "手本と 16 より違う": int((gone > 16).sum())}
-        # 直す前: 塗り漏れ 2,109・紙の上 56,024・上げて移る 127,541・塗り直し 2,339。直したあと: 674・41,406・25,189・0
+        # 直す前: 塗り漏れ 2,109・紙の上 56,024・上げて移る 127,541・塗り直し 2,339。直したあと: 707・41,135・19,622・0
         for name, most in (("塗り漏れ", 1200), ("紙の上", 46000), ("上げて移る", 50000), ("塗り直し", 50), ("手本と 16 より違う", 1)):
             with self.subTest(name):
                 self.assertLess(numbers[name], most, numbers)

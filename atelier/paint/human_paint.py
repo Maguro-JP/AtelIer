@@ -312,7 +312,10 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     if inks:
         if rounds is not None:
             rounds.append(int((final >= 0).sum()))
+        chosen_colors = final.copy()
         _join_dots(final.reshape(h, w), inks, fit, base, math.pi * rmin * rmin)
+        if watch:
+            _undo_steps(final, chosen_colors, inks, cur.reshape(-1, 3), base, glum, h, w)
         yield from _paint_places(final.reshape(h, w), inks, goal, radius, ladder, flows, rng, w, h, under, rmin, cap)
 
 
@@ -711,6 +714,7 @@ PLACE_PX = 200       # _paint_places: 画素の数がこれより多く、幅の
 SAME_SIZE = 0.02      # _paint_places: 一番広い残りの面の、この割合までの広さの面は、近い順に塗る（私の推測）
 WAIT_SHARE = 0.8     # _wait_on: かけらのまわりの面の、この割合を塗り終えたら、そのかけらを塗る（私の推測）
 INNER_SHARE = 0.4    # _paint_places: 太い筆の丸のこの割合までの広さの面は、囲む面のあとに続けて塗る（私の推測）
+COLOR_NEAR = 0.1     # _paint_places: 同じ色を先に選ぶ近さの差（太い筆の半径の何倍か。768×1152 の 2 枚で 1 と比べて決めた）
 PLACE_THIN = 6.0     # _paint_places: 画素の数が、幅の半分の 2 乗のこの倍以上で、幅の半分が一番細い筆の 2 倍までの面は、筋とみる
 
 
@@ -748,6 +752,32 @@ def _join_dots(final, inks, fit, base, tip: float):
             ok = err < best[at]
             best[at[ok]], to[at[ok]] = err[ok], c[ok]
     final[ys, xs] = to
+
+
+def _undo_steps(final, before, inks, seen, base, glum, h, w):
+    """隣の面の色にしたかけら（_join_dots）のうち、手本に無い段（_step_pixels）を足した画素を、選んだ色（before）に戻す。
+    なめらかな所の 1 画素の差は手本と DOT_FIT の内でも段に見え、256×256 の布の明暗の膜で段が 3 から 1,834 画素に増えた"""
+    ink = np.array(inks, np.float32)
+    lum = np.array([0.299, 0.587, 0.114], np.float32)
+
+    def steps(which):
+        look = seen.astype(np.float32)
+        at = np.flatnonzero(which >= 0)
+        rgba = ink[which[at]]
+        al = rgba[:, 3:4] / 255.0
+        look[at] = base[at] * (1 - al) + rgba[:, :3] * al
+        out = np.zeros((h, w), bool)
+        out.reshape(-1)[_step_pixels(look @ lum, glum, h, w)] = True
+        return out
+    from atelier.paint.stroke_marks import dilate
+    old = steps(before)
+    while True:
+        moved = final != before
+        # 段は 2 画素の間に出来るので、段の隣の画素まで戻す。戻すたびに替えた画素が減るので、必ず終わる
+        back = moved & dilate(steps(final) & ~old, 1).reshape(-1)
+        if not back.any():
+            return
+        final[back] = before[back]
 
 
 def _paint_places(final, inks, goal, radius, sizes, flows, rng, w, h, under, rmin, cap):
@@ -803,8 +833,9 @@ def _paint_places(final, inks, goal, radius, sizes, flows, rng, w, h, under, rmi
         q = boxes[some]
         dy = np.maximum(np.maximum(q[:, 0] - pos[1], pos[1] - q[:, 1] + 1), 0)
         dx = np.maximum(np.maximum(q[:, 2] - pos[0], pos[0] - q[:, 3] + 1), 0)
-        other = colors[some] != color if color is not None else 0   # 色を替えるより、少し遠くても同じ色を先に塗る
-        return int(np.argmin(np.hypot(dx, dy) + float(radius) * other))
+        # 同じくらいの近さなら、同じ色を先に塗る。遠い同じ色まで先にすると、近くの別の色のかけらが漏れに見えたまま残り、運ぶ道のりも延びた
+        other = colors[some] != color if color is not None else 0
+        return int(np.argmin(np.hypot(dx, dy) + float(radius) * COLOR_NEAR * other))
 
     def paint(i):
         c, idx, _box4, big = places[i]
