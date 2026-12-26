@@ -494,6 +494,8 @@ class PartsStayInTheirPlaceTest(unittest.TestCase):
         beside = [(103.5, float(y)) for y in range(76, 125, 4)]   # 同じ縁を少し脇で引き直した線がある所へは、2 本目を足さない
         self.assertEqual(trace_lines.unbroken([line], [*ends, beside]), [])
         self.assertEqual(trace_lines.unbroken([line], ends, [(80, 60, 120, 140)]), [])
+        bowed = [(103.0 - 0.03 * abs(y - 100), float(y)) for y in range(0, 201, 4)]   # 並んで走る線が、途中で少し離れただけの所
+        self.assertEqual(trace_lines.unbroken([line], [bowed]), [])
 
     def test_a_whole_eye_is_not_swapped_for_scraps(self):
         """まぶたと瞳が長い線で取れている目は、大きくしたなぞりの切れ端に替えない。眉が無ければ足りていない"""

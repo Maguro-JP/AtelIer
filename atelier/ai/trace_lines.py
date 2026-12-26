@@ -965,10 +965,13 @@ def unbroken(before, after, skip=()):
             if any(((run >= s[:2]) & (run <= s[2:])).all(1).mean() > 0.5 for s in skip):
                 continue
             # 残っている線に触れる所まで、両側へ延ばす
+            hole = b - a
             while a > 0 and far[a] > 1.0 and far[a - 1] <= far[a]:
                 a -= 1
             while b < len(dense) and far[b - 1] > 1.0 and far[b] <= far[b - 1]:
                 b += 1
+            if b - a - hole > max(hole, 4 * CLOSER_BESIDE):
+                continue   # 触れるまでが穴より長いのは、切れ目でなく、替えた線がすぐ脇を並んで走る途中で少し離れただけの所
             run = [tuple(map(float, q)) for q in dense[a:b]]
             ends = [tuple(map(float, drawn.data[drawn.query(q)[1]])) for q in (run[0], run[-1])]
             out.append([ends[0]] + run + [ends[1]])
