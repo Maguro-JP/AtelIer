@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("ATELIER_CHECK", "off")
 
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
 
 from atelier import without_parts  # noqa: E402
 from atelier.ai import phases  # noqa: E402
@@ -40,6 +40,27 @@ def eyes(draw, moved=0):
         draw.ellipse((x + moved - 4, y - 5, x + moved + 4, y + 5), fill=(120, 40, 30))
 
 
+BAD_EYES = ("片目が無い", "溶けた目", "閉じた目", "別人の目")
+
+
+def bad_eyes(image, how):
+    """同じ所の目を、別の目に描き替える（体の点の読みは動かない）"""
+    out = image.copy()
+    draw = ImageDraw.Draw(out)
+    (lx, y), rx = FACE["left_eye"], FACE["right_eye"][0]
+    if how == "溶けた目":
+        box = (rx - 16, y - 14, lx + 16, y + 14)
+        out.paste(out.crop(box).filter(ImageFilter.GaussianBlur(4)), box[:2])
+        return out
+    for x in (lx,) if how == "片目が無い" else (lx, rx):
+        draw.rectangle((x - 12, y - 9, x + 12, y + 9), fill=SKIN)
+        if how == "閉じた目":
+            draw.arc((x - 10, y - 8, x + 10, y + 5), 10, 170, fill=(50, 30, 30), width=2)
+        if how == "別人の目":
+            draw.ellipse((x - 5, y - 9, x + 5, y + 9), fill=(30, 60, 160), outline=(20, 20, 40), width=2)
+    return out
+
+
 def run(spoil=None, points=FACE):
     """顔の描き込みが済むまで Pro を流す。spoil は描き込んだ絵を悪くする物。返すのは（元の絵にした絵の一覧, 描き込みの囲みの一覧, 知らせ）"""
     masks, bases, said, new = [], [], [], []
@@ -51,7 +72,7 @@ def run(spoil=None, points=FACE):
             draw = ImageDraw.Draw(img)
             draw.ellipse((70, 30, 186, 150), fill=SKIN, outline=(60, 40, 40), width=3)
             draw.rectangle((80, 150, 176, 380), fill=(90, 120, 190), outline=(40, 40, 60), width=3)
-            if spoil in ("shifted reading", "eyes moved"):
+            if spoil in ("shifted reading", "eyes moved", *BAD_EYES):
                 eyes(draw)
             return img
 
@@ -64,6 +85,8 @@ def run(spoil=None, points=FACE):
                 draw = ImageDraw.Draw(out)
                 draw.rectangle((94, 60, 162, 90), fill=SKIN)
                 eyes(draw, 20)
+            if spoil in BAD_EYES:
+                out = bad_eyes(out, spoil)
             out = tint(out)
             draw = ImageDraw.Draw(out)
             for x, y in ((128, 90), (185, 80), (128, 300)):   # 顔、手、胴
@@ -134,6 +157,14 @@ class SmallFaceTest(unittest.TestCase):
         bases, masks, said = run("eyes moved")
         self.assertEqual(len(masks), phases.LIFT_TRIES, said[-5:])
         self.assertFalse(any(drawn_at(b, 128, 90) for b in bases))
+
+    def test_a_face_whose_eyes_are_lost_or_replaced_is_not_taken(self):
+        """目が無い・溶けた・閉じた・別人の顔は、体の点が同じ所に読めても採らない（B-785）"""
+        for how in BAD_EYES:
+            with self.subTest(how):
+                bases, masks, said = run(how)
+                self.assertEqual(len(masks), phases.LIFT_TRIES, said[-5:])
+                self.assertFalse(any(drawn_at(b, 128, 90) for b in bases), said[-5:])
 
     def test_a_hand_that_was_not_touched_does_not_block(self):
         """触っていない手は、検品の読みが揺れても、描き込みを捨てる理由にしない"""

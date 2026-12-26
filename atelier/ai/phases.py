@@ -302,7 +302,15 @@ LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測っ�
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
 TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
 FACE_MOVED = 0.25     # 小さい顔の描き込み: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
-FACE_ALIKE = 0.8       # 目の周りの絵を描き直しの前と後で見比べて、同じ目とみる相関（私の推測。同じ顔のままの 3 枚は 0.93 から）
+FACE_ALIKE = 0.965     # 目の画素を描き直しの前と後で見比べて、同じ目とみる相関（私の推測。同じ目のままの描き直し 3 枚は 0.98 から、
+                       # 目を消した・溶かした・閉じた・別人に替えた 11 枚ずつは 0.96 まで）
+EYE_UNSURE = 0.945     # 見る 2 か所のうち、鼻や前髪の掛かる方の相関の下限。同じ顔の描き直しでも、髪の束や鼻の分だけ下がる（私の推測）
+EYE_STRONG = 0.8       # 同じ目とみる強さの下限（描き直しの後の濃淡 ÷ 前の濃淡。同じ目は 0.92 から、ぼけて溶けた目は 0.79 まで。私の推測）
+EYE_LOOK = 0.42        # 目を見比べる丸の半径（両目の間に対する割合。前髪と頬が大きく入らない広さ。私の推測）
+EYE_BELOW = 0.3        # 体の点が眉の高さに読まれたときのために、もう 1 か所見る所（両目の間に対する、下への割合。私の推測）
+EYE_FLAT = 6.0         # 目の所の濃淡がこれより弱ければ、平らで見比べられない（私の推測）
+EYE_MELTED = 0.7       # 元の目の細部が、描き直した目のこの割合より弱ければ、元の目は溶けていたとみる（私の推測）
+EYE_ROUGH = 0.985      # 溶けていた目と描き直した目の、大きな形の相関の下限（私の推測）
 SHINE = 0.35          # 目の光の直し: 目の囲みの中だけを描き直す強さ
 DETAIL_LEAST = 0.03   # ディテール: 主役の内側の質感の密度がこれ未満なら、ディテールが薄い（私の推測）
 SPECKS_MOST = 8       # ディテール: 描き重ねで増えた新しい暗い塊（ゴミの線・点）がこれを超えたら採用しない
@@ -805,41 +813,92 @@ def keep_base_color(base, drawn):
 
 
 def _same_face(before, after, raw=None, drawn=None) -> bool:
-    """描き直しの前と後の体の点で、目と鼻が同じ所にあるか。前の目が読めない絵（後ろ向き・動物）は比べる物が無いので真。
-    体の点は、溶けた瞳と髪に掛かった目を、実際の目から離れた所に読む。整った顔に描き直すほど読みが動き、同じ所にある良い顔を
-    「顔の位置」で 3 回とも捨てた（B-781）。前と後の絵（raw、drawn）があれば、点が動いた回だけ、目の所の画素がどこへ動いたかを測って決める"""
+    """描き直しの前と後で、目と鼻が同じ所にあり、目が前と同じ目のままか。前の目が読めない絵（後ろ向き・動物）は比べる物が無いので真。
+    前と後の絵（raw、drawn）があれば、体の点の読みではなく、目の所の画素で決める。体の点は、溶けた瞳と髪に掛かった目を、実際の目から
+    離れた所に読むので、点の動きだけで見ると、同じ所の良い顔を捨て（B-781）、点が動かない「目の消えた顔」を採る（B-785）。
+    目の所が平らで画素を見比べられない顔だけ、体の点の動きで決める"""
     if not all(k in before for k in ("left_eye", "right_eye")):
         return True
+    if raw is not None and drawn is not None and raw.size == drawn.size:
+        kept = _eyes_kept(raw, drawn, before)
+        if kept is not None:
+            return kept
     apart = max(8.0, math.dist(before["left_eye"][:2], before["right_eye"][:2]))
-    if all(k in after and math.dist(before[k][:2], after[k][:2]) <= FACE_MOVED * apart for k in ("left_eye", "right_eye", "nose") if k in before):
-        return True
-    if raw is None or drawn is None or raw.size != drawn.size:
-        return False
-    moved = [_moved_at(raw, drawn, before[k][:2], apart) for k in ("left_eye", "right_eye")]
-    return all(m is not None and m <= FACE_MOVED * apart for m in moved)
+    return all(k in after and math.dist(before[k][:2], after[k][:2]) <= FACE_MOVED * apart for k in ("left_eye", "right_eye", "nose") if k in before)
 
 
-def _moved_at(raw, drawn, at, apart):
-    """raw の点 at の周り（両目の間 apart の広さの四角）の絵が、drawn ではどれだけ離れた所にあるか（画素）。
-    平らで見比べられない所・似た所が見つからない（別の顔になった）ときは None"""
+def _eyes_kept(raw, drawn, points):
+    """両目の画素が、前の絵 raw と同じ目のまま、同じ所に drawn にあるか。両目とも平らで見比べられないときは None。
+    見比べるのは目そのものの広さ（両目の間の EYE_LOOK 倍の丸）だけにする。前髪と頬まで入れた四角で比べると、周りが同じなだけで、
+    目を消した・溶かした・閉じた顔も「同じ目」と読んだ（B-785）。見る所は、絵の中で見つけた瞳（無ければ体の点）と、体の点の少し下
+    （体の点は眉の高さにずれて読まれることがあり、目がこの広さに入る）。目ごとに、どちらかが同じ目（FACE_ALIKE）で、もう一方も
+    大きく違わず（EYE_UNSURE）、見つけた瞳があればそこが同じ目のときだけ、同じ目とする。鼻や髪の束が丸に掛かる所は少し下がる"""
+    from atelier.ai import phase_tools as pt
+    apart = max(8.0, math.dist(points["left_eye"][:2], points["right_eye"][:2]))
+    found = pt.eyes_on(raw, points, person=True)
+    seen = []
+    for n, k in enumerate(("left_eye", "right_eye")):
+        x, y = points[k][:2]
+        box, sure = found[n] if n < len(found) else (None, False)
+        here = _eye_look(raw, drawn, ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2) if sure else (x, y), apart)
+        looks = [v for v in (here, _eye_look(raw, drawn, (x, y + EYE_BELOW * apart), apart)) if v is not None]
+        if looks and (min(looks) < EYE_UNSURE or max(looks) < FACE_ALIKE or (sure and here is not None and here < FACE_ALIKE)):
+            return False
+        seen += looks
+    return True if seen else None
+
+
+def _eye_look(raw, drawn, at, apart):
+    """raw の点 at の周りの丸（半径は両目の間 apart の EYE_LOOK 倍）が、drawn の FACE_MOVED より近い所に、どれだけ同じ形であるか（0〜1）。
+    離れた所にしか無い・濃淡が弱くなった物は 0。raw のそこが平らで見比べられなければ None。
+    元の目が溶けていて、描き直しがそこに細部を足しただけの目（大きな形は同じ）は、同じ目とみる"""
     import numpy as np
     from scipy import ndimage, signal
-    half, reach = max(4, round(apart / 2)), max(4, round(apart * 0.6))
-    a, b = (np.pad(ndimage.gaussian_filter(np.asarray(im.convert("L"), np.float32), half / 12), half + reach, mode="edge") for im in (raw, drawn))
-    x, y = round(at[0]) + half + reach, round(at[1]) + half + reach
-    if not (half + reach <= x < a.shape[1] - half - reach and half + reach <= y < a.shape[0] - half - reach):
+    radius, reach = apart * EYE_LOOK, max(2, round(apart * FACE_MOVED))
+    half = math.ceil(radius)
+    pad = 2 * half + reach
+    x, y = round(at[0]), round(at[1])
+    if not (0 <= x < raw.width and 0 <= y < raw.height):
         return None
-    look = a[y - half:y + half + 1, x - half:x + half + 1]
-    if look.std() < 4:
+
+    def patch(im):
+        a = np.asarray(im.convert("RGB").crop((x - pad, y - pad, x + pad + 1, y + pad + 1)), np.float32)
+        yy, xx = np.arange(y - pad, y + pad + 1), np.arange(x - pad, x + pad + 1)   # 絵の外は、縁の画素を延ばす
+        return a[np.clip(yy, 0, im.height - 1) - y + pad][:, np.clip(xx, 0, im.width - 1) - x + pad]
+
+    old, new = patch(raw), patch(drawn)
+    grid = np.mgrid[-half:half + 1, -half:half + 1]
+    weight = np.exp(-0.5 * ((grid[1] / (radius * 0.6)) ** 2 + (grid[0] / (radius * 0.5)) ** 2)) * (np.hypot(*grid) <= radius)
+    weight /= weight.sum()
+    near = slice(pad - half, pad + half + 1)
+    wide = slice(pad - half - reach, pad + half + reach + 1)
+
+    def alike(blur):
+        """一番似た所の、相関・離れ・強さの比（drawn ÷ raw）。平らなら None"""
+        a, b = (ndimage.gaussian_filter(v, (blur, blur, 0)) for v in (old, new))
+        a, b = a[near, near], b[wide, wide]
+        a = a - (a * weight[..., None]).sum((0, 1))
+        power = float((a * a * weight[..., None]).sum())
+        if power < EYE_FLAT ** 2:
+            return None
+        both = sum(signal.correlate(b[..., c], weight * a[..., c], "valid") for c in range(3))
+        spread = sum(signal.correlate(b[..., c] ** 2, weight, "valid") - signal.correlate(b[..., c], weight, "valid") ** 2 for c in range(3))
+        score = both / np.sqrt(power * np.maximum(spread, 1.0))
+        row, col = np.unravel_index(score.argmax(), score.shape)
+        return float(score[row, col]), math.hypot(row - reach, col - reach), math.sqrt(max(float(spread[row, col]), 0.0) / power)
+
+    got = alike(max(0.6, apart / 20))
+    if got is None:
         return None
-    look, field = look - look.mean(), b[y - half - reach:y + half + reach + 1, x - half - reach:x + half + reach + 1]
-    field = field - field.mean()
-    ones = np.ones_like(look)
-    alike = signal.fftconvolve(field, look[::-1, ::-1], mode="valid")
-    spread = signal.fftconvolve(field * field, ones, mode="valid") - signal.fftconvolve(field, ones, mode="valid") ** 2 / look.size
-    alike = alike / np.sqrt(np.maximum(spread, 1.0) * float((look * look).sum()))
-    row, col = np.unravel_index(alike.argmax(), alike.shape)
-    return math.hypot(row - reach, col - reach) if alike[row, col] >= FACE_ALIKE else None
+    near_by = got[1] <= FACE_MOVED * apart and got[2] >= EYE_STRONG
+    if near_by and got[0] >= FACE_ALIKE:
+        return got[0]
+    fine = [float(np.sqrt((((v - ndimage.gaussian_filter(v, (apart / 8, apart / 8, 0)))[near, near] ** 2) * weight[..., None]).sum())) for v in (old, new)]
+    if fine[0] < EYE_MELTED * fine[1]:
+        rough = alike(apart / 5)
+        if rough is not None and rough[0] >= EYE_ROUGH and rough[1] <= FACE_MOVED * apart and 0.95 <= rough[2] <= 1.25:
+            return rough[0]
+    return got[0] if near_by else 0.0
 
 
 def _parts_missing(res) -> bool:
@@ -3124,6 +3183,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 線画は線の濃さの見張り（LINE_INK_KEEP）で、線が消える出力は清書から後の出口の線の守り（line_guard）で見る（v0.1.67 の形）
         return {"image": cleaned, "display": display, "words": words, "numbers": numbers, "gate": False}
 
+    def hold_part_edges(color, reference):
+        """平らに塗った下塗りの、手・足・顔の縁（肌とすぐ外の境、指の間）が元の絵のままかを、塗った所で測り、欠けた・埋まった・にじんだ所を
+        縁を守る塗り方で塗り直す。前は 1 回目の塗りで途切れた指を検品が崩れと読み、模型の描き直しへ回していた（B-784）。模型は呼ばない"""
+        from atelier.ai import part_shape
+        if color is None or reference is None or color.size != reference.size:
+            return color
+        known = memo.get("base_parts")
+        if known is not None and known[0] is reference and known[3] is not None:
+            res = known[3]
+        else:
+            known = memo.get("base_hands")
+            if known is None or known[0] is not reference:
+                known = memo["base_hands"] = (reference, hands_of(reference, st.get("base_tags")))
+            res = known[1]
+        boxes = [tuple(h["box"]) for key in ("hands", "feet", "faces") for h in res.get(key) or [] if h.get("box")]
+        color, pixels, left = part_shape.hold(color, reference, boxes, stop)
+        if pixels:
+            say(f"下塗りの手・足・顔の縁を、元の絵の形に合わせて塗り直しました（{pixels} 画素）")
+        if left:
+            say(f"下塗りの手・足・顔のうち {len(left)} か所は、塗り直しても元の絵と形が違います。確かめで直します")
+        return color
+
     def d_base(v):
         """下塗り。線の工程までは色を付けないので、ここで初めて色をのせる。
         色は「下塗り」レイヤーに置き、清書は別に保存する。線を強調する画風では、清書の線を色の上に残す。
@@ -3169,6 +3250,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     **({"protect_edges": True} if st.get("base_retry") else {}),
                     **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
                 )
+            if figure:
+                color = hold_part_edges(color, reference)
         elif prefer_quality:
             return {"image": img, "words": words,
                     "note": "色の元にする参照の絵が無いので、清書の線のまま色を確かめます（下塗りでは画像生成をしません）"}
@@ -4631,7 +4714,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 ahead = trace_ahead(i)
                 on_preview(shown)
                 if ahead is not None:
-                    ahead.join()   # 筆が先に終わったら、なぞり終えるのを待つ（2 度なぞらない。続きの確かめと同時に模型を読まない）
+                    # 筆が先に終わったら、なぞり終えるのを待つ（2 度なぞらない。続きの確かめと同時に模型を読まない）。
+                    # 「止める」を押されたら、なぞり終わりを待たずにやめる（B-786）
+                    while ahead.is_alive():
+                        stop()
+                        ahead.join(0.05)
                 brush_left[0] = go_on
                 shown_last[0] = key
                 shown_layers.add(lay)

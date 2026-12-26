@@ -181,6 +181,7 @@
 | `twostage.py` | `ai/two_stage.py` |
 | `phases.py` | `ai/phases.py` |
 | `phasetools.py` | `ai/phase_tools.py` |
+| （AtelIer で足した） | `ai/part_shape.py`（手・足・顔の形が手本のままかを、指の太さほどの広さごとに縁で見分ける。下塗りで欠けた・埋まった・にじんだ縁を、模型を使わず細かい面で塗り直す） |
 | （AtelIer で足した） | `ai/pro_design.py`（Pro モードの工程の設計の表。名前・順番・画材・レイヤー・下敷き・清書から後に残すか。phases.py と pro_layers.py が読む） |
 | （AtelIer で足した） | `person/body_frame.py`（土台の体の 17 点から、ラフ画とアタリの骨組みの目印を測る。点が無ければ主役の塊の目印） |
 | （AtelIer で足した） | `person/figure_guess.py`（体の点の模型が使えないとき、顔の肌と主役の形から人物の体の 17 点の見当を測る） |

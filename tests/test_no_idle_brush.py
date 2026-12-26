@@ -5,6 +5,7 @@
 """
 import os
 import threading
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -63,6 +64,34 @@ class ProTracesWhileTheBrushDrawsTest(unittest.TestCase):
             pro_stop.draw(painter, "1girl, solo, red scarf", 7, (200, 300), Path(d) / "s", checks=Clean, prefer_quality=True, on_preview=brush)
         self.assertTrue(seen.get("while"), "筆が描き込みラフを描いている間に、線画のなぞりが始まらない")
         self.assertEqual(seen["after"], seen["count"], "先に作った線を使わずに、同じ絵をもう一度なぞっている")
+
+
+    def test_stop_does_not_wait_for_the_line_art_being_traced(self):
+        """先回りのなぞりの途中で「止める」を押したら、なぞり終わりを待たずに止まる（B-786）"""
+        held, seen = threading.Event(), {}
+        real = trace_lines.paths
+
+        def paths(raw, *args, **kw):
+            if threading.current_thread().name == "線画の先回り":
+                seen["at"] = time.monotonic()
+                painter.stop = True   # 利用者が「止める」を押した
+                held.wait(20)
+            return real(raw, *args, **kw)
+
+        class Painter(Rec):
+            def paint(self, *args, **kw):
+                super().paint(*args, **kw)
+                return guide()
+
+        painter = Painter()
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), patch.object(trace_lines, "paths", paths):
+            pro_stop.draw(painter, "1girl, solo, red scarf", 7, (200, 300), Path(d) / "s", checks=Clean, prefer_quality=True, on_preview=lambda image: None)
+            took = time.monotonic() - seen["at"]
+            held.set()
+            for thread in threading.enumerate():
+                if thread.name == "線画の先回り":
+                    thread.join()
+        self.assertLess(took, 15, "止めても、なぞり終わりまで待っている")
 
 
 class PlusTracesWhileTheBrushDrawsTest(unittest.TestCase):

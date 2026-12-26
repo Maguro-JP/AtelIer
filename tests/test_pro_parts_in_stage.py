@@ -18,8 +18,9 @@ from unittest.mock import patch
 os.environ.setdefault("ATELIER_CHECK", "off")
 
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
 
+from atelier.ai import part_shape, scene_strokes  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import phases  # noqa: E402
 from atelier.ai import trace_lines  # noqa: E402
@@ -32,8 +33,18 @@ from tests.test_phases import CLEAN_HAND, HAND  # noqa: E402
 
 class ProPartsInStageTest(unittest.TestCase):
     def test_six_finger_hand_of_another_shape_is_redrawn_in_the_underpaint(self):
-        """元の絵から持ち越した崩れのうち、下塗りで形が元の絵と違ってしまった手だけは、その工程の中で描き直す"""
+        """元の絵から持ち越した崩れのうち、下塗りで形が元の絵と違ってしまった手だけは、その工程の中で描き直す。形の見分けは本物を使う。
+        縁の塗り直し（part_shape.hold）で直せなかった手を見たいので、塗り直しだけを何もしない物に替える"""
         state = {"fixed": False, "calls": 0}   # アタリの直し（FIXES の全部の強さ）では直らず、後の工程まで残った手
+        real_flat = scene_strokes.flat_color
+
+        def flat(*args, **kw):
+            color, regions = real_flat(*args, **kw)
+            color = color.convert("RGB").copy()
+            if not state["fixed"]:
+                for x in range(12, 30, 4):   # 手の囲み（HAND の box）に、元の絵に無い指が 5 本ある
+                    ImageDraw.Draw(color).rectangle((x, 13, x + 1, 27), fill=(250, 215, 195), outline=(90, 50, 40))
+            return color, regions
 
         class Painter(Rec):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
@@ -50,7 +61,8 @@ class ProPartsInStageTest(unittest.TestCase):
                 return dict(HAND) if color and not state["fixed"] else dict(CLEAN_HAND)
 
         said = []
-        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), patch.object(pt, "same_shape", return_value=False):
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                patch.object(scene_strokes, "flat_color", flat), patch.object(part_shape, "hold", lambda paint, *_a, **_k: (paint, 0, [])):
             painter = Painter()
             got = pro_stop.draw(painter, "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
                                 prefer_quality=True, pause_key="parts-in-stage", say=said.append)
