@@ -577,10 +577,15 @@ def _carry_on(reference, lines, scene=False):
         known, ahead = focus_lines.widths(reference, lines), focus_lines.widths(reference, [f[2] for f in found])
         near = CARRY_SOFT * unit
         room = _rooms(reference, [f[2] for f in found]) if not scene else [False] * len(found)
-        found = [f for f, g, out_ in zip(found, ahead, room) if not (
-            focus_lines.blurred(known[f[0]], known) or (
-                focus_lines.blurred(g, known) and (not f[3] or (len(f[2]) > near and focus_lines._bow(f[2]) > focus_lines.STRAIGHT)))
-            or (out_ and focus_lines.pale(g) and (not f[3] or len(f[2]) > near)))]
+
+        def fades(line, more, reaches, got, outside):
+            soft = focus_lines.blurred(got, known)
+            if scene:   # 人のいない場面では、ぼけた続きも、元の線の半分までで届くなら物の縁（廊下の角、車の屋根）
+                return soft and (not reaches or 2 * len(more) > len(dense[line]))
+            far = not reaches or len(more) > near
+            return (soft and far and (not reaches or focus_lines._bow(more) > focus_lines.STRAIGHT)) or (outside and far and focus_lines.pale(got))
+        found = [f for f, g, outside in zip(found, ahead, room)
+                 if not (focus_lines.blurred(known[f[0]], known) or fades(f[0], f[2], f[3], g, outside))]
         if not scene:
             # ぼけた線（このあと focus_lines.sharp が外す）へはつながない。鼻筋の陰の境が、鼻の先の短い線と 1 本になって残った
             soft = {i for i, g in enumerate(known) if focus_lines.blurred(g, known)}
