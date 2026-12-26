@@ -1930,12 +1930,12 @@ class Painter:
         return out
 
     def redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
-               ref_scale: float = 0.6, clean: bool = False, max_scale=None, grit: float = 0.0):
-        return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale, grit),
+               ref_scale: float = 0.6, clean: bool = False, max_scale=None, grit: float = 0.0, lock: float = 0.0):
+        return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale, grit, lock),
                             self._note)
 
     def _redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
-                ref_scale: float = 0.6, clean: bool = False, max_scale=None, grit: float = 0.0):
+                ref_scale: float = 0.6, clean: bool = False, max_scale=None, grit: float = 0.0, lock: float = 0.0):
         """image（PIL）の mask（PIL の L、白が直す所）の中だけを、元の絵を土台に少しだけ直して返す（微調整）。
 
         絵全体を upscale 倍（既定 1.5 倍）に広げて描かせ、元の大きさに戻して直す所だけを重ねる（hires_inpaint）。直す所の外の画素は 1 つも変えない。
@@ -1945,6 +1945,7 @@ class Painter:
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
         clean でも囲みを丸ごと消さず、強さも上げない（redraw_base の訳を見る）。
         grit は、歩みの途中で足す揺らぎの割合（noise_level の訳を見る）。0 なら足さない。
+        lock は、元の絵の形に留める強さ（hold_form の訳を見る）。0 なら留めない。
         """
         import torch
         from atelier.models.catalog import family as fam, image_model
@@ -1973,6 +1974,7 @@ class Painter:
             args["clip_skip"] = clip_skip_arg(info, info.family)
         total = max(1, int(steps * strength))
         more = torch.Generator("cpu").manual_seed(seed + 1)
+        form = []   # 元の絵と、描き始めに足した揺らぎ（模型の中の形。lock が使う）
 
         def step(p, i, _t, kw):
             progress_watch.beat()   # 拡散の 1 歩は進み
@@ -1984,12 +1986,16 @@ class Painter:
                 now = kw["latents"]
                 level = noise_level(p.scheduler)
                 kw["latents"] = now + (torch.randn(now.shape, generator=more) * (grit * level)).to(now)
+            if lock and form and kw.get("latents") is not None:
+                kw["latents"] = hold_form(kw["latents"], *form, noise_level(p.scheduler), p.scheduler, lock)
             return kw
         args["callback_on_step_end"] = step
         self._use_reference(self._inpaint, reference, ref_scale, args)
 
         def run(base, mask_in):
-            out = self._inpaint(image=base, mask_image=mask_in, width=base.width, height=base.height, **args).images[0]
+            form.clear()
+            with first_latents(self._inpaint, form if lock else None):
+                out = self._inpaint(image=base, mask_image=mask_in, width=base.width, height=base.height, **args).images[0]
             if self.stop:
                 raise Stopped("止めました")
             return out
@@ -2099,6 +2105,43 @@ def noise_level(scheduler) -> float:
     sigma = float(sigmas[k])
     # 絵に揺らぎをそのまま足す描き方（Euler）は sigma のまま。絵の方を縮めて足す描き方（DPM など）は、縮めた分に直す
     return sigma if float(getattr(scheduler, "init_noise_sigma", 1.0)) > 1.5 else sigma / math.sqrt(1 + sigma * sigma)
+
+
+@contextmanager
+def first_latents(pipe, into):
+    """模型が用意した元の絵と揺らぎを into に写し取る。描き直しの部品がもう作った物を使い、元の絵を模型の中の形に直す計算を 2 度しない。
+    into が None の回と、元の絵を返さない世代の部品では、何も取らない"""
+    make = getattr(pipe, "prepare_latents", None)
+    if into is None or make is None:
+        yield
+        return
+
+    def watch(*a, **k):
+        got = make(*a, **k)
+        if isinstance(got, tuple) and len(got) == 3 and all(getattr(g, "ndim", 0) == 4 and g.shape == got[0].shape for g in got):
+            into[:] = [got[2], got[1]]
+        return got
+    pipe.prepare_latents = watch
+    try:
+        yield
+    finally:
+        del pipe.prepare_latents   # 部品の元の関数に戻す
+
+
+def hold_form(latents, first, noise, level: float, scheduler, width: float):
+    """歩みの途中の絵のうち、width（模型の升目）より大きい形と色を、元の絵のその歩の物に置き換える。模型が描けるのは、それより細かい
+    描き込みだけになる。強さを抑えるだけの描き直しは、細かい所ほど別の物に描き替えた（額の絵、看板の字、スポーク、花）。強さをさらに
+    下げると、形は動かないが描き込みも出なかった（B-810）"""
+    import torch
+    keep = 1.0 if float(getattr(scheduler, "init_noise_sigma", 1.0)) > 1.5 else math.sqrt(max(0.0, 1 - level * level))
+    aim = (first.float() * keep + noise.float() * level).to(latents.device)
+    r = max(1, math.ceil(width * 3))
+    line = torch.exp(-torch.arange(-r, r + 1, dtype=torch.float32, device=latents.device) ** 2 / (2 * width * width))
+    line, n = line / line.sum(), latents.shape[1]
+    gap = torch.nn.functional.pad(aim - latents.float(), (r, r, r, r), mode="replicate")
+    gap = torch.nn.functional.conv2d(gap, line.view(1, 1, 1, -1).repeat(n, 1, 1, 1), groups=n)
+    gap = torch.nn.functional.conv2d(gap, line.view(1, 1, -1, 1).repeat(n, 1, 1, 1), groups=n)
+    return (latents.float() + gap).to(latents.dtype)
 
 
 def redraw_base(image, mask, clean: bool = False):

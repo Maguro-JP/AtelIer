@@ -256,8 +256,8 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
 
 
 def run_details(out: Path, painter, prompt: str, seed: int, size) -> dict:
-    """細部の描き込み（囲みの中を、弱い強さで広げて描き直す）だけを測る。1 回描きの絵を 1 枚描き、工程と同じ囲み（detail_draw.area。
-    顔と手は外す）で、強さごとの描き直しをそのまま残す。採る所の選びは模型が要らないので、残した絵で何度でも測り直せる"""
+    """細部の描き込み（囲みの中を、弱い強さで広げて描き直す）だけを測る。1 回描きの絵を 1 枚描き、工程と同じ囲み（detail_draw.area）
+    で、強さごとの描き直しをそのまま残す。採る所の選びは模型が要らないので、残した絵で何度でも測り直せる"""
     from atelier.ai import detail_draw, phases
     from atelier.ai import phase_tools as pt
     d = out / "details"
@@ -270,17 +270,17 @@ def run_details(out: Path, painter, prompt: str, seed: int, size) -> dict:
         hands = phases.Checks.hands(one, prompt).get("hands") or []
         hold = [tuple(h["box"]) for h in hands if h.get("box")] + ([tuple(face)] if face else [])
     print("HOLD " + json.dumps(hold, default=float), flush=True)
-    mask = detail_draw.area(one, hold)
+    mask = detail_draw.area(one)   # 顔と手も描かせて残し、採れるかは枠（HOLD）と合わせて後で測る
     mask.save(d / "mask.png")
     rows = []
-    # BENCH_STRENGTHS は「強さ」か「強さ:足す揺らぎ」をコンマで並べる
+    # BENCH_STRENGTHS は「強さ」「強さ:足す揺らぎ」「強さ:足す揺らぎ:形を留める広さ」をコンマで並べる
     for word in os.environ.get("BENCH_STRENGTHS", "0.3").split(","):
-        strength, grit = (float(x) for x in (word.strip() + ":0").split(":")[:2])
+        strength, grit, lock = (float(x) for x in (word.strip() + ":0:0").split(":")[:3])
         t, steps = time.perf_counter(), []
-        got = painter.redraw(prompt, seed + 811, one, mask, strength=strength, clean=True, grit=grit,
+        got = painter.redraw(prompt, seed + 811, one, mask, strength=strength, clean=True, grit=grit, lock=lock,
                              on_step=lambda i, n: steps.append((i, n)))
-        got.convert("RGB").save(d / f"drawn-{word.strip()}.png".replace(":", "g"))
-        rows.append({"strength": strength, "grit": grit, "steps": len(steps), "seconds": round(time.perf_counter() - t, 1), "hold": hold})
+        got.convert("RGB").save(d / f"drawn-{word.strip()}.png".replace(":", "g", 1).replace(":", "k"))
+        rows.append({"strength": strength, "grit": grit, "lock": lock, "steps": len(steps), "seconds": round(time.perf_counter() - t, 1), "hold": hold})
         print("DETAIL " + json.dumps(rows[-1], default=float), flush=True)
     return {"way": "details", "prompt": prompt, "rows": rows}
 
