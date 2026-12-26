@@ -22,8 +22,9 @@ def _runs(flag):
     return list(zip(edge[::2], edge[1::2]))
 
 
-def _belongs(near, scale):
-    """線の点ごとの「外の輪郭に乗っているか」（near）から、太らせる範囲を線の単位で決める"""
+def _belongs(near, away, scale):
+    """線の点ごとの「外の輪郭に乗っているか」（near）から、太らせる範囲を線の単位で決める。主役の外へ離れた所（away）は、
+    輪郭から背景へ続く線（扉、床）なので入れない"""
     import numpy as np
     on = near.copy()
     for a, b in _runs(~near):
@@ -34,11 +35,11 @@ def _belongs(near, scale):
         on = np.ones(len(on), bool)
         for a, b in far:
             on[a:b] = False
-        return on
+        return on & ~away
     for a, b in _runs(on):
         if b - a < LEAST_RUN * scale:
             on[a:b] = False
-    return on
+    return on & ~away
 
 
 def _room(ink, dark, pts, normal, reach):
@@ -84,7 +85,7 @@ def _clashes(ink, grown):
     return bad | (grown & (top != low))
 
 
-def _strokes(ink, dark, shape):
+def _strokes(ink, dark, shape, size=1.0):
     """外の輪郭の線を 1 本ずつ返す: (点の列, 太さの半分, ならした太さの半分, 線の濃さ, 外の輪郭に乗っているか,
     隣の線までの紙, 端までの遠さ, 端の扱い)"""
     import numpy as np
@@ -92,11 +93,12 @@ def _strokes(ink, dark, shape):
     from skimage.morphology import skeletonize
 
     from atelier.ai import figure_ink
-    scale = min(ink.shape) / 768.0
+    scale = min(ink.shape) / 768.0 * size
     edge = shape & ~ndimage.binary_erosion(shape, border_value=1)
     if not edge.any() or not ink.any():
         return
     to_edge = ndimage.distance_transform_edt(~edge)
+    beyond = ndimage.distance_transform_edt(~shape)
     deep = ndimage.distance_transform_edt(ink)
     core = ndimage.maximum_filter(dark, 3)
     bone = figure_ink._prune_spurs(skeletonize(ink), figure_ink.EVERY_SPUR)
@@ -108,7 +110,7 @@ def _strokes(ink, dark, shape):
             continue
         cells = np.asarray(chain)
         deepest = deep[cells[:, 0], cells[:, 1]]
-        on = _belongs(to_edge[cells[:, 0], cells[:, 1]] <= deepest + 1.5, scale)
+        on = _belongs(to_edge[cells[:, 0], cells[:, 1]] <= deepest + 1.5, beyond[cells[:, 0], cells[:, 1]] > deepest + 3.0, scale)
         if not on.any():
             continue
         closed = n > 8 and abs(cells[0] - cells[-1]).max() <= 1
@@ -128,27 +130,31 @@ def _strokes(ink, dark, shape):
         yield pts, wide, ndimage.gaussian_filter1d(wide, ease, mode=mode), tone, on, room, tail, mode
 
 
-def outline_width(ink, dark, shape):
+def outline_width(ink, dark, shape, size=1.0):
     """外の輪郭の線の太さ（画素）の真ん中の値。太らせる余地の無い所（隣の線が近い所、細く抜く端）は、swell も太らせないので数えない。
-    測れる所が無ければ None。ink・dark・shape は swell と同じ"""
+    余地のある所が足りない絵（小さい人物など）は、外の輪郭の全部で測る。それも無ければ None。引数は swell と同じ"""
     import numpy as np
-    scale = min(ink.shape) / 768.0
-    found = [2.0 * even[on & (room >= KEEP_GAP + 1.0 / GAP_SHARE) & (tail >= TAPER * scale)]
-             for _pts, _wide, even, _tone, on, room, tail, _mode in _strokes(ink, dark, shape)]
-    found = np.concatenate(found) if found else np.zeros(0)
-    return float(np.median(found)) if len(found) >= LEAST_RUN * scale else None
+    scale = min(ink.shape) / 768.0 * size
+    free, whole = [np.zeros(0)], [np.zeros(0)]
+    for _pts, _wide, even, _tone, on, room, tail, _mode in _strokes(ink, dark, shape, size):
+        whole.append(2.0 * even[on])
+        free.append(2.0 * even[on & (room >= KEEP_GAP + 1.0 / GAP_SHARE) & (tail >= TAPER * scale)])
+    for found in (np.concatenate(free), np.concatenate(whole)):
+        if len(found) >= max(8, LEAST_RUN * scale):
+            return float(np.median(found))
+    return None
 
 
-def swell(ink, dark, shape, r):
+def swell(ink, dark, shape, r, size=1.0):
     """外の輪郭の線を太らせた濃さ（0〜1、画素ごと）。濃さは線ごとの元の濃さにする（絵全体で 1 つに決めると、薄い線が
     真っ黒な棒になる）。ink は線の画素、dark は線の濃さ（紙が 0）、shape は主役の形（輪郭の線まで含む）、
-    r は太らせる幅。0 の画素は変えない。元の線より細くはしない（呼ぶ側が元の線と重ねる）"""
+    r は太らせる幅、size は主役の大きさ（1 が絵の短い辺いっぱい）。0 の画素は変えない。元の線より細くはしない（呼ぶ側が元の線と重ねる）"""
     import numpy as np
     from scipy import ndimage
-    strokes = list(_strokes(ink, dark, shape))
+    strokes = list(_strokes(ink, dark, shape, size))
     held = np.zeros(ink.shape, bool)
     for _ in range(4):
-        cover = _draw(strokes, ink.shape, r, held)
+        cover = _draw(strokes, ink.shape, r, held, size)
         clash = _clashes(ink, ink | (cover > 0.02))
         if not clash.any():
             return cover
@@ -157,23 +163,24 @@ def swell(ink, dark, shape, r):
     return cover
 
 
-def _draw(strokes, size, r, held):
+def _draw(strokes, area, r, held, size=1.0):
     """線を 1 本ずつ、太さを線に沿ってなめらかに変えて引く。held の画素を通る所は太らせない"""
     import numpy as np
     from scipy import ndimage
-    scale = min(size) / 768.0
+    scale = min(area) / 768.0 * size
     ease = max(1.5, EASE * scale)
-    cover = np.zeros(size, np.float32)
-    goal = r + 1.5   # 狙いの太さの半分（検品の狙い 2r+3 と同じ）
+    cover = np.zeros(area, np.float32)
+    goal = (r + 1.5) * size   # 狙いの太さの半分（主役が絵いっぱいなら、検品の狙い 2r+3 と同じ）
+    most = r * size           # 片側に足してよい幅
     for pts, wide, even, tone, on, room, tail, mode in strokes:
-        spare = np.where(room >= REACH * scale, np.inf, np.maximum(room - KEEP_GAP, 0.0) * GAP_SHARE)
+        spare = np.where(room >= max(6.0, REACH * scale), np.inf, np.maximum(room - KEEP_GAP, 0.0) * GAP_SHARE)
         free = on & ~held[np.rint(pts[:, 0]).astype(int), np.rint(pts[:, 1]).astype(int)]
-        grow = np.minimum(np.clip(goal - even, 0.0, r), spare) * free
+        grow = np.minimum(np.clip(goal - even, 0.0, most), spare) * free
         # 端のある線は、端へ向けて細く抜く。ほかの線に突き当たる端は抜かない（角が細くなる）
         grow = grow * np.clip(tail / max(3.0, TAPER * scale), 0.0, 1.0)
         grow = ndimage.minimum_filter1d(grow, max(3, int(ease)), mode=mode)   # 混んだ所の細さを、ならした後も守る
         grow = ndimage.gaussian_filter1d(grow, ease * 0.6, mode=mode)
-        radius = np.where(grow > 0.05, np.minimum(even + grow, wide + r), 0.0)
+        radius = np.where(grow > 0.05, np.minimum(even + grow, wide + most), 0.0)
         far = int(np.ceil(radius.max())) + 1
         oy, ox = (g.ravel() for g in np.mgrid[-far:far + 1, -far:far + 1])
         keep = radius > 0
@@ -181,6 +188,6 @@ def _draw(strokes, size, r, held):
         y = np.rint(p[:, 0]).astype(int)[:, None] + oy
         x = np.rint(p[:, 1]).astype(int)[:, None] + ox
         dark = np.clip(rad[:, None] + 0.5 - np.hypot(y - p[:, :1], x - p[:, 1:]), 0.0, 1.0) * tone[keep][:, None]
-        ok = (y >= 0) & (y < size[0]) & (x >= 0) & (x < size[1]) & (dark > 0)
+        ok = (y >= 0) & (y < area[0]) & (x >= 0) & (x < area[1]) & (dark > 0)
         np.maximum.at(cover, (y[ok], x[ok]), dark[ok].astype(np.float32))
     return cover

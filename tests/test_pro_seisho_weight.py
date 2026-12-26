@@ -30,7 +30,7 @@ class BagRead(BagInThickLines):
     changed: list = []
 
     @classmethod
-    def things_changed(cls, before, after, words):
+    def things_changed(cls, before, after, words, asked):
         cls.compared.append(list(words))
         return {"readable": True, "changed": [w for w in words if w in cls.changed]}
 
@@ -122,6 +122,43 @@ class ProSeishoWeightTest(unittest.TestCase):
         self.assertEqual(len(rc.changed_places(base, two)), 2)   # 離れた所は別の切り抜き
         self.assertEqual(rc.changed_places(base, base), [])
 
+    def test_an_asked_thing_that_vanished_and_a_drawn_shape_are_the_mends_work(self):
+        """頼んだ物が消えて、崩れには別の弱い語だけが出る直しと、語では読めない形を足した直しを、読みの揺れとして採らない（B-766）"""
+        import numpy as np
+        from PIL import Image, ImageDraw
+        from atelier.qc import request_check as rc
+
+        class Tagger:
+            """赤い所があれば scarf、変わった所の切り抜きの青い所で tail を読む。indoors は少しだけ揺れる"""
+            @staticmethod
+            def vocabulary():
+                return {"scarf", "red scarf", "indoors", "tail"}
+
+            @staticmethod
+            def read(path, threshold=0.35):
+                a = np.asarray(Image.open(path).convert("RGB")).astype(int)
+                red = bool(((a[..., 0] > 200) & (a[..., 1] < 80)).any())
+                blue = bool(((a[..., 2] > 200) & (a[..., 1] < 80)).any()) and a.shape[0] < 600
+                return {"scarf": 0.9 if red else 0.4, "red scarf": 0.9 if red else 0.5, "indoors": 0.3 if red else 0.38,
+                        "tail": 0.7 if blue else 0.05}
+        plain = Image.new("RGB", (400, 600), "white")
+        ImageDraw.Draw(plain).rectangle((100, 200, 300, 500), outline="black", width=3)
+        scarf, tail, arm, thick = (plain.copy() for _ in range(4))
+        ImageDraw.Draw(scarf).rectangle((180, 60, 200, 70), fill=(255, 0, 0))
+        ImageDraw.Draw(tail).rectangle((180, 60, 200, 70), fill=(0, 0, 255))
+        ImageDraw.Draw(arm).line((300, 300, 380, 200, 390, 120), fill="black", width=3)
+        ImageDraw.Draw(arm).line((300, 330, 390, 220, 398, 120), fill="black", width=3)
+        ImageDraw.Draw(thick).rectangle((99, 199, 301, 501), outline="black", width=5)
+        with patch.object(rc, "_tagger", lambda fetch: Tagger), patch.dict("os.environ", {"ATELIER_CHECK": "on"}):
+            self.assertEqual(rc.things_changed(scarf, plain, ["indoors"])["changed"], [])
+            self.assertEqual(rc.things_changed(scarf, plain, ["indoors"], "1girl, red scarf")["changed"], ["red scarf"])
+            self.assertEqual(rc.things_changed(plain, scarf, ["indoors"], "1girl, red scarf")["changed"], [])   # 頼んだ物が読めるようになった
+            self.assertEqual(rc.things_changed(plain, tail, ["indoors"], "1girl")["changed"], ["tail"])
+        self.assertTrue(rc.shape_moved(plain, arm)["changed"])
+        self.assertTrue(rc.shape_moved(arm, plain)["changed"])
+        self.assertFalse(rc.shape_moved(plain, thick)["changed"])
+        self.assertFalse(rc.shape_moved(plain, plain)["changed"])
+
     @staticmethod
     def _room(width=3):
         """背景（扉・壁・手すり）の線の中に立つ人物と、部位分けで読んだ範囲（縁は線から数画素ずれる）"""
@@ -173,15 +210,15 @@ class ProSeishoWeightTest(unittest.TestCase):
         from PIL import Image, ImageDraw
         from atelier.ai import phase_tools as pt
         k = 4   # 大きく描いて縮め、本物の線と同じなめらかな縁にする
-        path = [(300, 900), (290, 580)]
+        path = [(300, 1100), (290, 580)]
         for i in range(5):   # 上へ細くなる指。間は下へ狭まる
             x = 290 + i * 40
             path += [(x + 4, 330), (x + 12, 318), (x + 22, 318), (x + 30, 330), (x + 36, 560)]
-        path += [(490, 580), (480, 900)]
+        path += [(490, 580), (480, 1100)]
         big = Image.new("L", (768 * k, 1152 * k), 255)
         d = ImageDraw.Draw(big)
         d.line([(x * k, y * k) for x, y in path], fill=0, width=3 * k, joint="curve")
-        d.line((300 * k, 900 * k, 480 * k, 900 * k), fill=150, width=3 * k)   # 下の縁は薄い線
+        d.line((300 * k, 1100 * k, 480 * k, 1100 * k), fill=150, width=3 * k)   # 下の縁は薄い線
         im = big.resize((768, 1152), Image.LANCZOS).convert("RGB")
         seg = Image.new("L", im.size, 0)
         # 部位分けの縁は、線から出たり入ったりする
@@ -214,7 +251,7 @@ class ProSeishoWeightTest(unittest.TestCase):
                     count, way, far = count + 1, -way, w
             return count
         self.assertEqual([turns(line) for line in wide.T], [0] * 10)
-        faint = np.asarray(out.convert("L"))[895:905, 330:450]
+        faint = np.asarray(out.convert("L"))[1095:1105, 330:450]
         self.assertGreater(int(faint.min()), 80)
 
     def test_pro_measures_and_thickens_the_same_subject(self):
@@ -225,6 +262,7 @@ class ProSeishoWeightTest(unittest.TestCase):
         def parts(image):
             seg = np.zeros((image.height, image.width), np.uint8)
             seg[20:80, 16:48] = 4
+            seg[20:36, 16:48] = 11   # 頭の無い範囲は信用しない（B-765）
             return seg
         from PIL import Image
         whole = parts(Image.new("L", (64, 96))) > 0
@@ -246,6 +284,101 @@ class ProSeishoWeightTest(unittest.TestCase):
                 given = [f for f in used.get(name, []) if f is not None]
                 self.assertEqual(bool(given), person, (prompt, name, len(used.get(name, []))))
                 self.assertTrue(all(np.array_equal(f, whole) for f in given))
+
+    def test_a_small_subject_keeps_its_own_line_width(self):
+        """部屋の中の小さい人物の輪郭と、階段の線を、絵の大きさで決めた太さにしない（B-764）"""
+        import numpy as np
+        from PIL import Image, ImageDraw
+        from atelier.ai import phase_tools as pt
+        im = Image.new("RGB", (1152, 768), "white")
+        seg = Image.new("L", im.size, 0)
+        d = ImageDraw.Draw(im)
+        for i in range(8):   # 階段
+            d.line((60 + i * 40, 600 - i * 50, 100 + i * 40, 600 - i * 50, 100 + i * 40, 550 - i * 50), fill="black", width=2)
+        for box in ((640, 400, 710, 476), (620, 474, 730, 610), (630, 608, 720, 700)):
+            d.ellipse(box, fill="white", outline="black", width=3)
+            ImageDraw.Draw(seg).ellipse((box[0] + 1, box[1] + 1, box[2] - 1, box[3] - 1), fill=4)
+        figure = np.asarray(seg) > 0
+        self.assertIsNotNone(pt.subject_shape(im, figure))
+        self.assertTrue(pt.outline_strong(im, figure=figure))   # この大きさの人物には、もう十分太い
+        out, _hit = pt.weight_lines(im, figure=figure)
+        ink = [(np.asarray(x.convert("L")) < 128) for x in (im, out)]
+        self.assertEqual(int((ink[0] ^ ink[1])[:, :560].sum()), 0)          # 階段
+        self.assertLess(int(ink[1].sum()), int(ink[0].sum()) * 1.2)        # 塊にならない（前は 1.4 倍）
+
+    def test_a_hole_in_the_parts_is_not_the_outside(self):
+        """部位分けの穴と欠けの縁を、主役の外とみて顔の中の線を太らせない。頭の欠けた範囲は信用しない（B-765）"""
+        import numpy as np
+        from scipy import ndimage
+        from atelier.ai import phase_tools as pt
+        im, figure, body = self._room()
+        for name, box in (("内側の穴", (slice(140, 185), slice(350, 430))), ("縁から続く欠け", (slice(120, 200), slice(290, 420)))):
+            broken = figure.copy()
+            broken[box] = False
+            out, hit = pt.weight_lines(im, figure=broken)
+            self.assertGreater(hit, 0, name)
+            changed = np.abs(np.asarray(im).astype(int) - np.asarray(out).astype(int)).max(-1) > 8
+            inside = ndimage.binary_erosion(body, iterations=9)
+            self.assertEqual(int((changed & inside).sum()), 0, name)
+            whole = np.asarray(pt.weight_lines(im, figure=figure)[0]).astype(int)
+            self.assertLess(int((np.abs(whole - np.asarray(out)).max(-1) > 64).sum()), 20, name)   # 穴の所で太さが変わらない
+        labels = np.where(figure, 4, 0)
+        head = figure.copy()
+        head[260:] = False
+        labels[head] = 11
+        self.assertTrue(pt.figure_trusted(labels))
+        self.assertFalse(pt.figure_trusted(np.where(head, 0, labels)))   # 頭が欠けた
+        joints = {str(n): (390, y) for n, y in enumerate((100, 160, 300, 400, 600, 800))}
+        self.assertTrue(pt.figure_trusted(np.where(figure, 4, 0), joints))   # 後ろ姿など、頭の部位が無くても点が中にある
+        self.assertFalse(pt.figure_trusted(np.where(head, 0, labels), joints))
+
+    def test_the_strong_copy_follows_the_current_picture(self):
+        """清書で崩れた囲みを線画の形へ戻すとき、太らせた写しを使うのは、今の絵に強弱が付いているときだけ。
+        太らせた絵を採らなかった回では、囲みの中だけ太くなるので線画のまま戻す（B-767）"""
+        import numpy as np
+        from atelier.ai import phase_tools as pt
+        for name, prompt, refused in (("G ペン", "1girl, red scarf", False), ("鉛筆", "1girl, red scarf, pencil sketch", False),
+                                      ("採らなかった", "1girl, red scarf", True)):
+            mark = (253, 252, 251)   # ゴミとして消されない、紙に近い印
+            state = {"clean": False, "refs": [], "strong": set()}
+
+            class HandBrokenBySeisho(Clean):
+                @staticmethod
+                def hands(image, prompt, _state=state):
+                    got = Clean.hands(image, prompt)
+                    if _state["clean"] and not _state["refs"]:
+                        bad = ["右手: 指が 1 本足りない"]
+                        got.update(bad=bad, hands=[{"side": "right", "bad": bad, "box": (8, 8, 40, 40)}])
+                    return got
+
+            def hear(message, _state=state):
+                _state["clean"] = _state["clean"] or "清書／描く" in message
+
+            def thicker(image, *a, _state=state, _refused=refused, **k):
+                out = image.convert("RGB")
+                if _refused and not _state["refs"] and not _state["strong"]:
+                    _state["strong"].add(b"refused")
+                    return image, 0   # 清書の太らせだけが採られなかった
+                out.putpixel((20, 20), mark)
+                _state["strong"].add(out.tobytes())
+                return out, 9
+
+            real = pt.restore_boxes_from_reference
+
+            def restore(image, reference, *a, _state=state, **k):
+                if _state["clean"] and k.get("keep_lines") is False:
+                    _state["refs"].append([im.convert("RGB").getpixel((20, 20)) == mark for im in (image, reference)])
+                return real(image, reference, *a, **k)
+            with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                    patch.object(pt, "parts", lambda image: np.full((image.height, image.width), 11, np.uint8)), \
+                    patch.object(pt, "subject_shape", lambda image, figure: figure), patch.object(pt, "only_thicker", lambda *a: True), \
+                    patch.object(pt, "outline_strong", lambda image, *a, **k: image.convert("RGB").getpixel((20, 20)) == mark), \
+                    patch.object(pt, "weight_lines", thicker), patch.object(pt, "restore_boxes_from_reference", restore):
+                pro_stop.draw(Rec(), prompt, 7, (64, 96), Path(d) / "k", checks=HandBrokenBySeisho, prefer_quality=True,
+                              say=hear, pause_key="copy")
+            self.assertTrue(state["refs"], name)   # 線画の形へ戻す道を通っている
+            self.assertEqual([now for now, _ref in state["refs"]], [ref for _now, ref in state["refs"]], (name, state["refs"]))
+            self.assertEqual(state["refs"][0][1], not refused, name)
 
     def test_without_a_subject_the_line_weight_is_unchanged(self):
         """主役の範囲が無い絵と、範囲が線と合わない絵は、今までどおり絵全体の外の輪郭で太らせる（B-761）"""

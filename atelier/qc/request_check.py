@@ -288,6 +288,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
 # 直しの前後で確からしさがこれより動いた語は、直しが物を描いた・消したとみる（私の推測）。本物の清書の直し 3 回と線の絵への描き足し・消しで
 # 測ると、直していない物の揺れは 0.15 まで（door 0.293 → 0.409）、描いた・消した物は 0.39 から上（ball 0.755、glasses 0.845、hat 0.879）
 CHANGE_LEAST = 0.25
+DRAWN_LEAST = 0.5        # 崩れに出ていない語でも、変わった所の切り抜きでこれより上がれば、直しが描いた物とみる（私の推測。本物の直しは 0.31 まで、尾を足した絵は 0.64）
 CHANGED_PIXEL = 8       # 明るさがこれより変わった画素を、変わった所とみる（私の推測）
 CHANGED_AROUND = 0.35   # 変わった所の切り抜きの、両側に足す広さ（枠の長い辺の割合。物の形が分かる周りを残す。私の推測）
 CHANGED_WHOLE = 0.7     # 切り抜きが絵のこの割合を超えたら、絵全体の読みと同じなので読まない（私の推測）
@@ -319,11 +320,54 @@ def changed_places(before, after) -> list[tuple]:
     return out
 
 
-def things_changed(before, after, words, fetch: bool = False) -> dict:
+# 直しが形を描いた・消したとみる量。どちらも短い辺 768 画素の絵に直した画素の数で、私の推測。本物の直し 35 回と、色や太さだけを変えた絵 31 枚は、
+# 線が 621 まで、線が 300 を超えた物の面は 468 まで。語の読みでは見逃した壊した直し（足した腕、消したマフラーなど）18 件は、全部どちらかを超えた
+SHAPE_LINE = 640        # 前の線から離れた所に出た・消えた線の、一番大きい塊
+SHAPE_LINE_LOW = 300    # 線がこれだけでも、面が SHAPE_AREA を超えれば、描いた・消したとみる
+SHAPE_AREA = 1000       # ならした色が大きく変わった面の、一番大きい塊
+SHAPE_NEAR = 6          # 前の線からこれより離れた線を、新しい線とみる（短い辺 768 画素の絵の画素）
+
+
+def shape_moved(before, after) -> dict:
+    """直しの前後で、変わった所に新しく出た・消えた線と、色の変わった面の大きさ。語では読めない物（3 本目の腕、尾の一部）を
+    描いた・消した直しを見つける。線の太さ・濃さ、肌の色、背景のぼかしだけを変えた直しでは、線の場所が動かないので小さい"""
+    import numpy as np
+    from scipy import ndimage
+
+    from atelier.ai import phase_tools as pt
+    a, b = before.convert("RGB"), after.convert("RGB")
+    s = min(a.size) / 768.0
+    diff = np.asarray(b).astype(np.float32) - np.asarray(a).astype(np.float32)
+    touched = ndimage.binary_dilation(np.abs(diff).max(-1) > CHANGED_PIXEL, iterations=3)
+    if not touched.any():
+        return {"lines": 0, "area": 0, "changed": False}
+
+    def ink(im):
+        lum = pt.luminance(im if pt.line_like(im) else pt.lines_from(im).convert("RGB"))
+        return lum <= np.percentile(lum, 90) - 60
+
+    def biggest(mask, join=0):
+        lab, n = ndimage.label(ndimage.binary_dilation(mask, iterations=join) if join else mask)
+        return int(np.bincount(lab[mask]).max() / (s * s)) if n and mask.any() else 0
+
+    old, new = ink(a), ink(b)
+    near = max(2.0, SHAPE_NEAR * s)   # 小さい絵でも、1 画素太っただけの線は新しい線と数えない
+    drawn = new & touched & (ndimage.distance_transform_edt(~old) > near)
+    gone = old & touched & (ndimage.distance_transform_edt(~new) > near)
+    join = max(1, round(8 * s))
+    lines = max(biggest(drawn, join), biggest(gone, join))
+    smooth = np.stack([ndimage.gaussian_filter(diff[..., c], SHAPE_NEAR * s) for c in range(3)], -1)
+    area = biggest(np.abs(smooth).max(-1) > 40)
+    return {"lines": lines, "area": area, "changed": lines >= SHAPE_LINE or (lines >= SHAPE_LINE_LOW and area >= SHAPE_AREA)}
+
+
+def things_changed(before, after, words, asked: str = "", fetch: bool = False) -> dict:
     """直しの前後の絵で、words（読まれるようになった・読まれなくなった物の語）のうち、直しが本当に描いた・消した物。
     絵全体の読みは、離れた所の線が変わるだけで境目を越えて揺れる（顔の囲みの中だけを直した清書で、囲みの外の door が 0.293 → 0.409）。
     語の一覧では決めず、絵全体と、変わった所の切り抜きの両方を前と後で読み比べ、どれかで確からしさが CHANGE_LEAST より動いた語を返す。
     切り抜きだけでは決めない（周りの無い切り抜きでは、描き足したボールが 0.026 としか読めなかった）。
+    words に無い語も 2 つ見る。頼み（asked）の語が CHANGE_LEAST より下がれば直しが消した物、切り抜きで DRAWN_LEAST より上がった語は
+    直しが描いた物として返す。words だけを見ると、頼んだマフラーを消した直しが、弱い別の語の揺れとして通った（B-766）。
     模型の語彙に無い語は比べられないので、変わった方に入れる。模型が無いときは readable を偽にする"""
     if os.environ.get("ATELIER_CHECK") == "off" or before is None or after is None or before.size != after.size:
         return {"readable": False, "changed": list(words), "reason": "直しの前後の絵を比べられません"}
@@ -348,6 +392,14 @@ def things_changed(before, after, words, fetch: bool = False) -> dict:
         names = [x for x in dict.fromkeys((t, t.partition(" ")[2])) if x in vocab]
         moves[word] = max((abs(b.get(x, 0.0) - a.get(x, 0.0)) for a, b in pairs for x in names), default=None)
         if moves[word] is None or moves[word] >= CHANGE_LEAST:
+            changed.append(word)
+    for part in (x.strip().lower().replace("_", " ") for x in asked.split(",")):
+        names = [x for x in dict.fromkeys((part, part.partition(" ")[2])) if x in vocab]
+        if part not in changed and max((a.get(x, 0.0) - b.get(x, 0.0) for a, b in pairs for x in names), default=0.0) >= CHANGE_LEAST:
+            changed.append(part)
+    wanted = asked.lower().replace("_", " ")
+    for word in dict.fromkeys(x for _a, b in pairs[1:] for x in b):
+        if word not in changed and word not in wanted and max(b.get(word, 0.0) - a.get(word, 0.0) for a, b in pairs[1:]) >= DRAWN_LEAST:
             changed.append(word)
     return {"readable": True, "changed": changed, "moves": moves}
 

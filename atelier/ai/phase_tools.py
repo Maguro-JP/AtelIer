@@ -389,6 +389,68 @@ def _line_dark(image, lum, m):
     return dark
 
 
+HEAD_PARTS = (1, 2, 3, 11)   # 部位分けの帽子・髪・眼鏡・顔
+HEAD_SHARE_LEAST = 0.05      # 主役の範囲のうち頭がこの割合より少なければ、頭が欠けているとみる（私の推測。読めている 20 枚は 0.099 から、頭の欠けた鎧の絵は 0）
+POINTS_OUT_MOST = 0.25       # 骨組みの点のうち、主役の範囲の外にある割合がこれを超えれば、体が欠けているとみる（私の推測）
+
+
+def figure_trusted(labels, points=None) -> bool:
+    """部位分けが読んだ主役の範囲に、頭や体の大きい欠けが無いか。欠けた所も線で囲まれているので、縁と線の合い方だけでは分からず、
+    鎧の頭と胸が欠けた絵で、胸の中の線が外の輪郭として太った（B-765）。骨組みの点が読めていれば、点が範囲の中にあるかで見る。
+    点が読めていなければ、頭の部位の割合で見る"""
+    import numpy as np
+    from scipy import ndimage
+    figure = ndimage.binary_fill_holes(labels > 0)
+    if not figure.any():
+        return False
+    h, w = figure.shape
+    seen = [(x, y) for x, y in (p[:2] for p in (points or {}).values()) if 0 <= x < w and 0 <= y < h]
+    if len(seen) >= 5:
+        away = ndimage.distance_transform_edt(~figure)
+        band = max(2, round(FIGURE_BAND * min(h, w) / 768.0))
+        return sum(away[int(y), int(x)] > band for x, y in seen) <= POINTS_OUT_MOST * len(seen)
+    return float(np.isin(labels, HEAD_PARTS).sum()) >= HEAD_SHARE_LEAST * float(figure.sum())
+
+
+GAP_TOUCH = 0.4   # 部位分けの欠けとみて足す所の縁のうち、主役の範囲に接する割合の下限（私の推測。頬とあごの欠けは 0.63、髪と扉の間の壁は 0.08、脚の横の地面は 0.0）
+
+
+def _fill_figure_gaps(figure, ink, c):
+    """線で囲まれた紙ごとに、半分以上が主役の範囲で、残りが範囲に食い込んだ欠けなら、その紙の全部を主役とする。部位分けの縁が
+    線の無い所を通るのは、部位分けの欠け（頬とあごが背景と読まれた顔で、口の線まで外の輪郭として太った。B-765）。
+    線の途切れから背景へ続く紙は、残りの縁が主役にほとんど接しないので足さない。絵の端から続く紙も背景なので見ない"""
+    import numpy as np
+    from scipy import ndimage
+    lab, n = ndimage.label(~_dilate(ink, c))
+    if not n:
+        return figure
+    rim = np.zeros(figure.shape, bool)
+    rim[[0, -1]] = True
+    rim[:, [0, -1]] = True
+    share = ndimage.mean(figure, lab, range(1, n + 1))
+    open_ = np.bincount(lab[rim & ~figure], minlength=n + 1)[1:] > 0
+    filled = figure.copy()
+    places = ndimage.find_objects(lab)
+    for k in np.flatnonzero((share >= 0.5) & (share < 1.0) & ~open_):
+        box = tuple(slice(max(0, b.start - c - 2), b.stop + c + 2) for b in places[k])
+        gap = (lab[box] == k + 1) & ~figure[box]
+        edge = ndimage.binary_dilation(gap, iterations=2) & ~gap
+        if (edge & figure[box]).sum() >= GAP_TOUCH * edge.sum():
+            filled[box] |= _dilate(gap, c + 1)
+    return ndimage.binary_fill_holes(filled)
+
+
+def subject_scale(shape) -> float:
+    """主役の大きさ（1 が、絵の短い辺いっぱいの主役）。主役の輪郭に要る太さと、太らせる幅は、絵でなく主役の大きさで決める。
+    絵の大きさで決めると、寝室の中の幅 25% の人物の輪郭が塊になった（B-764）"""
+    from scipy import ndimage
+    lab, n = ndimage.label(shape)
+    if not n:
+        return 1.0
+    big = max(max(s.stop - s.start for s in b) for b in ndimage.find_objects(lab))
+    return min(1.0, big / min(shape.shape))
+
+
 def subject_shape(image, figure):
     """線の絵での主役の形（真偽の配列。外の輪郭の線まで含む）。figure は元の絵の部位分けで読んだ主役の範囲。
     部位分けの縁は線から数画素ずれるので、縁のまわり（FIGURE_BAND）だけは絵の線に合わせる: 主役から離れた紙から、線を越えずに
@@ -408,6 +470,7 @@ def subject_shape(image, figure):
     band = max(2, round(FIGURE_BAND * scale))
     lum = luminance(image)
     ink = lum <= float(np.percentile(lum, 90)) - LINE_CONTRAST_LEAST
+    figure = _fill_figure_gaps(figure, ink, max(1, round(2 * scale)))
     outer, inner = ndimage.distance_transform_edt(~figure) > band, ndimage.distance_transform_edt(figure) > band
     # 線の小さい途切れから中へ漏れないように、線を c 画素だけ広げて外をたどり、たどった後に同じだけ戻す
     c = max(1, round(2 * scale))
@@ -430,7 +493,7 @@ def subject_shape(image, figure):
     # 主役に付いた背景の線（手すり、壁の線）は、主役の形ではない。線の太さより細い出っ張りを落とす
     r = max(2, round(4 * scale))
     yy, xx = np.ogrid[-r:r + 1, -r:r + 1]
-    shape = ndimage.binary_opening(shape, structure=xx * xx + yy * yy <= r * r)
+    shape = ndimage.binary_fill_holes(ndimage.binary_opening(shape, structure=xx * xx + yy * yy <= r * r))   # 内側の穴の縁は、外の輪郭ではない
     edge = shape & ~_erode(shape, 1)
     if not edge.any() or float((edge & _dilate(ink, 2)).sum()) / float(edge.sum()) < FIGURE_LINED:
         return None
@@ -446,11 +509,12 @@ def figure_strong(image, shape) -> bool:
     lum = luminance(image)
     paper = float(np.percentile(lum, 90))
     dark = np.clip((paper - lum.astype(np.float32)) / max(paper, 1.0), 0.0, 1.0)
-    wide = outline_strokes.outline_width(lum <= paper - LINE_CONTRAST_LEAST, dark, shape)
+    size = subject_scale(shape)
+    wide = outline_strokes.outline_width(lum <= paper - LINE_CONTRAST_LEAST, dark, shape, size)
     if wide is None:
         dark = _line_dark(image, lum, silhouette(image))
         return _outline_thick(lum, shape & ~_erode(shape, 1) & _dilate(dark, 2), share=50)
-    return wide >= LINE_THICK_LEAST * max(1.0, min(lum.shape) / 832.0)
+    return wide >= LINE_THICK_LEAST * max(1.0, min(lum.shape) / 832.0) * size
 
 
 def outline_strong(image, figure=None) -> bool:
@@ -588,7 +652,7 @@ def _swell_outline(image, shape, r, a, lum, paper):
     from PIL import Image
     from atelier.ai import outline_strokes
     v = np.clip((paper - lum.astype(np.float32)) / max(paper, 1.0), 0.0, 1.0)   # 線の濃さ
-    cover = outline_strokes.swell(lum <= paper - LINE_CONTRAST_LEAST, v, shape, r)
+    cover = outline_strokes.swell(lum <= paper - LINE_CONTRAST_LEAST, v, shape, r, subject_scale(shape))
     if not cover.any():
         return image, 0
     new = np.maximum(v, cover)
