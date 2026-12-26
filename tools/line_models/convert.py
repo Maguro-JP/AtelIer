@@ -12,6 +12,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -33,8 +35,15 @@ INFORMATIVE_SPACE = "https://huggingface.co/spaces/carolineec/informativedrawing
 
 def fetch(url, to):
     to.parent.mkdir(parents=True, exist_ok=True)
-    urllib.request.urlretrieve(url, to)   # noqa: S310  上の表の https だけ
-    return to
+    for wait in (5, 20, 60, None):   # 置き場が混んで 503 を返すことがある。少し待って取り直す
+        try:
+            urllib.request.urlretrieve(url, to)   # noqa: S310  上の表の https だけ
+            return to
+        except urllib.error.URLError as e:
+            if wait is None or getattr(e, "code", 503) < 500:
+                raise
+            print(f"取り直します（{wait} 秒後）: {e}", flush=True)
+            time.sleep(wait)
 
 
 def module(url, work):
@@ -46,17 +55,12 @@ def module(url, work):
     return got
 
 
-def drive(name, work):
-    """Google ドライブの作者の置き場から取る。folder は中の全部を取り、名前で選ぶ"""
-    kind, key = name.split(":")
-    if kind == "folder":
-        subprocess.run([sys.executable, "-m", "gdown", "--folder", key, "-O", str(work / "drive")], check=True)
-        found = [p for p in (work / "drive").rglob("*") if p.is_file()]
-    else:
-        subprocess.run([sys.executable, "-m", "gdown", key, "-O", str(work / "drive_file")], check=True)
-        found = [work / "drive_file"]
-    print("取った物:", [(p.name, p.stat().st_size) for p in found])
-    return max(found, key=lambda p: p.stat().st_size)
+def drive(key, work):
+    """Google ドライブの作者の置き場から取る"""
+    to = work / "drive_file"
+    subprocess.run([sys.executable, "-m", "gdown", key, "-O", str(to)], check=True)
+    print("取った大きさ:", to.stat().st_size)
+    return to
 
 
 def weights(path):
@@ -78,17 +82,14 @@ def manga(work):
     return net, path, torch.rand(1, 1, 256, 320) * 255, MANGA + "LICENSE"
 
 
-def anime2sketch(kind, work):
+def anime2sketch(work):
     got = module(A2S + "model.py", work)
     (work / "weights").mkdir(parents=True, exist_ok=True)
-    if kind == "improved":
-        path = drive("file:1cf90_fPW-elGOKu5mTXT5N1dum-XY_46", work).rename(work / "weights" / "improved.bin")
-    else:
-        path = drive("folder:1Srf-WYUixK0wiUddc9y3pNKHHno5PN6R", work).rename(work / "weights" / "netG.pth")
+    path = drive("1cf90_fPW-elGOKu5mTXT5N1dum-XY_46", work).rename(work / "weights" / "improved.bin")
     here = Path.cwd()
     os.chdir(work)
     try:
-        net = got.create_model(kind)
+        net = got.create_model("improved")
     finally:
         os.chdir(here)
     return net, path, torch.rand(1, 3, 512, 512) * 2 - 1, A2S + "LICENSE"
@@ -127,8 +128,8 @@ def informative(name, work):
 
 MODELS = {
     "anilines-detail": lambda w: anilines("detail", w), "anilines-basic": lambda w: anilines("basic", w),
-    "manga-line": manga, "anime2sketch": lambda w: anime2sketch("default", w),
-    "anime2sketch-improved": lambda w: anime2sketch("improved", w),
+    "manga-line": manga,   # anime2sketch の既定の重みは古い形式で、中のプログラムを動かさずには読めないので外す
+    "anime2sketch-improved": anime2sketch,
     "informative-1": lambda w: informative("model.pth", w), "informative-2": lambda w: informative("model2.pth", w),
 }
 

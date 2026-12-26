@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [anilines-detail, anilines-basic, manga-line, anime2sketch, anime2sketch-improved, informative-1, informative-2]
+        model: [anilines-detail, anilines-basic, manga-line, anime2sketch-improved, informative-1, informative-2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
