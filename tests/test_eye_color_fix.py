@@ -11,8 +11,8 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from atelier.ai import eye_pair, phases  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
-from atelier.ai import phases  # noqa: E402
 from atelier.qc import picture_flaws as pf  # noqa: E402
 
 POINTS = {"left_eye": (60, 50), "right_eye": (140, 50)}
@@ -69,11 +69,20 @@ class EyeColorFixTest(unittest.TestCase):
                 a, b = (np.asarray(i).astype(float).mean(2) for i in (img, out))
                 self.assertLess(np.abs(a - b).max(), 1.5)
 
-    def test_an_eye_and_a_lock_of_hair_are_not_a_pair(self):
-        """片目と前髪の先を両目とみた組では、色をそろえない（髪を塗る。B-801 の記録の囲みと、体の点の目の幅 55 画素）"""
-        points = {"left_eye": (447, 143), "right_eye": (398, 169)}
-        self.assertTrue(phases._one_eye_twice([(433, 160, 446, 173), (410, 145, 423, 158)], points))
-        self.assertFalse(phases._one_eye_twice([(424, 157, 453, 186), (358, 145, 387, 174)], points))
+    def test_a_pair_that_is_not_two_eyes_is_not_matched(self):
+        """片目と、前髪の先・眉・鼻の横を両目とみた組では、色をそろえない（正しい目や髪を塗る。B-801、B-803）"""
+        points = {"left_eye": (447, 143), "right_eye": (398, 169)}   # B-801 の記録の体の点と囲み
+        self.assertFalse(eye_pair.placed([(433, 160, 446, 173), (410, 145, 423, 158)], points))
+        self.assertTrue(eye_pair.placed([(424, 157, 453, 186), (358, 145, 387, 174)], points))
+        img = two_eyes()
+        left, right = sorted(pf.eye_colors(img, POINTS)["boxes"])
+        wide = left[2] - left[0]
+        brow = tuple(v + d for v, d in zip(left, (wide, -2 * wide, wide, -2 * wide)))
+        beside = tuple(v + d for v, d in zip(left, (wide, 0, wide, 0)))
+        for person in (True, False):
+            self.assertTrue(eye_pair.both_eyes(img, [left, right], POINTS, person), person)
+            self.assertFalse(eye_pair.both_eyes(img, [brow, right], POINTS, person), person)   # 目の並びに合わない所
+        self.assertFalse(eye_pair.both_eyes(img, [beside, right], POINTS, True))   # 並びは合うが、瞳の無い肌
 
     def test_asked_color_decides_which_eye_is_kept(self):
         img = two_eyes()
