@@ -7,7 +7,8 @@
   環境変数: BENCH_SUBJECT（SUBJECTS の名前）、BENCH_METHODS（コンマ区切り）、BENCH_SEED、BENCH_SIZE、BENCH_STEPS、BENCH_LARGE_STEPS、
             BENCH_FAKE=1（模型を読まずに、台の流れだけを確かめる）
 方法: plain（拡大の模型だけ）、whole-強さ、map-崩れた手の強さ、hand-強さ（崩れた手だけを描く）、
-      both-手の強さ@全体の強さ（崩れた手だけを描いてから、顔と手を弱めて全体を描き足し、広い色むらを元の絵に合わせる。@ が無ければ 0.35）、steps-歩数（1 段目の歩数を替えた絵）
+      both-手の強さ@全体の強さ（崩れた手だけを描いてから、顔と手を弱めて全体を描き足し、広い色むらを元の絵に合わせる。@ が無ければ 0.35）、
+      size-手の強さ@全体の強さ（both と同じ順で、大きく描けた顔と手だけを弱くする）、steps-歩数（1 段目の歩数を替えた絵）
 """
 from __future__ import annotations
 
@@ -162,6 +163,20 @@ def run(out: Path, maker=None) -> int:
     def grow(box):
         return [v * k for v in box]
 
+    made = {}   # 手を描き直した絵。続きの方法が、同じ描き直しを 2 度しない
+
+    def mend(value, by_size):
+        """崩れた手だけを描き直した絵。崩れた手が無ければ None"""
+        now = None
+        for words in (bq.OPEN_HAND, bq.LOWERED_HAND):   # 手の様子の違う手に、同じ言葉を渡さない
+            mine = [(grow(b), bq.hand_strength(b, value) if by_size else value)
+                    for b, bad in spots if bad and bq.hand_words(b, points) == words]
+            if mine:
+                now = now or big
+                grid = bq.strength_map(big.size, mine, 0.0)
+                now = bq.inside(kit.large(f"{words}, {prompt}", seed, now, grid), now, grid)
+        return now
+
     def one(method, value, whole=bq.WHOLE):
         """1 つの方法の絵。この題材で意味の無い方法は None"""
         if method == "plain":
@@ -176,25 +191,22 @@ def run(out: Path, maker=None) -> int:
             at = [(grow(b), bq.KEEP) for b in ([face] if face else []) + [b for b, bad in spots if not bad]]
             at += [(grow(b), value) for b, bad in spots if bad]
             return kit.large(prompt, seed, big, bq.strength_map(big.size, at))
-        if method == "both":
-            mended = made.get(f"hand-{value}") or one("hand", value) or big
-            at = [(grow(b), bq.KEEP) for b in ([face] if face else []) + [b for b, _bad in spots]]
+        if method in ("both", "size"):
+            by_size = method == "size"
+            key = f"{'mended' if by_size else 'hand'}-{value}"
+            if key not in made:
+                made[key] = mend(value, by_size)
+            mended = made[key] or big
+            keep_face = bq.face_keep(points) if by_size else bq.KEEP
+            # 大きい手は、描き直しの上限の半分（0.2）に弱める。小さい手は both と同じ
+            at = [(grow(b), min(bq.KEEP, bq.hand_strength(b, 1) / 2) if by_size else bq.KEEP) for b, _bad in spots]
+            at += [(grow(face), keep_face)] if face else []
             drawn = kit.large(prompt, seed, mended, bq.strength_map(big.size, at, whole) if at else whole)
             return bq.tone(drawn, mended)
         if method == "hand":
-            broken = [b for b, bad in spots if bad]
-            if not broken:
-                return None
-            now = big
-            for words in (bq.OPEN_HAND, bq.LOWERED_HAND):   # 手の様子の違う手に、同じ言葉を渡さない
-                mine = [(grow(b), value) for b in broken if bq.hand_words(b, points) == words]
-                if mine:
-                    grid = bq.strength_map(big.size, mine, 0.0)
-                    now = bq.inside(kit.large(f"{words}, {prompt}", seed, now, grid), now, grid)
-            return now
+            return mend(value, False)
         raise ValueError(f"知らない方法です: {method}")
 
-    made = {}   # 描けた絵。続きの方法が、同じ手の描き直しを 2 度しない
     for name in (os.environ.get("BENCH_METHODS") or METHODS).split(","):
         method, _, rest = name.strip().partition("-")
         value, _, whole = rest.partition("@")
@@ -207,7 +219,8 @@ def run(out: Path, maker=None) -> int:
             if image is None:
                 print("BASE", name, "この題材では描く所がありません", flush=True)
             else:
-                made[name] = image
+                if method == "hand":
+                    made[f"hand-{float(value)}"] = image
                 keep(name, image, took)
         except Exception:   # noqa: BLE001  1 つの方法が落ちても、残りの方法の絵を残す（最後に失敗で返す）
             traceback.print_exc()

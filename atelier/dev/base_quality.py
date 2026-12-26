@@ -15,6 +15,9 @@ SCALE = 1.5
 STEPS = 28         # 広げて描く歩数の元（模型の札の推奨）。実際に描くのは、これ × 強さ
 WHOLE = 0.35       # 絵全体の強さ。前の実測で、形を変えずに線が締まった
 KEEP = 0.3         # 正しい顔と手の強さ。0.4 では目と鼻が動いた絵があった
+# 大きく描けた顔と手は、もう画素が足りている。同じ強さで描き足すと、口元の表情と瞳の色が変わり、持っている物の模様が消えた
+BIG_FACE, BIG_FACE_KEEP = 80, 0.15    # 元の絵の両目の間（画素）がこれ以上なら大きい顔。全身の絵は 50、半身の絵は 107 と 132（私の推測）
+BIG_HAND, BIG_HAND_MOST = 240, 0.4    # 手の枠の一辺（画素）がこれ以上なら大きい手。全身の絵は 149 と 166、半身の絵は 255〜388（私の推測）
 FEATHER = 0.45     # 囲みの縁で、強さを周りへつなぐ幅（囲みの半径の割合。私の推測）
 OPEN_HAND = "correct hand, five fingers, anatomically correct fingers"
 # 下ろして指の隠れた手に「五本の指」と渡すと、開いた手の指を隠れた所へ描こうとして崩れた
@@ -56,6 +59,18 @@ def hand_words(box, points: dict) -> str:
             best = (gap, down)
     near = best is not None and best[0] < 2 * max(box[2] - box[0], box[3] - box[1])
     return LOWERED_HAND if near and best[1] else OPEN_HAND
+
+
+def face_keep(points: dict) -> float:
+    """顔に掛ける強さ"""
+    left, right = points.get("left_eye"), points.get("right_eye")
+    big = left is not None and right is not None and math.hypot(left[0] - right[0], left[1] - right[1]) >= BIG_FACE
+    return BIG_FACE_KEEP if big else KEEP
+
+
+def hand_strength(box, value: float) -> float:
+    """崩れた手に掛ける強さ"""
+    return min(value, BIG_HAND_MOST) if max(box[2] - box[0], box[3] - box[1]) >= BIG_HAND else value
 
 
 def enlarge(image, scale: float = SCALE):

@@ -28,6 +28,13 @@ class Strengths(unittest.TestCase):
         self.assertEqual(bq.hand_words((80, 280, 110, 320), points), bq.LOWERED_HAND)
         self.assertEqual(bq.hand_words((225, 20, 255, 60), points), bq.OPEN_HAND)
 
+    def test_big_face_and_hand_are_touched_less(self):
+        """大きく描けた顔と手は弱く、小さい顔と手は今までの強さ（大きい顔では表情と瞳の色が変わった）"""
+        small, big = {"left_eye": (445, 156), "right_eye": (395, 156)}, {"left_eye": (531, 341), "right_eye": (399, 349)}
+        self.assertLess(bq.face_keep(big), bq.face_keep(small))
+        self.assertEqual(bq.hand_strength((527, 147, 693, 314), 0.6), 0.6)
+        self.assertEqual(bq.hand_strength((108, 385, 497, 773), 0.6), bq.BIG_HAND_MOST)
+
 
 class Bench(unittest.TestCase):
     def run_bench(self, maker=base_bench.Fake, **env):
