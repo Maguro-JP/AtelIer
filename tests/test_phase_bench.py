@@ -74,6 +74,25 @@ class DrawStatusTest(unittest.TestCase):
         self.assertEqual(report["phases_without_image"], ["影"])
         self.assertEqual(report["rows"][0]["phase"], "最後に保存した絵（完成未確認）")
 
+    def test_final_check_reads_eye_colors_like_pro(self):
+        """最後の目の色を、Pro の最終チェックと同じ物差しで読む。前は人物の印を受け取らない古い物差しを呼び、毎回「読めない」だった（B-751）"""
+        from atelier.bench import phase_bench
+        from atelier.person import hand_check, sanity
+        from atelier.qc import request_check
+        from tests.test_finish_nothing_to_measure import EYES, face
+
+        clean = {"readable": True, "bad": [], "missing": [], "people": [], "read": {}}
+        with TemporaryDirectory() as directory, \
+                mock.patch.object(request_check, "check", return_value=clean), \
+                mock.patch.object(hand_check, "check", return_value=clean), \
+                mock.patch.object(sanity, "check", return_value=clean), \
+                mock.patch.object(hand_check, "_keypoints", return_value=EYES):
+            path = Path(directory) / "face.png"
+            face(True, True).save(path)
+            got = phase_bench.final_check(path, "1girl")
+        self.assertTrue(got["eye_colors"].get("readable"), got["eye_colors"])
+        self.assertFalse(got["eye_colors"]["bad"], got["eye_colors"])
+
 
 if __name__ == "__main__":
     unittest.main()
