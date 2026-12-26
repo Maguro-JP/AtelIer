@@ -2,6 +2,7 @@
 
 前の Pro は元の絵をそのまま写したので、うまく写せても一発で描いた絵（Plus）と同じ止まりだった（F183）。
 """
+import math
 import os
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("ATELIER_CHECK", "off")
 
-from PIL import Image, ImageChops, ImageDraw, ImageOps  # noqa: E402
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps  # noqa: E402
 
 from atelier import without_parts  # noqa: E402
 from atelier.ai import face_shift, mouth_place, phases  # noqa: E402
@@ -51,7 +52,7 @@ def run(spoil=None, points=FACE):
             draw = ImageDraw.Draw(img)
             draw.ellipse((70, 30, 186, 150), fill=SKIN, outline=(60, 40, 40), width=3)
             draw.rectangle((80, 150, 176, 380), fill=(90, 120, 190), outline=(40, 40, 60), width=3)
-            if spoil in ("shifted reading", "eyes moved"):
+            if spoil in ("shifted reading", "eyes moved", "eye lost"):
                 eyes(draw)
             return img
 
@@ -64,6 +65,9 @@ def run(spoil=None, points=FACE):
                 draw = ImageDraw.Draw(out)
                 draw.rectangle((94, 60, 162, 90), fill=SKIN)
                 eyes(draw, 20)
+            if spoil == "eye lost":
+                x, y = FACE["left_eye"]
+                ImageDraw.Draw(out).rectangle((x - 12, y - 9, x + 12, y + 9), fill=SKIN)
             out = tint(out)
             draw = ImageDraw.Draw(out)
             for x, y in ((128, 90), (185, 80), (128, 300)):   # 顔、手、胴
@@ -135,6 +139,13 @@ class SmallFaceTest(unittest.TestCase):
         self.assertEqual(len(masks), phases.LIFT_TRIES, said[-5:])
         self.assertFalse(any(drawn_at(b, 128, 90) for b in bases))
 
+    def test_a_face_that_lost_an_eye_is_not_taken_by_the_eyes_alone(self):
+        """顔全体の動きが「動いていない」と測れても、目の無い顔は採らない"""
+        with patch.object(phases, "_face_moved", return_value=0.0):
+            bases, masks, said = run("eye lost")
+        self.assertEqual(len(masks), phases.LIFT_TRIES, said[-5:])
+        self.assertFalse(any(drawn_at(b, 128, 90) for b in bases))
+
     def test_a_hand_that_was_not_touched_does_not_block(self):
         """触っていない手は、検品の読みが揺れても、描き込みを捨てる理由にしない"""
         bases, masks, said = run("hand reading")
@@ -185,6 +196,32 @@ class FaceShiftTest(unittest.TestCase):
                            "顔が横へ動いた": ImageChops.offset(self.after, 9, 0), "鏡写し": ImageOps.mirror(self.after)}.items():
             with self.subTest(name):
                 self.assertGreater(face_shift.moved(self.before, face, self.POINTS), phases.FACE_MOVED)
+
+    def test_a_lost_melted_or_closed_eye_is_not_the_same_eye(self):
+        """髪と頬が同じままの顔で、目だけが消えた・溶けた・閉じた物を採らない。顔全体の動き（face_shift）は、周りの模様で決まり、見落とす"""
+        library = Path(__file__).resolve().parents[1] / "library" / "handqc"
+        for name, right, left in (("s1.png", (262, 156), (315, 147)), ("s5.png", (297, 157), (345, 167)), ("x04.jpg", (395, 154), (459, 145))):
+            face = Image.open(library / name).convert("RGB")
+            points = {"left_eye": left, "right_eye": right, "nose": ((left[0] + right[0]) / 2, (left[1] + right[1]) / 2 + 27)}
+            reach = round(math.dist(left, right) * .36)
+
+            def spoiled(eyes, how):
+                spot = Image.new("L", face.size)
+                for x, y in eyes:
+                    ImageDraw.Draw(spot).ellipse((x - reach, y - reach * .8, x + reach, y + reach * .8), fill=255)
+                x, y = eyes[0]
+                skin = Image.new("RGB", face.size, face.getpixel((x, round(y + reach))))
+                out = Image.composite(face.filter(ImageFilter.GaussianBlur(reach / 2.9)) if how == "溶けた" else skin, face, spot.filter(ImageFilter.GaussianBlur(.7)))
+                if how == "閉じた":
+                    for x, y in eyes:
+                        ImageDraw.Draw(out).line((x - reach * .7, y, x + reach * .7, y), fill=(60, 40, 40), width=2)
+                return out
+
+            soft = face.filter(ImageFilter.GaussianBlur(.6))
+            self.assertTrue(phases._eyes_kept(face, soft, points), name)
+            for how, eyes in (("無い", (right,)), ("溶けた", (left, right)), ("閉じた", (left, right))):
+                with self.subTest(name, how=how):
+                    self.assertFalse(phases._eyes_kept(face, spoiled(eyes, how), points))
 
     def test_a_moved_or_lost_nose_and_mouth_are_found(self):
         """目は同じ所にあり、鼻と口だけが動いた・消えた顔も採らない"""

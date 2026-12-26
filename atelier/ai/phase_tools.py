@@ -2913,6 +2913,7 @@ SHAPE_CONTRAST_LEAST = 12  # 囲みの明暗の幅がこれより小さければ
 SHAPE_EDGE_LEAST = 5.0     # 形の縁とみる色の傾き（1 画素あたり。色の 1 成分）。色の差 14 ほどの境目から数える（私の推測）
 SHAPE_EDGE_MOST = 0.04     # 手本に在って今の絵に無い（またはその逆の）縁の、ひと続きの長さ。囲みの短い辺のこの割合までは同じ形とみる（私の推測。
                            # 本物の模型の 3 枚で、塗りの手は 0.03 まで。指の先が半分欠けた手で 0.05、指が 1 本消えた・くっついた・増えた手で 0.09 から）
+SHAPE_ROOMS = (0.0, 0.05, 0.1)   # 縁の似方を見る囲みの広げ方（囲みの短い辺に対する割合。私の推測）
 
 
 def _edges(area):
@@ -2936,7 +2937,7 @@ def _edge_lost(was, now) -> int:
 def same_shape(reference, image, box) -> bool:
     """囲みの中の形が手本と同じか。陰を面の 1 色にまとめた塗りの、なだらかな色の差は形の違いに数えない。大きさの違う絵・平らで比べられない
     囲みは偽。形は境目の有る無しで見る。色の差だけを囲みの明暗の幅と比べると、囲みに濃い袖が入るだけで幅が広がり、
-    背景と近い色の指が 1 本消えても「同じ形」と読んだ（B-780）"""
+    背景と近い色の指が 1 本消えても「同じ形」と読んだ（B-780）。指 1 本の崩れは part_shape で場所ごとに見る"""
     import numpy as np
     from scipy import ndimage
     if reference is None or image is None or reference.size != image.size:
@@ -2954,7 +2955,14 @@ def same_shape(reference, image, box) -> bool:
     if float(thick.max()) > SHAPE_SAME_MOST * width:
         return False
     was, now, most = _edges(a), _edges(b), max(2.0, SHAPE_EDGE_MOST * min(x1 - x0, y1 - y0))
-    return _edge_lost(was, now) <= most and _edge_lost(now, was) <= most
+    if _edge_lost(was, now) > most or _edge_lost(now, was) > most:
+        return False
+    # 境目の長さだけでは、ほかの指のすぐ脇に足した指と、根元で埋まった指の間を見落とす。指の太さほどの広さごとの縁の似方も見る。
+    # 似方は囲みの取り方で揺れるので、少し広げた囲みのどれかで合えば、同じ形とみる
+    from atelier.ai import part_shape
+    rooms = (r * min(x1 - x0, y1 - y0) for r in SHAPE_ROOMS)
+    fits = (part_shape.least(reference, image, (x0 - r, y0 - r, x1 - 1 + r, y1 - 1 + r)) for r in rooms)
+    return any(fit is not None and fit >= 0 for fit in fits)
 
 
 def restore_boxes_from_reference(image, reference, boxes, keep_lines=True):

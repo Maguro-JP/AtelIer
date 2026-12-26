@@ -305,6 +305,15 @@ FACE_MOVED = 0.12     # 小さい顔の描き込み: 顔の中に、両目の間
                       # 片目だけを 0.15 ずらした絵は 0.14〜0.15、別の顔は 0.44。体の点の読みで見ていたときは、読みの揺れのために 0.25 だった。私の推測）
 MOUTH_KEPT = 0.65     # 小さい顔の描き込み: 鼻と口の線が元の所に残る度合いがこれより低い絵は採らない（mouth_place で測る。本物の描き直し 5 枚は 0.74 から、
                       # 鼻と口が両目の間の 0.18 倍から先へ動いた絵・消えた絵は 0.55 まで。私の推測）
+FACE_ALIKE = 0.965     # 目の画素を描き直しの前と後で見比べて、同じ目とみる相関（私の推測。同じ目のままの描き直し 3 枚は 0.98 から、
+                       # 目を消した・溶かした・閉じた・別人に替えた 11 枚ずつは 0.96 まで）
+EYE_UNSURE = 0.945     # 見る 2 か所のうち、鼻や前髪の掛かる方の相関の下限。同じ顔の描き直しでも、髪の束や鼻の分だけ下がる（私の推測）
+EYE_STRONG = 0.8       # 同じ目とみる強さの下限（描き直しの後の濃淡 ÷ 前の濃淡。同じ目は 0.92 から、ぼけて溶けた目は 0.79 まで。私の推測）
+EYE_LOOK = 0.42        # 目を見比べる丸の半径（両目の間に対する割合。前髪と頬が大きく入らない広さ。私の推測）
+EYE_BELOW = 0.3        # 体の点が眉の高さに読まれたときのために、もう 1 か所見る所（両目の間に対する、下への割合。私の推測）
+EYE_FLAT = 6.0         # 目の所の濃淡がこれより弱ければ、平らで見比べられない（私の推測）
+EYE_MELTED = 0.7       # 元の目の細部が、描き直した目のこの割合より弱ければ、元の目は溶けていたとみる（私の推測）
+EYE_ROUGH = 0.985      # 溶けていた目と描き直した目の、大きな形の相関の下限（私の推測）
 SHINE = 0.35          # 目の光の直し: 目の囲みの中だけを描き直す強さ
 DETAIL_LEAST = 0.03   # ディテール: 主役の内側の質感の密度がこれ未満なら、ディテールが薄い（私の推測）
 SPECKS_MOST = 8       # ディテール: 描き重ねで増えた新しい暗い塊（ゴミの線・点）がこれを超えたら採用しない
@@ -811,6 +820,80 @@ def _face_moved(before, after, points) -> float:
     前の目が読めない絵（後ろ向き・動物）と、模様の無い顔は、比べる物が無いので 0"""
     from atelier.ai import face_shift
     return face_shift.moved(before, after, points) or 0.0
+
+
+def _eyes_kept(raw, drawn, points):
+    """両目の画素が、前の絵 raw と同じ目のまま、同じ所に drawn にあるか。両目とも平らで見比べられないときは None。
+    見比べるのは目そのものの広さ（両目の間の EYE_LOOK 倍の丸）だけにする。前髪と頬まで入れた四角で比べると、周りが同じなだけで、
+    目を消した・溶かした・閉じた顔も「同じ目」と読んだ（B-785）。見る所は、絵の中で見つけた瞳（無ければ体の点）と、体の点の少し下
+    （体の点は眉の高さにずれて読まれることがあり、目がこの広さに入る）。目ごとに、どちらかが同じ目（FACE_ALIKE）で、もう一方も
+    大きく違わず（EYE_UNSURE）、見つけた瞳があればそこが同じ目のときだけ、同じ目とする。鼻や髪の束が丸に掛かる所は少し下がる"""
+    from atelier.ai import phase_tools as pt
+    apart = max(8.0, math.dist(points["left_eye"][:2], points["right_eye"][:2]))
+    found = pt.eyes_on(raw, points, person=True)
+    seen = []
+    for n, k in enumerate(("left_eye", "right_eye")):
+        x, y = points[k][:2]
+        box, sure = found[n] if n < len(found) else (None, False)
+        here = _eye_look(raw, drawn, ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2) if sure else (x, y), apart)
+        looks = [v for v in (here, _eye_look(raw, drawn, (x, y + EYE_BELOW * apart), apart)) if v is not None]
+        if looks and (min(looks) < EYE_UNSURE or max(looks) < FACE_ALIKE or (sure and here is not None and here < FACE_ALIKE)):
+            return False
+        seen += looks
+    return True if seen else None
+
+
+def _eye_look(raw, drawn, at, apart):
+    """raw の点 at の周りの丸（半径は両目の間 apart の EYE_LOOK 倍）が、drawn の FACE_MOVED より近い所に、どれだけ同じ形であるか（0〜1）。
+    離れた所にしか無い・濃淡が弱くなった物は 0。raw のそこが平らで見比べられなければ None。
+    元の目が溶けていて、描き直しがそこに細部を足しただけの目（大きな形は同じ）は、同じ目とみる"""
+    import numpy as np
+    from scipy import ndimage, signal
+    radius, reach = apart * EYE_LOOK, max(2, round(apart * FACE_MOVED))
+    half = math.ceil(radius)
+    pad = 2 * half + reach
+    x, y = round(at[0]), round(at[1])
+    if not (0 <= x < raw.width and 0 <= y < raw.height):
+        return None
+
+    def patch(im):
+        a = np.asarray(im.convert("RGB").crop((x - pad, y - pad, x + pad + 1, y + pad + 1)), np.float32)
+        yy, xx = np.arange(y - pad, y + pad + 1), np.arange(x - pad, x + pad + 1)   # 絵の外は、縁の画素を延ばす
+        return a[np.clip(yy, 0, im.height - 1) - y + pad][:, np.clip(xx, 0, im.width - 1) - x + pad]
+
+    old, new = patch(raw), patch(drawn)
+    grid = np.mgrid[-half:half + 1, -half:half + 1]
+    weight = np.exp(-0.5 * ((grid[1] / (radius * 0.6)) ** 2 + (grid[0] / (radius * 0.5)) ** 2)) * (np.hypot(*grid) <= radius)
+    weight /= weight.sum()
+    near = slice(pad - half, pad + half + 1)
+    wide = slice(pad - half - reach, pad + half + reach + 1)
+
+    def alike(blur):
+        """一番似た所の、相関・離れ・強さの比（drawn ÷ raw）。平らなら None"""
+        a, b = (ndimage.gaussian_filter(v, (blur, blur, 0)) for v in (old, new))
+        a, b = a[near, near], b[wide, wide]
+        a = a - (a * weight[..., None]).sum((0, 1))
+        power = float((a * a * weight[..., None]).sum())
+        if power < EYE_FLAT ** 2:
+            return None
+        both = sum(signal.correlate(b[..., c], weight * a[..., c], "valid") for c in range(3))
+        spread = sum(signal.correlate(b[..., c] ** 2, weight, "valid") - signal.correlate(b[..., c], weight, "valid") ** 2 for c in range(3))
+        score = both / np.sqrt(power * np.maximum(spread, 1.0))
+        row, col = np.unravel_index(score.argmax(), score.shape)
+        return float(score[row, col]), math.hypot(row - reach, col - reach), math.sqrt(max(float(spread[row, col]), 0.0) / power)
+
+    got = alike(max(0.6, apart / 20))
+    if got is None:
+        return None
+    near_by = got[1] <= FACE_MOVED * apart and got[2] >= EYE_STRONG
+    if near_by and got[0] >= FACE_ALIKE:
+        return got[0]
+    fine = [float(np.sqrt((((v - ndimage.gaussian_filter(v, (apart / 8, apart / 8, 0)))[near, near] ** 2) * weight[..., None]).sum())) for v in (old, new)]
+    if fine[0] < EYE_MELTED * fine[1]:
+        rough = alike(apart / 5)
+        if rough is not None and rough[0] >= EYE_ROUGH and rough[1] <= FACE_MOVED * apart and 0.95 <= rough[2] <= 1.25:
+            return rough[0]
+    return got[0] if near_by else 0.0
 
 
 def _parts_missing(res) -> bool:
@@ -5565,6 +5648,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             shift = _face_moved(raw, new, before)
             if shift > FACE_MOVED:
                 worse.append(f"顔の位置（両目の間の {shift:.2f} 倍動いた）")
+            if all(k in before for k in ("left_eye", "right_eye")) and _eyes_kept(raw, new, before) is False:
+                worse.append("目")
             mouth = mouth_place.kept(raw, new, before, FACE_MOVED)
             if mouth is not None and mouth < MOUTH_KEPT:
                 worse.append("鼻と口の位置")
