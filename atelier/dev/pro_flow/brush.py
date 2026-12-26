@@ -21,8 +21,6 @@ from atelier.paint.replay_job import ReplayJob
 
 FAR = 16           # 描き足す所: 行き先との色の差がこれを超える画素（0〜255。私の推測）
 EARLY = 1.5        # 仕上げより前の工程で塗る所とみる違いの倍率（小さい違いは、次の工程が一緒に合わせる。同じ所を工程ごとに塗り直さない）
-TOP_UP = 2.0       # 描き足しで塗る所とみる違いの倍率（coats.plan の least）
-MARGIN = 3         # 描き足しの所を広げる幅（画素。違う 1 画素だけを点で打たない）
 SPOT = 12          # 残った所をまとめて 1 か所と数える近さ（画素）
 ROUTE = "dev"      # 工程の絵の印の route。この印の絵だけを窓がここへ渡す
 
@@ -30,9 +28,9 @@ ROUTE = "dev"      # 工程の絵の印の route。この印の絵だけを窓�
 class PatchJob(ReplayJob):
     """色の工程 1 つを、1 本に 1 色・濃さは筆圧で変わる筆で塗る頼み。画面でのたどり方と速さは ReplayJob のまま"""
 
-    def __init__(self, below, goal, existing, way, pace_x=None, times=None, least=1.0, near=None):
+    def __init__(self, below, goal, existing, way, pace_x=None, least=1.0, core=None):
         super().__init__(coats_seen(below, existing), goal, existing, below=below, pace_x=pace_x)
-        self.way, self.times, self.least, self.only = way, times, least, near
+        self.way, self.least, self.core = way, least, core
         self._patch = None
         self._whole = 0        # 塗る画素の数の見込み
         self._fresh = {}       # 塗っている途中の所の、まだ置いていない画素
@@ -42,8 +40,6 @@ class PatchJob(ReplayJob):
             w, h = self.before.size
             self.radius = max(2, round(min(w, h) / 15))
             below, goal = np.asarray(self.below), np.asarray(self.after)
-            if self.only is not None:   # 描き足しは、違いの残った所の中だけ
-                goal = np.where(self.only[..., None], goal, np.asarray(self.before))
             flows = {}
 
             def flow(r):
@@ -58,10 +54,11 @@ class PatchJob(ReplayJob):
                     raise _Closed
             pos = last = None
             self._whole = w * h * (1.3 if self.way == "cover" else 0.0)
-            for group in coats.plan(self.way, below, self.existing.copy(), goal, stop, self.times, self.least):
+            for group in coats.plan(self.way, below, self.existing.copy(), goal, stop, self.least, self.core):
                 if len(group) > 1 or self.way != "cover":
                     self._whole += sum(int((p.power > 0).sum()) for p in group)
-                for patch in carry.in_turn(group, pos):
+                group[:] = carry.in_turn(group, pos)   # 次の膜は、この順で塗ったあとの見え方から求める
+                for patch in group:
                     for event in carry.strokes(patch, (w, h), pos, last, flow, stop):
                         with self._room:
                             while not self._closed and len(self._events) - self._at >= self.AHEAD_MAX:
@@ -129,12 +126,22 @@ class Run:
         self.live: dict = {}     # 工程のレイヤー（種類 → レイヤー）
         self.report: list = []   # 工程ごとの {name, seconds, strokes, waited, topped, left, spots, mean, most}
         self.on_end = on_end
+        self.failed = 0
         self.goal = None         # 今の工程の行き先（RGB）
         self.began = time.monotonic()
 
     # ---- キャンバス ----
     def _index(self, layer):
-        return next((i for i, x in enumerate(self.window.canvas.layers) if x is layer), -1)
+        return next((i for i, x in enumerate(self.window.canvas.layers) if layer is not None and x.uid == layer.uid), -1)
+
+    def _follow(self):
+        """工程のレイヤーを、キャンバスにある実物に合わせる（元に戻してからやり直すと、同じレイヤーが別の実物になる）"""
+        here = {x.uid: x for x in self.window.canvas.layers}
+        moved = {k: here[x.uid] for k, x in self.live.items() if x.uid in here and here[x.uid] is not x}
+        if moved:
+            from atelier.paint import pro_guard
+            self.live.update(moved)
+            pro_guard.adopt(self.window.canvas, moved.values())   # 続きを描いてよいレイヤーとして、見張りにも覚え直させる
 
     def _pixels(self, layer):
         from atelier.app.window.image_convert import qimage_to_pil_rgba
@@ -151,6 +158,7 @@ class Run:
         window = self.window
         canvas = window.canvas
         self.began = time.monotonic()
+        self._follow()
         window._pro_layers = self.live   # 一時停止・下描きを隠す所など、窓の今の仕組みに工程のレイヤーを知らせる
         layer = window._tool_layer(stage.layer, self.live)
         canvas.rebuild()
@@ -219,11 +227,10 @@ class Run:
             if stage is not [s for s in self.stages if s.layer in pro.LINE_KINDS][-1]:
                 return None   # 終わりの線の工程より前は、上の工程が引き直す下地（線の細りやかすれを、短い線で重ねてなぞらない）
             return index, self._line_job(stage, pro.fit(stage.image, self.window.canvas.size_px()), self._pixels(layer))
-        from scipy import ndimage
-        near = ndimage.binary_dilation(far, np.ones((3, 3), bool), MARGIN)
+        # 違う画素を真ん中にして、まわりの小さい違いへ濃さを消しながら塗る（四角く切り取って合わせると、鈍い所の中に四角が見えた）
         return index, PatchJob(self._look(self.window.canvas.layers[index:]), Image.fromarray(self.goal), self._pixels(layer),
                                "light" if self.way == "light" else "film",
-                               tool_motion.stage_speed(stage.layer, 0), times=1, least=TOP_UP, near=near)
+                               tool_motion.stage_speed(stage.layer, 0), core=far)
 
     def _apart(self, stage, layer):
         """行き先と目に見えて違う画素（bool）と、画素ごとの差"""
@@ -255,6 +262,7 @@ class Run:
         window = self.window
         queue = window._tool_queue()
         queue.log.clear()
+        self.failed = len(queue.failures)   # この回より前の失敗を数えない
         self.halted, self.after = False, []
         queue.on_idle, queue.on_change = self._idle, self._changed
 
@@ -299,7 +307,16 @@ class Run:
 
     def can_go_on(self) -> bool:
         """止めた所から続けられるか（工程のレイヤーが全部キャンバスに残っている）"""
+        self._follow()
         return self.stopped() and not busy(self.window) and all(self._index(x) >= 0 for x in self.live.values())
+
+    def unfinished(self):
+        """描ききれなかった工程の {名前: 理由}（レイヤーを隠した・ロックしたなど）"""
+        got = {}
+        for why in self.window._tool_queue().failures[self.failed:]:
+            name, _kind, text = (why.split(": ", 2) + ["", ""])[:3]
+            got.setdefault(name, text or _kind)
+        return got
 
     def left(self):
         """描き足しても違いの残った工程の (名前, か所の数, 画素の数)"""

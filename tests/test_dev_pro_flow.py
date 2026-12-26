@@ -221,9 +221,9 @@ class Entry(unittest.TestCase):
 
 
 class Brush(unittest.TestCase):
-    def paint(self, way, below, goal, least=1.0):
+    def paint(self, way, below, goal, least=1.0, core=None):
         from atelier.dev.pro_flow import brush
-        job = brush.PatchJob(below, goal, np.zeros((*goal.size[::-1], 4), np.uint8), way, least=least)
+        job = brush.PatchJob(below, goal, np.zeros((*goal.size[::-1], 4), np.uint8), way, least=least, core=core)
         job.AHEAD_MAX = 10 ** 9
         job.begin()
         end = time.monotonic() + 120
@@ -293,6 +293,72 @@ class Brush(unittest.TestCase):
         self.assertLess(np.abs(d).max(2).mean(), 2.7)
         soft = ndimage.uniform_filter(d, (3, 3, 0))
         self.assertLess(max(np.abs(np.diff(soft, axis=0)).max(), np.abs(np.diff(soft, axis=1)).max()), 3)
+
+    def test_a_small_red_part_is_not_dulled_by_the_colors_around_it(self):
+        """違いの多くが青と黄の向きにある絵でも、小さい赤い布の色が鈍らない（決まった色の絵の具をそのまま重ねると、赤の向きがずれて
+        緑が 4 残った。その場所の違いに合わせて混ぜる）"""
+        from atelier.dev.pro_flow import coats
+        y, x = np.mgrid[0:160, 0:200].astype(np.float32)
+        now = np.stack([150 + x * 0.3, 150 + y * 0.2, 140 + 0 * x], -1)
+        goal = now + np.stack([8 * np.sin(x / 25), 8 * np.sin(x / 25), -14 * np.sin(x / 25)], -1)
+        cloth = np.s_[60:110, 70:130]
+        now[cloth] = (178, 22, 44)
+        goal[cloth] = (172, 8, 34)
+        now, goal = (Image.fromarray(np.round(a).astype(np.uint8)) for a in (now, goal))
+        job, _events = self.paint("glaze", now, goal)
+        d = (coats.seen(np.asarray(now), job._layer) - np.asarray(goal, np.float32))[62:108, 72:128]
+        self.assertLess(np.abs(d.mean((0, 1))).max(), 2)
+        self.assertLess(np.percentile(np.abs(d).max(2), 95), 4)
+
+    def test_top_up_mends_the_wrong_pixels_without_a_patch_outline(self):
+        """描き足しは、違う画素を残さず合わせ、そのまわりに切り貼りの縁を作らない（鈍い所を四角く直すと、直した四角が見えた）"""
+        from atelier.dev.pro_flow import brush, coats
+        goal = np.full((90, 120, 3), (170, 10, 36), np.uint8)
+        now = np.full((90, 120, 3), (176, 21, 42), np.uint8)
+        now[40:43, 50:54] = (178, 34, 46)
+        now[60, 90] = (178, 32, 46)
+        far = np.abs(now.astype(int) - goal).max(2) > brush.FAR
+        job, _events = self.paint("film", Image.fromarray(now), Image.fromarray(goal), core=far)
+        got = coats.seen(now, job._layer)
+        self.assertFalse((np.abs(got - goal).max(2) > brush.FAR).any())
+        change = np.abs(got - now).max(2)
+        change[far] = 0
+        step = max(np.abs(np.diff(change, axis=0))[45:58].max(), np.abs(np.diff(change, axis=1))[:, 58:85].max())
+        self.assertLess(step, 4)
+
+    def test_layers_are_followed_after_undo_and_a_locked_stage_is_told(self):
+        """止めて、元に戻してからやり直しても続きを描ける。レイヤーをロックされて描ききれなかった工程は、黙って出来たことにしない"""
+        from PySide6.QtWidgets import QApplication
+        from atelier.dev.pro_flow import brush, stages
+        from atelier.dev.pro_flow.stages_window import StagesWindow
+        from tests.test_brushtools import window
+        app = QApplication.instance() or QApplication([])
+        w = window()
+        w.closing_checked = True
+        self.addCleanup(w.close)
+        w.PRO_TOOL_THREADED = False
+        told = StagesWindow(w)
+        run = brush.draw(w, stages.build(picture().resize((80, 96)), person=False), told._drawn)
+        queue = w._pro_tool_queue
+
+        def go(until):
+            end = time.monotonic() + 200
+            while queue.active() and not until() and time.monotonic() < end:
+                queue.step(1 / 60)
+                if queue.wait_reason():
+                    time.sleep(0.002)
+        go(lambda: queue.current == "影" and queue.player.job._laid > 20)
+        w.stop()
+        app.processEvents()
+        w.canvas.undo()
+        self.assertFalse(run.can_go_on())
+        w.canvas.redo()
+        self.assertTrue(run.can_go_on())
+        run.live["影"].locked = True
+        brush.go_on(w)
+        go(lambda: False)
+        self.assertEqual(list(run.unfinished()), ["影"])
+        self.assertIn("描ききれなかった工程: 影", told.state.text())
 
     def test_window_paints_to_the_end_and_can_stop_go_on_and_undo(self):
         """窓の筆が構図ラフから仕上げまで描き、止めた所から続けられ、元に戻す 1 回で前の絵に戻る"""

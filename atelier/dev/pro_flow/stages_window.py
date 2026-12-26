@@ -247,8 +247,12 @@ class StagesWindow(QDialog):
         else:
             end = run.report[-1].get("spots") if run.report else None   # 終わりの工程の行き先が、元の絵そのもの
             text = "最後まで描きました" + (f"。元の絵と色の違う所が {len(end)} か所残っています" if end else "")
+        short = run.unfinished()
+        if short:
+            text = text.replace("最後まで描きました", "描き終わりました") + f"。描ききれなかった工程: {'・'.join(short)}"
         self.state.setText(text)
-        self.state.setToolTip("\n".join(f"{name}: 違いの残った所 {spots} か所（{px} 画素）" for name, spots, px in run.left()))
+        self.state.setToolTip("\n".join([f"{name}: {why}" for name, why in short.items()]
+                                        + [f"{name}: 違いの残った所 {spots} か所（{px} 画素）" for name, spots, px in run.left()]))
         self.parent().statusBar().showMessage(text, 10000)
         self._buttons()
 

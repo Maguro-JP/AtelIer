@@ -16,12 +16,15 @@ from atelier.paint import human_paint as hp
 
 LONG = 3.0        # この半径より太い筆だけ、長く塗る（これより細い所は、残りの形の真ん中に沿って塗る）
 PLAIN = 60        # この画素の数より狭い所は、太さを選ばず、残りの真ん中に沿って塗る
+NEXT = 3.0        # 太い筆の次の列の始まりが、筆の半径のこの倍より近ければ、筆を上げずに折り返す
+FIT = 0.05        # 太い筆を、塗る所の割合が筆の丸の中でこれ以上の所から始める（残りを細い筆に回すと、上げ下ろしが増えて長くかかる）
+KEEP = 0.05       # 太い筆のストロークを、塗る所の割合がこれを下回るまで伸ばす
 HOP = 6.0         # 同じ色の次の所が、この距離（画素）より近ければ、筆を上げずに続ける
 OTHER = 30.0      # 次の所を選ぶとき、違う色の所をこの距離（画素）だけ遠いとみる（色を替える回数を減らす）
 
 
 def in_turn(patches, pos=None):
-    """重ならない Patch を、今の筆の近くから順に塗る並び"""
+    """Patch を、今の筆の近くから順に塗る並び"""
     if len(patches) < 2:
         return list(patches)
     box = np.array([(p.left, p.top, p.left + p.area.shape[1] - 1, p.top + p.area.shape[0] - 1) for p in patches], np.float32)
@@ -57,7 +60,7 @@ def strokes(patch, size, pos, last, flow, stop=lambda: None):
     fine = hp.min_radius(w, h)
     here = None if pos is None else (pos[0] - ox, pos[1] - oy)
     down = last == patch.color and here is not None
-    for event in _paint(area, np.pad(patch.power, pad), broad, fine, here, down, lambda r: tuple(f[oy:oy + lh, ox:ox + lw] for f in flow(r)), stop):
+    for event in _paint(area, np.pad(patch.power, pad), patch.reach, broad, fine, here, down, lambda r: tuple(f[oy:oy + lh, ox:ox + lw] for f in flow(r)), stop):
         if event[0] == "lift":
             yield event
             continue
@@ -67,16 +70,17 @@ def strokes(patch, size, pos, last, flow, stop=lambda: None):
                [((a[0] + ox, a[1] + oy), (b[0] + ox, b[1] + oy), q) for a, b, q in caps], color)
 
 
-def _paint(left, power, broad, fine, pos, down, flow, stop):
-    """left（塗る面。塗った画素から False になる）を塗り切る運び。座標は切り出しの中"""
-    h, w = left.shape
+def _paint(area, power, reach, broad, fine, pos, down, flow, stop):
+    """area を筆の通ってよい面として、power のある画素を残らず塗る運び。座標は切り出しの中"""
+    h, w = area.shape
+    left = power > 0          # まだ塗っていない画素
     room = None
     ys, xs = np.nonzero(left)
-    if len(ys) >= PLAIN:
-        room = hp._inside_dist(left, broad)
+    if int(area.sum()) >= PLAIN:
+        room = hp._inside_dist(area, broad)
         if room.max() > LONG:
-            # 濃さの入り組む所ほど細い筆にする。太い筆が、指や目の形を一度に出さない
-            room = np.minimum(room, hp._detail_cap(np.repeat(power[..., None], 3, 2), broad, fine))
+            # 見え方の変わりの入り組む所ほど細い筆にする。太い筆が、指や目の形を一度に出さない
+            room = np.minimum(room, hp._detail_cap(np.repeat((power * reach)[..., None], 3, 2), broad, fine))
         most = float(room.max())
         for r in hp._ladder(broad, fine):   # 段はどの所でも同じにする（形の流れの計算を使い回す）
             if r > most:
@@ -84,25 +88,21 @@ def _paint(left, power, broad, fine, pos, down, flow, stop):
             if r <= LONG:
                 break
             stop()
-            for event in _long(left, r, room, flow(r), pos):
-                if event[0] == "lift":
-                    if down:
-                        down = False
-                        continue
-                else:
-                    pos = event[1][:2]
+            for event in _long(left, r, room, flow(r), pos, not down):
+                if event[0] == "move":
+                    pos, down = event[1][:2], True
                 yield event
-            down = False
         ys, xs = np.nonzero(left)
     yield from _rest(left, ys, xs, fine, max(fine, hp.MEND * broad), room, pos, down)
 
 
-def _long(left, r, room, flow, pos):
-    """半径 r の筆が収まる所を、形の流れに沿って長く塗る運び"""
+def _long(left, r, room, flow, pos, lift):
+    """半径 r の筆が収まる所を、形の流れに沿って長く塗る運び。lift は、始めに筆を上げて運ぶか。
+    隣の列へは筆を上げずに折り返す（列ごとに上げ下ろしすると、塗る時間の 4 分の 1 が上げ下ろしになった）"""
     h, w = left.shape
     fits = room >= r
     fit = hp._blur(left.astype(np.float32), max(1, int(round(r * 0.7))))
-    ys, xs = np.nonzero(left & fits & (fit >= hp.FIT))
+    ys, xs = np.nonzero(left & fits & (fit >= FIT))
     if not len(ys):
         return
     cell = max(1, int(round(r)))
@@ -120,8 +120,8 @@ def _long(left, r, room, flow, pos):
             continue
         # 流れの両方へ伸ばす（片方だけだと、後ろ半分へ戻る短い筆が要る）
         fx, fy = flow
-        one = hp._face_path(int(cx[j]), int(cy[j]), r, fits, fx, fy, w, h, fit, hp.KEEP, none)
-        two = hp._face_path(int(cx[j]), int(cy[j]), r, fits, -fx, -fy, w, h, fit, hp.KEEP, none)
+        one = hp._face_path(int(cx[j]), int(cy[j]), r, fits, fx, fy, w, h, fit, KEEP, none)
+        two = hp._face_path(int(cx[j]), int(cy[j]), r, fits, -fx, -fy, w, h, fit, KEEP, none)
         pts = two[:0:-1] + one
         if pos is not None and math.dist(pos, pts[-1]) < math.dist(pos, pts[0]):
             pts.reverse()
@@ -130,8 +130,10 @@ def _long(left, r, room, flow, pos):
             events.pop()
         if not any(len(e[2]) for e in events):
             continue
-        if pos is not None:
-            yield ("lift",)
+        if pos is None or lift or math.dist(pos, events[0][1][:2]) > NEXT * r:
+            if pos is not None:
+                yield ("lift",)
+            lift = False
         yield from events
         pos = events[-1][1][:2]
 

@@ -5,10 +5,10 @@
 ここでは本物の筆と同じく、1 本に 1 色のまま、置く濃さ（筆圧・穂先のにじみ）だけを場所で変える。今の見え方と行き先の間を通る色を 1 つ選べば、
 細い線の縁も、頬の赤みのぼけも、濃さの違いだけで出せる。
 
-- cover: 紙と下の絵を覆う絵の具。面ごとに 1 色で塗ってから、面の中の変化を、薄い色を重ねてぼかす
+- cover: 紙と下の絵を覆う絵の具。面ごとに 1 色で塗ってから、面の中の変化を、薄い膜を 1 回重ねてぼかす
 - light: 黒と白だけの膜（影・明暗。色みを変えない）
-- glaze: 絵全体の小さな違いを合わせる薄い色（仕上げと、下塗りのぼかし）。色みを 2 つの向きに分けて順に重ね、明るさは最後に黒と白で合わせる
-- film: 下を透かす色で、限られた所を塗る（細部・ハイライト・描き足し）。要る濃さが一番薄くて済む、端の色を使う
+- film: 色のある薄い膜（細部・ハイライト・描き足し）。絵の具は、その場所の違いに合う物を選ぶ
+- glaze: 仕上げ。film と同じ膜を、絵全体の小さな違いを合わせるのに使う
 
 どれも置くだけで、消す・戻す・薄くする操作は無い。値はどれも私の推測で、人物と室内の絵で見て決めた。
 """
@@ -21,28 +21,30 @@ import numpy as np
 W8 = np.array([0.299, 0.587, 0.114], np.float32)
 APART = 12.0       # cover: 隣の面と 1 色にまとめない、色の差（0〜255）。これより小さい違いは、上に重ねるぼかしが受け持つ
 SMALL = 1 / 1500   # cover: 1 つの面とみる広さ（絵の広さの割合）。これより狭い面ほど、差が大きくても隣とまとめる
-RIM = 3            # cover: まだ塗っていない隣の面へはみ出す幅（画素）。隣の面が上から塗る。面の間に紙の筋を残さない
-LEAST = 2.0        # 塗る所: ならした違いがこれを超える所（0〜255。これより小さい違いは目に見えない）
-GRAIN = 6.0        # 塗る所: 1 画素の違いがこれを超える所（絵の粒はこれより小さい）
+RIM = 1            # cover: まだ塗っていない隣の面へはみ出す幅（画素）。隣の面が上から塗る。面の間に紙の筋を残さない
 SPECK = 12         # 塗る所が、つながってこの画素の数より小さく、違いも SPECK_SEEN より小さければ塗らない（粒を点の筆で拾わない）
 SPECK_SEEN = 24.0
-TONES = 24         # film: 1 回の重ねで使う色の向きの数の上限（暗くする色と明るくする色のそれぞれ）
-NEAR_COLOR = 6.0   # film: 1 つの色で塗ってよい、残る違い（3 つの色の差の 2 乗の和の根。目に見えない大きさ）
-WORTH = 0.5        # film: 塗ったあとに残る違いが、塗る前のこの割合より大きい色は使わない（塗っても合わない色で済ませない）
-BIT = 20           # film: 同じ色の広がりがこの画素の数より小さければ、触れている隣の色で塗る
-SPARE = 2.2        # film: そのとき許す、残る違いの倍率
-JOIN = 2           # 塗る所の間の、この幅のすき間は、筆を上げずに通る（濃さ 0 で、何も置かない）
-COATS = {"cover": 0, "glaze": 1, "light": 1, "film": 2}   # film と light を重ねる回数の上限（cover と glaze は、薄い色を重ねたあとの回数）
-WASH = 1.0         # glaze: 塗る所のまわりで、ならした違いがこれを超える所まで続けて塗る（濃さが 0 へ消えるまで塗り、縁に段を作らない）
-WASH_FROM = 3.0    # glaze: 塗り始める所の、ならした違い
-WASH_POINT = 9.0   # glaze: 塗り始める所の、1 画素の違い
+SEEN = 1.0         # 膜: 見え方の変わりがこれより小さい画素には置かない（0〜255）
+POINT_SEEN = 12.0  # 1 色の広がりが SPECK より小さく、見え方の変わりもこれより小さければ置かない
+COATS = {"cover": 1, "light": 1, "film": 2, "glaze": 2}   # 膜を重ねる回数の上限（cover は、面を塗ったあとの回数）
+AGAIN = 1.5        # 膜の 2 回目で塗る所とみる違いの倍率（1 回目で合った所へ、もう一度筆を出さない）
+WASH = 1.0         # 塗る所のまわりで、ならした違いがこれを超える所まで続けて塗る（濃さが 0 へ消えるまで塗り、縁に段を作らない）
+WASH_FROM = 3.0    # 塗り始める所の、ならした違い（0〜255）
+WASH_POINT = 9.0   # 塗り始める所の、1 画素の違い
+WASH_REACH = 10    # 塗る所のまわりで、濃さを 0 へ消していく幅（画素。切れ目を見せない）
 BLUR = 0.5         # cover: 面の間をぼかすときの、塗る所とみる違いの倍率（なだらかな壁では、面の色の差が 3 しか無くても輪の形の段に見えた）
-WASH_REACH = 10    # glaze: 塗る所のまわりで、濃さを 0 へ消していく幅（画素。切れ目を見せない）
-PIGMENT = 180.0    # glaze: 灰色から色みの向きへ離れた、薄く重ねる絵の具の色
-
-AIMS = 8           # glaze: 目指す色を求める試しの回数
-AIM_STEP = 0.7     # glaze: 1 回の試しで、残った違いのうち目指す色へ足す割合
-AIM_OFF = 60.0     # glaze: 目指す色を行き先から離してよい幅
+PIGMENTS = (0, 64, 128, 191, 255)   # film: 絵の具を選ぶ、色の立方体の目盛り
+ALIKE = 6.0        # film: 絵の具を選ぶとき、外れをならす広さ（画素）
+OWN = 0.1          # film: そのとき、その画素だけの外れを足す割合
+HEAVY = 8.0        # film: 絵の具を選ぶとき、違いがこれより大きい画素も、この大きさの違いとして数える（0〜255）
+SKIP = 4           # film: 使う絵の具を選ぶとき、測る画素の間
+TONES = 40         # film: 1 回の膜で使う絵の具の数の上限（暗くする色と明るくする色のそれぞれ）
+TONE_WORTH = 0.0005 # film: 足しても外れがこの割合しか減らない絵の具は使わない
+MIX = 100          # film: 絵の具を混ぜ直す、続く所の広さの下限（画素）
+BROAD = 9          # film と light: 筆の通る面を、塗る所のまわりへ広げる幅（画素）
+MELT = 6.0         # film: 絵の具の替わり目で、濃さを入れ替える広さ（画素）
+MELT_LEAST = 0.15  # film: 受け持ちの割合がこれより小さい絵の具は置かない（同じ画素に、何色も重ねない）
+FITS = 8           # film: 替わり目で、画素に合う絵の具を選ぶ強さ
 
 
 @dataclass
@@ -53,6 +55,7 @@ class Patch:
     left: int              # 切り出しの左
     power: np.ndarray      # uint8 (h, w)
     area: np.ndarray       # bool (h, w)
+    reach: float = 1.0     # 濃さ 1 段（1/255）で画面の色が変わる大きさ（0〜1）。薄い膜は太い筆で置ける
 
 
 def lay(layer, at, color, power):
@@ -83,34 +86,27 @@ def way_of(image) -> str:
     return "cover" if (px[..., 3] == 255).all() else "film"
 
 
-def plan(way: str, below, layer, goal, stop=lambda: None, coats=None, least=1.0):
+def plan(way: str, below, layer, goal, stop=lambda: None, least=1.0, core=None):
     """below（下の見え方。uint8 の RGB）の上の layer（RGBA）を、重ねた見え方が goal になるまで塗る Patch の組を順に出す。
-    組の中の Patch は重ならないので、どの順に塗ってもよい。layer は、塗ったあとの画素に書き換える。
-    least は塗る所とみる違いの倍率（描き足しは大きくする）"""
+    組の中の Patch は、色の替わり目で少し重なる。受け取った側は、塗る順に組を並べ替えてよい（layer は、次の組を求めるときに、その順で
+    塗ったあとの画素に書き換える）。
+    least は塗る所とみる違いの倍率。core（bool）を渡せば、その画素を真ん中にして膜を 1 回だけ重ねる（描き足し）"""
     goal = np.asarray(goal, np.float32)
     flat = layer.reshape(-1, 4)
     if way == "cover" and layer[..., 3].min() < 255:   # 途中で止めた続きなら、まだ覆っていない所を含む面だけ
         for patch in _flat(layer, goal, stop):
             yield [patch]
-    if way in ("cover", "glaze"):
-        fine = BLUR if way == "cover" else least
-        tints = _tints(goal - seen(below, layer))
-        aim = _aim(seen(below, layer), goal, tints)
-        for tint in tints + [None]:
-            stop()
-            now = seen(below, layer)
-            got = _light(now, goal, fine) if tint is None else _tinted(now, aim, tint, fine)
-            _put(flat, layer.shape[1], got)
-            if got:
-                yield got
-    for k in range(COATS[way] if coats is None else coats):
+    fine = BLUR if way == "cover" else least
+    for k in range(COATS[way] if core is None else 1):
         stop()
         now = seen(below, layer)
-        got = _light(now, goal, least) if way == "light" else _film(now, goal, least * (2.0 if k or way == "glaze" else 1.0), stop)
+        got = _light(now, goal, fine, core) if way == "light" else _veil(now, goal, fine * (AGAIN if k else 1.0), stop, core)
+        if core is not None:   # 違う画素に掛からない小さな端切れは、点の筆で拾わない
+            got = [p for p in got if (p.power > 0).sum() >= SPECK or core[p.top:p.top + p.power.shape[0], p.left:p.left + p.power.shape[1]][p.power > 0].any()]
         if not got:
             break
-        _put(flat, layer.shape[1], got)
         yield got
+        _put(flat, layer.shape[1], got)
 
 
 def _put(flat, width, patches):
@@ -202,229 +198,179 @@ def _turns(size, middle, boxes):
 
 
 # ---- 薄い色を重ねる ----
-def _needed(d, least):
-    """塗る所（bool）。d は行き先と今の見え方の差"""
-    from scipy import ndimage
-    soft = np.abs(ndimage.uniform_filter(d, (3, 3, 0))).max(2)
-    big = np.abs(d).max(2)
-    need = (soft > LEAST * least) | (big > GRAIN * least)
-    lab, n = ndimage.label(need, np.ones((3, 3)))
-    if n:
-        size = np.bincount(lab.ravel(), minlength=n + 1)
-        most = ndimage.maximum(big, lab, np.arange(n + 1))
-        drop = (size < SPECK) & (most < SPECK_SEEN)
-        drop[0] = True
-        need = ~drop[lab]
-    return need
-
-
-def _washed(v, least):
-    """続けて塗る所の割合（0〜1）。v は片側の違い（0 以上）。はっきり違う所は 1 で、そのまわりは離れるほど 0 へ消える"""
+def _washed(v, least, core=None):
+    """続けて塗る所の割合（0〜1）。v は違いの大きさ（0 以上）。はっきり違う所は 1 で、そのまわりは離れるほど 0 へ消える。
+    core を渡せば、その画素を塗り始める所にする（描き足し）"""
     from scipy import ndimage
     soft = ndimage.uniform_filter(v, 3)
-    core = (soft > WASH_FROM * least) | (v > WASH_POINT * least)
-    lab, n = ndimage.label(core, np.ones((3, 3)))
-    if not n:
+    if core is None:
+        core = (soft > WASH_FROM * least) | (v > WASH_POINT * least)
+        lab, n = ndimage.label(core, np.ones((3, 3)))
+        few = (np.bincount(lab.ravel(), minlength=n + 1) < SPECK / least ** 3) & (ndimage.maximum(v, lab, np.arange(n + 1)) < SPECK_SEEN)
+        few[0] = True
+        core = ~few[lab]
+    if not core.any():
         return core.astype(np.float32)
-    few = (np.bincount(lab.ravel(), minlength=n + 1) < SPECK / least ** 3) & (ndimage.maximum(v, lab, np.arange(n + 1)) < SPECK_SEEN)
-    few[0] = True
-    core = ~few[lab]
     far = ndimage.distance_transform_edt(~core)
-    return np.where(soft > WASH * least, np.clip(1 - far / (WASH_REACH + 1), 0, 1), core).astype(np.float32) * (v > 0)
+    return np.where(soft > WASH * min(least, 1.0), np.clip(1 - far / (WASH_REACH + 1), 0, 1), core).astype(np.float32) * (v > 0)
 
 
-def _tints(d):
-    """違い d の色み（明るさを除いた向き）を分ける 2 つの向き。違いの一番多い向きと、それに直角の向き"""
-    c = (d - d.mean(2, keepdims=True)).reshape(-1, 3)
-    c = c[np.abs(c).max(1) > LEAST]
-    if len(c) < 100:
-        return []
-    _size, ways = np.linalg.eigh(c.T @ c)
-    return [ways[:, 2].astype(np.float32), ways[:, 1].astype(np.float32)]
-
-
-def _pigment(way):
-    return np.clip(np.round(128 + way * PIGMENT), 0, 255).astype(np.float32)
-
-
-def _strength(now, goal, way):
-    """way の向きの色みを合わせる濃さ（0〜1）と、その向きの違い（0 以上）"""
-    d = goal - now
-    v = np.maximum((d - d.mean(2, keepdims=True)) @ way, 0)
-    to = _pigment(way) - now
-    return np.clip(v / np.maximum((to - to.mean(2, keepdims=True)) @ way, 30.0), 0, 1), v
-
-
-def _aim(now, goal, tints):
-    """色みの 2 回が目指す色。終わりに黒と白を重ねると鮮やかさが縮むので、縮んだあとで goal になる色を、重ねる順のとおりに試して求める
-    （goal をそのまま目指すと、赤い布が元の絵より鈍くなった）"""
-    aim = best = goal.copy()
-    low = np.full(goal.shape[:2], np.inf, np.float32)
-    for _ in range(AIMS if tints else 0):
-        x = now
-        for tint in tints:
-            for way in (tint, -tint):
-                x = x + _strength(x, aim, way)[0][..., None] * (_pigment(way) - x)
-        have, want = x @ W8, goal @ W8
-        x = np.where((want < have)[..., None], x * (want / np.maximum(have, 1))[..., None],
-                     x + ((want - have) / np.maximum(255 - have, 1))[..., None] * (255 - x))
-        miss = np.abs(goal - x).max(2)   # 濃さが頭打ちの所では行き過ぎて戻らないので、画素ごとに一番近かった回を使う
-        best = np.where((miss < low)[..., None], aim, best)
-        low = np.minimum(miss, low)
-        aim = np.clip(aim + AIM_STEP * (goal - x), goal - AIM_OFF, goal + AIM_OFF)
-    return best.astype(np.float32)
-
-
-def _tinted(now, goal, tint, least):
-    """色みを tint の向きだけ合わせる薄い色。明るさのずれは、最後の黒と白が合わせる。
-    向きの両側で濃さが 0 へ消えるので、色の境に段ができない（画素ごとに一番近い色を選ぶと、なだらかな壁に色の斑が残った）"""
-    out = []
-    for way in (tint, -tint):
-        share, v = _strength(now, goal, way)
-        power = np.round(_washed(v, least) * share * 255).astype(np.uint8)
-        out += _pieces(np.where(power > 0, 0, -1), [tuple(int(q) for q in _pigment(way))], power)
-    return out
-
-
-def _light(now, goal, least):
+def _light(now, goal, least, core=None):
     """黒と白の膜。暗くする所は黒、明るくする所は白で、濃さだけを明るさに合わせる"""
     have, want = now @ W8, goal @ W8
     out = []
     for dark in (True, False):
-        part = _washed(np.maximum(have - want if dark else want - have, 0), least)
+        part = _washed(np.maximum(have - want if dark else want - have, 0), least, core)
         share = 1 - want / np.maximum(have, 1) if dark else (want - have) / np.maximum(255 - have, 1)
         power = np.round(np.clip(share, 0, 1) * part * 255)
-        out += _pieces(np.zeros(power.shape, np.int32) - (power == 0), [(0, 0, 0) if dark else (255, 255, 255)], power.astype(np.uint8))
+        out += _pieces((0, 0, 0) if dark else (255, 255, 255), power, np.abs(have - want) * part, points=core is not None)
     return out
 
 
-def _film(now, goal, least, stop):
-    """薄い色。暗くする所と明るくする所を分け、それぞれ色の向きを TONES までにまとめ、隣どうしは同じ色を使う。
-    濃さは、今の見え方から色へ向かう道の上で、行き先に一番近い所まで"""
-    d = goal - now
-    need = _needed(d, least)
-    if not need.any():
-        return []
-    h, w = need.shape
+def _pigments():
+    """選べる絵の具。0〜255 の色の立方体の、面の上に並べた色。今の見え方から遠い色ほど薄く置けて、下が透ける"""
+    grid = np.stack(np.meshgrid(*[PIGMENTS] * 3, indexing="ij"), -1).reshape(-1, 3)
+    return grid[((grid == 0) | (grid == 255)).any(1)].astype(np.float32)
+
+
+def _veil(now, goal, least, stop, core=None):
+    """色のある薄い膜。1 つの画素には 1 色だけを、行き先に一番近くなる濃さで置く。
+    絵の具は、まわりとならした外れが一番小さい物を場所ごとに選ぶので、色の替わる所が細切れにならない。替わり目では、両側の色の濃さを
+    だんだんに入れ替える（段を見せない）。色みを絵全体で 2 つの向きに分けて順に重ねると、赤い布のような隅の色が合わずに鈍った"""
     from scipy import ndimage
-    lum = ndimage.uniform_filter(d @ W8, 5)   # 明暗は、まわりとならして分ける（色みだけが違う布で、1 画素ごとに明と暗へ割れて粒になるのを防ぐ）
+    d = goal - now
+    wash = _washed(np.abs(d).max(2), least, core)
+    if not wash.any():
+        return []
+    d *= wash[..., None]
+    lum = ndimage.uniform_filter(d @ W8, 5)   # 明暗は、まわりとならして分ける（1 画素ごとに明と暗へ割れて粒になるのを防ぐ）
     out = []
-    rng = np.random.default_rng(5)
     for dark in (True, False):
-        stop()
-        side = need & ((lum < 0) if dark else (lum >= 0))
+        side = (wash > 0) & ((lum < 0) if dark else (lum >= 0))
         if not side.any():
             continue
-        v = d[side]
-        long = np.sqrt((v * v).sum(1))
-        u = v / np.maximum(long, 1e-6)[:, None]
-        ways = _ways(u, long, rng)
-        full = (d * d).sum(2)
-        miss = np.stack([full - np.maximum(d @ way, 0) ** 2 for way in ways])   # その色で塗っても残る違い（2 乗）
-        miss[:, ~side] = np.inf
-        stop()
-        pick = _shared(miss, side, np.minimum((NEAR_COLOR * least) ** 2, np.maximum(full * WORTH ** 2, LEAST ** 2)))
-        stop()
-        label = np.where(side, pick, -1)
-        colors, power = [], np.zeros((h, w), np.float32)
-        for k, way in enumerate(ways):
-            m = label == k
-            if not m.any():
-                colors.append((0, 0, 0))
-                continue
-            c = _end_color(now[m], way, d[m])
-            colors.append(tuple(int(q) for q in c))
-            to = c - now[m]
-            power[m] = np.clip((d[m] * to).sum(1) / np.maximum((to * to).sum(1), 1.0), 0, 1)
-        power = np.round(power * 255).astype(np.uint8)
-        out += _pieces(label, colors, power)
+        rows, cols = np.nonzero(side.any(1))[0], np.nonzero(side.any(0))[0]
+        cut = np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+        out += _one_side(now[cut], d[cut], side[cut], (rows[0], cols[0]), stop, core is not None)
     return out
 
 
-def _shared(miss, side, fine):
-    """画素ごとの色の番号。1 つの色で、残る違い（2 乗）が fine（画素ごと）までで塗れる所が一番広い色から順に取る。余った狭いかけらは、触れている隣の色に入れる
-    （画素ごとに一番近い色を選ぶと、縁に沿って色が数画素ごとに替わり、短い筆が何万本も出た）"""
+def _one_side(now, d, side, at, stop, points):
     from scipy import ndimage
-    pick = np.full(side.shape, -1, np.int32)
-    fits = miss <= fine
-    left = side.copy()
-    weight = np.minimum(np.where(side, miss.max(0, where=np.isfinite(miss), initial=0), 0), 40.0 ** 2) + 1
-    for _ in range(len(miss)):
-        gain = [(weight * (f & left)).sum() for f in fits]
-        k = int(np.argmax(gain))
-        if gain[k] <= 0:
-            break
-        take = fits[k] & left
-        pick[take] = k
-        left &= ~take
-    rest = left
-    pick[rest] = np.argmin(miss[:, rest], 0)
-    for _ in range(2):
-        small = np.zeros(side.shape, bool)
-        for k in range(len(miss)):
-            lab, n = ndimage.label(pick == k, np.ones((3, 3)))
-            if n:
-                few = np.bincount(lab.ravel(), minlength=n + 1) < BIT
-                few[0] = False
-                small |= few[lab]
-        if not small.any():
-            break
-        best = np.where(small, np.take_along_axis(miss, np.maximum(pick, 0)[None], 0)[0], 0)
-        limit = np.maximum(SPARE ** 2 * fine, best)
-        new, low = pick.copy(), np.full(side.shape, np.inf)
-        keep = (pick >= 0) & ~small
-        for k in range(len(miss)):
-            beside = ndimage.binary_dilation((pick == k) & keep, np.ones((3, 3)), 2) & small & (miss[k] <= limit) & (miss[k] < low)
-            new[beside], low[beside] = k, miss[k][beside]
-        pick = new
-    return pick
-
-
-def _ways(u, long, rng):
-    """塗る所の色の向き（単位の向き）を TONES までにまとめる。違いの大きい所の向きほど重くみる"""
-    some = rng.choice(len(u), min(len(u), 30000), replace=False, p=None)
-    x, weight = u[some], np.minimum(long[some], 80.0) ** 2
-    centers = [x[np.argmax(weight)]]
-    far = ((x - centers[0]) ** 2).sum(1)
-    for _ in range(TONES - 1):
-        p = far * weight
-        if p.sum() <= 0 or np.sqrt((p.sum() / weight.sum())) < 0.03:
-            break
-        centers.append(x[rng.choice(len(x), p=p / p.sum())])
-        far = np.minimum(far, ((x - centers[-1]) ** 2).sum(1))
-    c = np.array(centers)
-    for _ in range(10):
-        near = np.argmax(x @ c.T, 1)
-        for k in range(len(c)):
-            m = near == k
-            if m.any():
-                v = (x[m] * weight[m, None]).sum(0)
-                c[k] = v / max(1e-6, np.linalg.norm(v))
-    return c.astype(np.float32)
-
-
-def _end_color(now, way, d):
-    """今の見え方の真ん中から way の向きへ進んだ、0〜255 の端の色。端の色ほど薄く置けて、下が透ける"""
-    middle = np.average(now, axis=0, weights=(d * d).sum(1) + 1e-3)
-    room = np.where(way > 1e-4, (255 - middle) / np.maximum(way, 1e-4), np.where(way < -1e-4, -middle / np.minimum(way, -1e-4), np.inf))
-    reach = max(float(room.min()), float(np.percentile(np.sqrt((d * d).sum(1)), 99)))   # 端が近くても、一番違う所へ届く色にする
-    return np.clip(np.round(middle + way * reach), 0, 255).astype(np.float32)
-
-
-def _pieces(label, colors, power):
-    """色の番号 label（-1 は塗らない）を、JOIN までのすき間をつないだ広がりごとの Patch にする"""
-    from scipy import ndimage
-    out = []
-    h, w = label.shape
-    box = np.ones((3, 3), bool)
-    for k, color in enumerate(colors):
-        m = (label == k) & (power > 0)
-        if not m.any():
+    colors, pick = _mixed(*_palette(now, d, side, stop), now, d, stop)
+    # 色ごとの受け持ちを、にじんだ境で分ける。にじむ先でも、その画素に合わない色は置かない（物の縁に、隣の物の色がにじんで出る）
+    full = np.maximum((d * d).sum(2), 1e-6)
+    whole, some = np.full(side.shape, 1e-6, np.float32), []
+    r = int(np.ceil(2 * MELT))
+    for k, box in enumerate(ndimage.find_objects(pick + 1)):
+        if box is None:
             continue
-        area = np.pad(m, JOIN + 1)
-        area = ndimage.binary_erosion(ndimage.binary_dilation(area, box, JOIN), box, JOIN)[JOIN + 1:-JOIN - 1, JOIN + 1:-JOIN - 1] | m
-        lab, _n = ndimage.label(area, box)
+        cut = tuple(slice(max(0, b.start - r), min(n, b.stop + r)) for b, n in zip(box, side.shape))
+        to = colors[k] - now[cut]
+        got, long = (d[cut] * to).sum(2), np.maximum((to * to).sum(2), 1.0)
+        a = np.clip(got / long, 0, 1)
+        fit = np.clip((2 * a * got - a * a * long) / full[cut], 0, 1)   # 塗ると減る違いの割合（1 なら、ぴったり合う）
+        part = (ndimage.gaussian_filter((pick[cut] == k).astype(np.float32), MELT, truncate=2.0) * fit ** FITS * side[cut]).astype(np.float32)
+        whole[cut] += part
+        some.append((k, cut, part, a.astype(np.float32), np.abs(to).max(2)))
+    # 1 つの画素に置くのは、受け持ちの大きい 2 色まで。残りで分け直す
+    first, second = np.zeros(side.shape, np.float32), np.zeros(side.shape, np.float32)
+    for _k, cut, part, _a, _far in some:
+        second[cut] = np.maximum(second[cut], np.minimum(first[cut], part))
+        first[cut] = np.maximum(first[cut], part)
+    left = np.full(side.shape, 1e-6, np.float32)
+    for _k, cut, part, _a, _far in some:
+        part[(part < MELT_LEAST * whole[cut]) | (part < second[cut])] = 0
+        left[cut] += part
+    out = []
+    for k, cut, part, a, far in some:
+        stop()
+        a = a * part / left[cut]
+        out += _pieces(colors[k], np.round(a * 255).astype(np.uint8), far * a, (cut[0].start + at[0], cut[1].start + at[1]), points)
+    return out
+
+
+def _palette(now, d, side, stop):
+    """使う絵の具と、画素ごとの絵の具の番号（塗らない画素は -1）。絵の具は、外れが一番減る物から順に、減りが小さくなるまで選ぶ"""
+    colors = _pigments()
+    k = SKIP if side[::SKIP, ::SKIP].any() else 1
+    some = np.s_[::k, ::k]   # 使う絵の具を選ぶのは、とびとびの画素で足りる
+    miss, most = _misses(colors, now[some], d[some], side[some], ALIKE / k, stop)
+    use, best = [], np.full(miss.shape[1], np.inf, np.float32)
+    for _ in range(min(TONES, len(colors))):
+        total = np.minimum(miss, best).sum(1)
+        k = int(np.argmin(total))
+        if use and best.sum() - total[k] < TONE_WORTH * most:
+            break
+        use.append(k)
+        best = np.minimum(best, miss[k])
+    pick = np.full(side.shape, -1, np.int32)
+    pick[side] = np.argmin(_misses(colors[use], now, d, side, ALIKE, stop)[0], 0)
+    return colors[use], pick
+
+
+def _mixed(colors, pick, now, d, stop):
+    """広く続く所ごとに、絵の具をその場所の違いの向きに合わせて混ぜ直す（目盛りの色のままだと、鮮やかな赤のように色の立方体の面に
+    近い所で向きがずれ、色が鈍る）。合わせても外れが減らない所は、選んだ絵の具のまま"""
+    from scipy import ndimage
+    pick, colors = pick.copy(), list(colors)
+    for k in range(len(colors)):
+        stop()
+        lab, n = ndimage.label(pick == k)
+        size = np.bincount(lab.ravel(), minlength=n + 1)
         for i, cut in enumerate(ndimage.find_objects(lab), 1):
-            mine = lab[cut] == i
-            out.append(Patch(color, cut[0].start, cut[1].start, np.where(mine & m[cut], power[cut], 0).astype(np.uint8), mine))
+            if size[i] < MIX:
+                continue
+            m = lab[cut] == i
+            x, e = now[cut][m], d[cut][m]
+            mean = (e * np.sqrt((e * e).sum(1, keepdims=True))).mean(0)
+            mean /= max(1e-6, float(np.sqrt((mean * mean).sum())))
+            middle = x.mean(0)
+            room = np.where(mean > 1e-4, (255 - middle) / np.maximum(mean, 1e-4), np.where(mean < -1e-4, -middle / np.minimum(mean, -1e-4), np.inf))
+            c = np.round(np.clip(middle + mean * max(float(room.min()), 1.3 * float(np.percentile(np.abs(e @ mean), 99))), 0, 255)).astype(np.float32)
+            if _off(c, x, e).sum() < _off(colors[k], x, e).sum():
+                pick[cut][m] = len(colors)
+                colors.append(c)
+    return np.array(colors, np.float32), pick
+
+
+def _off(c, now, d):
+    """c を一番合う濃さで置いたあとに残る違い（2 乗）"""
+    to = c - now
+    got, long = (d * to).sum(-1), np.maximum((to * to).sum(-1), 1.0)
+    a = np.clip(got / long, 0, 1)
+    return np.maximum((d * d).sum(-1) - 2 * a * got + a * a * long, 0)
+
+
+def _misses(colors, now, d, side, alike, stop):
+    """絵の具ごと・画素ごと（side の中）の外れと、何も塗らないときの外れの和。外れは、まわりとならした物に、その画素だけの物を少し足す。
+    違いの大きい縁の画素だけで絵の具が決まると、小さい違いの続く壁や手のひらの色みが漏れるので、ならす外れは HEAVY で頭打ちにする"""
+    from scipy import ndimage
+    full = (d * d).sum(2)
+    weight = np.minimum(1.0, HEAVY ** 2 / np.maximum(full, 1e-6)) * side
+    out = np.empty((len(colors), int(side.sum())), np.float32)
+    for k, c in enumerate(colors):
+        stop()
+        off = _off(c, now, d)
+        out[k] = (ndimage.gaussian_filter((off * weight).astype(np.float32), alike, truncate=2.5) + OWN * off)[side]
+    return out, max(1e-6, float((full * weight).sum() + OWN * full[side].sum()))
+
+
+def _pieces(color, power, change, at=(0, 0), points=False):
+    """薄い膜 1 色を、つながった広がりごとの Patch にする。change は見え方の変わる大きさ（画素ごと。0〜255）。
+    筆の通る面は、塗る所のまわりへ BROAD だけ広げる（濃さ 0 の所には何も置かないので、薄い膜を太い筆で一続きに置ける）。
+    points なら、小さい所も置く（描き足し）"""
+    from scipy import ndimage
+    power = np.where(change < SEEN, 0, power)
+    if not power.any():
+        return []
+    out = []
+    lab, _n = ndimage.label(ndimage.distance_transform_edt(power == 0) <= BROAD, np.ones((3, 3)))
+    for i, cut in enumerate(ndimage.find_objects(lab), 1):
+        area = lab[cut] == i
+        mine = np.where(area, power[cut], 0).astype(np.uint8)
+        view = float((change[cut] * area).max())
+        if not points and (mine > 0).sum() < SPECK and view < POINT_SEEN:
+            continue   # 目に見えない違いを、点の筆で拾わない
+        out.append(Patch(tuple(int(q) for q in color), cut[0].start + at[0], cut[1].start + at[1], mine, area, view / max(1, int(mine.max()))))
     return out
