@@ -297,7 +297,7 @@ FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
 LIFT = 0.3            # 小さい顔の描き込み: 顔と髪の囲みの中を、頼みの言葉で描き直す強さ。本物の模型の 3 枚で、0.3 は同じ顔のまま瞳とまぶたが整い、
                       # 0.4 は 1 枚で目と鼻が両目の間の 0.28 動き、0.5 は顔の向きがずれた
-DRAW_IN = (0.3, 0.2)   # 細部の描き込み: 囲みの中を、頼みの言葉で描き直す強さ。強い方から。本物の模型の絵で、0.45 は服と部屋の形が動き、0.3 は形のまま整った
+DRAW_IN = ((0.3, 0.25), (0.2, 0.4))   # 細部の描き込み: 囲みの中を描き直す（強さ, 歩みの途中で足す揺らぎ）。描き込める物を採れなければ次を試す。本物の模型の 8 題材で、揺らぎ 0 は岩肌と編み目が薄くなり、0.5 は四角いまだらになり、強さ 0.45 は服と看板の形が動いた
 DRAW_PIECES = 8       # 細部の描き込み: 1 つずつ測り直す、大きい囲みの数（残りの小さい囲みはまとめて測る。私の推測）
 LIFT_LEAST = 256      # 小さい顔の描き込み: 短い辺がこれより小さい絵には掛けない（模型の升目が 32 個に満たず、描き込む細部が入らない。私の推測）
 LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
@@ -2089,7 +2089,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 今の元の絵から測った線を先に画面へ渡し、筆が引いている間に、裏で元の絵を直す。直した所の線は follow_atari が引き直す。
             # 前は裏の直しが全部済むまで 1 本も引かず、手 1 か所と顔で画面の筆が 2 時間近く止まった（B-563）
             follow_atari(first=True)
-            for settle in (settle_background, settle_limbs, settle_things, settle_base, settle_face):   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ進み、最後に小さい顔を描き込む
+            for settle in (settle_background, settle_limbs, settle_things, settle_base, settle_face, settle_detail):   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ進み、小さい顔を描き込み、最後に細部を用意する
                 base_repairs += settle()
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
@@ -3471,49 +3471,47 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None, "描き足すと前の絵より汚れるので、描き足した絵は採りません"
         return out, ""
 
-    def draw_in(raw):
-        """細部の描き込み: 元の絵の、もう形のある所（髪・布・金具・床・葉など）の囲みの中だけを、模型に頼みの言葉だけで弱く描き直させ、
-        良くなった所だけを採る（detail_draw）。返すのは (描き込んだ元の絵, 採った画素の数, 採らなかった訳)。
-        下塗りは元の絵の色を写すので、元の絵と比べて足りない物を探しても、足す細部は見つからない（B-810）。
-        顔と手は前の工程で形を直し終えた物なので描き込まない。元の絵 1 枚に 1 回だけ描かせ、細部へ戻った回は同じ結果を使う"""
+    def settle_detail():
+        """アタリの仕事の最後: 裏で、直し終えた元の絵の、もう形のある所（髪・布・金具・床・葉など）の囲みの中だけを、頼みの言葉で弱く
+        描き直し、良くなった所だけを採った絵を用意する（detail_draw）。返すのは 0（アタリの線はここでは変わらない）。
+        描き込んだ分は、細部の工程まで元の絵に入れずに取っておき、細部の工程が画面に描く（d_detail）。下塗りは元の絵の色を写すので、
+        描き込みを初めから元の絵に入れると、細部の工程で足す物がまた無くなる（B-810）。模型を呼ぶのは土台作りの間だけにする決まりなので、
+        細部の工程では呼ばない。顔と手は前の仕事で形を直し終えた物なので描き込まない"""
         from atelier.ai import detail_draw
-        kept = memo.get("detail_drawn")
-        if kept is not None and any(raw is im or raw.tobytes() == im.tobytes() for im in kept[:2]):
-            return (kept[1], kept[2], "")
-        if not can_fix or not hasattr(painter, "redraw"):
-            return raw, 0, "この模型は囲みの中だけを描き直せないので、描き込みはありません"
+        base = st.get("base") or {}
+        raw = base.get("image")
+        if raw is None or base.get("detail_tried") or min(raw.size) < LIFT_LEAST or not can_fix or not hasattr(painter, "redraw"):
+            return 0
+        st["base"] = {**base, "detail_tried": True}   # 1 枚の元の絵に 1 回だけ（止めて続けたときも重ねて掛けない）
         hold = []
-        if (st.get("base") or {}).get("kind") in ("person", "face"):
+        if base.get("kind") in ("person", "face"):
             parts = hands_of(raw, st.get("base_tags"))
             hold = [tuple(h["box"]) for key in ("hands", "faces") for h in parts.get(key) or [] if h.get("box")]
             face = pt.face_box(base_points(raw))
             hold += [tuple(face)] if face else []
         mask = detail_draw.area(raw, hold, off=[m for m in (st.get("removed"), st.get("mended")) if m is not None])
         if mask is None:
-            return raw, 0, "描き込める所（髪・布・床など、形のある所）が見つかりませんでした"
-        say("細部を、髪・布・物の囲みの中だけ描き込んでいます（顔と手は前の絵のまま）")
-        words = phase_prompt(names.index("細部"))
-        tell(words)
-        new, why = raw, ""
-        for strength in DRAW_IN:   # 形が保てなければ、もっと弱く描き直す
-            drawn = painter.redraw(words, st["seed"] + 811, raw, mask, strength=strength, clean=True,
+            st["detail_why"] = "描き込める所（髪・布・床など、形のある所）が見つかりませんでした"
+            return 0
+        say("アタリ: 髪・布・物の細部を裏で描き込んでいます（顔と手は前の絵のまま。細部の工程で描きます）")
+        tell(st["prompt"])
+        for strength, grit in DRAW_IN:
+            drawn = painter.redraw(st["prompt"], st["seed"] + 811, raw, mask, strength=strength, clean=True, grit=grit,
                                    on_step=tell_steps(f"細部の描き込み、強さ {strength}"))
             stop()
-            if drawn is None:
-                return raw, 0, "模型が描き込んだ絵を返しませんでした"
             drawn = detail_draw.join(raw, drawn.resize(raw.size) if drawn.size != raw.size else drawn, mask)
-            new, why = settle_details(raw, drawn, mask)
+            new, st["detail_why"] = settle_details(raw, drawn, mask)
             if new is not raw:
+                st["detail_drawn"] = (raw, new)
                 break
-        px = 0 if new is raw else diff_px(raw, new)
-        memo["detail_drawn"] = (raw, new, px)
-        return new, px, why
+        return 0
 
     def settle_details(raw, drawn, mask):
         """描き込んだ絵を、離れた囲みごとに丸ごと採る。頼んだ物が読めなくなった・頼んでいない物が増えた・汚れたときは、囲みを
         1 つずつ測り直し、悪くした囲みだけを捨てる（1 か所の崩れで、ほかの良い描き込みまで捨てない）。返すのは (絵, 採らなかった訳)"""
         from PIL import ImageChops
         from atelier.ai import detail_draw
+        drawn = pd.without_new_spots(raw, drawn)   # 新しく出た孤立した斑点だけは、前の絵の画素のまま
         parts = detail_draw.pieces(raw, drawn, mask)
         if not parts:
             return raw, "描き込みで形が前の絵から変わったので、採りません"
@@ -3624,12 +3622,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # Candidate marks are ordered by support in the reference.
                 # Retry with fewer strokes before committing any of them.
                 strokes = strokes[:len(strokes) // 2]
-            px, why = 0, ""
-            if raw is not None and not retry:
-                new, px, why = draw_in(raw)
+            px, why, pair = 0, st.get("detail_why") or "", st.get("detail_drawn")
+            if raw is not None and pair and not retry:
+                before, after = pair   # アタリで裏に用意した描き込み（settle_detail）
+                now = detail_draw.unmoved(before, raw)   # アタリのあとに元の絵を直した所は、直した絵のまま（直す前の描き込みを重ねない）
+                new = _inside(after, raw, now)
+                px = diff_px(raw, new)
                 if px:
+                    out = detail_draw.carry(before, after, out, now)
                     # 元の絵にも描き込みを入れる。影・明暗・ハイライト・仕上げは元の絵を手本にするので、入れないと描き込みを元へ戻す
-                    out = detail_draw.carry(raw, new, out)
                     strokes = []   # 描き込みは筆 1 本ずつの記録ではない。窓は工程の絵を手本に細部のレイヤーを筆で塗る
                     put_base(new)
                     if on_base is not None:
@@ -3638,7 +3639,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             st["detail_entry"] = img   # 汚れの見張りの基準は、この工程の入り口の絵
             st["detail_redrawn"] = bool(px)
             return {"image": out, "shown": out, "strokes": strokes if drawn else [],
-                    "words": [phase_prompt(names.index("細部"))] if px else [],
                     "numbers": {"detail_strokes": len(strokes) if drawn else 0, "detail_px": px}, "gate": False,
                     "idle": None if drawn else (why or "形に沿って描き足せる細部が見つかりませんでした")}
         out, why = detail_pass(img, st["seed"] + v * 1000)

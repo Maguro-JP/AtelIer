@@ -31,7 +31,7 @@ def richer(image):
     """形はそのままで、細かい起伏が増えた絵（模型の良い描き込みの役）"""
     a = np.asarray(image, np.float32)
     soft = np.asarray(image.filter(ImageFilter.GaussianBlur(2)), np.float32)
-    return Image.fromarray(np.clip(a + 0.6 * (a - soft), 0, 255).astype(np.uint8))
+    return Image.fromarray(np.clip(a + 0.12 * (a - soft), 0, 255).astype(np.uint8))
 
 
 class DetailPainter(pa.FakePainter):
@@ -65,11 +65,24 @@ class ProDetailLandsTest(unittest.TestCase):
         got, rows, last = run(painter, ref)
         self.assertEqual(len(painter.asked), 1, "細部の描き込みは、元の絵 1 枚に 1 回だけ頼む")
         self.assertGreater(rows[0]["numbers"]["detail_px"], 5000)
-        self.assertEqual(rows[0]["words"], [painter.asked[0][0]])
+        self.assertEqual(rows[0]["words"], [], "細部の工程では模型を呼ばない（描き込みはアタリで裏に用意する）")
         fine = {k: float(detail_draw.relief(np.asarray(im.convert("RGB"), np.float32)).mean())
                 for k, im in (("元の絵", ref), ("下塗り", last["下塗り"]), ("細部", last["細部"]), ("描き終わり", got["image"]))}
-        self.assertGreater(fine["細部"], fine["下塗り"] * 1.1, fine)
-        self.assertGreater(fine["描き終わり"], fine["元の絵"] * 1.1, fine)   # 影から後の工程が、描き込みを元の絵へ戻さない
+        self.assertGreater(fine["細部"], fine["下塗り"] * 1.03, fine)
+        self.assertGreater(fine["描き終わり"], fine["元の絵"] * 1.03, fine)   # 影から後の工程が、描き込みを元の絵へ戻さない
+
+    def test_a_place_mended_later_keeps_the_mend(self):
+        """アタリのあとに元の絵を直した所には、直す前に用意した描き込みを重ねない"""
+        ref = picture()
+        after = richer(ref)
+        now = ref.copy()
+        ImageDraw.Draw(now).rectangle((200, 300, 260, 360), fill=(20, 90, 200))
+        same = np.asarray(detail_draw.unmoved(ref, now)) > 0
+        self.assertFalse(same[295:366, 195:266].any())
+        out = detail_draw.carry(ref, after, now, detail_draw.unmoved(ref, now))
+        a, b, c = (np.asarray(im, np.int16) for im in (now, after, out))
+        self.assertEqual(int(np.abs(c - a)[295:366, 195:266].max()), 0)
+        self.assertLessEqual(int(np.abs(c - b)[same].max()), 1)
 
     def test_a_place_whose_form_changed_is_left_whole(self):
         """離れた 2 つの物のうち、形の変わった物は丸ごと元の絵のまま、形の保たれた物は丸ごと描き込む（途中で混ぜない）"""

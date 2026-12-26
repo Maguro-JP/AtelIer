@@ -1,8 +1,9 @@
 """Pro の細部の工程の描き込み: どこを描き込むかと、模型が描き込んだ絵を採れるか。
 
 前の細部は、元の絵（手本）と下塗りの差を筆で足していた。下塗りは同じ手本の色を写すので差がほとんど残らず、1 本も描かなかった（B-810）。
-手本に無い描き込みは、手本を見ても出てこない。今は、描き込める所の囲みの中だけを、模型に頼みの言葉だけで弱く描き直させる（絵を広げて
+手本に無い描き込みは、手本を見ても出てこない。今は、アタリ（裏で元の絵を直す所）の最後に、描き込める所の囲みの中だけを、模型に頼みの言葉だけで弱く描き直させる（絵を広げて
 描くので、髪の束・縫い目・スポークの細さまで描ける。1 回描きの絵に乗る布目のような粒も消える）。
+描き込んだ分は細部の工程まで取っておき、細部の工程が画面に描く。
 
 - 囲み（area）: 髪・布・金具・床・葉のように、もう形のある所。肌・空・壁のなめらかな所には描き込む物が無いので入れない。
   顔と手は前の工程で形を直し終えた物なので、囲みから外す
@@ -17,7 +18,8 @@ EDGE = 26.0       # 縁とみる明るさ・色の変わり（1 画素あたり�
 NEAR = 1 / 150    # 縁が動いたとみない離れ（短い辺の割合。768 の絵で 5 画素。私の推測）
 GRAIN = 1.5       # 模型の粒とみる細かさ（ぼかしの幅、画素。本物の模型の絵で、粒はこれより細かい所に出た）
 FIRM = 1.6        # 描き込みの濃さを元の絵に合わせるとき、濃くする倍率の上限（私の推測）
-FAINT = 0.95      # 合わせても編み目や筋の濃さがこの割合に届かない物は、ぼやけたとみて採らない（私の推測）
+FAINT = 0.98      # 編み目や筋の濃さが元の絵のこの割合に届かない物は、ぼやけたとみて採らない（本物の模型の絵で、細部の減った絵は 0.92〜0.975）
+MOTTLED = 1.1     # 濃さがこの割合を超えた物は、まだらになったとみて採らない（同じく、四角いまだらの絵は 1.15〜1.21、整った絵は 1.02 まで）
 SEAM = 1 / 64     # 囲みの縁で元の絵になじませる幅（短い辺の割合。768 の絵で 12 画素。私の推測）
 BROKEN = 0.12     # 囲みの中の濃い縁のうち、消えた・新しく出た物がこの割合を超えたら、形が変わったとみて採らない（私の推測）
 
@@ -124,7 +126,7 @@ def join(base, drawn, mask):
 
 
 def pieces(base, drawn, mask):
-    """囲みを離れた物ごとに分け、形が保たれ、ぼやけていない物の囲みだけを返す（L の絵のリスト。大きい順）"""
+    """囲みを離れた物ごとに分け、形が保たれ、ぼやけもまだらにもなっていない物の囲みだけを返す（L の絵のリスト。大きい順）"""
     import numpy as np
     from PIL import Image
     from scipy.ndimage import label, maximum_filter
@@ -139,17 +141,29 @@ def pieces(base, drawn, mask):
         on = lab == k
         if lost[on].sum() > BROKEN * max(1, (ea > EDGE)[on].sum()) or new[on].sum() > BROKEN * max(1, (eb > EDGE)[on].sum()):
             continue
-        if fb[on].sum() < fa[on].sum() * FAINT:
+        if not fa[on].sum() * FAINT <= fb[on].sum() <= fa[on].sum() * MOTTLED:
             continue
         out.append((int(on.sum()), on))
     out.sort(key=lambda item: -item[0])
     return [Image.fromarray(np.uint8(on) * 255) for _size, on in out]
 
 
-def carry(before, after, picture):
-    """元の絵に足した描き込み（after − before）だけを、今の塗りの絵に足す。まだ描いていない影は、影の工程に残す"""
+def unmoved(before, now):
+    """描き込む前の絵 before から変わっていない所（L の絵、白が同じ所）。変わった所のすぐ脇も外す"""
     import numpy as np
     from PIL import Image
+    from scipy.ndimage import distance_transform_edt
+    moved = (_rgb(before) != _rgb(now)).any(axis=2)
+    if moved.any():
+        moved = distance_transform_edt(~moved) <= max(2.0, min(moved.shape) * SEAM)
+    return Image.fromarray(np.uint8(~moved) * 255)
+
+
+def carry(before, after, picture, mask):
+    """元の絵に足した描き込み（after − before）のうち mask の中だけを、今の塗りの絵に足す。まだ描いていない影は、影の工程に残す"""
+    import numpy as np
+    from PIL import Image
+    after = Image.composite(after, before, mask)
     if before.size != picture.size:
         before, after = (im.resize(picture.size, Image.Resampling.LANCZOS) for im in (before, after))
     a, b, c = _rgb(before), _rgb(after), _rgb(picture)
