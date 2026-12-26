@@ -6,7 +6,8 @@
   python -m atelier.dev.base_bench 出力の置き場
   環境変数: BENCH_SUBJECT（SUBJECTS の名前）、BENCH_METHODS（コンマ区切り）、BENCH_SEED、BENCH_SIZE、BENCH_STEPS、BENCH_LARGE_STEPS、
             BENCH_FAKE=1（模型を読まずに、台の流れだけを確かめる）
-方法: plain（拡大の模型だけ）、whole-強さ、map-崩れた手の強さ、hand-強さ（手だけを描く）、steps-歩数（1 段目の歩数を替えた絵）
+方法: plain（拡大の模型だけ）、whole-強さ、map-崩れた手の強さ、hand-強さ（崩れた手だけを描く）、
+      both-強さ（崩れた手だけを描いてから、顔と手を弱めて全体を描き足し、広い色むらを元の絵に合わせる）、steps-歩数（1 段目の歩数を替えた絵）
 """
 from __future__ import annotations
 
@@ -175,6 +176,11 @@ def run(out: Path, maker=None) -> int:
             at = [(grow(b), bq.KEEP) for b in ([face] if face else []) + [b for b, bad in spots if not bad]]
             at += [(grow(b), value) for b, bad in spots if bad]
             return kit.large(prompt, seed, big, bq.strength_map(big.size, at))
+        if method == "both":
+            mended = made.get(f"hand-{value}") or one("hand", value) or big
+            at = [(grow(b), bq.KEEP) for b in ([face] if face else []) + [b for b, _bad in spots]]
+            drawn = kit.large(prompt, seed, mended, bq.strength_map(big.size, at) if at else bq.WHOLE)
+            return bq.tone(drawn, mended)
         if method == "hand":
             broken = [b for b, bad in spots if bad]
             if not broken:
@@ -188,6 +194,7 @@ def run(out: Path, maker=None) -> int:
             return now
         raise ValueError(f"知らない方法です: {method}")
 
+    made = {}   # 描けた絵。続きの方法が、同じ手の描き直しを 2 度しない
     for name in (os.environ.get("BENCH_METHODS") or METHODS).split(","):
         method, _, value = name.strip().partition("-")
         try:
@@ -199,6 +206,7 @@ def run(out: Path, maker=None) -> int:
             if image is None:
                 print("BASE", name, "この題材では描く所がありません", flush=True)
             else:
+                made[name] = image
                 keep(name, image, took)
         except Exception:   # noqa: BLE001  1 つの方法が落ちても、残りの方法の絵を残す（最後に失敗で返す）
             traceback.print_exc()

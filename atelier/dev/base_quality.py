@@ -126,3 +126,17 @@ def inside(drawn, big, strengths):
     k = np.clip(np.asarray(strengths, np.float32) / 0.15, 0, 1)[..., None]
     a, b = np.asarray(big, np.float32), np.asarray(drawn, np.float32)
     return Image.fromarray(np.clip(np.rint(a + (b - a) * k), 0, 255).astype(np.uint8))
+
+
+TONE = 1 / 10     # 色むらを元の絵に合わせる広さ（短い辺の割合）。瞳や飾りより広くし、そろった瞳の色は戻さない（私の推測）
+
+
+def tone(drawn, big):
+    """描き足した絵の、広い範囲の明るさと色を、元の絵に合わせる。描き足すと絵全体の色が少しくすみ、日なたの色が薄くなった"""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import gaussian_filter
+    a, b = np.asarray(big, np.float32), np.asarray(drawn, np.float32)
+    r = min(big.size) * TONE
+    move = np.stack([gaussian_filter(a[..., c] - b[..., c], r) for c in range(3)], axis=2)
+    return Image.fromarray(np.clip(np.rint(b + move), 0, 255).astype(np.uint8))
