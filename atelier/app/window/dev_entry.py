@@ -8,6 +8,7 @@ from __future__ import annotations
 from PySide6.QtGui import QAction
 
 LABEL = "描画モデル（Dev）…"
+PRO_LABEL = "新しい Pro（Dev）…"
 
 
 def apply(window) -> None:
@@ -23,10 +24,16 @@ def apply(window) -> None:
         menu.addSeparator()
         menu.addAction(action)
         window._dev_action = action
+        pro = QAction(PRO_LABEL, window, triggered=lambda: open_pro(window))
+        pro.setToolTip("手元の絵を 1 枚選ぶと、構図ラフから仕上げまでの工程の絵を作って並べます。キャンバスの絵は変えません")
+        menu.addAction(pro)
+        window._dev_pro_action = pro
     elif not on and action is not None:
-        menu.removeAction(action)
-        action.deleteLater()
-        window._dev_action = None
+        for name in ("_dev_action", "_dev_pro_action"):
+            old = getattr(window, name)
+            menu.removeAction(old)
+            old.deleteLater()
+            setattr(window, name, None)
     if not on:
         close(window)
 
@@ -38,12 +45,35 @@ def close(window) -> None:
         dialog.close()
         if getattr(window, "_dev_dialog", None) is dialog:   # Esc で隠れていた窓には closeEvent が届かない
             dialog.shut()
+    dialog = getattr(window, "_dev_pro_dialog", None)
+    if dialog is not None:
+        dialog.shut()
+
+
+def _allowed(window) -> bool:
+    if window.settings.experimental_enabled("dev"):
+        return True
+    window.statusBar().showMessage("AtelIer Dev がオフなので開けません（設定のデバッグでオンにします）")
+    return False
+
+
+def open_pro(window):
+    """新しい Pro の工程の絵を並べる窓を開く"""
+    if not _allowed(window):
+        return None
+    dialog = getattr(window, "_dev_pro_dialog", None)
+    if dialog is None:
+        from atelier.dev.pro_flow.stages_window import StagesWindow
+        dialog = StagesWindow(window)
+        window._dev_pro_dialog = dialog
+    dialog.show()
+    dialog.raise_()
+    return dialog
 
 
 def open_dialog(window):
     """試験の窓を開く。開く直前にも設定を確かめ、オフなら開かない"""
-    if not window.settings.experimental_enabled("dev"):
-        window.statusBar().showMessage("AtelIer Dev がオフなので開けません（設定のデバッグでオンにします）")
+    if not _allowed(window):
         return None
     dialog = getattr(window, "_dev_dialog", None)
     if dialog is None:

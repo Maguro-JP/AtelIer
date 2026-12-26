@@ -26,6 +26,7 @@
 | `atelier/qc/` | 検品。手・体・左右・頼んだ物・数字の検品と、人物以外の題材の検品（subject_check）、その場で調べて検品する形（research_check）、絵の面の崩れ（透け・頼んでいない文字・左右の目の色・端の縦の筋、picture_flaws） |
 | `atelier/agent/` | AI が使う。チャット、言葉での操作、予約、音声 |
 | `atelier/dev/` | AtelIer Dev の試験の中身。設定のデバッグと「AtelIer Dev を使う」がオンで、入口（`atelier/app/window/dev_entry.py`。設定のメニューの「描画モデル（Dev）…」）を開いたときだけ読む。描画モデルの置き場を探す（`draw_model_find.py`。共通の置き場の `draw\`）、問い合わせる相手を選んで頼む（`draw_advisor.py`。描画モデル、無ければ言語モデルによる補助）、答えを一筆・保留・助言に読み分ける（`draw_proposal.py`）、見せた絵の状態の識別子（`draw_state.py`）、照らしてから一筆を足す（`stroke_apply.py`）、作画ログ（`draw_log.py`）、窓（`draw_model_dialog.py`）。通常の Pro・Plus・Select・AI はここを読まない |
+| `atelier/dev/pro_flow/` | 新しい Pro の試作（AtelIer Dev）。設定のメニューの「新しい Pro（Dev）…」を開いたときだけ読む。完成した絵 1 枚から構図ラフ〜仕上げの全工程のレイヤーを計算で一度に作る（`stages.py`。画面も模型も使わない）、手・足・顔の縁の見比べと、面を細かく分ける所（`part_shape.py`）、体の点・部位分け・囲みを手元の模型で読む（`read_parts.py`）、工程の絵を順に並べる窓（`stages_window.py`。キャンバスには触らない） |
 | `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`undercoat_bench.py` は下塗りの縁のずれ・髪の色の抜け・元に無い境目を、モデルを使わずに数える。`continued.py` は 1 ジョブで描き終わらない回を、途中を残して止め、次のジョブで続ける。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる。`with_without.py` は拡張の有無で、同じ絵のアタリと線画、秒を並べて比べる |
 | `atelier/person/`、`garment/`、`logo/`、`solid/`、`machine/`、`interior/` | 各 Designer の拡張の部品を読む差し込み口（人物・服・ロゴ・立体・機械と乗り物・室内）。中身は持たない。部品は拡張の `atelier_parts/` にある |
 | `atelier/specialties.py`、`atelier/without_parts.py` | どの拡張のどの部品を読むかを決める所と、拡張が無いときの答え（測れない・していない）。工程は止めない |

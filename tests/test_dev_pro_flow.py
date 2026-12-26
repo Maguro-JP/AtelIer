@@ -1,0 +1,102 @@
+"""新しい Pro（AtelIer Dev）の段 1: 完成した絵から全工程の絵を作る計算と、その窓の入口。"""
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def picture():
+    """なだらかに明るさの変わる壁と、縁のはっきりした物と、粒のある絵"""
+    y, x = np.mgrid[0:192, 0:160].astype(np.float32)
+    wall = np.stack([200 - y * 0.4, 170 - y * 0.35 + x * 0.1, 140 - y * 0.2], -1)
+    image = Image.fromarray(np.clip(wall, 0, 255).astype(np.uint8))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((40, 50, 110, 130), fill=(190, 40, 50), outline=(40, 10, 20), width=3)
+    draw.rectangle((20, 135, 140, 175), fill=(50, 70, 120), outline=(10, 15, 30), width=3)
+    a = np.asarray(image.filter(ImageFilter.GaussianBlur(0.6))).astype(int) + np.random.default_rng(1).integers(-3, 4, (192, 160, 1))
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+class Stages(unittest.TestCase):
+    def test_layers_stack_to_the_picture_without_any_model(self):
+        """全工程のレイヤーが描く順にそろい、重ねると完成した絵と 1 画素も違わない。測る模型も描く模型も呼ばない"""
+        from atelier.ai import part_labels, pro_design, two_stage
+        from atelier.dev.pro_flow import stages
+        base = picture()
+        used = mock.Mock(side_effect=AssertionError("模型を呼んだ"))
+        with mock.patch.object(two_stage, "_vitpose", used), mock.patch.object(part_labels, "seg", used):
+            got = stages.build(base, person=False)
+        used.assert_not_called()
+        self.assertEqual([s.name for s in got], [p.name for p in pro_design.PHASES])
+        see = Image.new("RGB", base.size, "white")
+        for stage in got:
+            if stage.name in [p.name for p in pro_design.COLORS]:
+                see = stages.over(see, stage.image)
+        self.assertEqual(int(np.abs(np.asarray(see).astype(int) - np.asarray(base)).max()), 0)
+        self.assertEqual(see.tobytes(), got[-1].seen.tobytes())
+
+    def test_undercoat_has_no_steps_on_a_soft_wall_and_keeps_edges(self):
+        """なだらかな壁に色の段（帯）を作らず、物の縁の色の差は残す"""
+        from atelier.dev.pro_flow import stages
+        base = np.asarray(picture())
+        under = stages.undercoat(base, np.zeros(base.shape[:2], bool)).astype(int)
+        wall = under[5:45, 5:155]
+        step = max(np.abs(np.diff(wall, axis=0)).max(), np.abs(np.diff(wall, axis=1)).max())
+        self.assertLessEqual(step, 3)
+        self.assertLess(np.abs(under[90, 75] - base[90, 75]).max(), 12)
+        self.assertLess(np.abs(under[90, 20] - base[90, 20]).max(), 12)
+
+
+class Entry(unittest.TestCase):
+    def test_entry_shows_only_with_dev_and_lists_every_stage(self):
+        """Dev がオフなら項目が無く、開けない。オンで絵を選ぶと全工程が並び、キャンバスは変わらない"""
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QApplication
+        from atelier.app import debug_log
+        from atelier.app.settings import Settings
+        from atelier.app.window import dev_entry
+        from tests.test_brushtools import window
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, \
+                mock.patch.object(debug_log, "folder", lambda: Path(tmp) / "logs"):
+            w = window()
+            w.closing_checked = True   # 閉じるときの「保存しますか」の窓で止まらない
+            self.addCleanup(w.close)
+            self.addCleanup(debug_log.configure, False)
+            w.settings = Settings(QSettings(str(Path(tmp) / "s.ini"), QSettings.IniFormat))
+
+            def entry(on):
+                w.settings.set("debug", 1)
+                w.settings.set("debug_dev", int(on))
+                w.apply_debug_mode()
+                return [a for a in w.setting_menu.actions() if a.text() == dev_entry.PRO_LABEL]
+            self.assertEqual(entry(False), [])
+            self.assertIsNone(dev_entry.open_pro(w))
+            before = [layer.image.copy() for layer in w.canvas.layers]
+            entry(True)[0].trigger()
+            d = w._dev_pro_dialog
+            path = Path(tmp) / "a.png"
+            picture().save(path)
+            d.start(str(path))
+            end = time.monotonic() + 240
+            while d._worker is not None and time.monotonic() < end:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(d.strip.count(), 11, d.state.text())
+            self.assertEqual([layer.image for layer in w.canvas.layers], before)
+            self.assertEqual(entry(False), [])
+            self.assertFalse(d.isVisible())
+
+
+if __name__ == "__main__":
+    unittest.main()
