@@ -266,7 +266,7 @@ class ColorStageTest(unittest.TestCase):
         self.assertEqual(0, int((end[390:411] < 230).sum()), "清書に無い線画の線が、清書を描き終えても見えている")
 
         def look():
-            return {id(x): (x.name, x.visible, x.opacity, None if x.mask is None else x.mask.cacheKey(), x.image.cacheKey())
+            return {id(x): (x.name, x.visible, x.opacity, None if x.mask is None else x.mask.cacheKey(), x.veil is None, x.image.cacheKey())
                     for x in stage.canvas.layers}
         first = Image.new("RGB", SIZE, "white")
         ImageDraw.Draw(first).rectangle((60, 60, 220, 260), fill=(200, 120, 90))

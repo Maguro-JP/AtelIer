@@ -756,7 +756,7 @@ class WindowDriver:
 
 
 def under_hidden(canvas):
-    """窓が、下の線の工程を薄くするために置いたマスク（atelier/paint/under_fade.py）の、画素ごとの隠す量。無ければ None"""
+    """窓が、下の線の工程を薄くするために置いた、描いている間だけの薄め（Layer.veil。atelier/paint/under_fade.py）の、画素ごとの隠す量。無ければ None"""
     fade = getattr(canvas.window(), "_pro_under", None)
     got = [np.frombuffer(m.constBits(), np.uint8).reshape(m.height(), m.bytesPerLine() // 4, 4)[:, :m.width(), 3].copy()
            for _layer, m, _keep in (fade[3].items if fade else [])]

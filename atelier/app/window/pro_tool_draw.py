@@ -309,7 +309,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             y0, y1, x0, x1 = box
             return np.asarray(qimage_to_pil_rgba(layer.image.copy(QRect(x0, y0, x1 - x0, y1 - y0))))
         if kind == "清書":
-            job.owed, job.weave = held[3].owed, held[3].weave
+            job.owed, job.weave = held[3].owed, lambda ops, fade=held[3]: fade.weave(ops, job.tool)
         job.on_stroke = lambda op, fade=held[3]: fade.stroke(op, pixels)
 
     def _under_drop(self):

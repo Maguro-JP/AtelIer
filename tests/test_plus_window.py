@@ -114,7 +114,7 @@ class PlusWindowTest(Flow):
             pen = canvas.layers[-1] if canvas.layers[-1].name.startswith("清書") else None
             now = np.asarray(qimage_to_pil(canvas.flatten()).convert("L")).astype(int)
             right = state.setdefault("right", (state["goal"] < 128) & (now < 128))
-            hide = np.zeros(now.shape, int) if line.mask is None else np.asarray(qimage_to_pil_rgba(line.mask))[..., 3]
+            hide = np.zeros(now.shape, int) if line.veil is None else np.asarray(qimage_to_pil_rgba(line.veil))[..., 3]
             drawn = np.zeros(now.shape, bool) if pen is None else np.asarray(qimage_to_pil_rgba(pen.image))[..., 3] > 0
             seen.append((line.opacity * (1 - hide.mean() / 255), int((right & (now >= 170)).sum()), int((drawn & (hide > 0)).sum()),
                          [layer.name for layer in canvas.layers]))
@@ -140,7 +140,8 @@ class PlusWindowTest(Flow):
         for _a, _l, _f, names in seen:
             self.assertLessEqual(names.count("清書"), 1, names)   # 工程のレイヤーと同じ名前を 2 枚並べない
         line = self.w._pro_live().get("線画")
-        self.assertIsNone(line.mask, "描いている間だけの薄め（マスク）が残った")
+        self.assertIsNone(line.mask, "描いている間だけの薄めが、レイヤーマスクに残った")
+        self.assertIsNone(line.veil, "描いている間だけの薄めが残った")
         self.w._player().finish()
 
     def test_plus_pen_preview_never_displays_old_rough_or_colored_guides(self):

@@ -98,9 +98,9 @@ class UnderFade:
                 after = seen(pixels, after)
         return under, after
 
-    def weave(self, ops: list) -> list:
+    def weave(self, ops: list, tool: str) -> list:
         """これから引く線 ops のどれも近くを通らない、下の工程にだけある線を消す 1 本ずつを、ops の間に入れる（近くの線を引く直前）。
-        紙の色で引くが、line_aim が手本と合う画素を守るので、描いているレイヤーには何も置かない（薄くなるのは下の線だけ）"""
+        清書と同じ道具 tool で（清書は G ペンだけで描く決まり）、紙の色で引くが、line_aim が手本と合う画素を守るので、描いているレイヤーには何も置かない（薄くなるのは下の線だけ）"""
         from atelier.paint.line_aim import LineAim
         from atelier.paint.line_mend_job import PAPER, mask_strokes, swept, to_cover, woven
         shape = self.needed.shape
@@ -113,7 +113,7 @@ class UnderFade:
         stray = to_cover(stray)
         if not ops or not stray.any():
             return ops
-        wipes = mask_strokes(stray, "pen", PAPER, WIPE_MARGIN, fine=False)
+        wipes = mask_strokes(stray, tool, PAPER, WIPE_MARGIN, fine=False)
         aim = LineAim(np.repeat(self.goal[..., None], 3, axis=2), both=True)
         for op in wipes:
             op.wipe, op.aim = True, aim
