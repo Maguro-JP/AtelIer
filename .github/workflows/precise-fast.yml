@@ -52,7 +52,7 @@ permissions:
   contents: read
   actions: read   # mend が、前の回の artifact の元の絵を受け取る
 concurrency:
-  group: precise-fast-${{ github.ref }}-${{ inputs.seed || 'default' }}-${{ inputs.ways || 'draws' }}-${{ inputs.subjects }}-${{ inputs.methods }}-${{ inputs.cases }}
+  group: precise-fast-${{ github.ref }}-${{ inputs.seed || 'default' }}-${{ inputs.ways || 'draws' }}-${{ inputs.subjects }}-${{ inputs.methods }}-${{ inputs.ways == 'mend' && github.run_id || '' }}
   cancel-in-progress: true
 jobs:
   precise-fast:
