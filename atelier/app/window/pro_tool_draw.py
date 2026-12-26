@@ -99,7 +99,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         if why is None:
             self._tool_progress(queue.current)
             return
-        self.statusBar().showMessage(f"「{queue.current}」: {why}（その間、筆は止まっています）", 0)
+        self.statusBar().showMessage(f"「{queue.current}」: {why}", 0)
 
     def _tool_drawing(self) -> bool:
         """道具の順番待ちに、描いている工程か描き始めていない工程が残っているか（描き手はこれが False になるまで待つ）"""
@@ -119,12 +119,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         queue = getattr(self, "_pro_tool_queue", None)
         behind = getattr(self.activity, "behind", None)
         if self.thread is not None and behind:
-            self.statusBar().showMessage(behind, 0)   # 秒は次の刻みで付く
+            from atelier.ui.phase_display import plain
+            self.statusBar().showMessage(plain(behind), 0)
             return
         if queue is not None and queue.log and self.thread is not None:
-            # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は止まるので、その理由を出す
-            self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程の絵を模型が描いています"
-                                         "（届くまで筆は止まっています）", 0)
+            # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は動かないので、していることを出す
+            self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程を描いています", 0)
             return
         if queue is not None and queue.log:
             from atelier.paint.tool_player import near_text

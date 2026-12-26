@@ -183,6 +183,10 @@ class TellTest(unittest.TestCase):
             for detail, bar in seen:
                 self.assertEqual("手を描いています（3/20）", detail)   # 裏で描き直していることは言わない（B-757）
                 self.assertEqual(detail, bar)
+            w.statusBar().clearMessage()
+            with patch.object(w, "thread", object()), patch.object(w, "_drop_empty_mends"), patch.object(w, "sync_library_picture"):
+                w._tool_idle()   # 筆の順番待ちが空いたときの状態の帯も、同じ文にする
+            self.assertEqual("手を描いています（3/20）", w.statusBar().currentMessage())
             times = []
             for took in (10, 14, 90):   # 動いていることは、1 秒ごとに変わる経過で分かる
                 act.started = time.time() - took

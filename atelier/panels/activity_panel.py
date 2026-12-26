@@ -456,7 +456,7 @@ class ActivityPanel(QWidget):
             self.behind, self.behind_at = msg, time.time()
         elif not msg.startswith("描いています（"):   # 同じ段の知らせ（模型の i/n）が先に届く。裏の描き直しは続いている
             self.behind = None
-        text = plain(text, self.detail.text())
+        text = plain(text, "" if p else self.detail.text())   # 工程の頭で、前の工程の文を残さない
         self.detail.setText(text)   # 今している事を文でも出す（帯だけでは止まって見える）
         self.changed.emit(f"{self.mode}: {self.state.text()}", pct)
         self.progress_view.setToolTip(f"{text}\n{self.mode}\n{self.text}")

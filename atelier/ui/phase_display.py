@@ -96,9 +96,10 @@ def quiet(text: str, label: str, header: bool) -> str | None:
 
 # 作る側の都合（裏で描き直した、採らなかった、やり直した）を言う文。進み具合の欄・ポップアップ・状態の帯・スマホには出さない。
 # 利用者には待たされている言い訳に読める。記録（debug_log）にはそのまま残す
-REDO = re.compile(r"裏で|描き直し|直し直し|やり直し|引き直し|合わせ直し|太らせ直し|採りません|採用しません|試した数")
+REDO = re.compile(r"裏で|描き直し|描き直せ|直し直し|やり直し|引き直し|合わせ直し|太らせ直し|採りません|採用しません|採らなかった|試した数")
 ASKED = ("赤ペン", "利用者が選びました", "頼まれたので")   # 利用者が押して始めた直しは、していることをそのまま出す
-_PART = re.compile(r"背景|手|足|腕|脚|顔|髪|目|口|体|首|服")
+# BEHIND_NOTE の後ろの文（atelier/ai/phases.py の tell_steps に渡す文）から、描いている物の名前だけを取る
+_WHAT = re.compile(r"(?:「(?P<stage>[^」]+)」の|(?:線画の)?(?:元の絵の)?(?:小さく写った)?(?P<name>.+?)(?: \d+ か所)?(?:の \d+/\d+ 回目|、強さ))")
 _STEPS = re.compile(r"（(\d+/\d+)）\s*$")
 
 
@@ -107,8 +108,9 @@ def plain(text: str, before: str = "") -> str:
     描いている途中の知らせ（BEHIND_NOTE）は、描いている所と描画の進みだけにする（「手を描いています（3/20）」）"""
     head = (text or "").strip()
     if head.startswith(BEHIND_NOTE):
-        part, steps = _PART.search(head[len(BEHIND_NOTE):]), _STEPS.search(head)
-        return (f"{part.group(0)}を描いています" if part else "描いています") + (f"（{steps.group(1)}）" if steps else "")
+        what, steps = _WHAT.match(head[len(BEHIND_NOTE):]), _STEPS.search(head)
+        name = (what.group("stage") or what.group("name")) if what else ""
+        return (f"{name}を描いています" if name else "描いています") + (f"（{steps.group(1)}）" if steps else "")
     if REDO.search(head) and not any(w in head for w in ASKED):
         return before
     return text
