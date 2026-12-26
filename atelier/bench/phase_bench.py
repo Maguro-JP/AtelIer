@@ -255,6 +255,25 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
     return {"way": "mends", "rows": rows}
 
 
+def run_details(out: Path, painter, prompt: str, seed: int, size) -> dict:
+    """細部の描き込み（囲みの中を、弱い強さで広げて描き直す）だけを測る。1 回描きの絵を 1 枚描き、強さごとの描き直しをそのまま残す。
+    検品と採る所の選び（detail_draw）は模型が要らないので、残した絵で何度でも測り直せる"""
+    from PIL import Image
+    d = out / "details"
+    d.mkdir(parents=True, exist_ok=True)
+    one = painter.paint(prompt, seed, size=size).convert("RGB")
+    one.save(d / "one.png")
+    rows = []
+    for strength in (float(x) for x in os.environ.get("BENCH_STRENGTHS", "0.3,0.45").split(",")):
+        t, steps = time.perf_counter(), []
+        got = painter.redraw(prompt, seed + 389, one, Image.new("L", one.size, 255), strength=strength, clean=True,
+                             on_step=lambda i, n: steps.append((i, n)))
+        got.convert("RGB").save(d / f"drawn-{strength}.png")
+        rows.append({"strength": strength, "steps": len(steps), "seconds": round(time.perf_counter() - t, 1)})
+        print("DETAIL " + json.dumps(rows[-1]), flush=True)
+    return {"way": "details", "prompt": prompt, "rows": rows}
+
+
 def iou(a, b) -> float:
     ix = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
     un = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
@@ -442,7 +461,9 @@ def run(out: Path):
                # 体の検品（sanity）が使う人の枠と部位分け。取っていなかったので、precise-real の体の検品がいつも
                # 「人の数: Can't load image processor」で読めず、仕上げが「検品できませんでした」で落ちた（run 46198115578）
                lambda: qcparts.fetch(only=["person", "parts"]))
-    if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを取る（ラフ画とアタリの骨組みと画素の検品が使う）
+    if set(ways) <= {"details"}:   # 細部の描き込みは、模型の絵だけを残す
+        fetches = ()
+    elif set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを取る（ラフ画とアタリの骨組みと画素の検品が使う）
         fetches = fetches[:1]
     elif all(w_.startswith("handgen-") for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
         fetches = (fetches[0], fetches[2], fetches[3])
@@ -460,6 +481,10 @@ def run(out: Path):
     for way in ways:
         if way == "mends":
             result["runs"].append(run_mends(out, painter, prompt, seed, (w, h)))
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            continue
+        if way == "details":
+            result["runs"].append(run_details(out, painter, prompt, seed, (w, h)))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
             continue
         if way.startswith("handgen-"):

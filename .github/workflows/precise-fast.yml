@@ -17,6 +17,11 @@ on:
         description: Pro モードと同じ道具で描く
         type: boolean
         default: true
+      ways:
+        description: 流す組（draws は描く工程、details は細部の描き込みを題材ごとに）
+        type: choice
+        options: [draws, details]
+        default: draws
   push:
     branches: ["claude/HOTFIX-precise-**"]
     paths:
@@ -34,6 +39,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   precise-fast:
+    if: inputs.ways != 'details'
     runs-on: ubuntu-latest
     timeout-minutes: 180   # 25 歩の見本を種 3 つ描く組が 60 分で打ち切られた（run 46225651281）。中身は減らさず上限を延ばす
     strategy:
@@ -98,5 +104,52 @@ jobs:
         if: ${{ always() && (matrix.ways != 'handqc' || !inputs.pro_tools) }}
         with:
           name: precise-fast-${{ matrix.name }}
+          path: fast-out
+          retention-days: 7
+  # 細部の工程の描き込みを、題材ごとの絵で測る（1 題材 1 ジョブ）。模型の描いた絵をそのまま残し、前と後を元の大きさで比べる
+  details:
+    if: inputs.ways == 'details'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: scarf, size: 768x1152, prompt: "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer"}
+          - {name: knit, size: 896x1152, prompt: "1girl, solo, upper body, long hair, knit sweater, holding mug, indoors"}
+          - {name: man, size: 832x1216, prompt: "1boy, solo, cowboy shot, leather jacket, jeans, belt, street"}
+          - {name: room, size: 1152x896, prompt: "no humans, scenery, indoors, living room, wooden floor, window, curtains, sofa, table, plant"}
+          - {name: mountain, size: 1152x896, prompt: "no humans, scenery, landscape, mountain, lake, forest, sky, clouds"}
+          - {name: street, size: 1152x896, prompt: "no humans, scenery, street, buildings, shop, sign, power lines, day"}
+          - {name: car, size: 1152x896, prompt: "no humans, car, sports car, red car, road, outdoors, day"}
+          - {name: cat, size: 1024x1024, prompt: "no humans, cat, animal focus, sitting, windowsill, flower pot"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 置き場を空ける
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g; nproc
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6
+      - name: 1 枚を描き、細部を描き込む
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LLM_HOME: ${{ runner.temp }}/llm
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          ATELIER_FETCH: "1"
+          BENCH_PROMPT: ${{ matrix.prompt }}
+          BENCH_STEPS: "28"
+          BENCH_SIZE: ${{ matrix.size }}
+          BENCH_SEED: ${{ inputs.seed || '7' }}
+          BENCH_WAYS: details
+        run: python -u -m atelier.bench.phase_bench fast-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: details-${{ matrix.name }}
           path: fast-out
           retention-days: 7
