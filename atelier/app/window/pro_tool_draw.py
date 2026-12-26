@@ -760,7 +760,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         """ToolQueue の prepare。筆が kind の工程を描き終えたキャンバスの見え方を、工程の手本と塊ごとに比べ（canvas_confirm.inspect）、
         違う塊だけを手本の見え方へ塗り直す筆の頼みを返す。比べるのは重い（1024×1536 で 3 秒ほど）ので、画面のスレッドでは比べず、
         塗りの頼み（ReplayJob）の手本を作る裏のスレッドで比べる。違う塊が無ければ手本は今の見え方そのままで、筆は何も置かない。
-        塗り終えたら _tool_confirm_next が結果を読み、違う画素が減っていれば同じ基準でもう一度確かめる。
+        塗り終えたら _tool_confirm_next が結果を読み、直しが進んでいれば（canvas_confirm.progressed）同じ基準でもう一度確かめる。
         回数や秒では切らない。塗り直しても違う画素が減らなくなったら（進みが止まったら）、残った所を知らせて次の工程へ進む"""
         import numpy as np
         from PIL import Image
@@ -818,7 +818,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
                 # 違う塊が無く、筆が 1 本も置かなかった確かめは、描いた工程の記録に入れない（描いた物が無い）
                 queue.log.pop()
             return None
-        if last is not None and found["px"] >= last:
+        if last is not None and not canvas_confirm.progressed(last, found):
             self._tool_confirm_log(canvas_confirm.say(kind, found, left=True), found)
             return None
         self._tool_confirm_log(canvas_confirm.say(kind, found), found)

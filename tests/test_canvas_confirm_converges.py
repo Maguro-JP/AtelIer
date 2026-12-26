@@ -15,6 +15,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -22,6 +23,8 @@ sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
+
+from tests.test_pro_rejected_stage_canvas import _Window as Window, base, shade  # noqa: E402
 
 SAMPLE = ROOT / "tests" / "fixtures" / "swordswoman-front.png"   # 模型が描いた実寸の人物の絵
 
@@ -76,6 +79,40 @@ class CanvasConfirmConvergesTest(unittest.TestCase):
         t = found["target"][200:240, 100:180].astype(int)
         s = np.asarray(self.stage, int)[200:240, 100:180]
         self.assertLess(np.abs(t - s).max(axis=2)[m].mean(), 12)
+
+
+class SmallWobbleIsNotProgressTest(Window):
+    """違う画素が 1 回に 1 画素ずつしか減らないのは、筆の揺れで、直しの進みではない（#705 の 24）"""
+
+    def rounds(self, pixels):
+        """確かめの返す違う画素の数を pixels の並びにして、影の工程を描く。返りは確かめた回数"""
+        from atelier.paint import canvas_confirm
+        seen = []
+
+        def inspect(kind, canvas, aimed=None, stage=None, inside=None):
+            c = np.asarray(canvas.convert("RGB"), np.uint8)
+            if kind != "影":
+                return {"regions": [], "px": 0, "mask": np.zeros(c.shape[:2], bool), "target": c}
+            px = pixels(len(seen))
+            seen.append(px)
+            return {"regions": [{"box": [0, 0, 40, 40], "px": px, "diff": 60.0, "why": "色味"}] if px else [], "px": px,
+                    "mask": np.zeros(c.shape[:2], bool), "target": c}
+        self.begin_run()
+        self.send("下塗り", base(), 2)
+        with patch.object(canvas_confirm, "inspect", inspect):
+            self.send("影", shade(base()), 3, {"layer": "影", "tool": "brush"})
+        return seen
+
+    def test_one_pixel_a_round_ends_and_says_what_is_left(self):
+        """前は 400 画素が 0 になるまで、400 回確かめて塗り直した"""
+        seen = self.rounds(lambda n: max(0, 400 - n))
+        self.assertLessEqual(len(seen), 3, f"{len(seen)} 回確かめた")
+        self.assertIn("残りました", self.w._pro_confirm[-1]["say"])
+
+    def test_real_progress_keeps_going_without_a_limit_on_rounds(self):
+        """塊 1 つ分か、残りの 1 割より多く減っている間は、何回でも続ける"""
+        want = [4000, 3500, 3000, 2500, 2000, 1600, 1300, 1000, 800, 600, 400, 300, 200, 100, 60, 30, 0]
+        self.assertEqual(self.rounds(lambda n: want[n]), want)
 
 
 class RepairShapeTest(unittest.TestCase):

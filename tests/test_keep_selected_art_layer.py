@@ -43,7 +43,18 @@ class KeepSelectedArtLayer(unittest.TestCase):
         self.assertEqual([id(l) for l in c.layers],[id(l) for l in before])
 
     def test_whole_document_result_can_select_when_previous_lost(self):
-        w,c,art,note=self.choose_existing()
+        """描く前からあったレイヤーを選んだまま描くと、描き終わりに外れる。選ぶ先は、残ったレイヤーの中に移る
+        （描いている間に足したレイヤーは外さない。B-710。tests/test_plus_keeps_added_layers.py）"""
+        w = self.w
+        c = w.canvas
+        c.new_canvas(W,H)
+        art = Layer("作業中", blank(W,H))
+        c.layers.append(art)
+        c.current = len(c.layers) - 1
+        c.rebuild()
+        w.show_phase_work(lines(3,20), {"phase":"線画","tool":"pen"})
+        w._phase_player.finish()
+        self.assertIs(c.layers[c.current],art)
         p=self.d/"result.png"
         lines(3,20).save(p)
         self.assertTrue(w._put_pro_final(str(p),replace=True,reveal=False))
