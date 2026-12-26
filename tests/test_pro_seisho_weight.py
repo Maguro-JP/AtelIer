@@ -24,7 +24,179 @@ class BagInThickLines(Clean):
         return {"readable": True, "missing": [], "extra": ["bag"] if jitter else [], "read": [], "judged": False}
 
 
+class BagRead(BagInThickLines):
+    """新しく読んだ物を、直しの前後の読み比べに掛ける検品。compared は渡った語、changed は直しが描いたと答える語"""
+    compared: list = []
+    changed: list = []
+
+    @classmethod
+    def things_changed(cls, before, after, words):
+        cls.compared.append(list(words))
+        return {"readable": True, "changed": [w for w in words if w in cls.changed]}
+
+
+class MorePeople(BagRead):
+    """線が太った絵で、物と一緒に人も増えたと読む検品"""
+
+    @staticmethod
+    def request(image, prompt):
+        got = BagRead.request(image, prompt)
+        return {**got, "people": ["2 人いる"] if got["extra"] else []}
+
+
 class ProSeishoWeightTest(unittest.TestCase):
+    def _mended(self, checks):
+        """線の太さだけの直しと見分けられない直し（only_thicker が偽）を、本物の Pro の流れに通す"""
+        from atelier.ai import phase_tools as pt
+        checks.compared = []
+        log = []
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                patch.object(pt, "only_thicker", lambda a, b: False):
+            result = pro_stop.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k",
+                                   checks=checks, prefer_quality=True, say=log.append, pause_key="weight")
+        row = next(r for r in result["phases"] if r["phase"] == "清書")
+        steps = [s for s in result["plan"] if s["phase"] == phases.NAMES.index("清書") and s.get("item") == "線の強弱"]
+        self.assertTrue(any(s["kind"] == "mend" and s.get("changed") for s in steps), steps)
+        return row, [s for s in steps if s.get("reverted")]
+
+    def test_a_thing_the_mend_did_not_draw_does_not_throw_the_mend_away(self):
+        """直しが描いていない物の読みが増えただけなら直しを採り、読まれた物は残った崩れに数えたままにする（B-760）"""
+        row, reverted = self._mended(BagRead)
+        self.assertIn(["bag"], BagRead.compared)
+        self.assertFalse(reverted)
+        counted = [str(f) for f in list(row.get("after") or []) + list(row.get("deferred") or [])]
+        self.assertTrue(any("頼んでいない: bag" in f for f in counted), row)
+
+    def test_a_thing_the_mend_drew_throws_the_mend_away(self):
+        """直しが本当に物を描いた・人が増えた・読み比べられない直しは、今までどおり捨てる（B-760）"""
+        with patch.object(BagRead, "changed", ["bag"]):
+            self.assertTrue(self._mended(BagRead)[1])
+        self.assertTrue(self._mended(MorePeople)[1])
+        with patch.object(BagRead, "things_changed", lambda *a: {"readable": False, "changed": []}):
+            self.assertTrue(self._mended(BagRead)[1])
+
+    def test_things_are_compared_around_the_changed_pixels(self):
+        """絵全体の読みの揺れは直しの責任にせず、変わった所の切り抜きでだけ読める物・消えた物は直しの責任にする（B-760）"""
+        import numpy as np
+        from PIL import Image, ImageDraw
+        from atelier.qc import request_check as rc
+
+        class Tagger:
+            """赤い所の広さで hat を、絵全体では door の揺れを読む"""
+            @staticmethod
+            def vocabulary():
+                return {"hat", "door"}
+
+            @staticmethod
+            def read(path, threshold=0.35):
+                a = np.asarray(Image.open(path).convert("RGB")).astype(int)
+                red = float(((a[..., 0] > 200) & (a[..., 1] < 80)).mean())
+                dark = bool((a.max(-1) < 60).any())
+                whole = a.shape[0] >= 600
+                return {"hat": min(1.0, red * 12) if not whole else 0.0, "door": (0.41 if dark else 0.29) if whole else 0.05}
+        base = Image.new("RGB", (400, 600), "white")
+        line, hat = base.copy(), base.copy()
+        ImageDraw.Draw(line).line((180, 60, 240, 90), fill="black", width=3)
+        ImageDraw.Draw(hat).rectangle((180, 60, 240, 110), fill="red")
+        with patch.object(rc, "_tagger", lambda fetch: Tagger), patch.dict("os.environ", {"ATELIER_CHECK": "on"}):
+            self.assertEqual(rc.things_changed(base, line, ["door"])["changed"], [])
+            self.assertEqual(rc.things_changed(base, hat, ["hat", "door"])["changed"], ["hat"])
+            self.assertEqual(rc.things_changed(hat, base, ["red hat"])["changed"], ["red hat"])   # 消した物
+            self.assertEqual(rc.things_changed(base, line, ["unknown thing"])["changed"], ["unknown thing"])   # 比べられない語
+        two = base.copy()
+        ImageDraw.Draw(two).rectangle((10, 10, 40, 40), fill="red")
+        ImageDraw.Draw(two).rectangle((350, 550, 380, 580), fill="red")
+        self.assertEqual(len(rc.changed_places(base, two)), 2)   # 離れた所は別の切り抜き
+        self.assertEqual(rc.changed_places(base, base), [])
+
+    @staticmethod
+    def _room(width=3):
+        """背景（扉・壁・手すり）の線の中に立つ人物と、部位分けで読んだ範囲（縁は線から数画素ずれる）"""
+        import numpy as np
+        from PIL import Image, ImageDraw
+        im, seg = Image.new("RGB", (768, 1152), "white"), Image.new("L", (768, 1152), 0)
+        d, s = ImageDraw.Draw(im), ImageDraw.Draw(seg)
+        d.rectangle((200, 10, 610, 1050), outline="black", width=3)
+        for x in (40, 70, 130, 650, 700):
+            d.line((x, 5, x, 1100), fill="black", width=3)
+        for y in (500, 900, 1080):
+            d.line((0, y, 767, y), fill="black", width=3)
+        for box in ((300, 60, 480, 260), (320, 240, 460, 700), (330, 680, 450, 1040)):
+            s.ellipse((box[0] + 4, box[1] + 4, box[2] - 4, box[3] - 4), fill=1)
+        body = Image.new("L", im.size, 0)
+        b = ImageDraw.Draw(body)
+        for box in ((300, 60, 480, 260), (320, 240, 460, 700), (330, 680, 450, 1040)):
+            b.ellipse(box, fill=255)
+        from scipy import ndimage
+        m = np.asarray(body) > 0
+        a = np.asarray(im).copy()
+        a[m] = 255
+        a[m & ~ndimage.binary_erosion(m, iterations=width)] = 0
+        im = Image.fromarray(a)
+        ImageDraw.Draw(im).line((370, 160, 410, 160), fill="black", width=2)   # 顔の中の線
+        return im, np.asarray(seg) > 0, m
+
+    def test_line_weight_goes_to_the_outline_of_the_subject(self):
+        """背景の線がある絵で、主役の外の輪郭だけを上半身まで太らせ、背景と中の線は変えない。検品も同じ範囲で測る（B-761）"""
+        import numpy as np
+        from scipy import ndimage
+        from atelier.ai import phase_tools as pt
+        im, figure, body = self._room()
+        out, hit = pt.weight_lines(im, figure=figure)
+        self.assertGreater(hit, 0)
+        changed = np.abs(np.asarray(im).astype(int) - np.asarray(out).astype(int)).max(-1) > 8
+        rim = ndimage.binary_dilation(body, iterations=5) & ~ndimage.binary_erosion(body, iterations=9)
+        self.assertGreater(int((changed & rim)[:500].sum()), 500)   # 上半身の輪郭
+        self.assertEqual(int((changed & ~rim).sum()), 0)            # 背景の線と、顔の中の線
+        self.assertFalse(pt.lines(im, figure=figure)["strong"])
+        self.assertTrue(pt.lines(out, figure=figure)["strong"])
+        self.assertTrue(pt.outline_strong(out, figure=figure))
+        self.assertEqual(pt.weight_lines(out, figure=figure)[1], 0)   # 繰り返しても太り続けない
+        self.assertTrue(pt.only_thicker(im, out))
+
+    def test_pro_measures_and_thickens_the_same_subject(self):
+        """Pro の流れで、清書の検品と太らせる直しが、土台の部位分けの同じ範囲を使う。人物でない頼みでは渡さない（B-761）"""
+        import numpy as np
+        from atelier.ai import phase_tools as pt
+
+        def parts(image):
+            seg = np.zeros((image.height, image.width), np.uint8)
+            seg[20:80, 16:48] = 4
+            return seg
+        from PIL import Image
+        whole = parts(Image.new("L", (64, 96))) > 0
+        used = {}
+        real = {name: getattr(pt, name) for name in ("lines", "weight_lines")}
+
+        def spy(name):
+            def call(image, *a, **k):
+                if image.size == (64, 96):
+                    used.setdefault(name, []).append(k.get("figure"))
+                return real[name](image, *a, **k)
+            return call
+        for prompt, person in (("1girl, red scarf", True), ("red apple", False)):
+            used.clear()
+            with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), patch.object(pt, "parts", parts), \
+                    patch.object(pt, "lines", spy("lines")), patch.object(pt, "weight_lines", spy("weight_lines")):
+                pro_stop.draw(Rec(), prompt, 7, (64, 96), Path(d) / "k", checks=Clean, prefer_quality=True, pause_key="figure")
+            for name in real:
+                given = [f for f in used.get(name, []) if f is not None]
+                self.assertEqual(bool(given), person, (prompt, name, len(used.get(name, []))))
+                self.assertTrue(all(np.array_equal(f, whole) for f in given))
+
+    def test_without_a_subject_the_line_weight_is_unchanged(self):
+        """主役の範囲が無い絵と、範囲が線と合わない絵は、今までどおり絵全体の外の輪郭で太らせる（B-761）"""
+        import numpy as np
+        from atelier.ai import phase_tools as pt
+        im, _figure, _body = self._room(2)
+        plain, hit = pt.weight_lines(im)
+        wrong = np.zeros((im.height, im.width), bool)
+        wrong[760:1000, 520:590] = True   # 線の無い所を主役と読み違えた範囲
+        self.assertIsNone(pt.subject_shape(im, wrong))
+        again, hit2 = pt.weight_lines(im, figure=wrong)
+        self.assertEqual((hit, plain.tobytes()), (hit2, again.tobytes()))
+        self.assertEqual(pt.lines(im), pt.lines(im, figure=wrong))
+
     def test_reading_jitter_does_not_throw_away_thicker_lines(self):
         """線を太らせただけの直しは、タガーが新しい物を読んでも捨てない。読まれた物は残った崩れのまま数える（B-750）"""
         log = []

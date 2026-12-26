@@ -22,6 +22,9 @@ LINE_WEIGHT_LEAST = 0.47   # 外の輪郭の帯のうち線の画素（_line_dar
 LINE_THICK_LEAST = 4.0    # 外の縁に触れる線の太さ（画素、75 パーセント点。短い辺 832 画素の絵で）がこれ以上なら、外の輪郭は太く引けている。
                           # 細い線の絵 5 枚は 3.0、強弱の付いた絵 6 枚は 4.66 以上（256×384 と 832×1216）
 LINE_INK_SPREAD = 24   # 同じ線の墨の濃さのばらつき。一番濃い線（20 パーセント点）からこの明るさまでは同じ線に数える（私の推測。暗い塗りの 70 前後は入れない）
+FIGURE_LEAST = 0.02    # 主役の範囲が絵のこの割合より狭ければ、範囲が読めていないとみる（私の推測）
+FIGURE_BAND = 12       # 部位分けの縁と線のずれを許す幅（画素、短い辺 768 画素の絵で。私の推測。本物の清書 1 枚のずれは 6 画素ほど）
+FIGURE_LINED = 0.5     # 主役の縁のうち線のある割合がこれより少なければ、範囲が線と合っていない（私の推測）
 LINE_MAX_GAP_MOST = 0.25   # 外の輪郭のうち、線の無い所が続く一番長い区間がこれを超えたら、線が途中でずれている（私の推測）
 LINE_GAP_FILL_SHARE = 0.25   # 線の絵で、穴埋めで増えた面積が形の枠のこの割合未満なら、輪郭の長い途切れで穴埋めが漏れた疑い（閉じた絵 0.81・短い途切れ 0.81・辺が丸ごと無い絵 0.13〜0.15 で測った。私の推測）
 LINE_GAP_GAIN_SHARE = 0.08   # 線の端点どうしをつないで新しく囲まれる面積が、形の枠のこの割合以上なら、そのつなぎを輪郭の欠けとみる（私の推測）
@@ -384,8 +387,64 @@ def _line_dark(image, lum, m):
     return dark
 
 
-def outline_strong(image) -> bool:
-    """清書の外の輪郭に、線の強弱がもう付いているか（lines の strong と同じ答え）。読めない絵は True（触らない）"""
+def subject_shape(image, figure):
+    """線の絵での主役の形（真偽の配列。外の輪郭の線まで含む）。figure は元の絵の部位分けで読んだ主役の範囲。
+    部位分けの縁は線から数画素ずれるので、縁のまわり（FIGURE_BAND）だけは絵の線に合わせる: 主役から離れた紙から、線を越えずに
+    届く所を外とし、残りを主役とする。背景の線は細いので落とす。線と合わない範囲（縁に線が無い）・線の絵でない絵は None"""
+    import numpy as np
+    from scipy import ndimage
+    if figure is None or figure.shape != (image.height, image.width) or not line_like(image):
+        return None
+    figure = ndimage.binary_fill_holes(figure)
+    if figure.mean() < FIGURE_LEAST:
+        return None
+    scale = min(image.size) / 768.0
+    band = max(2, round(FIGURE_BAND * scale))
+    lum = luminance(image)
+    ink = lum <= float(np.percentile(lum, 90)) - LINE_CONTRAST_LEAST
+    outer, inner = ndimage.distance_transform_edt(~figure) > band, ndimage.distance_transform_edt(figure) > band
+    # 線の小さい途切れから中へ漏れないように、線を c 画素だけ広げて外をたどり、たどった後に同じだけ戻す
+    c = max(1, round(2 * scale))
+    wall = _dilate(ink, c) | inner
+    lab, n = ndimage.label(~wall)
+    size, seeded = ndimage.sum(~wall, lab, range(1, n + 1)), ndimage.sum(outer, lab, range(1, n + 1))
+    # 腕と胴の間のように、背景の線で閉じて外から届かない紙は、大部分が主役の範囲の外なら外とみる
+    beyond = ndimage.sum(~figure, lab, range(1, n + 1)) > size * 0.7
+    out = np.concatenate(([False], (seeded > 0) | beyond))[lab]
+    out = (_dilate(out, c) & ~ink & ~inner) | outer
+    # 線の大きい途切れから中へ漏れた所を戻す: 主役の範囲の中で、いちばん近い外の紙との間に線のある所は、輪郭の内側
+    ys, xs = np.nonzero(out & figure)
+    if len(ys):
+        near = ndimage.distance_transform_edt(~outer, return_distances=False, return_indices=True)[:, ys, xs]
+        crossed = np.zeros(len(ys), bool)
+        for t in np.linspace(0.0, 1.0, 2 * band + 1):
+            crossed |= ink[np.rint(ys + (near[0] - ys) * t).astype(int), np.rint(xs + (near[1] - xs) * t).astype(int)]
+        out[ys[crossed], xs[crossed]] = False
+    shape = ~out
+    # 主役に付いた背景の線（手すり、壁の線）は、主役の形ではない。線の太さより細い出っ張りを落とす
+    r = max(2, round(4 * scale))
+    yy, xx = np.ogrid[-r:r + 1, -r:r + 1]
+    shape = ndimage.binary_opening(shape, structure=xx * xx + yy * yy <= r * r)
+    edge = shape & ~_erode(shape, 1)
+    if not edge.any() or float((edge & _dilate(ink, 2)).sum()) / float(edge.sum()) < FIGURE_LINED:
+        return None
+    return shape
+
+
+def figure_strong(image, shape) -> bool:
+    """主役の外の輪郭（shape は subject_shape の形）に、線の強弱が付いているか。輪郭の半分以上が太く引けていれば付いている。
+    割合の物差し（LINE_WEIGHT_LEAST）は 2 画素の細い線で決めた値で、3 画素のそろった線も通すので、主役の輪郭は太さで見る"""
+    lum = luminance(image)
+    dark = _line_dark(image, lum, silhouette(image))
+    return _outline_thick(lum, shape & ~_erode(shape, 1) & _dilate(dark, 2), share=50)
+
+
+def outline_strong(image, figure=None) -> bool:
+    """清書の外の輪郭に、線の強弱がもう付いているか（lines の strong と同じ答え）。読めない絵は True（触らない）。
+    figure（主役の範囲）が線と合えば、主役の外の輪郭だけで見る"""
+    shape = subject_shape(image, figure)
+    if shape is not None:
+        return figure_strong(image, shape)
     weight = outline_weight(image)
     if weight is None or weight >= LINE_WEIGHT_LEAST:
         return True
@@ -406,8 +465,10 @@ def outline_weight(image):
     return round(float((band & dark).sum()) / max(int(band.sum()), 1), 3)
 
 
-def lines(image) -> dict:
+def lines(image, figure=None) -> dict:
     """線画を見る: 外の輪郭のうち線（暗い画素）の無い所の割合と、線と周りの明るさの差。
+    figure（主役の範囲）が線と合えば、線の強弱（weight と strong）は主役の外の輪郭だけで見る。渡さないと、背景の線のある絵では
+    背景の線の縁まで外の輪郭に数え、主役の輪郭の強弱を測れなかった（B-761）。途切れは今までどおり絵全体で見る
     weight は外の輪郭の帯のうち暗い画素の割合（線の強弱。太く濃い外の輪郭ほど高い）。
     max_gap は線の無い所が続く一番長い区間の割合（線のズレ。一か所で長く途切れていたら線がずれている）"""
     o = _outline(image)
@@ -416,14 +477,17 @@ def lines(image) -> dict:
     lum, m, filled, edge, dark, near = o["lum"], o["m"], o["filled"], o["edge"], o["dark"], o["near"]
     gap = 1.0 - float((edge & near).sum()) / max(int(edge.sum()), 1)
     contrast = float(lum[m & ~dark].mean() - lum[dark & m].mean()) if (dark & m).any() and (m & ~dark).any() else 0.0
-    band = _dilate(filled, 1) & ~_erode(filled, 2)
+    shape = subject_shape(image, figure)
+    body = filled if shape is None else shape
+    band = _dilate(body, 1) & ~_erode(body, 2)
     weight = float((band & dark).sum()) / max(int(band.sum()), 1)
+    strong = (weight >= LINE_WEIGHT_LEAST or _outline_thick(lum, edge & near)) if shape is None else figure_strong(image, shape)
     return {"readable": True, "gap": round(gap, 3), "contrast": round(contrast, 1),
             "weight": round(weight, 3), "max_gap": round(_max_gap_run(edge, near), 3),
-            "strong": weight >= LINE_WEIGHT_LEAST or _outline_thick(lum, edge & near)}
+            "strong": strong}
 
 
-def _outline_thick(lum, at) -> bool:
+def _outline_thick(lum, at, share=75) -> bool:
     """外の縁に触れる線（at の所）が太く引けているか。weight は、外の縁の帯の全部で割った割合なので、背景の線がある絵では
     線と線の間を埋めた四角い枠の縁（線の無い所）まで分母に入り、描けている清書を「線の強弱が無い」と 3 回差し戻して、
     背景の線だけを太らせた（B-503）。線の太さは、線のある所だけで測れる"""
@@ -435,7 +499,7 @@ def _outline_thick(lum, at) -> bool:
     if not line.any() or line.mean() > 0.5:
         return False
     half = ndimage.maximum_filter(ndimage.distance_transform_edt(line), 7)
-    wide = float(np.percentile(2.0 * half[at] - 1.0, 75))
+    wide = float(np.percentile(2.0 * half[at] - 1.0, share))   # share は太さを読む点（75 なら太い方の 4 分の 1、50 なら半分が届いているか）
     return wide >= LINE_THICK_LEAST * max(1.0, min(lum.shape) / 832.0)
 
 
@@ -504,21 +568,27 @@ def outline_radius(image) -> int:
     return max(1, round(min(image.size) * OUTLINE_GROW))
 
 
-def weight_lines(image, r=None):
+def weight_lines(image, r=None, figure=None):
     """線の強弱: 外の輪郭に掛かっている線だけを暗くし、外の輪郭の線を太らせる（手前・外側を太く濃く、内側の細い線はそのまま）。
     太らせるのは線の周り（内側と外側の紙）。線画は細い線だけなので、内側だけでは太らせる所が無い。
     太らせた所は、線の濃さを丸い形で広げた濃さにする（1 色で塗らない。縁の中間の明るさを残す）。遠くの紙は変えない。r は太らせる幅（画素）。無ければ絵の大きさから決める。
     返すのは (絵, 変えた画素の数)。
     対応する検品（lines の weight）が通っている線には掛けない。太らせるのは「線の強弱が無い」と
     検品で出たときだけの直しで、清書（clean_lines）が検品を見ずに毎回掛けると、正常な線画まで
-    狙いの太さ（2r+3）に膨らまされて壊れる（利用者の指摘、2026-11-27）"""
+    狙いの太さ（2r+3）に膨らまされて壊れる（利用者の指摘、2026-11-27）。
+    figure（主役の範囲）が線と合えば、主役の外の輪郭だけを太らせ、背景の線は触らない。前は背景の線の縁を外の輪郭とみなし、
+    本物の清書で太った画素の 79% が背景の線で、主役の上半身の輪郭は 1 画素も太らなかった（B-761）"""
     import numpy as np
     from PIL import Image
     # 対応する検品（lines の weight）と同じ物差しを、ここで直接測る。lines() を呼ぶと
     # 検品の数え直しになり、流れの中で測る回数が変わってしまうので呼ばない
     _lum = luminance(image)
     _m = silhouette(image)
-    if _m.sum() >= 50:
+    shape = subject_shape(image, figure)
+    if shape is not None:
+        if figure_strong(image, shape):
+            return image, 0
+    elif _m.sum() >= 50:
         _filled = _filled_silhouette(image)
         _band = _dilate(_filled, 1) & ~_erode(_filled, 2)
         _dark = _line_dark(image, _lum, _m)
@@ -529,7 +599,7 @@ def weight_lines(image, r=None):
     m = silhouette(image)
     if m.sum() < 50:
         return image, 0
-    filled = _filled_silhouette(image)   # 外の輪郭だけを太らせる（内側の細い線は太らせない）
+    filled = _filled_silhouette(image) if shape is None else shape   # 外の輪郭だけを太らせる（内側の細い線は太らせない）
     outer = _dilate(filled, 1) & ~_erode(filled, 2)
     dark = lum <= np.percentile(lum[m], 30)   # 線は一番暗い所。真っ黒な線だけのとき 30 パーセント点が 0 になるので、< ではなく <= で見る
     hit = outer & dark & m
@@ -582,11 +652,21 @@ def weight_lines(image, r=None):
     dist = ndimage.distance_transform_edt(dark & m)
     width_now = 4.0 * float(dist[dark & m].mean())
     src = v * soft
+    if shape is not None:
+        # 主役の輪郭は場所ごとの太さで止める。絵全体の平均では、背景の線や中の線が太い絵で、細いままの輪郭まで太らせなかった
+        line = lum <= paper - LINE_CONTRAST_LEAST
+        local = 2.0 * ndimage.maximum_filter(ndimage.distance_transform_edt(line), 7) - 1.0
+        src = np.where(local >= 4 * r + 3, 0.0, src)   # はっきり太い所だけ止める（狙いの太さちょうどで止めると、太る所と止まる所が交互に並び輪郭が波打つ）
+        width_now = 0.0
     spread = src
     if width_now < 2 * r + 3:
         yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
         disk = (xx * xx + yy * yy) <= (r + 0.5) ** 2   # 丸い形で広げる（四角く広げると、斜めの線の縁が階段になる）
         spread = ndimage.grey_dilation(src, footprint=disk)
+    if shape is not None:
+        # 指の間のような細い隙間は、両側の線が太っても真ん中を残す（隙間が埋まると 1 本の太い線になり、形が変わる）
+        far = ndimage.distance_transform_edt(~(lum <= paper - LINE_CONTRAST_LEAST))
+        spread = np.where((far > 0) & (far <= r + 1) & (far >= ndimage.maximum_filter(far, 3)), 0.0, spread)
     new = np.maximum(v, spread)
     # 外の輪郭の線を濃くする分。芯も広げた所も同じ割合で濃くする（芯だけ濃くすると、周りとの段が輪の跡になる）
     deepen = 1.0 - (1.0 - OUTER_DARK) * np.clip(spread, 0.0, 1.0)

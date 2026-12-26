@@ -400,6 +400,12 @@ class Checks:
         return requestcheck.check(image, prompt)
 
     @staticmethod
+    def things_changed(before, after, words):
+        """直しの前後で読みの変わった物の語のうち、直しが本当に描いた・消した物（changed）"""
+        from atelier.qc import request_check as requestcheck
+        return requestcheck.things_changed(before, after, words)
+
+    @staticmethod
     def body(image, prompt, tags=None):
         from atelier.person import sanity
         return sanity.check(image, prompt, tags=tags)
@@ -2364,6 +2370,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tried = admit(img, tried, "服・髪・持ち物")
         return {"image": tried, "words": words, "numbers": {"by_parts": by_parts}}
 
+    def line_figure(img):
+        """清書の線の強弱を付ける・確かめる範囲（主役の形）。{"figure": 真偽の配列} で返す。主役は人物のときだけ、線の元の土台の部位分けで読む。
+        風景・室内のように人物の無い絵、部位分けが無い・土台と大きさの違う絵は空で返し、今までどおり絵全体の外の輪郭で見る"""
+        raw = (st.get("base") or {}).get("image")
+        if not _is_person() or raw is None or raw.size != img.size:
+            return {}
+        labels = pt.parts(raw)
+        return {} if labels is None or not (labels > 0).any() else {"figure": labels > 0}
+
+    def strong_copy(line):
+        """線画の形のまま、主役の外の輪郭に強弱を付けた写し。清書で崩れた囲みを線画の形へ戻すときに使う。細い線画をそのまま写すと、
+        戻した頭と手の輪郭だけ清書の強弱が消えた（B-761）。形が変わる太らせ方になる絵と、範囲の読めない絵は、線画のまま"""
+        fig = line_figure(line)
+        if not fig or pt.subject_shape(line, fig["figure"]) is None:
+            return line
+        out, _hit = pt.weight_lines(line, **fig)
+        return out if pt.only_thicker(line, out) else line
+
     def clean_lines(img, kind="gpen", base=None):
         """清書の実務: ゴミを塊そのものだけ消す。線の強弱は Gペンの画材（kind）のときだけ付ける
         （入り抜きと強弱は Gペンの線の質そのもの。鉛筆など他の画材の指定があるときは、
@@ -2371,10 +2395,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base（土台・ラフ）を渡すと、出どころの規則で土台に最初からあった印
         （星・汗マーク・模様）は消さない。消すのは土台になかった新しい塊だけ。
         返すのは (絵, 太らせた画素の数, 消す前のゴミの数。読めなければ None)"""
-        enough = kind == "gpen" and pt.outline_strong(img)
+        enough = kind == "gpen" and pt.outline_strong(img, **line_figure(img))
         # 線の強弱は、外の輪郭の強弱が足りないときだけ足す。足りている線に掛けると、奇麗な線を太らせて縁を荒らした
         # （本物の線画で、縁の硬さ 0.365 → 0.463、太さ 3.18 → 4.97。docs/knowledge/line-keep.md）
-        out, hit = pt.weight_lines(img) if kind == "gpen" and not enough else (img, 0)
+        out, hit = pt.weight_lines(img, **line_figure(img)) if kind == "gpen" and not enough else (img, 0)
         if out is not img:
             # 線の強弱で汚れが増える絵（線が太って潰れる、縁が荒れる）には掛けない
             out = admit(img, out, "清書（線の強弱）")
@@ -3871,7 +3895,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return None if i > LATE_FROM else layers.get("ラフ")
 
     def m_lines(img, i=LATE_FROM):
-        m = pt.lines(img)
+        m = pt.lines(img, **line_figure(img))
         flaws = []
         regions = []
         if m.get("readable"):
@@ -3879,7 +3903,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"外の輪郭が途切れている（{m['gap']}）")
             if m.get("max_gap", 0) > pt.LINE_MAX_GAP_MOST:
                 flaws.append(f"線が途中でずれている（途切れが {m['max_gap']}）")
-            if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST and not m.get("strong"):
+            if m.get("weight") is not None and not m.get("strong", m["weight"] >= pt.LINE_WEIGHT_LEAST):
                 flaws.append("線の強弱が無い（外の輪郭が細く薄い）")
         d = pt.dust(img, base=dust_origin(i))   # 出どころの規則: ラフ（清書から後は線画）にあった印はゴミに数えない（清書の消し方と物差しをそろえる）
         if d.get("readable") and d["count"]:
@@ -5935,7 +5959,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not new:
             return
         boxes = new_region_boxes(cur, new)
-        mended, back_px = pt.restore_boxes_from_reference(cur, ent, boxes, keep_lines=False) if boxes else (cur, 0)
+        mended, back_px = pt.restore_boxes_from_reference(cur, strong_copy(ent), boxes, keep_lines=False) if boxes else (cur, 0)
+        if back_px and new_in(mended):   # 強弱を付けた写しで崩れが残れば、線画の画素そのままで戻す
+            mended, back_px = pt.restore_boxes_from_reference(cur, ent, boxes, keep_lines=False)
         if back_px and not new_in(mended):
             mended = admit(cur, mended, "「清書」の出口（線画の形へ戻す）")   # 門: 汚れが増える戻しは採らず、下の入り口の絵へ戻す
         if back_px and mended is not cur and not new_in(mended):
@@ -6148,19 +6174,38 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got["boxes"] += [b for b in boxes if b not in got["boxes"]]
         got["flaws"] += [f for f in new if f not in got["flaws"]]
 
-    def broken_by_mend(item, before, res, tell=True):
-        """直しを捨てる理由になる、直しで壊れた項目（_broken_by_mend）。線の絵で、直しが変えたのが線の太さだけなら、物の有無・数の項目
-        （WHOLE_READ_ITEMS）は外す。線を太らせても物は増えないので、増えたのは絵全体を読むタガーの読みの揺れ。前はそれを直しの責任に
-        して太らせた線を毎回捨て、清書の線の強弱が最後まで崩れとして残った（B-750）。外すのは捨てる理由からだけで、読まれた物は
-        検品の結果に残り、残った崩れとして数える。手・足・顔などの項目と、形を変えた直しは、今までどおり捨てる"""
+    def broken_by_mend(i, item, before, res, tell=True):
+        """直しを捨てる理由になる、直しで壊れた項目（_broken_by_mend）。線画から後の全部の直しで、直しが変えていない物の読みが
+        揺れただけなら、その項目を外す。見分け方は 2 つ。
+        1. 線の絵で、変わったのが線の太さだけ（only_thicker）: 物の有無・数の項目（WHOLE_READ_ITEMS）を外す（B-750）
+        2. 「頼んだ物」で新しく出た崩れの物を、直しの前後の絵全体と変わった所の切り抜きで読み比べ、どれも動いていない（things_changed）。
+           前は、顔の囲みの中だけを線画へ戻した直しを、囲みの外の扉の読みの揺れで捨てた（B-760）
+        外すのは捨てる理由からだけで、読まれた物は検品の結果に残り、残った崩れとして数える。人数と手・足・顔などの項目、
+        物を本当に描いた・消した直し、読み比べられなかった直しは、今までどおり捨てる"""
         worse = _broken_by_mend(item, before[0], res)
-        read = [k for k in worse if k in WHOLE_READ_ITEMS]
-        if not read or not pt.only_thicker((before[1] or {}).get("image"), st.get("image")):
+        if i < LATE_FROM or not any(k in WHOLE_READ_ITEMS for k in worse):
+            return worse
+        pre, cur = (before[1] or {}).get("image"), st.get("image")
+        if pt.only_thicker(pre, cur):
+            free, why = [k for k in worse if k in WHOLE_READ_ITEMS], "変わったのは線の太さだけで、物の形と数は変わっていません"
+        elif "頼んだ物" in worse and not things_changed_by(pre, cur, before[0], res):
+            free, why = ["頼んだ物"], "直しで変わった所を前と読み比べると、増えた物も消えた物もありません"
+        else:
             return worse
         if tell:
-            say(f"「{item}」の直しのあとで「{'、'.join(read)}」の読みが増えましたが、変わったのは線の太さだけで、物の形と数は変わっていません。"
+            say(f"「{item}」の直しのあとで「{'、'.join(free)}」の読みが変わりましたが、{why}。"
                 "直しは採り、読まれた物は残った崩れとして数えます")
-        return [k for k in worse if k not in read]
+        return [k for k in worse if k not in free]
+
+    def things_changed_by(pre, cur, before, res):
+        """直しのあとで「頼んだ物」に新しく出た崩れの物のうち、直しが描いた・消した物。読み比べられなければ全部（直しの責任のまま）"""
+        had = (before.get("by_item") or {}).get("頼んだ物", [])
+        new = [f for f in (res.get("by_item") or {}).get("頼んだ物", []) if f not in had]
+        words = [f.partition(": ")[2] for f in new]
+        if not all(words) or getattr(getattr(checks, "inner", checks), "things_changed", None) is None or pre is None or cur is None:
+            return new or ["頼んだ物"]
+        got = checks.things_changed(pre, cur, words)
+        return list(got["changed"]) if got.get("readable") else new
 
     def mend_side_repair(i, item, before, others_worse):
         """直しが別の項目（手・足・顔）を壊したとき、捨てる前に、壊した理由（壊れた手・足・顔の囲み）だけを直す前の絵へ戻して
@@ -6189,7 +6234,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None
         st["image"] = mended   # 門の外: 囲みの中は門を通った直す前の絵（pre）の画素を写すだけで新しい色を作らず、外は直しの出力のまま
         again = measure(i, fresh=True)
-        if broken_by_mend(item, before, again, tell=False):
+        if broken_by_mend(i, item, before, again, tell=False):
             st["image"] = cur   # 門の外: 戻した絵を採らず、直しの出力へ戻す
             measure(i, fresh=True)
             return None
@@ -7273,7 +7318,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
                         before = mend_before.pop((i, item), None)
                         if before is not None:
-                            others_worse = broken_by_mend(item, before, res)
+                            others_worse = broken_by_mend(i, item, before, res)
                             side = mend_side_repair(i, item, before, others_worse) if others_worse else None
                             if side is not None:
                                 res = side
@@ -7468,6 +7513,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if op == "region_reference" and how.get("ref") == "line":
                                 # 清書で崩れた囲みを、形を直しきった線画の画素へ戻す（清書は形を変えない）
                                 raw_ref = (st.get("layers") or {}).get("線画")
+                                raw_ref = None if raw_ref is None else strong_copy(raw_ref)
                                 say("清書で崩れた手・足・顔の囲みの中を、線画の形へ戻しています: " + "、".join(s.get("flaws", [])[:3]))
                                 tried, _hit = (pt.restore_boxes_from_reference(cur, raw_ref, boxes, keep_lines=False)
                                                if raw_ref is not None else (cur, 0))
@@ -7523,14 +7569,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         elif op == "thicken":
                             say(f"線を太らせ直しています: " + "、".join(s.get("flaws", [])[:3]))
                             r = pt.outline_radius(cur)   # 太さの狙いは直すたびに同じ。半径を大きくして繰り返すと、正常な線画が 10 倍ぐらいの太さになった
-                            tried, _hit = pt.weight_lines(cur, r=r)
+                            tried, _hit = pt.weight_lines(cur, r=r, **line_figure(cur))
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
                             changed = (dd["mean"] or 0) >= DIFF_MIN
                             if not changed and _hit > 0:
                                 # 太らせるのは外の輪郭の線だけなので、輪郭の短い絵（廊下の柱）では、絵全体の平均の差は小さい。
                                 # 同じ検品の物差しで強弱が付いた直しは、差が小さくても採る（B-543）
-                                changed = pt.outline_strong(tried) and not pt.outline_strong(cur)
+                                changed = pt.outline_strong(tried, **line_figure(tried)) and not pt.outline_strong(cur, **line_figure(cur))
                         elif op == "join_lines":
                             say("外の輪郭の線の無い所にだけ線を引いて、途切れをつないでいます: " + "、".join(s.get("flaws", [])[:3]))
                             tried, _hit = pt.join_lines(cur, allowed=join_allowed(i, cur))

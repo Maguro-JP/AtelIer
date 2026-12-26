@@ -285,6 +285,73 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}
 
 
+# 直しの前後で確からしさがこれより動いた語は、直しが物を描いた・消したとみる（私の推測）。本物の清書の直し 3 回と線の絵への描き足し・消しで
+# 測ると、直していない物の揺れは 0.15 まで（door 0.293 → 0.409）、描いた・消した物は 0.39 から上（ball 0.755、glasses 0.845、hat 0.879）
+CHANGE_LEAST = 0.25
+CHANGED_PIXEL = 8       # 明るさがこれより変わった画素を、変わった所とみる（私の推測）
+CHANGED_AROUND = 0.35   # 変わった所の切り抜きの、両側に足す広さ（枠の長い辺の割合。物の形が分かる周りを残す。私の推測）
+CHANGED_WHOLE = 0.7     # 切り抜きが絵のこの割合を超えたら、絵全体の読みと同じなので読まない（私の推測）
+
+
+def changed_places(before, after) -> list[tuple]:
+    """before と after で変わった所を含む切り抜きの枠。離れた所は別の枠にする。絵全体に近い枠は入れない"""
+    import numpy as np
+    from scipy import ndimage
+    d = np.abs(np.asarray(before.convert("RGB")).astype(int) - np.asarray(after.convert("RGB")).astype(int)).max(-1) > CHANGED_PIXEL
+    if not d.any():
+        return []
+    w, h = before.size
+    cell = max(1, min(w, h) // 16)
+    grid = np.zeros((-(-h // cell), -(-w // cell)), bool)
+    ys, xs = np.nonzero(d)
+    grid[ys // cell, xs // cell] = True
+    lab, n = ndimage.label(ndimage.binary_dilation(grid, np.ones((3, 3), bool)), structure=np.ones((3, 3), bool))
+    at = lab[ys // cell, xs // cell]
+    out = []
+    for k in range(1, n + 1):
+        x, y = xs[at == k], ys[at == k]
+        x0, y0, x1, y1 = int(x.min()), int(y.min()), int(x.max()) + 1, int(y.max()) + 1
+        half = max(x1 - x0, y1 - y0, min(w, h) // 4) * (0.5 + CHANGED_AROUND)
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        box = (max(0, int(cx - half)), max(0, int(cy - half)), min(w, int(cx + half)), min(h, int(cy + half)))
+        if (box[2] - box[0]) * (box[3] - box[1]) <= CHANGED_WHOLE * w * h and box not in out:
+            out.append(box)
+    return out
+
+
+def things_changed(before, after, words, fetch: bool = False) -> dict:
+    """直しの前後の絵で、words（読まれるようになった・読まれなくなった物の語）のうち、直しが本当に描いた・消した物。
+    絵全体の読みは、離れた所の線が変わるだけで境目を越えて揺れる（顔の囲みの中だけを直した清書で、囲みの外の door が 0.293 → 0.409）。
+    語の一覧では決めず、絵全体と、変わった所の切り抜きの両方を前と後で読み比べ、どれかで確からしさが CHANGE_LEAST より動いた語を返す。
+    切り抜きだけでは決めない（周りの無い切り抜きでは、描き足したボールが 0.026 としか読めなかった）。
+    模型の語彙に無い語は比べられないので、変わった方に入れる。模型が無いときは readable を偽にする"""
+    if os.environ.get("ATELIER_CHECK") == "off" or before is None or after is None or before.size != after.size:
+        return {"readable": False, "changed": list(words), "reason": "直しの前後の絵を比べられません"}
+    import tempfile
+    try:
+        tg = _tagger(fetch)
+        vocab = tg.vocabulary()
+        with tempfile.TemporaryDirectory() as d:
+            def read(im):
+                p = Path(d) / "part.png"
+                im.convert("RGB").save(p, compress_level=1)
+                return tg.read(str(p), threshold=READ_LOW)
+
+            pairs = [(read(before), read(after))]
+            pairs += [(read(before.crop(b)), read(after.crop(b))) for b in changed_places(before, after)]
+    except Exception as e:   # noqa: BLE001  部品か模型が無い。比べたことにしない
+        return {"readable": False, "changed": list(words), "reason": f"直しの前後の物を読み比べられません（{e}）"}
+    changed, moves = [], {}
+    for word in words:
+        t = str(word).strip().lower().replace("_", " ")
+        # 頼んだ語の読み方は missing と同じ（「holding 〜」は物の名前でも読む）。色の付いた語は、色を除いた物の名前でも読む
+        names = [x for x in dict.fromkeys((t, t.partition(" ")[2])) if x in vocab]
+        moves[word] = max((abs(b.get(x, 0.0) - a.get(x, 0.0)) for a, b in pairs for x in names), default=None)
+        if moves[word] is None or moves[word] >= CHANGE_LEAST:
+            changed.append(word)
+    return {"readable": True, "changed": changed, "moves": moves}
+
+
 def counted_extras(res: dict) -> list[str]:
     """崩れとして数え、描かない物に足してよい頼んでいない物。読めた物は全部数える。
     頼みの一部かを判断できなかった物も、突き合わせのまま数える（判断できなかったことは合格ではない）"""
