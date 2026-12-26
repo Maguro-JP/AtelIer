@@ -272,3 +272,11 @@ CodeFormer（S-Lab License 1.0、商用不可）は配布に合わないので�
 
 - RapidOCR（rapidocr_onnxruntime、Apache-2.0）: 文字とロゴの絵で、頼んだ文字が読めるかを見る。入っていなければ読めないと返す
 - pytesseract（Apache-2.0）と Tesseract OCR（Apache-2.0）: RapidOCR が無いときの文字の読み
+
+## 目の場所の確かめ（`atelier/ai/eye_witness.py`）
+
+- MediaPipe Face Landmarker の `face_landmarks_detector.tflite`（Google、Apache-2.0）: 人物の絵の両目の瞳とまぶたを読む。リポジトリの
+  `atelier/assets/face/` に、配布の `face_landmarker.task` から取り出した物をそのまま入れている（2,553,590 バイト、
+  sha256 `c7d54204ce0448474c7f3fa9af494787c0965cbdd6f20fc72867e43046bd43d5`。`tests/test_eye_judge.py` が照合する）
+  https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker （ライセンスの全文は同じフォルダの `LICENSE.txt`）
+- アニメの顔の目を直に探す公開の模型も試したが、AGPL の部品で学んだ物は、同梱して配る条件が合わないので使っていない

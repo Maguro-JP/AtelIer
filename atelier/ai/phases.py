@@ -4085,6 +4085,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 片目だけ瞳を見つけられない目は、囲みの中の肌（明るさ 230 前後）を目の光と読んで通していた（本物の絵で片目 234）。
                 # 読めない目を「光がある」にしない。両目とも瞳が無い絵（閉じた目・後ろ姿）は、光を置く瞳が無いので崩れにしない
                 unread["目の光"] = f"瞳を見つけられない目があります（{sum(1 for f in found if not f)} つ）"
+            elif found and not any(found) and not cl.get("absent", True):
+                # 瞳らしい所はあるのに、探し方どうしで割れて確かめられない（または確かめる部品が無い）絵。光があるとは言えない
+                unread["目の光"] = cl.get("reason") or "瞳の場所を確かめられません"
             # 絵の中の瞳が見つかった目は "eye"、体の点の当たりのままの囲みは "eye_guess"（前髪や眉に掛かっていることがある。
             # 光を置く直しは、人物の絵では当たりの囲みに置かず、ほかの絵では縁に触れない瞳らしい塊があるときだけ置く）
             eyes = [(b, "eye" if f else "eye_guess") for b, f in zip(cl.get("boxes", []), found)]
@@ -6195,12 +6198,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前は測り直さずに渡し、差が 45.4 から 66.3 へ増えた絵を次の確かめまで通した（B-717）"""
         from atelier.qc import picture_flaws as pf
         tried, hit = pt.match_eye_color(cur, boxes, st["prompt"], person=_is_person())
-        if not hit:
-            return cur, 0
-        if _is_person():
-            was, now = (pf.iris_gap(im, boxes) for im in (cur, tried))   # 直した瞳を、直した囲みの中で測る
-        else:
-            was, now = (pf.eye_colors(im, points(im)) for im in (cur, tried))
+        if not hit or not _is_person():
+            return tried, hit   # 人物でない絵は、瞳の中だけを測り直す物差し（iris_gap）が無い
+        was, now = (pf.iris_gap(im, boxes) for im in (cur, tried))   # 直した瞳を、直した囲みの中で測る
         if was.get("readable") and now.get("readable") and now["diff"] < was["diff"]:
             return tried, hit
         say(f"目の色をそろえても差が縮まないので、採りません（差 {was.get('diff', '読めない')} から {now.get('diff', '読めない')}）")
@@ -6211,7 +6211,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         out = _broken_by_mend(item, before[0], after)
         parts_worse = [k for k in out if k in PARTS]
         pre, cur = (before[1] or {}).get("image"), st.get("image")
-        if not parts_worse or pre is None or cur is None:
+        if not parts_worse or pre is None or cur is None or not _is_person():
             return out
         tags = st.get("base_tags")
         read_pre, read_cur = hands_of(pre, tags), hands_of(cur, tags)   # 同じ絵の結果は使い回す（SAME_CHECKS）

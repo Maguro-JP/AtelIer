@@ -93,7 +93,7 @@ jobs:
               sleep "$((attempt * 5))"
             done
           fi
-          pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes segno
+          pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime ai-edge-litert huggingface_hub safetensors pyflakes segno
       - name: 分野の部品（各 Designer の拡張。版は atelier/assets/extensions.json）
         if: steps.gate.outputs.run == 'true'
         run: python scripts/extensions.py fetch
@@ -149,7 +149,7 @@ jobs:
               sleep "$((attempt * 5))"
             done
           fi
-          pip install -q PySide6 numpy scipy scikit-image pillow psutil onnxruntime huggingface_hub safetensors
+          pip install -q PySide6 numpy scipy scikit-image pillow psutil onnxruntime ai-edge-litert huggingface_hub safetensors
       - name: マージ先の版と組の番号
         id: base
         run: |

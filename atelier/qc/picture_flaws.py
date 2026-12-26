@@ -238,6 +238,8 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
         guess = pt.guess_circles(image, points)
         if guess and iris_gap(image, guess, gray=False).get("bad"):
             return {"readable": False, "reason": "瞳の場所を確かめられませんが、左右の目の色が違って見えます"}
+        if not getattr(eyes, "absent", True):   # 瞳らしい所はあるのに、確かめられなかった（eye_judge）。色が同じとは言えない
+            return {"readable": False, "reason": eyes.reason or "瞳の場所を確かめられません"}
     r = max(3, int(np.hypot(lx - rx, ly - ry) * 0.22))
     cols, shares, boxes = [], [], []
     for x, y in ((lx, ly), (rx, ry)):
@@ -264,13 +266,12 @@ def eye_colors(image, points: dict, person: bool = False) -> dict:
 
 def iris_gap(image, boxes, gray: bool = True) -> dict:
     """人物の両目（boxes は瞳を見つけた囲み）の色の差。瞳の画素（phase_tools.iris_regions）で、明るさをそろえた色（iris_tints）を比べる。
-    前は瞳の真ん中の円と暗い塊の 2 通りで測って差の小さい方を採ったので、片方が肌やまつ毛に外れると、違う色の目を見逃した（B-717）。
-    検品は絵が変わるたびに走るので、瞳の縁を総当たりで当てはめる測り方（phase_tools.irises。縁の読めない絵で 1 回 10 秒）は使わない"""
+    前は瞳の真ん中の円と暗い塊の 2 通りで測って差の小さい方を採ったので、片方が肌やまつ毛に外れると、違う色の目を見逃した（B-717）"""
     import numpy as np
     from atelier.ai import phase_tools as pt
-    a = np.asarray(image.convert("RGB")).astype(np.float32)
-    regions = pt.iris_regions(image, boxes)
-    cores = pt.iris_cores(regions) if regions else None
+    found = pt.iris_regions(image, boxes)
+    cores = pt.iris_cores(found[1]) if found else None
+    a = np.asarray(image.crop(found[0]).convert("RGB")).astype(np.float32) if found else None
     tints = pt.iris_tints(a, cores, gray) if cores else None
     if tints is None:
         return {"readable": False, "reason": "瞳の色を測れる画素が足りません"}

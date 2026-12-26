@@ -301,9 +301,9 @@ class EyeColorTest(unittest.TestCase):
         self.assertFalse(odd.get("absent"), odd)
 
     def test_the_check_does_not_fit_the_iris(self):
-        """検品は絵が変わるたびに走る。瞳の縁の当てはめ（1 回 10 秒まで）は、色をそろえる直しのときだけにする"""
+        """検品は絵が変わるたびに走る。瞳の楕円は、色をそろえる直しのときだけ決める"""
         im, points, _truth = seen("pockets")
-        with mock.patch.object(pt, "_fit_irises", side_effect=AssertionError("検品で当てはめた")):
+        with mock.patch.object(pt, "irises", side_effect=AssertionError("検品で当てはめた")):
             self.assertTrue(pf.eye_colors(im, points, person=True)["readable"])
 
     def test_the_iris_is_not_measured_again_when_only_the_hand_changed(self):
@@ -311,9 +311,9 @@ class EyeColorTest(unittest.TestCase):
         boxes = [b for b, _f in pt.eyes_on(im, points, person=True)]
         hand = im.copy()
         hand.paste((10, 20, 30), (0, im.height - 20, 20, im.height))
-        with mock.patch.dict(pt._IRISES, clear=True), mock.patch.object(pt, "_fit_irises", return_value=None) as fit:
-            pt.irises(im, boxes)
-            pt.irises(hand, boxes)
+        with mock.patch.dict(pt._REGIONS, clear=True), mock.patch.object(pt, "_iris_regions", return_value=None) as fit:
+            pt.iris_regions(im, boxes)
+            pt.iris_regions(hand, boxes)
         self.assertEqual(fit.call_count, 1)
 
 

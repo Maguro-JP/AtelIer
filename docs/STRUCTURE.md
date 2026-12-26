@@ -182,6 +182,10 @@
 | `phases.py` | `ai/phases.py` |
 | `phasetools.py` | `ai/phase_tools.py` |
 | （AtelIer で足した） | `ai/eye_finder.py`（人物の絵の両目の瞳を、円の形と色の点数で組にして探す。`ai/phase_tools.py` の目の光・目の色が使う） |
+| （AtelIer で足した） | `ai/eye_dark_search.py`（人物の絵の瞳を、体の点の近くの暗い塊で探す） |
+| （AtelIer で足した） | `ai/eye_witness.py`（顔の点の模型で両目の瞳とまぶたを読む、確かめ役。模型は `assets/face/face_landmarks_detector.tflite`） |
+| （AtelIer で足した） | `ai/eye_judge.py`（上の 3 つの探し方を照らし合わせ、同じ所を指す目だけを瞳と決める。割れた目は「読めない」） |
+| （AtelIer で足した） | `ai/eye_inside.py`（瞳の塊をまぶたの中で切り、白目を「もうある光」と数えない） |
 | （AtelIer で足した） | `ai/pro_design.py`（Pro モードの工程の設計の表。名前・順番・画材・レイヤー・下敷き・清書から後に残すか。phases.py と pro_layers.py が読む） |
 | （AtelIer で足した） | `person/body_frame.py`（土台の体の 17 点から、ラフ画とアタリの骨組みの目印を測る。点が無ければ主役の塊の目印） |
 | （AtelIer で足した） | `person/figure_guess.py`（体の点の模型が使えないとき、顔の肌と主役の形から人物の体の 17 点の見当を測る） |

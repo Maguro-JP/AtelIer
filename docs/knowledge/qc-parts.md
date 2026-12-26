@@ -14,6 +14,11 @@ AI のメニューの「検品の部品を取り直す」が、無い物だけ�
 | 足（足の指の点） | `yzd-v/DWPose` の `dw-ll_ucoco_384.onnx` | `chatdraw/handcheck.py` の `check_feet`、`tools/gen/feet.py` | データの置き場の `gen/pose` | 約 134MB | Apache-2.0 |
 | 手の見比べ（描き直した手が元の手より良いか） | `onnx-community/dinov2-small` の `onnx/model.onnx`（元は `facebook/dinov2-small`） | CharacterDesigner の `atelier_parts/hand_judge.py`、`atelier/ai/phases.py` の `Checks.hand_change` | データの置き場の `gen/hand-judge` | 約 89MB | Apache-2.0 |
 | 文字の読み | PyPI の `rapidocr_onnxruntime`（中に OCR の模型を持つ） | `atelier/qc/subject_check.py` の `read_text` | データの置き場の `gen/lib`（描く部品と同じ） | 約 60MB（opencv を含む。私の推測） | Apache-2.0 |
+| 目の場所の確かめ（光と色を直してよい目か） | MediaPipe Face Landmarker の `face_landmarks_detector.tflite` | `atelier/ai/eye_witness.py`、`atelier/ai/eye_judge.py` | リポジトリの `atelier/assets/face/`（AtelIer と一緒に配る。取りに行かない） | 約 2.5MB | Apache-2.0 |
+
+目の場所の模型を動かす部品 `ai-edge-litert` は、手の検品と同じ物で、初回の設定が `gen/lib` に入れる。無いときは、人物の絵の目には
+光も色も 1 画素も描かず、「目の場所を確かめる部品（ai-edge-litert）が無いので、目の光と色は見ていません」を読めなかった検品に出す。
+1 つの探し方だけで描く形へは戻さない（ひげ・眉・前髪を瞳とするため。帳簿 B-717）。
 
 合わせて約 1.3GB。`chatdraw/qcmanual.py` は上の検品を呼ぶだけで、自分の模型は持たない。
 自動選択（キャンバスの選択）は、確かめた範囲では模型を読まない。
