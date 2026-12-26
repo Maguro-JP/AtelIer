@@ -61,6 +61,30 @@ class ProgressWordsTest(unittest.TestCase):
                 if "Plus" in line and not line.startswith("PLUS = "):
                     self.assertEqual(leaked(line), [], f"{rel}:{n}: {line.strip()}")
 
+    def test_the_window_never_says_it_redraws_behind(self):
+        """B-757: 「裏で描き直しています」「採りません」「やり直します」のような作る側の都合を、進み具合の欄に出さない"""
+        from tests.test_editing import app
+        app()
+        from atelier.ai.phases import BEHIND_NOTE
+        from atelier.panels.activity_panel import ActivityPanel
+        from atelier.ui.phase_display import ASKED, REDO
+        texts = [t for path in sorted((ROOT / "atelier/ai").rglob("*.py")) for _line, t in said_literals(path)]
+        told = [t for t in texts if REDO.search(t) and not any(a in t for a in ASKED)]
+        self.assertGreater(len(told), 20)
+        for quiet in (False, True):
+            panel = ActivityPanel()
+            self.addCleanup(panel.progress_view.close)
+            panel.begin("女の子", "Pro")
+            panel.quiet = quiet
+            panel.status("工程 4/11「線画」: 線を引いています")
+            for t in [*told, BEHIND_NOTE + "元の絵の手 1 か所の 2/4 回目、強さ 0.5（3/20）"]:
+                panel.status(t)
+                panel._show_time()
+                for shown in (panel.detail.text(), panel.state.text(), panel.alive.text(), panel.progress_view.toolTip()):
+                    self.assertIsNone(re.search(r"裏|描き直|やり直|採りません|採用しません", shown), (t, shown))
+        panel.status("赤ペンで囲んだ所の中だけを直します（利用者が選びました）")
+        self.assertIn("赤ペン", panel.detail.text())
+
     def test_stage_label(self):
         from atelier.ai.plus_pipeline import PLUS_STAGE, stage_label
         self.assertEqual(stage_label(PLUS_STAGE + "線画"), "線画")

@@ -4362,3 +4362,12 @@
   選んだあとに別の絵が止まると、知らせと違う絵が始まった（知らせた絵を選び直す）
 - 試験: tests/test_pro_resume_accepted_picture.py の test_the_list_of_paused_pictures_is_wide_and_away_from_the_stop_button と
   test_the_picked_picture_starts_even_when_names_are_the_same
+
+## B-757 進みの欄に「裏で描き直しています: 元の絵の手 1 か所の 2/4 回目」のような、作る側の都合の文が出る
+
+- 重さ: 軽い／状態: 直した（claude/DEV-20261226n）／見つけた日: 2026-12-26／知った所: 利用者の指摘
+- 様子: 裏で描き直した、採らなかった、やり直した、という文が、進みの欄・ポップアップ・状態の帯に流れた。利用者には、待たされる言い訳に読める
+- 直し: 見せる側の 1 か所（atelier/ui/phase_display.py の plain）で、描いている所と進みだけにする（「手を描いています（3/20）」）。やり直しや見送りの文は出さない。
+  赤ペンなど、利用者が押して始めた直しは、していることをそのまま出す。「裏で動いています」は「動いている処理」、「裏の処理中」は「処理中」にした。記録には元の文を残す
+- 残り: 待ち時間そのものは、この直しでは短くならない（F209 で、直しを重ねる仕組みを見直す）
+- 試験: tests/test_progress_words.py の test_the_window_never_says_it_redraws_behind（描く側の知らせの文を全部通して見る）、tests/test_atari_no_wait.py（TellTest）

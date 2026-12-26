@@ -313,11 +313,11 @@ class ActivityPanel(QWidget):
     BEHIND_LATE = 3      # 前の段の長さの何倍を過ぎたら「長く進んでいません」と出すか（私の推測）
 
     def _tell_behind(self):
-        """裏の描き直しの文に、今の段に入ってからの秒を添えて、欄と状態の帯に出す。1 段に 1 分以上掛かる模型では、段の数だけだと
-        その間は何も変わらず、固まって見えた（B-563）"""
+        """筆が止まっている間に模型が描いている所を、欄と状態の帯に出す。動いていることは、1 秒ごとに変わる「経過」で分かる（B-563）"""
         if self.behind is None:
             return
-        text = f"{self.behind}　今の段 {fmt(time.time() - self.behind_at)}"
+        from atelier.ui.phase_display import plain
+        text = plain(self.behind)
         self.detail.setText(text)
         self._fit()
         self.behind_told.emit(text)
@@ -348,7 +348,7 @@ class ActivityPanel(QWidget):
     def status(self, msg: str, step: int | None = None, total: int | None = None):
         import re
         from atelier.ai.phases import BEHIND_NOTE, COMPLEMENT_NOTE, COUNT_NOTE, WORDS_NOTE
-        from atelier.ui.phase_display import relabel
+        from atelier.ui.phase_display import plain, relabel
         shown = relabel(msg)
         if shown is None:   # 描かない工程（目的）は見せない。番号は描く工程だけで数える
             return
@@ -383,8 +383,6 @@ class ActivityPanel(QWidget):
                     self.phase_last = (i, n)
                     self.changed.emit(f"{self.mode}: {self.state.text()}", min(pct, 99))
             return
-        if self.behind is not None:
-            self.detail.setText(self.behind)   # 添えた秒を外す（この知らせを隠す回は、前の文がそのまま残る）
         text = msg   # 詳細に出す文
         p = re.match(r"工程 (\d+)/(\d+)「([^」]+)」[:：]?\s*", msg)
         if p:   # 工程に分けて描く（atelier/ai/phases.py）。どの工程かを覚え、帯は全体の進みで出す
@@ -458,6 +456,7 @@ class ActivityPanel(QWidget):
             self.behind, self.behind_at = msg, time.time()
         elif not msg.startswith("描いています（"):   # 同じ段の知らせ（模型の i/n）が先に届く。裏の描き直しは続いている
             self.behind = None
+        text = plain(text, self.detail.text())
         self.detail.setText(text)   # 今している事を文でも出す（帯だけでは止まって見える）
         self.changed.emit(f"{self.mode}: {self.state.text()}", pct)
         self.progress_view.setToolTip(f"{text}\n{self.mode}\n{self.text}")
@@ -504,10 +503,10 @@ class ActivityPanel(QWidget):
                          + ("　長く進んでいません。止めるときは「緊急停止」" if ago >= self._late_after() else ""))
         if self.background:
             names = list(dict.fromkeys(self.background.values()))
-            parts.append("裏で動いています: " + "、".join(names))
+            parts.append("動いている処理: " + "、".join(names))
         self.alive.setText("\n".join(parts))
         if self.started is None:
-            self.state.setText("裏の処理中" if self.background else "待機中")
+            self.state.setText("処理中" if self.background else "待機中")
         if self.alive.isVisible() != bool(self.alive.text()):
             self._fit()
 
@@ -579,7 +578,7 @@ class ActivityPanel(QWidget):
         self.bar.setRange(0, 1)
         self.bar.setValue(1 if path else 0)
         self._mark(len(STAGES) if path or not record else -1)
-        self.state.setText("裏の処理中" if self.background else "待機中")
+        self.state.setText("処理中" if self.background else "待機中")
         self._show_alive()
         self.progress_view.setToolTip(f"前の 1 枚: {result}（{took}）")
         self.time.setText("")

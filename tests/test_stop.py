@@ -213,7 +213,7 @@ class ProgressTest(unittest.TestCase):
             w.in_background(lambda: gate.wait(5), lambda v: None, "言葉の模型の答え待ち")
             a.processEvents()
             self.assertIn("言葉の模型の答え待ち", act.alive.text())
-            self.assertEqual(act.state.text(), "裏の処理中")
+            self.assertEqual(act.state.text(), "処理中")
             gate.set()
             end = time.time() + 5
             while w.bg_pending and time.time() < end:
