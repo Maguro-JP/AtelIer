@@ -48,7 +48,10 @@ def hand(image, points, labels=None):
     away = np.linalg.norm((lab - skin) * (0.5, 1, 1), axis=2)
     near = ndimage.gaussian_filter(away, 1.0) < FAR
     bones = drawn(lambda d: [d.line([tuple(q[k]) for k in f], fill=255, width=max(1, round(palm * 0.05))) for f in FINGERS]) & near
-    # 袖の縁の部位分けは手に数画素かぶるので、手の種に近い所は袖としない
+    # 部位分けは、崩れた手の一部を服や鞄と読むことがある（囲みに穴が開き、古い指が切れ切れに残った）。
+    # 手の色と違い、線より太い塊だけを、袖や服とする
+    part &= away > FAR
+    part = ndimage.binary_opening(part, iterations=max(2, round(palm * 0.05)))
     part &= ~ndimage.binary_dilation(core | bones, iterations=max(1, round(palm * 0.05)))
     edge = ndimage.gaussian_gradient_magnitude(lab[..., 0], 1.0) + ndimage.gaussian_gradient_magnitude(lab[..., 1], 1.0) + ndimage.gaussian_gradient_magnitude(lab[..., 2], 1.0)
     rim = np.zeros(arm.shape, bool)
@@ -63,6 +66,34 @@ def hand(image, points, labels=None):
     return out, bar
 
 
+def _left_out(image, whole, bar, reach: float):
+    """手から外れて読まれた指の切れ端。手のすぐ外で、周りの地の色より手の色に近い、手よりずっと小さい塊。
+    囲みの外に残ると、描き直した手の隣に、古い指の先だけが浮く"""
+    import numpy as np
+    from scipy import ndimage
+    if not whole.any():
+        return whole
+    away = ndimage.distance_transform_edt(~whole)
+    ys, xs = np.nonzero(away <= 2.5 * reach)
+    cut = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    lab = _lab(np.asarray(image.convert("RGB"))[cut])
+    mine, far, no = whole[cut], away[cut], bar[cut]
+    # 線（暗い）を除いた、手と地の色
+    light = lab[..., 0] > np.percentile(lab[..., 0][mine], 20)
+    skin = np.median(lab[mine & light], axis=0)
+    around = (far > 0.4 * reach) & (far <= 2.5 * reach) & ~no
+    if around.sum() < 50:
+        return np.zeros_like(whole)
+    near = around & (np.linalg.norm((lab - skin) * (0.5, 1, 1), axis=2) < np.linalg.norm((lab - np.median(lab[around], axis=0)) * (0.5, 1, 1), axis=2))
+    part, n = ndimage.label(ndimage.binary_opening(near | (mine & light), iterations=1) & ~mine)
+    out = np.zeros_like(whole)
+    for i in range(1, n + 1):
+        one = part == i
+        if one.sum() < 0.08 * mine.sum() and far[one].min() <= reach and far[one].max() < 2 * reach:   # 地や別の物は、広いか、囲みの外まで続く
+            out[cut] |= one
+    return out
+
+
 def soft_mask(image, points, labels=None, things=(), room: float = ROOM):
     """手と、指が動く分の周りの濃さ（0〜1 の配列）。袖と、手が触れている物（things の枠）の中では、手の画素から外へ広げない。
     縁はなだらかに 0 へ落とす"""
@@ -75,7 +106,18 @@ def soft_mask(image, points, labels=None, things=(), room: float = ROOM):
     for x0, y0, x1, y1 in things:
         bar[max(0, int(y0)):int(y1) + 1, max(0, int(x0)):int(x1) + 1] = True
     bar &= ~mine
-    grown = ndimage.binary_dilation(mine, iterations=max(2, round(room * palm))) & ~bar
+    # 塊から外れて読まれた指も、関節の点の周りごと入れる。囲みの穴は埋める（古い指の切れ端を残さない）
+    from PIL import Image, ImageDraw
+    tips = Image.new("L", image.size)
+    pen = ImageDraw.Draw(tips)
+    for f in FINGERS:
+        pen.line([tuple(p[k]) for k in f], fill=255, width=max(1, round(palm * 0.1)))
+    whole = mine | ((np.asarray(tips) > 0) & ~bar)
+    grown = ndimage.distance_transform_edt(~whole) <= room * palm
+    tail = _left_out(image, whole, bar, room * palm)
+    if tail.any():
+        grown |= ndimage.distance_transform_edt(~tail) <= 0.12 * palm
+    grown = grown & ~bar | ndimage.binary_fill_holes(grown & ~bar)
     soft = max(1.5, 0.06 * palm)
     a = np.clip(ndimage.distance_transform_edt(grown) / (2 * soft), 0, 1)
     way = p[0] - p[[5, 9, 13, 17]].mean(0)

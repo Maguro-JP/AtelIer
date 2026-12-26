@@ -16,18 +16,24 @@ from pathlib import Path
 
 def tries(kit, base, big, prompt, seed, asked: str, out: Path) -> int:
     """頼まれた描き直しを 1 つずつ描いて残す。強さや言葉の効き方を見るための物で、良い物を選ぶ形ではない"""
+    from PIL import Image
     from atelier.dev import base_bench, base_quality as bq, hand_mend
     hands = hand_mend.look(base)
     print("HANDS", json.dumps([h.told() for h in hands], ensure_ascii=False), flush=True)
     labels, k, failed, rows = hand_mend.labels_of(base), big.width / base.width, 0, []
+    if labels is not None:
+        Image.fromarray(labels).save(out / "labels.png")
     for one in asked.split(";"):
         try:
             number, strength, more, words = one.strip().split(":")
             hand = hands[int(number)]
-            grid = hand_mend.grid(base, hand, big.size, labels) * float(strength)
+            grid, mine = hand_mend.area(base, hand, big.size, labels)
+            grid = grid * float(strength)
             with base_bench.Peak() as took:
                 drawn = bq.inside(kit.large(hand_mend.asked(words, prompt), seed + int(more), big, grid), big, grid)
             name = one.strip().replace(":", "_")
+            drawn.save(out / f"raw-{name}.png")
+            drawn = hand_mend.only_hand(drawn, big, grid, mine)
             drawn.save(out / f"try-{name}.png")
             rows.append({"name": name, "seconds": took.seconds, "peak_gb": round(took.top, 2),
                          "gain": hand_mend.gain(big, drawn, hand.grown(k)), "after": [h.told() for h in hand_mend.look(drawn)]})

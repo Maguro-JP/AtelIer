@@ -74,13 +74,14 @@ def gain(before, after, box):
     return got["gains"][0] if got.get("readable") and got["gains"] else None
 
 
-def grid(base, hand: Hand, size, labels=None, things=()):
-    """広げた絵の大きさ size に合わせた、手の囲み（0〜1）"""
+def area(base, hand: Hand, size, labels=None, things=()):
+    """広げた絵の大きさ size に合わせた、手の囲み（0〜1）と、今の手の画素（真偽）"""
     import numpy as np
     from PIL import Image
     from atelier.dev import hand_shape
     m = Image.fromarray(hand_shape.soft_mask(base, hand.points, labels, things))
-    return np.clip(np.asarray(m.resize(size, Image.Resampling.BICUBIC)), 0, 1)
+    mine = Image.fromarray(hand_shape.hand(base, hand.points, labels)[0])
+    return np.clip(np.asarray(m.resize(size, Image.Resampling.BICUBIC)), 0, 1), np.asarray(mine.resize(size, Image.Resampling.NEAREST))
 
 
 def asked(words: str, prompt: str) -> str:
@@ -92,3 +93,26 @@ def asked(words: str, prompt: str) -> str:
     if name != "open":
         prompt = ", ".join(t for t in (t.strip() for t in prompt.split(",")) if t.lower() not in bq.RAISED_TAGS)
     return f"{WORDS[name]}, {prompt}"
+
+
+CHANGED = 12.0    # 描き直しで、これより大きく変わった画素だけを使う（私の推測）
+
+
+def only_hand(drawn, big, grid, mine):
+    """描き直した絵のうち、手の変わった所だけを、広げた絵に載せた物。囲みの中の壁や地は、模型の読み書きで色がわずかに変わり、
+    囲みの形の薄い跡になるので、広げた絵の画素のまま残す"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    a, b = np.asarray(big.convert("RGB"), np.float32), np.asarray(drawn.convert("RGB"), np.float32)
+    k = np.clip(np.asarray(grid, np.float32) / 0.15, 0, 1)
+    s = max(1.0, min(big.size) / 768)
+    moved = (np.abs(ndimage.gaussian_filter(b, (0.7 * s, 0.7 * s, 0)) - ndimage.gaussian_filter(a, (0.7 * s, 0.7 * s, 0))).max(2) > CHANGED) & (k > 0)
+    part, _n = ndimage.label(moved)
+    size = np.bincount(part.ravel())
+    size[0] = 0
+    moved = (size > 40 * s * s)[part]
+    moved |= mine      # 前の手があった所は、まるごと新しい絵にする（前の手の線を混ぜない）
+    moved = ndimage.binary_fill_holes(ndimage.distance_transform_edt(~moved) <= 3 * s)
+    k = k * np.clip(ndimage.gaussian_filter(moved.astype(np.float32), 1.2 * s) * 2 - 0.4, 0, 1)
+    return Image.fromarray(np.clip(np.rint(a + (b - a) * k[..., None]), 0, 255).astype(np.uint8))
