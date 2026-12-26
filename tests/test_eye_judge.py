@@ -21,6 +21,8 @@ from atelier.qc import picture_flaws as pf  # noqa: E402
 
 # 絵（library の中か、tests/fixtures の中の切り抜き）, 体の点, 開いた目の瞳の真ん中（画面の左から）
 FACES = {
+    "r5-suit-man-s403": ("feedback/check/2026-10-18/r5-suit-man/r5-suit-man-s403.jpg",
+        {"left_eye": (272.4, 129.9, 0.97), "right_eye": (232.1, 134.5, 1.0), "left_ear": (307.0, 132.7, 0.99), "right_ear": (205.8, 141.5, 0.98)}, None),
     "r5-suit-man-s404": ("feedback/check/2026-10-18/r5-suit-man/r5-suit-man-s404.jpg",
         {"left_eye": (252.0, 152.7, 0.97), "right_eye": (213.7, 155.4, 0.98), "left_ear": (302.5, 154.2, 0.96), "right_ear": (199.1, 162.0, 0.93)},
         [(216, 160), (260, 157)]),
@@ -69,6 +71,40 @@ FACES = {
     "r6-casual-s802-wink": ("eye-place-r6-casual-s802-wink.png",
         {"left_eye": (93.6, 71.5, 0.9), "right_eye": (68.3, 69.3, 0.9), "left_ear": (119.2, 86.5, 0.9), "right_ear": (55.0, 79.5, 0.9)},
         [(107, 85)]),
+    "pockets-229": ("women/2026-10-18/pockets-20261018229.png",
+        {"left_eye": (509.6, 122.5, 0.92), "right_eye": (465.2, 115.1, 0.92), "left_ear": (539.3, 148.9, 0.93), "right_ear": (425.2, 130.8, 1.0)},
+        [(457, 127), (510, 143)]),
+    "pockets-239": ("women/2026-10-18/pockets-20261018239.png",
+        {"left_eye": (412.8, 122.8, 0.9), "right_eye": (373.5, 124.8, 0.93), "left_ear": (458.0, 138.6, 0.97), "right_ear": (347.0, 140.5, 0.96)},
+        [(379, 158), (434, 144)]),
+    "facebox-pockets-s0": ("feedback/finish/2026-11-07/facebox/facebox-pockets-s0.jpg",
+        {"left_eye": (506.663, 120.503, 0.94), "right_eye": (462.652, 112.702, 0.93), "left_ear": (537.958, 148.168, 0.91), "right_ear": (424.449, 130.413, 1.0)},
+        [(457, 126), (511, 142)]),
+    "witch-chibi-color": ("eye-place-witch-chibi-color.jpg",
+        {"left_eye": (190.3, 137.6, 0.83), "right_eye": (125.7, 126.2, 0.75), "left_ear": (218.2, 177.5, 0.84), "right_ear": (78.0, 162.0, 0.73)},
+        [(108, 171), (183, 177)]),
+    "skin-green-female": ("samples/people/skin-green-female.png",
+        {"left_eye": (131.7, 38.4, 0.97), "right_eye": (119.0, 36.6, 0.99), "left_ear": (144.2, 43.4, 0.98), "right_ear": (111.0, 41.3, 0.92)},
+        [(119, 44), (135, 43)]),
+    "skin-blue-female": ("samples/people/skin-blue-female.png",
+        {"left_eye": (131.4, 38.1, 0.96), "right_eye": (118.6, 36.2, 0.98), "left_ear": (144.2, 43.3, 0.97), "right_ear": (110.7, 41.4, 0.91)},
+        [(119, 44), (135, 43)]),
+    "swordswoman-v2-mix-front-s0": ("feedback/3d/2026-11-15/swordswoman-v2/swordswoman-v2-mix-front-s0.jpg",
+        {"left_eye": (259.2, 89.7, 0.9), "right_eye": (230.4, 92.1, 0.87), "left_ear": (270.5, 94.2, 0.95), "right_ear": (207.2, 97.4, 0.95)},
+        [(222, 108), (255, 108)]),
+    "umbrella-5-s45": ("feedback/hands/2026-10-20/umbrella/umbrella-5-s45.jpg",
+        {"left_eye": (203.9, 131.5, 0.92), "right_eye": (189.8, 131.3, 0.95), "left_ear": (211.1, 138.7, 0.91), "right_ear": (168.8, 138.7, 1.0)},
+        [(180, 134), (202, 142)]),
+    "r55-walking-s55000": ("feedback/body/2026-10-25/r55/r55-walking-s55000.jpg",
+        {"left_eye": (416.5, 147.9, 0.91), "right_eye": (377.5, 147.4, 0.97), "left_ear": (440.0, 171.6, 0.93), "right_ear": (345.7, 167.5, 1.01)}, None),
+    "r40-front-s40000": ("feedback/body/2026-10-25/r40/r40-front-s40000.jpg",
+        {"left_eye": (456.9, 143.5, 0.97), "right_eye": (416.1, 140.1, 0.92), "left_ear": (485.8, 166.6, 0.99), "right_ear": (391.0, 156.5, 0.95)}, None),
+    "r88-front-s88000": ("feedback/body/2026-10-26/r88/r88-front-s88000.jpg",
+        {"left_eye": (443.8, 146.6, 0.98), "right_eye": (402.1, 150.5, 0.96), "left_ear": (477.3, 165.6, 1.01), "right_ear": (378.5, 171.8, 0.96)}, None),
+    "sheep-girl-expr-neutral": ("eye-place-sheep-girl-expr-neutral.jpg",
+        {"left_eye": (220.7, 145.6, 0.94), "right_eye": (133.0, 137.3, 0.93), "left_ear": (277.9, 167.5, 0.87), "right_ear": (74.4, 159.4, 0.8)}, None),
+    "joseki-explorer-7": ("eye-place-joseki-explorer-7.png",
+        {"left_eye": (176.05, 116.122, 0.97), "right_eye": (150.279, 115.583, 0.96), "left_ear": (199.245, 119.984, 0.96), "right_ear": (132.437, 119.097, 0.94)}, None),
 }
 
 
@@ -95,6 +131,8 @@ def light(image, points):
 class PlaceTest(unittest.TestCase):
     def test_no_dot_is_put_outside_an_open_eye(self):
         for name in FACES:
+            if FACES[name][2] is None:   # 目の場所の印を付けていない絵（光の読みを見る試験で使う）
+                continue
             with self.subTest(name):
                 image, points, eyes = face(name)
                 out, got = light(image, points)
@@ -104,6 +142,39 @@ class PlaceTest(unittest.TestCase):
                     x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
                     if found:
                         self.assertLess(min((np.hypot(x - a, y - b) for a, b in eyes), default=999), reach(points), "目でない所を瞳とした")
+
+    def test_eyes_in_flat_and_small_pictures_get_the_dot_inside_the_iris(self):
+        """平らな塗り・小さな顔・色の付いた肌の絵。前の版は、点をまつ毛の線に置くか、見つけていた瞳を見失った"""
+        for name, near, least in (("pockets-229", 7, 2), ("facebox-pockets-s0", 7, 2), ("pockets-239", 9, 2), ("witch-chibi-color", 16, 2), ("skin-green-female", 3, 2),
+                                  ("skin-blue-female", 3, 1), ("swordswoman-v2-mix-front-s0", 6, 2), ("umbrella-5-s45", 5, 2)):
+            with self.subTest(name):
+                image, points, eyes = face(name)
+                out, got = light(image, points)
+                self.assertGreaterEqual(sum(got["found"]), least)
+                dots = changed(image, out)
+                hit = [min(np.hypot(x - a, y - b) for x, y in dots) < near for a, b in eyes]
+                self.assertGreaterEqual(sum(hit), least, "瞳に光が入っていない")
+                self.assertEqual([p for p in dots if min(np.hypot(p[0] - a, p[1] - b) for a, b in eyes) > near + 2], [], "瞳の外に描いた")
+                after = pt.catchlights(out, points, person=True)
+                self.assertEqual(after["found"], got["found"], "光を置いたら、目を見失った")
+                self.assertGreaterEqual(min(m for m, f in zip(after["eye_max"], after["found"]) if f), pt.CATCHLIGHT)
+
+    def test_an_eye_with_a_light_gets_no_second_one(self):
+        image, points, _eyes = face("sheep-girl-expr-neutral")
+        out, got = light(image, points)
+        self.assertEqual(got["found"], [True, True])
+        self.assertGreaterEqual(min(got["eye_max"]), pt.CATCHLIGHT)
+        self.assertEqual(changed(image, out), [])
+
+    def test_open_eyes_that_can_not_be_placed_are_not_passed_as_no_eyes(self):
+        """左右で色の違う、開いた両目が見えている絵と、帽子の陰で目を細めた絵を、「瞳が無い」で黙って通した"""
+        for name in ("joseki-explorer-7", "r5-suit-man-s403"):
+            with self.subTest(name):
+                image, points, _eyes = face(name)
+                self.assertFalse(pt.catchlights(image, points, person=True)["absent"])
+                color = pf.eye_colors(image, points, person=True)
+                self.assertFalse(color.get("absent"), color)
+                self.assertTrue(color["readable"] or color.get("reason"), color)
 
     def test_a_small_closed_eye_is_not_replaced_by_the_bangs(self):
         """小さくした絵では顔らしさが下がり、円の組だけで決めた。閉じた目の上の前髪の先に点を置いた"""
@@ -120,7 +191,8 @@ class PlaceTest(unittest.TestCase):
                 self.assertEqual([f for _b, f in pt.eyes_on(image, points, person=True)], [True, True])
 
     def test_the_white_of_the_eye_is_not_read_as_a_light(self):
-        for name in ("r58-front-s58100", "r59-side-real-s59000", "r64-front-real-s64000", "r70-front-real-s70000"):
+        for name in ("r58-front-s58100", "r59-side-real-s59000", "r64-front-real-s64000", "r70-front-real-s70000",
+                     "r55-walking-s55000", "r40-front-s40000", "r88-front-s88000"):
             with self.subTest(name):
                 image, points, _eyes = face(name)
                 out, before = light(image, points)
@@ -134,6 +206,13 @@ class PlaceTest(unittest.TestCase):
         eyes = pt.eyes_on(image, {"left_eye": (309.8, 206.6), "right_eye": (199.6, 212.4)}, person=True)
         self.assertEqual([f for _b, f in eyes], [False, False])
         self.assertTrue(eyes.absent)
+
+    def test_short_thick_brows_over_closed_eyes_are_not_eyes(self):
+        """目を閉じた顔の、短く太い眉の組。両目と同じ並びなので、暗い塊も円もここを指し、合わせて切り出した読みも乗る"""
+        image = Image.open(ROOT / "tests/fixtures/eye-place-closed-thick-brows.png").convert("RGB")
+        out, got = light(image, {"left_eye": (133.2, 116.77, 0.85), "right_eye": (98.41, 114.15, 0.88), "left_ear": (148.55, 125.48, 0.91), "right_ear": (82.14, 125.06, 0.9)})
+        self.assertEqual(got["found"], [False, False])
+        self.assertEqual(changed(image, out), [])
 
     def test_a_split_answer_is_left_as_unread(self):
         """探し方が割れた目は、合格にも「目が無い」にもしない"""

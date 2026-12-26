@@ -98,7 +98,6 @@ IRIS_MATCH = 0.8   # 色をそろえる強さ。残りは元の瞳の中の色�
 EYE_WHITE_AT = 0.6     # 瞳の塊の中の暗い所と明るい所の間の、この割合より明るい所は、影の付いた白目とみて光の点を置かない（私の推測）
 EYE_WHITE_GAP = 40.0   # 同じく、暗い所と明るい所の差がこれより小さい塊は、白目が混ざっていないとみる（私の推測）
 EYE_DARK_LEAST = 0.25  # 同じく、暗い所が塊のこの割合に届かなければ、選び直さない（私の推測）
-LIGHT_RIM = 0.25   # 目の光を見ない縁の幅（瞳の塊の一番深い所までの深さに対する割合。私の推測）
 IRIS_SAME = 10.0   # 検品で測った左右の色の差がこれより小さい目は、そろえなくても同じ色に見える（左右の色が違って見えた対象の絵は 10.6 から。B-717）
 IRIS_STEPS = 8   # 瞳の色を比べるときの、明るさの段の数（私の推測）
 EYE_FIND_BONUS = 1.25   # 円で探した両目（eye_finder）の点数に、暗い塊の探し方も同じ所を瞳とした目 1 つごとに足す分。別の探し方が 2 つとも同じ所を指す目は、点が低くても瞳だった（B-717）
@@ -2530,37 +2529,34 @@ def _whiteness(image):
     return np.asarray(image.convert("RGB"), dtype=np.float32).min(axis=2)
 
 
-def _light_seen(image, white, blob, box, person: bool) -> int:
-    """瞳の塊 blob（_iris_blob。囲みの中の座標）の中の、一番明るい白さ。white は絵全体の白さ"""
+def _light_seen(image, L, white, blob, box, person: bool) -> int:
+    """瞳の塊 blob（_iris_blob。囲みの中の座標）の中の、一番明るい白さ。L は絵全体の明るさ、white は絵全体の白さ。
+    人物の絵で、暗い塊の探し方も同じ瞳を見つけた目は、その塊が囲む所の中も見る（色の塊は、白目と目尻まで広がることがあり、
+    そこの明るさを光と数えると、光の無い目を合格にした。B-717）"""
     if not person:
-        return int(white[box[1]:box[3], box[0]:box[2]][_light_area(blob, person)].max())
+        return int(white[box[1]:box[3], box[0]:box[2]][_pupil_area(blob)].max())
     from atelier.ai import eye_finder, eye_inside
+    same = _dark_blob(L, box)
+    if same:
+        at, dark = same
+        most = int(white[at[1]:at[3], at[0]:at[2]][_pupil_area(dark)].max())
+        return most if most >= CATCHLIGHT else max(most, eye_inside.spark(white, dark, at, CATCHLIGHT), eye_inside.spark(white, blob, box, CATCHLIGHT))
     # 塗る所（blob）は肌に近い色を落としてあり、瞳の縁の白い光も落ちている。光を見るときは、落とす前の塊を瞳の幅で切って使う
-    wide = eye_inside.narrowed(box, eye_finder.iris_weight(image, box)) > 0.5
-    wide = wide if wide.any() else blob
-    return eye_inside.brightest(white, _light_area(wide, person), wide, box, CATCHLIGHT)
+    weight = eye_finder.iris_weight(image, box)
+    wide = blob if weight is None else eye_inside.narrowed(box, weight) > 0.5
+    return eye_inside.spark(white, wide if wide.any() else blob, box, CATCHLIGHT) or eye_inside.dull(white, blob, box, CATCHLIGHT)
+
+
+def _dark_blob(L, box):
+    """囲みの目と同じ所を、暗い塊の探し方も見つけていれば (その囲み（まぶたの読みを引き継ぐ）, 塊の型)。無ければ None"""
+    dark = getattr(box, "dark", None)
+    blob = _pupil(L, dark, sure=True, person=True) if dark else None
+    return None if blob is None else (dark, blob)
 
 
 def _same_box(box, rect):
     """絵の中に収めた囲み rect（整数）。まぶたの読みのある囲み（eye_judge.EyeBox）は、読みごと返す"""
     return box if tuple(box) == rect else rect
-
-
-def _light_area(blob, person: bool):
-    """もう光があるかを見る所。白い光は瞳の画素（_iris_blob）に入らないので、光の点ほどの切れ込みと穴を埋めてから、
-    縁を除いた内側を見る（まつ毛に近い光は、囲まれた穴にならない。縁には白目と肌の明るい画素が混ざり、光と数えると、
-    光の無い瞳に光を置かなかった）。人物でない絵は、暗い塊が囲む所の全部"""
-    import numpy as np
-    from scipy import ndimage
-    if not person:
-        return _pupil_area(blob)
-    r = max(1.0, 1.5 * _dot_radius(blob))
-    pad = int(np.ceil(r)) + 2
-    wide = np.pad(blob, pad)
-    near = ndimage.distance_transform_edt(~wide) <= r
-    whole = ndimage.binary_fill_holes(wide | (ndimage.distance_transform_edt(near) > r))
-    deep = ndimage.distance_transform_edt(whole)[pad:-pad, pad:-pad]
-    return deep > min(LIGHT_RIM * float(deep.max()), float(deep.max()) - 0.5)
 
 
 def _dot_radius(blob) -> float:
@@ -2874,7 +2870,7 @@ def catchlights(image, points: dict, person: bool = False) -> dict:
         part = lum[box[1]:box[3], box[0]:box[2]]
         blob = _iris_blob(image, lum, box, person) if found else None
         if blob is not None:
-            best.append(_light_seen(image, white, blob, box, person))
+            best.append(_light_seen(image, lum, white, blob, box, person))
         else:
             best.append(int(part.max()) if part.size else 0)
         # 人物の目は、場所を確かめられても、そこに瞳の画素の塊が無ければ読めない（囲みの中の肌の明るさを光と読まない）
@@ -2926,13 +2922,29 @@ def add_catchlights(image, boxes, eye_sized: bool = False, sure: bool = False, p
             continue
         here = _same_box(box, (x0, y0, x1, y1))
         blob = _iris_blob(image, L, here, person) if sure else _pupil(L, here)
-        if blob is None or (sure and _light_seen(image, a.min(axis=2), blob, here, person) >= CATCHLIGHT):
+        if blob is None or (sure and _light_seen(image, L, a.min(axis=2), blob, here, person) >= CATCHLIGHT):
             continue
         if sure and person:
             from atelier.ai import eye_inside
-            blob = eye_inside.middle_of(blob, here)
+            if getattr(here, "ring", None):
+                blob = eye_inside.middle_of(blob, here)
+            else:
+                # まぶたの読みの無い目では、色の塊にも暗い塊にも上のまつ毛が入り、点がまつ毛の線に乗った（平らな塗りの絵。B-717）
+                same = _dark_blob(L, here)
+                if same:
+                    (dx, dy, _dx, _dy), dark = same
+                    ys, xs = np.nonzero(dark)
+                    ys, xs = ys + dy - y0, xs + dx - x0
+                    ok = (ys >= 0) & (xs >= 0) & (ys < y1 - y0) & (xs < x1 - x0)
+                    blob = blob.copy()
+                    blob[ys[ok], xs[ok]] = True
+                blob = eye_inside.under_lash(blob)
         hit_all |= _catch_dot(a, blob, (x0, y0, x1, y1), iris=sure and person)
-    return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit_all.sum())
+    out = Image.fromarray(np.clip(a, 0, 255).astype("uint8"))
+    if person and hit_all.any():
+        from atelier.ai import eye_judge
+        eye_judge.carry(image, out)
+    return out, int(hit_all.sum())
 
 
 def _catch_dot(a, blob, box, iris: bool = False):
@@ -3922,7 +3934,11 @@ def match_eye_color(image, boxes, prompt: str = "", person: bool = False):
     import numpy as np
     from PIL import Image
     if person:
-        return _match_irises(image, boxes, prompt)
+        from atelier.ai import eye_judge
+        out, hit = _match_irises(image, boxes, prompt)
+        if hit:
+            eye_judge.carry(image, out)
+        return out, hit
     if not boxes or len(boxes) != 2:
         return image, 0
     a = np.asarray(image.convert("RGB")).astype(np.float32)
