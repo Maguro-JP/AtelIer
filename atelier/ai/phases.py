@@ -339,6 +339,7 @@ FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
              "face": "correct face, anatomically correct face",
              "tire": "correct round tire, circular wheel, round tire",
              "perspective": "correct perspective, converging lines, vanishing point on horizon"}   # 枠の種類ごとの、直す内容の言葉
+WHOLE_READ_ITEMS = ("人数", "頼んだ物", "物の重複", "架空の物")   # 絵全体を読むタガー・検出器が答える、物の有無と数の項目
 COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
 # 絵全体の形・数・骨組みの項目。ラフ画とアタリで決め、線画から後（LATE_FROM 番目の工程から）は直さない（確かめて知らせるだけ）。
 # 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
@@ -6193,6 +6194,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got["boxes"] += [b for b in boxes if b not in got["boxes"]]
         got["flaws"] += [f for f in new if f not in got["flaws"]]
 
+    def broken_by_mend(item, before, res, tell=True):
+        """直しを捨てる理由になる、直しで壊れた項目（_broken_by_mend）。線の絵で、直しが変えたのが線の太さだけなら、物の有無・数の項目
+        （WHOLE_READ_ITEMS）は外す。線を太らせても物は増えないので、増えたのは絵全体を読むタガーの読みの揺れ。前はそれを直しの責任に
+        して太らせた線を毎回捨て、清書の線の強弱が最後まで崩れとして残った（B-750）。外すのは捨てる理由からだけで、読まれた物は
+        検品の結果に残り、残った崩れとして数える。手・足・顔などの項目と、形を変えた直しは、今までどおり捨てる"""
+        worse = _broken_by_mend(item, before[0], res)
+        read = [k for k in worse if k in WHOLE_READ_ITEMS]
+        if not read or not pt.only_thicker((before[1] or {}).get("image"), st.get("image")):
+            return worse
+        if tell:
+            say(f"「{item}」の直しのあとで「{'、'.join(read)}」の読みが増えましたが、変わったのは線の太さだけで、物の形と数は変わっていません。"
+                "直しは採り、読まれた物は残った崩れとして数えます")
+        return [k for k in worse if k not in read]
+
     def match_eyes(cur, boxes):
         """左右の目の色をそろえ、そろえた絵を測り直して、差が縮んだときだけ採る。縮まない・読めなくなったら元の絵のまま（0 画素）。
         前は測り直さずに渡し、差が 45.4 から 66.3 へ増えた絵を次の確かめまで通した（B-717）"""
@@ -6206,9 +6221,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         say(f"目の色をそろえても差が縮まないので、採りません（差 {was.get('diff', '読めない')} から {now.get('diff', '読めない')}）")
         return cur, 0
 
-    def blamed(item, before, after):
-        """この直しの責任で重くなった項目（_broken_by_mend）から、直しが触っていない手・足・顔の検品の揺れを外した物"""
-        out = _broken_by_mend(item, before[0], after)
+    def blamed(item, before, after, tell=True):
+        """この直しの責任で重くなった項目（broken_by_mend）から、直しが触っていない手・足・顔の検品の揺れを外した物"""
+        out = broken_by_mend(item, before, after, tell)
         parts_worse = [k for k in out if k in PARTS]
         pre, cur = (before[1] or {}).get("image"), st.get("image")
         if not parts_worse or pre is None or cur is None or not _is_person():
@@ -6247,7 +6262,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None
         st["image"] = mended   # 門の外: 囲みの中は門を通った直す前の絵（pre）の画素を写すだけで新しい色を作らず、外は直しの出力のまま
         again = measure(i, fresh=True)
-        if blamed(item, before, again):
+        if blamed(item, before, again, tell=False):
             st["image"] = cur   # 門の外: 戻した絵を採らず、直しの出力へ戻す
             measure(i, fresh=True)
             return None

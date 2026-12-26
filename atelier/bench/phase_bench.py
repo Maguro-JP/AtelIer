@@ -67,10 +67,10 @@ def final_check(path: Path, prompt: str) -> dict:
         bad += [f"描かれていない: {m}" for m in miss] + [f"人数が違う: {p}" for p in req.get("people", [])]
     eye_colors = None
     try:   # 左右の目の色の違い（Pro モードの最終チェックと同じ物差し）
-        from atelier.ai import phase_tools as _pt2
         from atelier.ai.phases import subject_kind
-        ec = _pt2.eye_colors(Image.open(path).convert("RGB"), handcheck._keypoints(Image.open(path).convert("RGB")),
-                             person=subject_kind(prompt) == "person")
+        from atelier.qc import picture_flaws
+        shown = Image.open(path).convert("RGB")
+        ec = picture_flaws.eye_colors(shown, handcheck._keypoints(shown), person=subject_kind(prompt) == "person")
         eye_colors = ec   # 崩れとしてはまだ出さない（体の点の目が目に乗らない絵で読み違えた。Pro モードの最終チェックと同じ）
     except Exception as e:   # noqa: BLE001  測れなかった訳を残す（握りつぶさない）
         eye_colors = {"readable": False, "reason": f"{type(e).__name__}: {e}"}

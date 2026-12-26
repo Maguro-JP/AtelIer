@@ -617,6 +617,36 @@ def weight_lines(image, r=None):
     return Image.fromarray(out), int(changed.sum())
 
 
+def only_thicker(before, after) -> bool:
+    """線の絵 before から after への変化が、今ある線の太さと濃さだけか。物の形・数を変えていれば False。
+    直しのあとでタガーが新しい物を読んだとき、直しが物を増やしたのか、同じ絵の読みが揺れただけかを、画素で分けるのに使う。
+    False にするのは、線の太さの範囲より離れた所に線が出来た、線が消えた、線に囲まれた白い所（目の中など）が 4 分の 3 より多く埋まった（私の推測）、
+    線と線の間（指の間など）が真ん中まで埋まって線になった、のどれか。線の絵でない・大きさが違う絵は分けられないので False"""
+    import numpy as np
+    from scipy import ndimage
+    if before is None or after is None or before.size != after.size or not line_like(before) or not line_like(after):
+        return False
+    lum0, lum1 = luminance(before), luminance(after)
+    limit = float(np.percentile(lum0, 90)) - LINE_CONTRAST_LEAST
+    ink0, ink1 = lum0 < limit, lum1 < limit
+    if not ink0.any() or int((ink0 & ~ink1).sum()) >= LINE_PIECE_LEAST:
+        return False
+    far = ndimage.distance_transform_edt(~ink0)   # 今ある線からの遠さ
+    if ((lum0 - lum1 > 8) & (far > outline_radius(before) + 1)).any():   # 8 は明るさの丸めの揺れ（私の推測）
+        return False
+    white = ~ink0
+    lab, n = ndimage.label(white)
+    if n:
+        ids = range(1, n + 1)
+        area, kept = ndimage.sum(white, lab, ids), ndimage.sum(white & ~ink1, lab, ids)
+        if ((area >= LINE_PIECE_LEAST) & (kept < area * 0.25)).any():
+            return False
+    # 線と線の真ん中（両側の線から一番遠い画素）が続けて線になったら、間が埋まった。幅 1 画素の隙間は縁のぎざぎざと分けられないので見ない
+    middle = ndimage.binary_opening(white, np.ones((2, 2), bool)) & (far >= ndimage.maximum_filter(far, 3))
+    lab, n = ndimage.label(middle & ink1, structure=np.ones((3, 3), bool))
+    return not n or float(np.max(ndimage.sum(lab > 0, lab, range(1, n + 1)))) < LINE_PIECE_LEAST
+
+
 def lines_from(image, darkness: float = 1.0, coarse: float = 1.0, solid: bool = False):
     """色の絵から、線だけを白い紙の上に抜いた絵を返す（周りより暗い細い所が線になる）。
 
