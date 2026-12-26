@@ -3,7 +3,8 @@
   python -m atelier.dev.mend_bench 出力の置き場
   環境変数: BENCH_SUBJECT・BENCH_SEED・BENCH_SIZE・BENCH_STEPS は base_bench と同じ。
             BENCH_BASE（前の回が描いた元の絵。あれば描き直さない）、
-            BENCH_TRIES（手の番号:強さ:種の足し:言葉 を ; でつなぐ。あれば、直す手を選ばずにその描き直しだけをする）
+            BENCH_TRIES（手の番号:強さ:種の足し:言葉 を ; でつなぐ。あれば、直す手を選ばずにその描き直しだけをする。
+            無ければ、直す手を選び、良くなった手だけを使って最後まで通す）
 """
 from __future__ import annotations
 
@@ -45,6 +46,53 @@ def tries(kit, base, big, prompt, seed, asked: str, out: Path) -> int:
     return 1 if failed else 0
 
 
+def eyes(base, big):
+    """左右の瞳の色が大きく違うときだけ、片方の色合いへそろえた絵と、比べた数"""
+    from atelier.ai import phases
+    from atelier.dev import iris_color
+    points, k = phases.Checks.points(base)["points"], big.width / base.width
+    if not (points.get("left_eye") is not None and points.get("right_eye") is not None):
+        return big, None
+    left, right = ([float(v) * k for v in points[s][:2]] for s in ("left_eye", "right_eye"))
+    got = iris_color.compare(big, left, right)
+    if not got or not got["bad"]:
+        return big, got and {"diff": got["diff"], "evened": 0}
+    done, changed = iris_color.even(big, got["irises"])
+    after = iris_color.compare(done, left, right)
+    if not changed or not after or after["diff"] >= got["diff"]:
+        return big, {"diff": got["diff"], "evened": 0}
+    return done, {"diff": got["diff"], "after": after["diff"], "evened": changed}
+
+
+def whole(kit, base, big, prompt, seed, out: Path) -> int:
+    """最後まで通す形。模様を戻し、崩れた手だけを描き直し、瞳の色をそろえる。直さなかった所は 1 画素も変えない"""
+    from atelier.dev import base_bench, fine_texture, hand_mend
+    start = fine_texture.restore(base, big)
+    start.save(out / "texture.png")
+    marks = {}
+
+    def note(number, turn, made, row):
+        made.save(out / f"hand{number}-try{turn}.png")
+        print("TRY", json.dumps(row["tries"][-1], ensure_ascii=False, default=float), flush=True)
+
+    if "no humans" in prompt:      # 猫の足を手と、模様を目と読むので、人のいない頼みでは見ない
+        start.save(out / "mended.png")
+        (out / "mend.json").write_text(json.dumps({"hands": [], "eyes": None, "left": []}), encoding="utf-8")
+        return 0
+    with base_bench.Peak() as took:
+        done, marks["hands"] = hand_mend.mend(base, start, prompt, seed, kit.large, note)
+    try:
+        done, marks["eyes"] = eyes(base, done)
+    except Exception:   # noqa: BLE001  瞳が読めなくても、直した手は残す
+        traceback.print_exc()
+        marks["eyes"] = "読めない"
+    done.save(out / "mended.png")
+    marks.update(seconds=took.seconds, peak_gb=round(took.top, 2), left=[r["hand"] for r in marks["hands"] if r["why"] and not r["fixed"]])
+    (out / "mend.json").write_text(json.dumps(marks, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+    print("MEND", json.dumps(marks, ensure_ascii=False, default=float), flush=True)
+    return 0
+
+
 def run(out: Path, maker=None) -> int:
     from PIL import Image
     from atelier.dev import base_bench, base_quality as bq
@@ -63,7 +111,7 @@ def run(out: Path, maker=None) -> int:
     big.save(out / "plain.png")
     if os.environ.get("BENCH_TRIES"):
         return tries(kit, base, big, prompt, seed, os.environ["BENCH_TRIES"], out)
-    raise SystemExit("BENCH_TRIES がありません")
+    return whole(kit, base, big, prompt, seed, out)
 
 
 if __name__ == "__main__":

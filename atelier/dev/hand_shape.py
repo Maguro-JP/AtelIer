@@ -50,7 +50,8 @@ def hand(image, points, labels=None):
     bones = drawn(lambda d: [d.line([tuple(q[k]) for k in f], fill=255, width=max(1, round(palm * 0.05))) for f in FINGERS]) & near
     # 部位分けは、崩れた手の一部を服や鞄と読むことがある（囲みに穴が開き、古い指が切れ切れに残った）。
     # 手の色と違い、線より太い塊だけを、袖や服とする
-    part &= away > FAR
+    # ただし手首のすぐ手前では、部位分けの方を信じる（肌に近い色の袖口まで描き変えた）
+    part &= (away > FAR) | (past > -0.25 * palm)
     part = ndimage.binary_opening(part, iterations=max(2, round(palm * 0.05)))
     part &= ~ndimage.binary_dilation(core | bones, iterations=max(1, round(palm * 0.05)))
     edge = ndimage.gaussian_gradient_magnitude(lab[..., 0], 1.0) + ndimage.gaussian_gradient_magnitude(lab[..., 1], 1.0) + ndimage.gaussian_gradient_magnitude(lab[..., 2], 1.0)
@@ -79,7 +80,7 @@ def _left_out(image, whole, bar, reach: float):
     lab = _lab(np.asarray(image.convert("RGB"))[cut])
     mine, far, no = whole[cut], away[cut], bar[cut]
     # 線（暗い）を除いた、手と地の色
-    light = lab[..., 0] > np.percentile(lab[..., 0][mine], 20)
+    light = lab[..., 0] >= np.percentile(lab[..., 0][mine], 20)
     skin = np.median(lab[mine & light], axis=0)
     around = (far > 0.4 * reach) & (far <= 2.5 * reach) & ~no
     if around.sum() < 50:
@@ -123,5 +124,5 @@ def soft_mask(image, points, labels=None, things=(), room: float = ROOM):
     way = p[0] - p[[5, 9, 13, 17]].mean(0)
     way /= np.linalg.norm(way) or 1.0
     yy, xx = np.mgrid[0:a.shape[0], 0:a.shape[1]]
-    inside = CUFF * palm - ((xx - p[0][0]) * way[0] + (yy - p[0][1]) * way[1])
+    inside = -((xx - p[0][0]) * way[0] + (yy - p[0][1]) * way[1])
     return (a * np.clip(inside / (WRIST * palm), 0, 1)).astype(np.float32)

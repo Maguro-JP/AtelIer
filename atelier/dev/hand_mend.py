@@ -74,6 +74,19 @@ def gain(before, after, box):
     return got["gains"][0] if got.get("readable") and got["gains"] else None
 
 
+def held(base, hand: Hand) -> list:
+    """手に掛かっている物の枠（人は除く）。読めなければ空"""
+    from atelier.ai import phases
+    try:
+        got = phases.Checks.things(base).get("things") or []
+    except Exception:   # noqa: BLE001  物を読む部品が無くても、手の形と部位分けだけで続ける
+        return []
+    x0, y0, x1, y1 = hand.box
+    most = 6 * (x1 - x0) * (y1 - y0)      # 手に比べてずっと大きい物は、持っている物ではなく、後ろの家具や車
+    return [b for name, b in got if name != "person" and min(b[2], x1) > max(b[0], x0) and min(b[3], y1) > max(b[1], y0)
+            and (b[2] - b[0]) * (b[3] - b[1]) < most]
+
+
 def area(base, hand: Hand, size, labels=None, things=()):
     """広げた絵の大きさ size に合わせた、手の囲み（0〜1）と、今の手の画素（真偽）"""
     import numpy as np
@@ -95,6 +108,7 @@ def asked(words: str, prompt: str) -> str:
     return f"{WORDS[name]}, {prompt}"
 
 
+SHIFTED = 45.0    # これより小さい違いは、地の色のずれとみる（私の推測）
 CHANGED = 12.0    # 描き直しで、これより大きく変わった画素だけを使う（私の推測）
 
 
@@ -104,9 +118,21 @@ def only_hand(drawn, big, grid, mine):
     import numpy as np
     from PIL import Image
     from scipy import ndimage
-    a, b = np.asarray(big.convert("RGB"), np.float32), np.asarray(drawn.convert("RGB"), np.float32)
-    k = np.clip(np.asarray(grid, np.float32) / 0.15, 0, 1)
     s = max(1.0, min(big.size) / 768)
+    ys, xs = np.nonzero(np.asarray(grid) > 0)
+    if not len(ys):
+        return big
+    m = round(30 * s)      # 手の近くだけを計算する（絵全体のぼかしは遅い）
+    cut = (slice(max(0, ys.min() - m), ys.max() + m), slice(max(0, xs.min() - m), xs.max() + m))
+    whole = np.asarray(big.convert("RGB")).copy()
+    a, b, mine = whole[cut].astype(np.float32), np.asarray(drawn.convert("RGB"), np.float32)[cut], mine[cut]
+    k = np.clip(np.asarray(grid, np.float32)[cut] / 0.15, 0, 1)
+    # 地の色のずれ。手の外で、違いの小さい所から測り、囲みの中へなだらかに広げて引く
+    ground = ((k > 0) & (np.abs(b - a).max(2) < SHIFTED) & (ndimage.distance_transform_edt(~mine) > 6 * s)).astype(np.float32)
+    if ground.sum() > 200 * s * s:
+        weight = ndimage.gaussian_filter(ground, 14 * s) + 1e-4
+        drift = np.stack([ndimage.gaussian_filter((b - a)[..., c] * ground, 14 * s) for c in range(3)], 2) / weight[..., None]
+        b = b - drift * np.clip(ndimage.gaussian_filter(ground, 40 * s) * 1e3, 0, 1)[..., None]
     moved = (np.abs(ndimage.gaussian_filter(b, (0.7 * s, 0.7 * s, 0)) - ndimage.gaussian_filter(a, (0.7 * s, 0.7 * s, 0))).max(2) > CHANGED) & (k > 0)
     part, _n = ndimage.label(moved)
     size = np.bincount(part.ravel())
@@ -115,4 +141,112 @@ def only_hand(drawn, big, grid, mine):
     moved |= mine      # 前の手があった所は、まるごと新しい絵にする（前の手の線を混ぜない）
     moved = ndimage.binary_fill_holes(ndimage.distance_transform_edt(~moved) <= 3 * s)
     k = k * np.clip(ndimage.gaussian_filter(moved.astype(np.float32), 1.2 * s) * 2 - 0.4, 0, 1)
-    return Image.fromarray(np.clip(np.rint(a + (b - a) * k[..., None]), 0, 255).astype(np.uint8))
+    whole[cut] = np.clip(np.rint(a + (b - a) * k[..., None]), 0, 255)
+    return Image.fromarray(whole)
+
+
+# 直す手の選び方。正しい手を選ばないことを一番に置く。値は、学習に使っていない 98 手（目で見て答えを付けた）と印付きの手で決めた
+POOR = 1.2        # 見た目の点がこれより低く、指にも読めない所がある手は、崩れ
+SPREAD_POOR = 5.5 # 開いた手で、指が地の色に溶けている（下の値）なら、点がこれより低い所まで崩れとみる
+MELTED = 0.7      # 指の画素のうち手の色の割合。これより低い指は、溶けたか、別の物に隠れている
+GONE = 0.35       # これより低い指は、ほとんど地の色
+SOUND = 3.0       # 描き直した手を使うのに要る見た目の点
+CLEAN = -2.0      # 検品の指摘が 1 つも無い手は、点がこれより高ければ使う（曲げた手の点は、正しくても低い。指摘の無い 20 手に、崩れは 1 つで、点は -2 より下）
+FINGERS = ("index", "middle", "ring", "pinky")
+
+
+def _colors(hand: Hand) -> list[float]:
+    cover = hand.measure.get("cover") or {}
+    return [float(cover.get(f, 1.0)) for f in FINGERS]
+
+
+def broken(hand: Hand) -> str:
+    """崩れているとみて直す手なら、その理由。そうでなければ空の文字。
+
+    検品の指摘だけでは選ばない。握った手や物を持つ手は、正しくても指が隠れて指摘が出る。見た目の点だけでも選ばない。
+    指が 4 本と数えられた手は触らない"""
+    fingers, colors = hand.measure.get("fingers") or {}, _colors(hand)
+    if fingers.get("count") == 4 or hand.score is None:
+        return ""
+    melted = sum(c < MELTED for c in colors)
+    # 検品が何も言わない手と、比率や色のわずかな外れだけの手は、点が低くても触らない（正しい握った手は、数えられず点も低い）
+    unread = any(b.startswith("読めない") for b in hand.bad)
+    odd = melted or any("数えられない" in b or b.startswith("指が") for b in hand.bad)
+    if hand.score < POOR and hand.bad and odd and not unread:
+        return "形が崩れている"
+    rows = sorted(fingers.get("rows") or [])
+    if len(rows) >= 3 and rows[0] >= 3 and rows[2] >= 4 and melted >= 2 and min(colors) < GONE and hand.score < SPREAD_POOR:
+        return "指が地の色に溶けている"
+    return ""
+
+
+def same(hands: list[Hand], box) -> Hand | None:
+    """box と同じ所の手"""
+    cx, cy, w = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, max(box[2] - box[0], box[3] - box[1])
+    near = [(abs((h.box[0] + h.box[2]) / 2 - cx) + abs((h.box[1] + h.box[3]) / 2 - cy), h) for h in hands]
+    near = [t for t in near if t[0] < 0.6 * w]
+    return min(near, key=lambda t: t[0])[1] if near else None
+
+
+def better(before: Hand, after: Hand | None) -> str:
+    """描き直した手を使ってよければ空の文字。だめなら理由。大きい絵で測った物どうしを渡す"""
+    if after is None:
+        return "手と読めない"
+    if broken(after):
+        return f"まだ{broken(after)}"
+    count = (after.measure.get("fingers") or {}).get("count")
+    if count is not None and count > 4:
+        return f"指が多い（{count} 本）"
+    if after.score is not None and not after.bad and after.score > CLEAN:
+        return "" if before.score is None or after.score >= before.score - 0.5 else f"元の手より見た目の点が低い（{before.score} から {after.score}）"
+    if after.score is None or after.score < SOUND:
+        return f"見た目の点が足りない（{after.score}）"
+    if before.score is not None and after.score < before.score - 0.5:
+        return f"元の手より見た目の点が低い（{before.score} から {after.score}）"
+    if min(_colors(after)) < MELTED:
+        return "指の色が欠けている"
+    return ""
+
+
+def words_for(hand: Hand) -> str:
+    """手の向きに合う言葉。指が手首より上を向く手は開いた手、ほかは下ろした手"""
+    p = hand.points
+    return "open" if p[[8, 12, 16], 1].mean() < p[0, 1] - 0.3 * abs(p[9] - p[0]).max() else "lowered"
+
+
+# 1 つの手に試す順。良いと言えた所で止める。強さ・種の足し
+# 0.75 より上は、元の手の向きと大きさを離れて崩れやすかった
+TRIES = ((0.6, 0), (0.6, 1), (0.5, 2), (0.75, 3))
+
+
+def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 5400.0):
+    """崩れた手だけを描き直した大きい絵と、手ごとの記録。draw(言葉, 種, 絵, 囲み) は描いた絵を返す。
+
+    描き直しは、元の手より良いと言えるときだけ使う。言えなければ元の手のまま残し、残った崩れとして返す"""
+    import time
+    from atelier.dev import base_quality as bq
+    k, labels, rows, began = big.width / base.width, None, [], time.monotonic()
+    for number, hand in enumerate(look(base)):
+        why = broken(hand)
+        row = {"hand": number, **hand.told(), "why": why, "tries": [], "fixed": False}
+        rows.append(row)
+        if not why:
+            continue
+        if labels is None:
+            labels = labels_of(base)
+        grid, mine = area(base, hand, big.size, labels, held(base, hand))
+        now = same(look(big), hand.grown(k)) or hand
+        for strength, more in TRIES:
+            if row["tries"] and time.monotonic() - began > limit:
+                break
+            words = words_for(hand)
+            at = grid * strength
+            made = only_hand(bq.inside(draw(asked(words, prompt), seed + more, big, at), big, at), big, at, mine)
+            after = same(look(made), hand.grown(k))
+            no = better(now, after)
+            row["tries"].append({"strength": strength, "seed": seed + more, "words": words, "no": no, "after": after and after.told()})
+            note(number, len(row["tries"]), made, row)
+            if not no:
+                big, row["fixed"] = made, True
+                break
+    return big, rows
