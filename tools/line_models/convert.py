@@ -2,7 +2,7 @@
 
 手元には torch を入れない。変えた模型は onnxruntime だけで動く。版は下の表で留め、取った重みと変えた物の sha256 を manifest.json に残す。
 重みは半分の細かさ（fp16）でしまい、読むときに fp32 へ戻す（計算の細かさは変えず、ファイルだけを半分にする）。
-どの模型もコード・重みとも MIT（ライセンスの文を一緒に残す）。lllyasviel/Annotators の写しはライセンスが「other」なので使わない。
+線を読む模型はコード・重みとも MIT、絵を広げる網（realesr-animevideov3）は BSD-3-Clause（どちらもライセンスの文を一緒に残す）。lllyasviel/Annotators の写しはライセンスが「other」なので使わない。
 
 使い方: python convert.py 名前 出す先
 """
@@ -31,6 +31,8 @@ MANGA_WEIGHT = "https://github.com/ljsabc/MangaLineExtraction_PyTorch/releases/d
 A2S = GIT + "Mukosame/Anime2Sketch/47b520e02f47/"
 INFORMATIVE = GIT + "carolineec/informative-drawings/2349aee4daf7/"
 INFORMATIVE_SPACE = "https://huggingface.co/spaces/carolineec/informativedrawings/resolve/bd4b4299be505803e036203a39c02024b4cfee11/"
+ESRGAN = GIT + "xinntao/Real-ESRGAN/v0.2.5.0/"
+ESRGAN_WEIGHT = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth"
 
 
 def fetch(url, to):
@@ -126,11 +128,36 @@ def informative(name, work):
     return net, path, torch.rand(1, 3, 256, 320), INFORMATIVE + "LICENSE"
 
 
+def esrgan(work):
+    """元の絵を 4 倍に広げる軽い網（作者の srvgg_arch.py の SRVGGNetCompact と同じ並び。重みの名前で確かめる）"""
+    import torch.nn as nn
+
+    class Compact(nn.Module):
+        def __init__(self, n=64, deep=16, times=4):
+            super().__init__()
+            parts = [nn.Conv2d(3, n, 3, 1, 1), nn.PReLU(n)]
+            for _ in range(deep):
+                parts += [nn.Conv2d(n, n, 3, 1, 1), nn.PReLU(n)]
+            self.body = nn.ModuleList(parts + [nn.Conv2d(n, 3 * times * times, 3, 1, 1)])
+            self.times = times
+
+        def forward(self, x):
+            y = x
+            for part in self.body:
+                y = part(y)
+            return nn.functional.pixel_shuffle(y, self.times) + nn.functional.interpolate(x, scale_factor=self.times, mode="nearest")
+    net = Compact()
+    path = fetch(ESRGAN_WEIGHT, work / "realesr-animevideov3.pth")
+    net.load_state_dict(weights(path)["params"])
+    return net, path, torch.rand(1, 3, 128, 160), ESRGAN + "LICENSE"
+
+
 MODELS = {
     "anilines-detail": lambda w: anilines("detail", w), "anilines-basic": lambda w: anilines("basic", w),
     "manga-line": manga,   # anime2sketch の既定の重みは古い形式で、中のプログラムを動かさずには読めないので外す
     "anime2sketch-improved": anime2sketch,
     "informative-1": lambda w: informative("model.pth", w), "informative-2": lambda w: informative("model2.pth", w),
+    "realesr-animevideov3": esrgan,
 }
 
 
@@ -176,7 +203,7 @@ def main(name, out):
         got = session.run(None, {"image": x.numpy()})[0]
         gaps.append([float(np.abs(want - got).max()), float(np.abs(want).max())])
     fetch(license_url, out / f"{name}.LICENSE.txt")
-    note = {"name": name, "license": "MIT", "license_url": license_url, "source_sha256": digest(source), "source_bytes": source.stat().st_size,
+    note = {"name": name, "license": "BSD-3-Clause" if name.startswith("realesr") else "MIT", "license_url": license_url, "source_sha256": digest(source), "source_bytes": source.stat().st_size,
             "onnx_sha256": digest(path), "onnx_bytes": path.stat().st_size, "torch": torch.__version__,
             "gap_to_torch_max": gaps, "parameters": sum(p.numel() for p in net.parameters())}
     (out / f"{name}.json").write_text(json.dumps(note, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")

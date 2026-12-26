@@ -1,4 +1,4 @@
-# 塗った絵から線を読む模型を、作者の重みから ONNX に変える（tools/line_models/convert.py）。手元に torch を入れないための物。
+# 塗った絵から線を読む模型と、先に絵を広げる網を、作者の重みから ONNX に変える（tools/line_models/convert.py）。手元に torch を入れないための物。
 # 1 つ 3〜5 分（私の見積もり）。変え方を直したときだけ、線画の開発のブランチで動く
 name: line-models
 on:
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [anilines-detail, anilines-basic, manga-line, anime2sketch-improved, informative-1, informative-2]
+        model: [realesr-animevideov3, informative-1, anilines-detail, anime2sketch-improved]   # read_lines.py が使う物だけ
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
