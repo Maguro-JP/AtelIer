@@ -1,4 +1,4 @@
-"""新しい Pro（AtelIer Dev）の段 1: 完成した絵から全工程の絵を作る計算と、その窓の入口。"""
+"""新しい Pro（AtelIer Dev）: 完成した絵から全工程の絵を作る計算と、その窓の入口（段 1）、窓の筆で最後まで描く所（段 2）。"""
 import os
 import sys
 import tempfile
@@ -226,6 +226,127 @@ class Entry(unittest.TestCase):
             d.stop()
             self.assertEqual(entry(False), [])
             self.assertFalse(d.isVisible())
+
+
+class Brush(unittest.TestCase):
+    def paint(self, way, below, goal, least=1.0):
+        from atelier.dev.pro_flow import brush
+        job = brush.PatchJob(below, goal, np.zeros((*goal.size[::-1], 4), np.uint8), way, least=least)
+        job.AHEAD_MAX = 10 ** 9
+        job.begin()
+        end = time.monotonic() + 120
+        while not job._planned and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertIsNone(job._error)
+        events = list(job._events)
+        steps = 0
+        while not job.done and steps < 10 ** 6:
+            job.advance(1)
+            steps += 1
+        return job, events
+
+    def test_a_coat_covers_the_paper_and_reaches_the_goal_in_one_pass(self):
+        """下塗りの筆は、塗り漏れも帯も残さずに行き先の見え方へ着く。1 本の途中で色を替えない。濃さを下げる（消す）画素が無い"""
+        from atelier.dev.pro_flow import coats
+        goal = picture()
+        job, events = self.paint("cover", Image.new("RGB", goal.size, "white"), goal)
+        self.assertEqual(int(job._layer[..., 3].min()), 255)   # 紙の見える画素が無い
+        d = np.abs(coats.seen(np.asarray(job.before), job._layer) - np.asarray(goal)).max(2)
+        self.assertLess(d.mean(), 3.5)
+        self.assertLess((d > 16).mean(), 0.002)
+        color = None
+        for event in events:
+            if event[0] == "lift":
+                color = None
+                continue
+            self.assertIn(color, (None, event[4][:3]))
+            color = event[4][:3]
+        layer = np.zeros_like(job._layer)
+        for event in events:
+            if event[0] == "move" and len(event[2]):
+                patch = event[4][4]
+                ys, xs = np.divmod(event[2], goal.width)
+                power = patch.power[ys - patch.top, xs - patch.left]
+                old = layer.reshape(-1, 4)[event[2], 3].copy()
+                coats.lay(layer.reshape(-1, 4), event[2], patch.color, power)
+                self.assertTrue((layer.reshape(-1, 4)[event[2], 3] >= old).all())
+
+    def test_shade_is_only_black_and_white_and_later_coats_leave_right_places_alone(self):
+        """影と明暗は黒と白の濃さだけで置く。仕上げは、もう合っている所を塗り直さない"""
+        base = np.asarray(picture())
+        dark = base.astype(np.float32)
+        dark[60:120, 30:120] *= 0.7
+        job, _events = self.paint("light", Image.fromarray(base), Image.fromarray(dark.astype(np.uint8)))
+        on = job._layer[..., 3] > 0
+        self.assertTrue(on[70:110, 40:110].all())
+        self.assertTrue((job._layer[on][:, :3] == 0).all())
+        far = base.copy()
+        far[20:40, 100:130] = (250, 240, 120)
+        job, _events = self.paint("film", Image.fromarray(base), Image.fromarray(far))
+        on = job._layer[..., 3] > 0
+        self.assertTrue(on[22:38, 102:128].all())
+        on[18:42, 98:132] = False
+        self.assertFalse(on.any())
+
+    def test_last_coat_keeps_a_vivid_red_and_leaves_no_steps(self):
+        """仕上げのあと、鮮やかな赤が元の絵より鈍くならない（色を合わせたあとに黒を重ねると、鮮やかさが縮む）。なだらかな所に塗った縁の段を残さない"""
+        from scipy import ndimage
+        from atelier.dev.pro_flow import coats
+        y, x = np.mgrid[0:96, 0:128].astype(np.float32)
+        red = np.stack([160 - y * 0.3 - 60 * np.exp(-((x - 60) ** 2 + (y - 50) ** 2) / 900), 8 + x * 0.05, 26 + x * 0.05], -1)
+        dull = np.stack([175 + 0 * x, 20 + 0 * x, 36 + 0 * x], -1)
+        goal, now = (Image.fromarray(np.round(a).astype(np.uint8)) for a in (red, dull))
+        job, _events = self.paint("glaze", now, goal)
+        d = coats.seen(np.asarray(now), job._layer) - np.asarray(goal, np.float32)
+        self.assertLess(np.abs(d).max(2).mean(), 2.7)
+        soft = ndimage.uniform_filter(d, (3, 3, 0))
+        self.assertLess(max(np.abs(np.diff(soft, axis=0)).max(), np.abs(np.diff(soft, axis=1)).max()), 3)
+
+    def test_window_paints_to_the_end_and_can_stop_go_on_and_undo(self):
+        """窓の筆が構図ラフから仕上げまで描き、止めた所から続けられ、元に戻す 1 回で前の絵に戻る"""
+        from PySide6.QtWidgets import QApplication
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.dev.pro_flow import brush, stages
+        from tests.test_brushtools import window
+        app = QApplication.instance() or QApplication([])
+        w = window()
+        w.closing_checked = True
+        self.addCleanup(w.close)
+        w.PRO_TOOL_THREADED = False
+        goal = picture().resize((80, 96))
+        before, size = w.canvas.flatten(), w.canvas.size_px()
+        ends = []
+        run = brush.draw(w, stages.build(goal, person=False), lambda run, stopped: ends.append(stopped))
+        queue = w._pro_tool_queue
+
+        def go(until):
+            end = time.monotonic() + 200
+            while queue.active() and not until() and time.monotonic() < end:
+                queue.step(1 / 60)
+                if queue.wait_reason():
+                    time.sleep(0.002)
+        self.assertEqual(queue.waiting(), 11 - (queue.current is not None))   # 画面の「あと N 工程」が工程の数と合う
+        go(lambda: queue.current == "下塗り" and queue.player.job.progress() and queue.player.job.progress()[1] > 0.3)
+        w.stop()
+        self.assertEqual(ends, [True])
+        self.assertFalse(queue.active())
+        self.assertTrue(run.can_go_on())
+        part = np.asarray(run._pixels(run.live["塗り"]))[..., 3].copy()
+        self.assertTrue(0 < (part > 0).mean() < 1)
+        self.assertIs(brush.go_on(w), run)
+        go(lambda: False)
+        self.assertEqual(ends, [True, False])
+        self.assertEqual(queue.failures, [])
+        self.assertFalse(run.can_go_on())
+        self.assertTrue((run._pixels(run.live["塗り"])[..., 3] >= part).all())   # 続きは、描いた所を消さない
+        got = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
+        d = np.abs(got - np.asarray(goal)).max(2)
+        self.assertLess(d.mean(), 3)
+        self.assertEqual(sum(px for _n, _s, px in run.left() if _n == "仕上げ"), int((d > brush.FAR).sum()))   # 残った違いを隠さない
+        w.canvas.undo()
+        app.processEvents()
+        self.assertEqual(w.canvas.size_px(), size)
+        self.assertEqual(w.canvas.flatten(), before)
 
 
 if __name__ == "__main__":

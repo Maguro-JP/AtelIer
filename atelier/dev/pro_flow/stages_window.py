@@ -1,4 +1,5 @@
-"""手元の絵を 1 枚選び、工程ごとの絵を描く順に並べて見る窓（AtelIer Dev）。キャンバスには触らない。
+"""手元の絵を 1 枚選び、工程ごとの絵を描く順に並べて見る窓（AtelIer Dev）。「キャンバスに描く」を押すと、その工程を
+窓の筆で最後まで描く（brush）。押すまではキャンバスに触らない。
 
 作るのに数分かかるので裏のスレッドで作り、今作っている工程と経った秒を出す。窓を閉じるか「止める」を押すと、次の区切りで終わる。
 """
@@ -91,6 +92,13 @@ class StagesWindow(QDialog):
         self.halt = QPushButton("止める")
         self.halt.setToolTip("作るのを止めます")
         self.halt.clicked.connect(self.stop)
+        self.paint = QPushButton("キャンバスに描く")
+        self.paint.setToolTip("今の絵の作業を残してから新しいキャンバスを開き、構図ラフから仕上げまでを筆で描きます。"
+                              "描いている間はこの窓を閉じてもかまいません。止めるときは本体の「止める」を押します。元に戻す 1 回で前の絵に戻ります")
+        self.paint.clicked.connect(self.draw)
+        self.more = QPushButton("続きを描く")
+        self.more.setToolTip("止めた工程から続けて描きます。描いた所は消しません")
+        self.more.clicked.connect(self.go_on)
         self.whole = QPushButton("全体を見る")
         self.whole.setToolTip("拡大をやめて、絵の全体を窓に合わせます")
         self.whole.clicked.connect(self._whole)
@@ -110,6 +118,8 @@ class StagesWindow(QDialog):
         top = QHBoxLayout()
         top.addWidget(self.pick)
         top.addWidget(self.halt)
+        top.addWidget(self.paint)
+        top.addWidget(self.more)
         top.addStretch(1)
         top.addWidget(self.whole)
         box = QVBoxLayout(self)
@@ -125,6 +135,9 @@ class StagesWindow(QDialog):
         self.pick.setEnabled(not busy)
         self.halt.setVisible(busy)
         self.whole.setEnabled(bool(self.stages))
+        self.paint.setEnabled(bool(self.stages) and not busy)
+        run = getattr(self.parent(), "_dev_pro_run", None)
+        self.more.setVisible(run is not None and run.can_go_on())
 
     def choose(self):
         path, _kind = QFileDialog.getOpenFileName(self, "絵を選ぶ", "", "絵 (*.png *.jpg *.jpeg *.webp *.bmp)")
@@ -209,6 +222,37 @@ class StagesWindow(QDialog):
         self.view.fitted = True
         self.strip.setCurrentRow(len(stages) - 1)
         self.state.setText(f"{len(stages)} 工程ができました" + (f"（読めない所があり、{'・'.join(note)}はありません）" if note else ""))
+        self._buttons()
+
+    def draw(self):
+        """並べた工程を、本体のキャンバスに筆で描き始める"""
+        from atelier.dev.pro_flow import brush
+        if brush.busy(self.parent()):
+            self.state.setText("本体で絵を描いている途中です。描き終わるか止めてから、もう一度押してください")
+            return
+        if brush.draw(self.parent(), self.stages, self._drawn) is not None:
+            self.state.setText("本体のキャンバスに描いています")
+        self._buttons()
+
+    def go_on(self):
+        """止めた工程から続ける"""
+        from atelier.dev.pro_flow import brush
+        if brush.go_on(self.parent()) is None:
+            self.state.setText("続きを描けません。描いたレイヤーがキャンバスに無いか、本体で絵を描いている途中です")
+        else:
+            self.state.setText("本体のキャンバスに続きを描いています")
+        self._buttons()
+
+    def _drawn(self, run, stopped):
+        """描き終えた・止めた。元の絵と違いの残った所があれば数を出し、工程ごとの数はツールチップに出す"""
+        if stopped:
+            text = "描くのを止めました。描いた所まではキャンバスに残っています"
+        else:
+            end = run.report[-1].get("spots") if run.report else None   # 終わりの工程の行き先が、元の絵そのもの
+            text = "最後まで描きました" + (f"。元の絵と色の違う所が {len(end)} か所残っています" if end else "")
+        self.state.setText(text)
+        self.state.setToolTip("\n".join(f"{name}: 違いの残った所 {spots} か所（{px} 画素）" for name, spots, px in run.left()))
+        self.parent().statusBar().showMessage(text, 10000)
         self._buttons()
 
     def _show(self, row):

@@ -26,7 +26,7 @@ def apply(window) -> None:
         menu.addAction(action)
         window._dev_action = action
         pro = QAction(PRO_LABEL, window, triggered=lambda: open_pro(window))
-        pro.setToolTip("手元の絵を 1 枚選ぶと、構図ラフから仕上げまでの工程の絵を作って並べます。キャンバスの絵は変えません")
+        pro.setToolTip("手元の絵を 1 枚選ぶと、構図ラフから仕上げまでの工程の絵を作って並べます。その窓の「キャンバスに描く」で、筆が最後まで描きます")
         menu.addAction(pro)
         window._dev_pro_action = pro
         # 設定のメニューは説明を出さない作りなので、Dev の項目だけ、カーソルを合わせたときに自分で出す
