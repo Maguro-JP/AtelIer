@@ -4298,12 +4298,15 @@
 - 様子: 描き始めに選ばれている「レイヤー 1」や「背景」へ、筆が動いている間に線を描くと、描き終わりにレイヤーごと外れる。元に戻す 1 回で描く前の並びと一緒に戻るだけで、描いた絵と一緒には残せない
 - 原因: 描き終わりは、描く前からあったレイヤーを全部、前の絵の物として外す。途中で中身が変わったかを見ていなかった
 - 直し: 描き始めに、前からあるレイヤーの絵を控えて、描き足した画素を覚え始める（`_pro_watch`、`hand_ink.start` の `keep_base`）。描き終わりに、描き足しのあるレイヤーは残し、描き足した分だけの絵にする（`hand_ink.only_own`）。前の絵と紙の白は戻さない。描き足していないレイヤーは、今まで通り新しい絵に置き換わる
-- 直し（縁）: 線の縁のぼけには下の紙や前の絵の色が混ざるので、線の芯の色と濃さに分けてから残す。分けられない画素は、見えていた色のまま残す。混ざりとみる差の上限（8）は推測の値
+- 直し（縁）: 線の縁のぼけには下の紙や前の絵の色が混ざる。描いた物の濃さを画素ごとに覚え（`HandInk.cover`）、下の絵が残っている分の色を引いて残す
+- 直し（動かす・反転する・色を置き換える・下のレイヤーに結合する・トーンの設定を変える）: 前からあるレイヤーに行っても、前の絵を描き足しに数えない。描き始めの絵と覚えも同じ形に変える（`hand_ink.moved`・`recolored`・`joined`）。描いたあとに動かした線は、動いた所に線だけが残る
+- 直し（元に戻す）: 描く前に引いた線を描いている途中で元に戻すと、控えと一緒に覚えが外れ、そのあとの描き足しが消えた。戻った絵を描き始めの絵として覚え直す（`hand_ink.put_back`）
+- 直し（重さ。2480×3508、CPU の時間）: 消しゴム 1 回が 77 → 17 ミリ秒（覚えの無いレイヤーは 16）、描き終わりの取り出しが 2,197 → 11 ミリ秒（全面を薄く塗ったときは 78、レイヤーの置き換えまで入れて 94）。比べるのは線が触れた升だけにした
 - 覚えは元に戻す・やり直す・一時停止と再開をまたいで持つ。描いてから元に戻した線は残さない
-- 残り: 前からあるレイヤーを丸ごと動かす・反転する・色を置き換えると、変わった画素の全部を描き足しとして残す。1 画素の細い線と、濃さを下げて塗った面は、下の色が混ざった見え方のまま残る
+- 残り: ぼかし・指先・馴染ませの筆で前の絵をなぞると、変わった画素を、見えている色のまま描き足しとして残す
 - 残り: Plus の直し（補修）が、もう置いた工程のレイヤーの中身を作り直すとき、そのレイヤーに描き足した線も置き換わる（コードを読んだだけで、流していない）
 - 見え方: 残したレイヤーは、Plus では紙のすぐ上に入り、仕上げに隠れる。見える絵は保存した絵と同じ
-- 試験: tests/test_plus_keeps_added_layers.py の test_what_the_user_drew_on_a_layer_from_before_stays（直す前のコードで落ちる）、test_an_undone_stroke_on_a_layer_from_before_is_not_kept、tests/test_hand_ink.py の test_only_the_added_strokes_are_taken_out_of_a_layer_from_before、test_a_resized_layer_keeps_only_the_added_strokes
+- 試験: tests/test_plus_keeps_added_layers.py の test_what_the_user_drew_on_a_layer_from_before_stays（直す前のコードで落ちる）、test_an_undone_stroke_on_a_layer_from_before_is_not_kept、tests/test_hand_ink.py の test_only_the_added_strokes_are_taken_out_of_a_layer_from_before、test_a_resized_layer_keeps_only_the_added_strokes、test_moving_or_recoloring_the_picture_from_before_adds_nothing、test_joining_the_layers_from_before_adds_only_the_strokes、test_a_stroke_after_going_back_before_the_start_is_kept、test_a_stroke_compares_only_where_it_went
 
 ## B-753 Plus の筆が描いている途中のレイヤーを選んで描いた線が、筆を上げると消える
 
@@ -4320,7 +4323,8 @@
 - 様子: 描き終わりの絵へそろえてから前の絵を外す回（`_tool_replace`）で、途中で足したレイヤーと、前からあるレイヤーに描いた線が外れる。元に戻すの 1 手には残る。工程のレイヤーに直に描く回（既定）は前の絵を外さないので、起きない
 - 原因: 紙と工程のレイヤーだけを残していた
 - 直し: Plus と同じ見分け（`_pro_added`）で、足したレイヤーと描き足した分を残す。並びは描いていたときのままにし、見え方を変えない。紙の下にあった物は紙の下に残る。2 枚目の描き終わりでも外さない（2 枚続けて描く回は流していない）
-- 試験: tests/test_pro_tool_layers.py の test_the_final_replacement_keeps_what_the_user_drew（白紙から描く回と、前の絵がある回。直す前の `_tool_replace` で落ちる）
+- 直し（見張り）: 初めの直しは、描く作業の中で利用者のレイヤーの絵を書き換えたので、見張り（`pro_guard`）が止め、前の絵が丸ごと残った。元のレイヤーには触らず、描き足した分だけの新しいレイヤーに置き換える（`pro_guard.stand_in`。描いていない所に画素のある物は違反にし、置いたあとも見張る）
+- 試験: tests/test_pro_tool_layers.py の test_the_final_replacement_keeps_what_the_user_drew（白紙から描く回と、前の絵がある回）、test_the_final_replacement_leaves_only_what_the_user_drew（描く・動かす・反転・色替え・結合・元に戻す）。どちらも待ち行列で描き終わりまで流す（後の試験は、直す前のコードで見張りの違反になって落ちる）
 
 ## B-755 描いている途中に余白を足すと、描くのが止まる
 

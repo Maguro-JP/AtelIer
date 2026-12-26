@@ -235,7 +235,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         if pro.is_blank(qimage_to_pil_rgba(canvas.flatten())):
             if getattr(getattr(self, "mode", None), "currentIndex", lambda: 0)() == 0 and canvas.size_px() != tuple(img_size):
                 for layer in canvas.layers:
-                    hand_ink.resize(layer, lambda image: image.scaled(img_size[0], img_size[1], Qt.IgnoreAspectRatio, Qt.FastTransformation))
+                    hand_ink.reshape(layer, lambda image: image.scaled(img_size[0], img_size[1], Qt.IgnoreAspectRatio, Qt.FastTransformation))
                 canvas.rebuild()
                 canvas.fit()
         else:
@@ -866,13 +866,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         # 工程のレイヤーは、いまの並びのまま残す（工程の表の順。直しのレイヤーは直した工程のすぐ上、線の重ねは一番上）
         if not any(x is v for k, v in live.items() if k != pro.PAPER for x in canvas.layers):
             return None
-        added = self._pro_added(live)
-        kept = [x for x in canvas.layers if any(x is v for v in [*live.values(), *(y for y, _under in added)])]
         canvas.snapshot_all(whole=True)
+        added = self._pro_only_drawn(self._pro_added(live))   # 選んでいたレイヤーも、描き足した分だけの物に替わっていることがある
+        kept = [x for x in canvas.layers if any(x is v for v in [*live.values(), *(y for y, _under in added)])]
         canvas._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない（place_result の置き換えと同じ）
         paper = live.get(pro.PAPER) or Layer(pro.PAPER, blank(*canvas.size_px(), QColor("white")))
         selected = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
-        self._pro_only_drawn(added)
         canvas.layers = kept if pro.PAPER in live else [paper] + kept   # 紙より下にあった物は、紙の下のまま
         if self._pro_prior is not None:   # 残した物は、次の絵の描き終わりでも外さない
             self._pro_prior -= {x.uid for x, _under in added}

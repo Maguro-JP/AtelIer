@@ -525,6 +525,84 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertFalse(old.visible)
         self.assertTrue(np.array_equal(np.asarray(qimage_to_pil_rgba(old.image)), before))
 
+    def finish_with_the_tools(self):
+        """描き終わりの絵を渡し、「前の絵を外す」まで待ち行列に描かせる（描く作業の見張りも、本物と同じに働く）。
+        返りは、前の絵を外す直前の工程のレイヤーと見え方"""
+        w, seen = self.w, []
+        real = w._tool_replace
+
+        def replace():
+            seen.append((self.pro_state(), self.flat().tobytes()))
+            return real()
+        path = self.d / "描き終わり.png"
+        painted().save(path)
+        with mock.patch.object(w, "_tool_replace", replace):
+            w.tool_draw_final(str(path), replace=True)
+            self.drain()
+        self.assertEqual(len(seen), 1, "前の絵を外す所まで進んでいない")
+        self.assertEqual(list(w._pro_tool_queue.failures), [])
+        return seen[0]
+
+    def test_the_final_replacement_leaves_only_what_the_user_drew(self):
+        """前の絵のレイヤーを動かす・反転する・色を替えるだけでは、前の絵を残さない。描いたあとに動かした線は、動いた所に線だけが残る。
+        描く前の線を元に戻してから描き足した線も残る"""
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QColor, QPainter
+        from atelier.paint.canvas import Layer, blank
+        w, c = self.w, self.w.canvas
+        c.new_canvas(W, H)
+        old, red = QColor(20, 90, 200), "#c80a1e"
+        names = ["動かす", "反転", "色替え", "描いて動かす", "結合の下", "結合の上"]
+        for name in names:
+            image = blank(W, H)
+            q = QPainter(image)
+            q.fillRect(50, 50, 40, 40, old)
+            q.end()
+            c.layers.append(Layer(name, image))
+        c.rebuild()
+
+        def pick(name):
+            c.select(next(i for i, x in enumerate(c.layers) if x.name == name))
+
+        def line(name, y):
+            pick(name)
+            c.draw_stroke([(10, y), (110, y)], color=red, size=6)
+
+        def move(name, dx, dy):
+            pick(name)
+            tool, c.tool = c.tool, "move"
+            c.end_drag(QPointF(0, 0), QPointF(dx, dy))
+            c.tool = tool
+        line("レイヤー 1", 20)
+        self.begin_run()
+        w._pro_watch()
+        c.undo()
+        line("レイヤー 1", 160)
+        self.send(SEQ[0][0], SEQ[0][1], 1)
+        line("背景", 70)
+        move("動かす", 15, 9)
+        pick("反転")
+        c.flip_layer()
+        pick("色替え")
+        self.assertGreater(c.recolor_layer(old, QColor(10, 200, 30)), 0)
+        line("描いて動かす", 70)
+        move("描いて動かす", 0, 30)
+        line("結合の上", 70)
+        c.merge_down()
+        for k, row in enumerate(SEQ[1:], 2):
+            self.send(row[0], row[1], k)
+        self.finish_with_the_tools()
+        kept = [x.name for x in c.layers if x.name in ("背景", "レイヤー 1", *names)]
+        self.assertEqual(kept, ["背景", "レイヤー 1", "描いて動かす", "結合の下"])
+        for name, y in (("背景", 70), ("レイヤー 1", 160), ("描いて動かす", 100), ("結合の下", 70)):
+            with self.subTest(name):
+                px = np.asarray(self.layer(name).image.constBits(), np.uint8).reshape(H, W, 4).astype(int)
+                a = px[..., 3]
+                self.assertTrue((a[y - 1:y + 1, 15:105] == 255).all(), "描いた線が残っていない")
+                self.assertEqual(int((a[:y - 5] > 0).sum() + (a[y + 5:] > 0).sum()), 0, "描いていない所が残った")
+                self.assertLessEqual(np.abs(px[..., :3] - np.rint(np.array([30, 10, 200]) * a[..., None] / 255)).max(), 3,
+                                     "線の縁に前の絵の色が残った")
+
     def test_the_final_replacement_keeps_what_the_user_drew(self):
         """描き終わりに前の絵を外すとき、描いている間に足したレイヤーと、描く前からあるレイヤーに描き足した分を残す。
         工程のレイヤーと見え方は、描き終わる前と同じ"""
@@ -560,8 +638,7 @@ class ProToolLayersTest(unittest.TestCase):
                 w._pro_resume("鍵")
                 for k, row in enumerate(SEQ[3:], 4):
                     self.send(row[0], row[1], k)
-                stages, look = self.pro_state(), self.flat().tobytes()
-                w._tool_replace()
+                stages, look = self.finish_with_the_tools()
                 names = [x.name for x in c.layers]
                 self.assertEqual((names.count("USER"), names.count("レイヤー 1"), names.count("背景")), (1, 1, 0), names)
                 for name in ("USER", "レイヤー 1"):

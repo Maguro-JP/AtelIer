@@ -1389,7 +1389,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 # 絵の大きさに合わせておく（余白や縦横の歪みの無い線を描ける）。元に戻すで前の大きさに戻る
                 if getattr(getattr(self, "mode", None), "currentIndex", lambda: 0)() == 0 and canvas.size_px() != img.size:
                     for layer in canvas.layers:
-                        hand_ink.resize(layer, lambda image: image.scaled(img.width, img.height, Qt.IgnoreAspectRatio, Qt.FastTransformation))
+                        hand_ink.reshape(layer, lambda image: image.scaled(img.width, img.height, Qt.IgnoreAspectRatio, Qt.FastTransformation))
                     canvas.rebuild()
                     canvas.fit()
             else:
@@ -1556,7 +1556,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 for k in pro.LINE_KINDS:
                     if k in live and k in src:
                         self._set_layer_image(live[k], pro.line_layer(pro.fit(src[k], size), mono=k in pro.PENCIL_KINDS))
-            self._pro_only_drawn(added)
+            swapped = self._pro_only_drawn(added)
+            selection = next((new for (old, _), (new, _) in zip(added, swapped) if old is selection), selection)
+            added = swapped
             for layer, under in added:   # 描いている間の並びのまま、すぐ下にあった工程のレイヤーの上に戻す
                 if resized:
                     self._refit_added(layer, canvas_size, size)
@@ -1659,13 +1661,22 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 got.append((layer, under))
         return got[::-1]
 
-    def _pro_only_drawn(self, added: list):
-        """残すレイヤー（_pro_added）のうち描く前からあった物を、利用者が描き足した分だけの絵にする（前の絵を戻さない）"""
-        from atelier.paint import hand_ink
-        for layer, _under in added:
+    def _pro_only_drawn(self, added: list) -> list:
+        """残すレイヤー（_pro_added）のうち描く前からあった物を、利用者が描き足した分だけの絵のレイヤーに替えて、同じ形の並びで返す
+        （前の絵を戻さない）。描いている間は利用者のレイヤーの画素を書き換えない決まり（pro_guard）なので、元のレイヤーには触らず、
+        同じ番号の新しいレイヤーをその場所に置く。並び（canvas.layers）、選択、ピックアップも付け替える"""
+        from atelier.paint import hand_ink, pro_guard
+        canvas, out = self.canvas, []
+        for layer, under in added:
             if layer.uid in self._pro_prior and hand_ink.drew_on(layer):
-                layer.image = hand_ink.only_own(layer)
-                layer.hand, layer.path = None, ""
+                mine = layer.share()
+                mine.image, mine.hand, mine.path = hand_ink.only_own(layer), None, ""
+                pro_guard.stand_in(canvas, layer, mine)
+                if canvas.front_layer is layer:
+                    canvas.front_layer = mine
+                layer = mine
+            out.append((layer, under))
+        return out
 
     def _carry_added(self, job) -> list:
         """1 枚目の描き終わりに戻る前に、2 枚目からを描いている間に利用者が足した・描き足したレイヤーを控える。
