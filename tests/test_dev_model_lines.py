@@ -58,11 +58,16 @@ class ModelLines(unittest.TestCase):
     def test_a_clear_mouth_near_hair_stays_and_a_faint_scrap_goes(self):
         y, x = np.mgrid[:480, :480]
         dark = np.exp(-((x - 200) / 3.0) ** 2) + np.exp(-((x - 300) / 3.0) ** 2)
-        for row, deep in ((160, 1.0), (320, 0.08)):
+        for row, deep in ((160, 1.0), (320, 0.15)):
             dark += deep * np.exp(-((y - row) / 3.0) ** 2) * (np.abs(x - 250) < 27)
         paths = model_lines.trace_furrows(drawn(np.clip(dark, 0, 1).astype(np.float32)), ALL)
         rows = sorted(round(float(p[:, 0].mean())) for p, _b in paths if 215 < p[:, 1].mean() < 285)
         self.assertEqual(rows, [160])
+        # 目の点から見て鼻と口のある所の短い線は、薄くても残す
+        mouth = model_lines.nose_and_mouth({"right_eye": (47, 60), "left_eye": (77, 60)}, 4)
+        self.assertLess(np.hypot(*(mouth[0] - (320, 250))), mouth[1])
+        paths = model_lines.trace_furrows(drawn(np.clip(dark, 0, 1).astype(np.float32)), ALL, face=mouth)
+        self.assertTrue([p for p, _b in paths if abs(p[:, 0].mean() - 320) < 3 and abs(p[:, 1].mean() - 250) < 8])
 
     def test_a_furrow_the_models_did_not_read_is_not_drawn(self):
         self.assertEqual(model_lines.trace_furrows(drawn(ring()), 0 * ALL), [])

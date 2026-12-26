@@ -271,10 +271,11 @@ def _tops(deep, ny, nx, weak):
     return on, dy, dx
 
 
-def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0):
+def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0, face=None):
     """はっきり 4 倍に広げた絵の、両脇より暗い筋（描かれた線）を道にする。gate は線の模型が線と読んだ度合い（同じ大きさ、0〜1）。
     線の位置と太さは絵の筋そのものから取り、影の境や布の織り目のように、模型が線と読まなかった筋を gate で落とす。
-    read は模型の線の図（同じ大きさ）。光る物の縁のように、暗い筋は無いが模型が線と読んだ所だけは、これで引く"""
+    read は模型の線の図（同じ大きさ）。光る物の縁のように、暗い筋は無いが模型が線と読んだ所だけは、これで引く。
+    face は鼻と口のある所（真ん中の y, x と半径）。ここの短い線は切れ端とみない"""
     from scipy import ndimage as nd
     from skimage.color import rgb2lab
     lab = rgb2lab(np.asarray(picture.convert("RGB"))).astype(np.float32)
@@ -283,7 +284,7 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0):
     drawn = deep[::4, ::4][gate[::4, ::4] > 0.6]
     usual = float(np.percentile(drawn, 60)) if drawn.size else FULL[1]   # この絵の線の、ふつうの深さ
     if read is not None and usual < PLAIN:
-        return _on_picture(_from_map(read, strong, weak, calm), lab, 2.0)
+        return _on_picture(_from_map(read, strong, weak, calm, face), lab, 2.0)
     full = np.clip(2.6 * np.sqrt(np.repeat(np.repeat(small, 4, 0), 4, 1)[:deep.shape[0], :deep.shape[1]]),
                    np.clip(usual, *FULL), FULL[1])
     deep = nd.gaussian_filter(np.minimum(deep / full, 1.6) * gate, 1.0)
@@ -303,7 +304,7 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0):
         more = rest > np.maximum(deep, weak)
         deep[more], ny[more], nx[more] = rest[more], my[more], mx[more]
         on, dy, dx = _tops(deep, ny, nx, weak)
-    paths = _no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)))
+    paths = _no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)), face)
     return _on_picture(paths, lab, 2.0)
 
 
@@ -328,7 +329,7 @@ def _no_frame(deep, ny, nx):
         deep[part][np.abs(across[part]) > 0.95] = 0
 
 
-def _from_map(read, strong, weak, calm):
+def _from_map(read, strong, weak, calm, face=None):
     """線を描いていない絵（明暗だけで塗った室内や風景）の道。物の縁に暗い筋が無いので、模型の線の図の尾根をそのままなぞる。
     暗い筋を拾うと、縁ではなく影の溝が線になり、燭台と階段の形が崩れた"""
     from scipy import ndimage as nd
@@ -341,10 +342,10 @@ def _from_map(read, strong, weak, calm):
     deep[:, :6] = deep[:, -6:] = 0
     _no_frame(deep, ny, nx)
     on, dy, dx = _tops(deep, ny, nx, weak)
-    return _thinned(_no_scraps(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), 2.0), 2.0)
+    return _thinned(_no_scraps(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), 2.0, face), 2.0)
 
 
-def _no_shades(paths, lab, unit, deep=1.0):
+def _no_shades(paths, lab, unit, deep=1.0, face=None):
     """描かれた線ではない道（影と光の境、照りの縁、隣の線の写り）を、点ごとに見て切り落とす。
     描かれた線は両脇のどちらより暗い。そうでない（浅い）所のうち、次の物を線にしない。
     - 両脇が同じ色みで明るさの差も小さく、端が抜けているか、道の全部がそう見える所（服と髪の影の境）
@@ -402,7 +403,7 @@ def _no_shades(paths, lab, unit, deep=1.0):
             kept.append((p, band))
             continue
         kept += [(p[s:e], band[s:e]) for s, e in _spans(~bad) if _length(p[s:e]) > SHORT * unit]
-    return _thinned(_no_scraps(kept, unit), unit)
+    return _thinned(_no_scraps(kept, unit, face), unit)
 
 
 def _thinned(paths, unit):
@@ -439,7 +440,7 @@ def _spans(mask):
     return list(zip(edge[::2], edge[1::2]))
 
 
-def _no_scraps(paths, unit):
+def _no_scraps(paths, unit, face=None):
     """ほかの線に囲まれて宙に浮いた、短い切れ端を外す（髪の間の点、照りのかけら）。まわりに線の無い短い線（鼻、口）は残す"""
     from scipy.spatial import cKDTree
     if len(paths) < 2:
@@ -448,7 +449,8 @@ def _no_scraps(paths, unit):
     tree = cKDTree(np.concatenate([p for p, _b in paths]))
     kept = []
     for i, (p, band) in enumerate(paths):
-        if _length(p) < SCRAP[float(np.median(band[:, 0])) < 0.8] * unit:
+        inside = face is not None and np.hypot(*(p[len(p) // 2] - face[0])) < face[1]
+        if not inside and _length(p) < SCRAP[float(np.median(band[:, 0])) < 0.8] * unit:
             def others(q, r):
                 return any(owner[j] != i for j in tree.query_ball_point(q, r * unit))
             if not others(p[0], 4) and not others(p[-1], 4) and others(p[len(p) // 2], SCRAP[1]):
@@ -753,6 +755,17 @@ def _pointed(p, wide):
         else:
             p, wide = np.concatenate([p, more]), np.concatenate([wide, thin])
     return p, wide
+
+
+def nose_and_mouth(points, z):
+    """2 つの目の点から見た、鼻と口のある所（真ん中の (y, x), 半径。z 倍の絵の画素）。目の点が無ければ None"""
+    eyes = [np.array((points or {})[n][:2], float) for n in ("right_eye", "left_eye") if n in (points or {})]
+    if len(eyes) != 2:
+        return None
+    way = eyes[1] - eyes[0]
+    way = way if way[0] >= 0 else -way
+    x, y = ((eyes[0] + eyes[1]) / 2 + 0.55 * np.array([-way[1], way[0]]) + 0.5) * z   # 目を結ぶ線の真下
+    return np.array([y, x]), 0.42 * float(np.hypot(*way)) * z
 
 
 def eye_shapes(big, z, points):

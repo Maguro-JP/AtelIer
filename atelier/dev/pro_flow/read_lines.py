@@ -60,7 +60,7 @@ def from_map(picture, big, seen, points=None, person=False, stop=lambda: None):
     """4 倍に広げた絵 big と、その半分の大きさで読んだ図 seen から Lines"""
     from atelier.dev.pro_flow import model_lines
     gate = wide(np.clip((even(seen, 3) - GATE[0]) / (GATE[1] - GATE[0]), 0, 1), big.size)
-    whole = model_lines.trace_furrows(big, gate, wide(even(seen), big.size))
+    whole = model_lines.trace_furrows(big, gate, wide(even(seen), big.size), face=model_lines.nose_and_mouth(points, ZOOM) if person else None)
     stop()
     if person:
         dark = model_lines.eye_shapes(big, ZOOM, points)
