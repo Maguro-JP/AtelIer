@@ -1,0 +1,37 @@
+# 塗った絵から線を読む模型を、作者の重みから ONNX に変える（tools/line_models/convert.py）。手元に torch を入れないための物。
+# 1 つ 3〜5 分（私の見積もり）。変え方を直したときだけ、線画の開発のブランチで動く
+name: line-models
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/DEV-line-art]
+    paths: [tools/line_models/convert.py, .github/workflows/line-models.yml]
+permissions:
+  contents: read
+concurrency:
+  group: line-models-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [anilines-detail, anilines-basic, manga-line, anime2sketch, anime2sketch-improved, informative-1, informative-2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -q onnx onnxruntime numpy pillow gdown
+      - name: 変える
+        run: python -u tools/line_models/convert.py ${{ matrix.model }} line-models
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.model }}
+          path: line-models
+          retention-days: 30
