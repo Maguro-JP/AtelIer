@@ -150,6 +150,25 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
         self._pro_last_kind = None   # この回で最後に届いた工程のレイヤーの種類。清書に入った移り目を見分ける（_retire_sketches）
 
+    def _pro_watch(self, again: bool = False):
+        """描く前からあるレイヤーに、利用者が描き足した画素を覚え始める。描き終わりに前の絵を外すとき、描き足した分だけを残す
+        （前はレイヤーごと外し、描いている間に「レイヤー 1」へ描いた線が消えた。B-752）。
+        新しく描き始める所だけで呼ぶ。加工と再開でも呼ぶと、止める前に描き足した物の覚えが消える。
+        again は途中で並びを覚え直したとき。もう覚えているレイヤーは、そのまま続ける"""
+        from atelier.paint import hand_ink
+        for layer in self.canvas.layers:
+            if layer.uid in self._pro_prior and (not again or layer.hand is None or layer.hand.base is None):
+                hand_ink.start(layer, keep_base=True)
+
+    def _pro_know_prior(self):
+        """この回の初めの工程のレイヤーを置く前に呼ぶ。描き始めに覚えた並びのまま使い（途中で足した物を前の絵の物にしない）、
+        それまでに別の作品に替わっていれば覚え直す"""
+        canvas = self.canvas
+        if getattr(self, "_pro_prior", None) is None or getattr(self, "_pro_prior_at", None) not in (None, canvas.document_epoch):
+            self._pro_prior = frozenset(layer.uid for layer in canvas.layers)
+            self._pro_watch(again=True)
+        self._pro_prior_at = None
+
     def _pro_keep_paused(self, k=None):
         """一時停止した回の Pro のレイヤーの覚えを、一時停止の鍵ごとに残す。resume_paused は回を始めるときに _pro_reset で覚えを空にするので、
         残さないと再開した回が止める前のラフ画・アタリ・線画・清書を知らず、その上に白い紙を重ねて塗りに線ごと入れ、描き終わりにそれらのレイヤーを捨てた"""
@@ -672,7 +691,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
     def _before_mandatory_pro_install(self, *, clear_overlay=True):
         canvas = self.canvas
         from PySide6.QtGui import QImage
-        layers = [(l, QImage(l.image), l.path, l.visible, l.opacity) for l in canvas.layers]
+        layers = [(l, QImage(l.image), l.path, l.visible, l.opacity, l.hand) for l in canvas.layers]
         current = canvas.current
         history = [(stack, list(stack)) for stack in
                    (canvas.undo_stack, canvas.undo_names, canvas.redo_stack, canvas.redo_names)]
@@ -688,8 +707,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         def rollback(*, preserve_selection=False):
             selected = canvas.layers[canvas.current] if preserve_selection and 0 <= canvas.current < len(canvas.layers) else None
             canvas.layers[:] = [l for l, *_ in layers]
-            for layer, image, path, visible, opacity in layers:
-                layer.image, layer.path, layer.visible, layer.opacity = image, path, visible, opacity
+            for layer, image, path, visible, opacity, hand in layers:
+                layer.image, layer.path, layer.visible, layer.opacity, layer.hand = image, path, visible, opacity, hand
             canvas.current = next((i for i, l in enumerate(canvas.layers) if l is selected), current)
             for stack, snapshot in history:
                 stack[:] = snapshot
@@ -1351,7 +1370,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
         from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
-        from atelier.paint import pro_layers as pro
+        from atelier.paint import hand_ink, pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         canvas = self.canvas
         if not canvas.layers:
@@ -1364,16 +1383,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # この回の初めの 1 枚。ここだけ「元に戻す」に積み、紙も同じ 1 手で足す
             canvas.snapshot_all()
             self._pro_undo = canvas.undo_stack[-1] if canvas.undo_stack else None
-            # 描き始めに覚えた並びのまま使う（途中で足した物を前の絵の物にしない）。初めの 1 枚までに別の作品に替わっていれば覚え直す
-            if getattr(self, "_pro_prior", None) is None or getattr(self, "_pro_prior_at", None) not in (None, canvas.document_epoch):
-                self._pro_prior = frozenset(layer.uid for layer in canvas.layers)
-            self._pro_prior_at = None
+            self._pro_know_prior()
             if pro.is_blank(qimage_to_pil_rgba(canvas.flatten())):
                 # 白いだけのキャンバスは、そのまま紙にする（紙を足さない）。新しく描く回は描き終えるとキャンバスを置き換えるので、
                 # 絵の大きさに合わせておく（余白や縦横の歪みの無い線を描ける）。元に戻すで前の大きさに戻る
                 if getattr(getattr(self, "mode", None), "currentIndex", lambda: 0)() == 0 and canvas.size_px() != img.size:
                     for layer in canvas.layers:
-                        layer.image = layer.image.scaled(img.width, img.height, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                        hand_ink.reshape(layer, lambda image: image.scaled(img.width, img.height, Qt.IgnoreAspectRatio, Qt.FastTransformation))
                     canvas.rebuild()
                     canvas.fit()
             else:
@@ -1540,6 +1556,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 for k in pro.LINE_KINDS:
                     if k in live and k in src:
                         self._set_layer_image(live[k], pro.line_layer(pro.fit(src[k], size), mono=k in pro.PENCIL_KINDS))
+            swapped = self._pro_only_drawn(added)
+            selection = next((new for (old, _), (new, _) in zip(added, swapped) if old is selection), selection)
+            added = swapped
             for layer, under in added:   # 描いている間の並びのまま、すぐ下にあった工程のレイヤーの上に戻す
                 if resized:
                     self._refit_added(layer, canvas_size, size)
@@ -1549,6 +1568,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             live[pro.PAPER] = paper
             if self._pro_prior is not None:   # 2 枚目の絵では、1 枚目に足した物も前の絵の物
                 self._pro_prior = frozenset(layer.uid for layer, _under in added)
+                self._pro_watch()
             canvas.set_selection(None)
         else:
             size, resized = canvas.size_px(), False
@@ -1623,9 +1643,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         return True
 
     def _pro_added(self, live: dict) -> list:
-        """描いている間に足されたレイヤー（加工の結果、利用者のレイヤー）と、それぞれのすぐ下にある工程のレイヤーの組。上から順。
+        """描いている間に足されたレイヤー（加工の結果、利用者のレイヤー）と、利用者が描き足した前からあるレイヤー、
+        それぞれのすぐ下にある工程のレイヤーの組。上から順。
         描き終わりの置き換えは前の絵のレイヤーを外す物で、描いている間に足した物まで外すと、元に戻すにも残らず消えた（B-710）。
         描く前の並びが分からない回は空（前と同じく、紙と工程のレイヤーだけにする）"""
+        from atelier.paint import hand_ink
         prior = getattr(self, "_pro_prior", None)
         if prior is None:
             return []
@@ -1635,9 +1657,26 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         for layer in self.canvas.layers:
             if any(layer is x for x in live.values()):
                 under = layer
-            elif layer.uid not in prior and layer.uid not in work:
+            elif layer.uid not in work and (layer.uid not in prior or hand_ink.drew_on(layer)):
                 got.append((layer, under))
         return got[::-1]
+
+    def _pro_only_drawn(self, added: list) -> list:
+        """残すレイヤー（_pro_added）のうち描く前からあった物を、利用者が描き足した分だけの絵のレイヤーに替えて、同じ形の並びで返す
+        （前の絵を戻さない）。描いている間は利用者のレイヤーの画素を書き換えない決まり（pro_guard）なので、元のレイヤーには触らず、
+        同じ番号の新しいレイヤーをその場所に置く。並び（canvas.layers）、選択、ピックアップも付け替える"""
+        from atelier.paint import hand_ink, pro_guard
+        canvas, out = self.canvas, []
+        for layer, under in added:
+            if layer.uid in self._pro_prior and hand_ink.drew_on(layer):
+                mine = layer.share()
+                mine.image, mine.hand, mine.path = hand_ink.only_own(layer), None, ""
+                pro_guard.stand_in(canvas, layer, mine)
+                if canvas.front_layer is layer:
+                    canvas.front_layer = mine
+                layer = mine
+            out.append((layer, under))
+        return out
 
     def _carry_added(self, job) -> list:
         """1 枚目の描き終わりに戻る前に、2 枚目からを描いている間に利用者が足した・描き足したレイヤーを控える。

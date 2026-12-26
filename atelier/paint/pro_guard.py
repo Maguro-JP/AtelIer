@@ -16,7 +16,8 @@ drawing() の中で例外にする操作:
 
 drawing() を抜けるときに確かめること（中で 1 回ずつ見張れない物）:
 - 利用者の選んだレイヤーが、選んだままか（レイヤーを差し込んで番号がずれ、別のレイヤーを指していないか）
-- 始めからあったレイヤー（Pro が立てたレイヤーを除く）の並び・表示・画素が変わっていないか（今ある絵を白紙に戻さない）
+- 始めからあったレイヤー（Pro が立てたレイヤーを除く）の並び・表示・画素が変わっていないか（今ある絵を白紙に戻さない）。
+  描き終わりに前の絵を外すとき、利用者が描き足したレイヤーを描き足した分だけの物に替えるのは stand_in() だけ（元のレイヤーの画素は変えない）
 
 例外はその場で投げ、同じ内容を VIOLATIONS にも残す。例外を広く受け止める所（工程の用意の失敗を知らせて次へ進む所など）で
 握りつぶされても、試験と知らせから違反が見えるようにするため。
@@ -231,6 +232,24 @@ def retire_ink(live: dict) -> list:
             _LOCAL.retiring = None
         hidden.append(name)
     return hidden
+
+
+def stand_in(canvas, old, new):
+    """始めからあった利用者のレイヤー old を、描き終わりに、利用者が描き足した分だけの絵を持つ同じ番号のレイヤー new に置き換える。
+    old の画素には触らない。new も利用者の物なので、置いたあとは old と同じに見張る（並び・表示・画素・選択）。
+    番号・表示が違う物、描き足していない所に画素のある物は、置き換えではないので違反にする"""
+    from atelier.paint import hand_ink
+    i = next((i for i, x in enumerate(canvas.layers) if x is old), None)
+    if i is None or new.uid != old.uid or new.visible != old.visible or hand_ink.beyond(new.image, old):
+        violate(f"始めからあったレイヤー「{old.name}」を、利用者の描いた物でない絵に置き換えました")
+        return
+    canvas.layers[i] = new
+    state = _armed().get(id(canvas))
+    if state is not None:
+        from PySide6.QtGui import QImage
+        state["before"] = [(new, new.visible, QImage(new.image)) if entry[0] is old else entry for entry in state["before"]]
+        if state["selected"] is old:
+            state["selected"] = new
 
 
 def _snapshot(canvas) -> dict:

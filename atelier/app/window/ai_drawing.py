@@ -362,6 +362,7 @@ class AiDrawingMixin:
         # Pro と Plus は確かめを裏で行い、進み具合の欄には見出しの 1 行と直しの短い 1 行だけを出す
         self.activity.quiet = self.job_kind == "draw" and getattr(self.job_studio, "way", None) in ("phases", "plus")
         self._pro_reset()   # Pro モードの工程のレイヤーの覚えを空にする（回ごとに新しく足す）
+        self._pro_watch()
         self.before_heavy(self.job_studio.painter)
         self.thread = QThread()
         size = self.size_pick.currentData()
