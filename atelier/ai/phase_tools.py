@@ -24,6 +24,7 @@ LINE_THICK_LEAST = 4.0    # 外の縁に触れる線の太さ（画素、75 パ�
 LINE_INK_SPREAD = 24   # 同じ線の墨の濃さのばらつき。一番濃い線（20 パーセント点）からこの明るさまでは同じ線に数える（私の推測。暗い塗りの 70 前後は入れない）
 FIGURE_LEAST = 0.02    # 主役の範囲が絵のこの割合より狭ければ、範囲が読めていないとみる（私の推測）
 FIGURE_BAND = 12       # 部位分けの縁と線のずれを許す幅（画素、短い辺 768 画素の絵で。私の推測。本物の清書 1 枚のずれは 6 画素ほど）
+FACE_MARK_LEAST = 3    # 顔の中の線のつながり・切れを見るとき、これより小さい点は線に数えない（画素。私の推測）
 FIGURE_LINED = 0.5     # 主役の縁のうち線のある割合がこれより少なければ、範囲が線と合っていない（私の推測）
 LINE_MAX_GAP_MOST = 0.25   # 外の輪郭のうち、線の無い所が続く一番長い区間がこれを超えたら、線が途中でずれている（私の推測）
 LINE_GAP_FILL_SHARE = 0.25   # 線の絵で、穴埋めで増えた面積が形の枠のこの割合未満なら、輪郭の長い途切れで穴埋めが漏れた疑い（閉じた絵 0.81・短い途切れ 0.81・辺が丸ごと無い絵 0.13〜0.15 で測った。私の推測）
@@ -98,7 +99,8 @@ SHRINK = 8            # 縮めて見る倍率
 SHRINK_CONTRAST = 12  # 縮めた絵で人物と紙の明るさの差がこれより小さければ、主役が目立たない
 FLIP_MOST = 0.32      # 顔を左右に反転して重ねた差（0〜1）がこれを超えたら、顔が片側に歪んでいる
 
-SKIN = {11, 12, 13, 14, 15}            # 部位分け（part_labels.seg）の顔・脚・腕
+FACE_PART = 11                         # 部位分けの顔
+SKIN = {FACE_PART, 12, 13, 14, 15}            # 部位分け（part_labels.seg）の顔・脚・腕
 HAIR = {2}
 WEAR = {1, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17}   # 帽子・眼鏡・服・靴・鞄・マフラー
 
@@ -678,11 +680,29 @@ def weight_lines(image, r=None, figure=None):
     return Image.fromarray(out), int(changed.sum())
 
 
-def only_thicker(before, after) -> bool:
+def _joins_or_cuts(before, after, region, least, corners=True) -> bool:
+    """region の中で、別々だった塊がつながったか、1 つの塊が切れた・消えたか。least より小さい塊は数えない。corners は斜めの隣もつながりとみるか"""
+    import numpy as np
+    from scipy import ndimage
+    near = np.ones((3, 3), bool) if corners else None
+    a, _n = ndimage.label(before & region, structure=near)
+    b, _n = ndimage.label(after & region, structure=near)
+    big_a, big_b = np.bincount(a.ravel()) >= least, np.bincount(b.ravel()) >= least
+    both = (a > 0) & (b > 0)
+    pairs = set(zip(a[both].tolist(), b[both].tolist()))
+    old, new = [p for p in pairs if big_a[p[0]]], [p for p in pairs if big_b[p[1]]]
+    joined = len(old) > len({y for _x, y in old})
+    cut = len(new) > len({x for x, _y in new})
+    return joined or cut or len({x for x, _y in old}) < int(big_a[1:].sum())
+
+
+def only_thicker(before, after, face=None) -> bool:
     """線の絵 before から after への変化が、今ある線の太さと濃さだけか。物の形・数を変えていれば False。
     直しのあとでタガーが新しい物を読んだとき、直しが物を増やしたのか、同じ絵の読みが揺れただけかを、画素で分けるのに使う。
     False にするのは、線の太さの範囲より離れた所に線が出来た、線が消えた、線に囲まれた白い所（目の中など）が 4 分の 3 より多く埋まった（私の推測）、
-    線と線の間（指の間など）が真ん中まで埋まって線になった、のどれか。線の絵でない・大きさが違う絵は分けられないので False"""
+    線と線の間（指の間など）が真ん中まで埋まって線になった、のどれか。線の絵でない・大きさが違う絵は分けられないので False。
+    face（顔の範囲）を渡すと、その中では線の端どうしが 1 か所でもつながる・切れるだけで False。口・鼻・目の線は、数画素の
+    すき間がつながるだけで表情が変わる。顔の外では、太らせた線の端が隣の線に触れるので見ない（本物の清書で 1 か所）"""
     import numpy as np
     from scipy import ndimage
     if before is None or after is None or before.size != after.size or not line_like(before) or not line_like(after):
@@ -691,6 +711,10 @@ def only_thicker(before, after) -> bool:
     limit = float(np.percentile(lum0, 90)) - LINE_CONTRAST_LEAST
     ink0, ink1 = lum0 < limit, lum1 < limit
     if not ink0.any() or int((ink0 & ~ink1).sum()) >= LINE_PIECE_LEAST:
+        return False
+    if face is not None and face.shape == ink0.shape and (
+            _joins_or_cuts(ink0, ink1, face, FACE_MARK_LEAST)
+            or _joins_or_cuts(~ink0, ~ink1, face, LINE_PIECE_LEAST, corners=False)):   # 輪になった線（目）は、1 か所切れても線はつながったままなので、白い所でも見る
         return False
     far = ndimage.distance_transform_edt(~ink0)   # 今ある線からの遠さ
     if ((lum0 - lum1 > 8) & (far > outline_radius(before) + 1)).any():   # 8 は明るさの丸めの揺れ（私の推測）

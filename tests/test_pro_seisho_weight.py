@@ -44,6 +44,19 @@ class MorePeople(BagRead):
         return {**got, "people": ["2 人いる"] if got["extra"] else []}
 
 
+class BagAndHand(BagInThickLines):
+    """線が太った絵で、物の読みと一緒に手の崩れも出る検品"""
+
+    @staticmethod
+    def hands(image, prompt):
+        from atelier.ai import phase_tools as pt
+        got = Clean.hands(image, prompt)
+        if pt.line_like(image) and pt.outline_strong(image):
+            bad = ["右手: 指が 1 本足りない"]
+            got.update(bad=bad, hands=[{"side": "right", "bad": bad, "box": (2, 2, image.width - 2, image.height - 2)}])
+        return got
+
+
 class ProSeishoWeightTest(unittest.TestCase):
     def _mended(self, checks):
         """線の太さだけの直しと見分けられない直し（only_thicker が偽）を、本物の Pro の流れに通す"""
@@ -51,7 +64,7 @@ class ProSeishoWeightTest(unittest.TestCase):
         checks.compared = []
         log = []
         with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
-                patch.object(pt, "only_thicker", lambda a, b: False):
+                patch.object(pt, "only_thicker", lambda *a: False):
             result = pro_stop.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k",
                                    checks=checks, prefer_quality=True, say=log.append, pause_key="weight")
         row = next(r for r in result["phases"] if r["phase"] == "清書")
@@ -210,6 +223,40 @@ class ProSeishoWeightTest(unittest.TestCase):
         self.assertFalse([f for f in row.get("after") or [] if "線の強弱" in f], row)
         counted = [str(f) for f in list(row.get("after") or []) + list(row.get("deferred") or [])]
         self.assertTrue(any("頼んでいない: bag" in f for f in counted), row)   # 見つけた物は数えたまま
+
+    def test_the_kept_message_is_only_told_when_the_mend_is_kept(self):
+        """「直しは採り」の知らせは、採った直しだけで出す。手も壊れて捨てた直しでは出さない（B-762）"""
+        for checks, prompt, kept in ((BagInThickLines, "red apple", True), (BagAndHand, "1girl, red scarf", False)):
+            log = []
+            with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+                result = pro_stop.draw(Rec(), prompt, 7, (64, 96), Path(d) / "k",
+                                       checks=checks, prefer_quality=True, say=log.append, pause_key="note")
+            back = [s for s in result["plan"] if s.get("item") == "線の強弱" and s.get("reverted")]
+            self.assertEqual(bool(back), not kept, prompt)
+            self.assertEqual(any("直しは採り" in m for m in log), kept, prompt)
+
+    def test_joined_or_cut_face_lines_are_not_only_thicker(self):
+        """顔の中では、口や鼻の線の端が数画素でもつながる・切れる直しを「太さだけ」と見ない。太らせただけなら見る（B-762）"""
+        import numpy as np
+        from PIL import Image, ImageDraw, ImageFilter
+        from atelier.ai import phase_tools as pt
+
+        def mouth(gap):
+            im = Image.new("RGB", (768, 1152), "white")
+            d = ImageDraw.Draw(im)
+            d.ellipse((300, 60, 480, 260), outline="black", width=3)
+            d.line((360, 210, 389, 210), fill="black", width=2)
+            d.line((390 + gap, 210, 420, 210), fill="black", width=2)
+            d.line((390, 170, 386, 185), fill="black", width=2)   # 鼻
+            return im
+        face = np.zeros((1152, 768), bool)
+        face[70:250, 310:470] = True
+        whole = mouth(0)
+        for gap in (1, 2, 3, 4, 5):
+            self.assertFalse(pt.only_thicker(mouth(gap), whole, face), gap)   # つながった
+            self.assertFalse(pt.only_thicker(whole, mouth(gap), face), gap)   # 切れた
+        self.assertTrue(pt.only_thicker(mouth(2), whole))   # 範囲を渡さなければ、小さいすき間は線の太さと分けられない
+        self.assertTrue(pt.only_thicker(mouth(9), mouth(9).filter(ImageFilter.MinFilter(3)), face))
 
     def test_only_thicker_lines_are_told_from_changed_shapes(self):
         """線の太さだけが変わった絵と、物が増えた・指の間が埋まった・白い所が埋まった・線が消えた絵を分ける（B-750）"""

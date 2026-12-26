@@ -2386,7 +2386,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not fig or pt.subject_shape(line, fig["figure"]) is None:
             return line
         out, _hit = pt.weight_lines(line, **fig)
-        return out if pt.only_thicker(line, out) else line
+        return out if pt.only_thicker(line, out, face_shape(line)) else line
 
     def clean_lines(img, kind="gpen", base=None):
         """清書の実務: ゴミを塊そのものだけ消す。線の強弱は Gペンの画材（kind）のときだけ付ける
@@ -6174,7 +6174,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got["boxes"] += [b for b in boxes if b not in got["boxes"]]
         got["flaws"] += [f for f in new if f not in got["flaws"]]
 
-    def broken_by_mend(i, item, before, res, tell=True):
+    mend_note: dict = {}   # 直しを採ったら出す知らせ（工程と項目の組ごと。broken_by_mend が置く）
+
+    def face_shape(img):
+        """線の絵の顔の範囲。土台の部位分けの顔、読めなければ骨組みの点の顔の枠。どちらも無ければ None"""
+        raw = (st.get("base") or {}).get("image")
+        labels = pt.parts(raw) if raw is not None and raw.size == img.size else None
+        if labels is not None and (labels == pt.FACE_PART).any():
+            from scipy import ndimage
+            return ndimage.binary_fill_holes(labels == pt.FACE_PART)   # 目や口が別の部位に読まれても、顔の中に入れる
+        fb = pt.face_box(st.get("points") or {})
+        if not fb:
+            return None
+        import numpy as np
+        x0, y0, x1, y1 = (int(max(0, c)) for c in fb)
+        face = np.zeros((img.height, img.width), bool)
+        face[y0:y1, x0:x1] = True
+        return face
+
+    def broken_by_mend(i, item, before, res):
         """直しを捨てる理由になる、直しで壊れた項目（_broken_by_mend）。線画から後の全部の直しで、直しが変えていない物の読みが
         揺れただけなら、その項目を外す。見分け方は 2 つ。
         1. 線の絵で、変わったのが線の太さだけ（only_thicker）: 物の有無・数の項目（WHOLE_READ_ITEMS）を外す（B-750）
@@ -6182,19 +6200,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
            前は、顔の囲みの中だけを線画へ戻した直しを、囲みの外の扉の読みの揺れで捨てた（B-760）
         外すのは捨てる理由からだけで、読まれた物は検品の結果に残り、残った崩れとして数える。人数と手・足・顔などの項目、
         物を本当に描いた・消した直し、読み比べられなかった直しは、今までどおり捨てる"""
+        mend_note.pop((i, item), None)
         worse = _broken_by_mend(item, before[0], res)
         if i < LATE_FROM or not any(k in WHOLE_READ_ITEMS for k in worse):
             return worse
         pre, cur = (before[1] or {}).get("image"), st.get("image")
-        if pt.only_thicker(pre, cur):
+        if pre is not None and cur is not None and pt.only_thicker(pre, cur, face_shape(cur)):
             free, why = [k for k in worse if k in WHOLE_READ_ITEMS], "変わったのは線の太さだけで、物の形と数は変わっていません"
         elif "頼んだ物" in worse and not things_changed_by(pre, cur, before[0], res):
             free, why = ["頼んだ物"], "直しで変わった所を前と読み比べると、増えた物も消えた物もありません"
         else:
             return worse
-        if tell:
-            say(f"「{item}」の直しのあとで「{'、'.join(free)}」の読みが変わりましたが、{why}。"
-                "直しは採り、読まれた物は残った崩れとして数えます")
+        # 知らせは、直しを採ると決まってから出す（手や骨組みも壊れた直しは、このあと捨てる）
+        mend_note[(i, item)] = (f"「{item}」の直しのあとで「{'、'.join(free)}」の読みが変わりましたが、{why}。"
+                                "直しは採り、読まれた物は残った崩れとして数えます")
         return [k for k in worse if k not in free]
 
     def things_changed_by(pre, cur, before, res):
@@ -6234,7 +6253,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None
         st["image"] = mended   # 門の外: 囲みの中は門を通った直す前の絵（pre）の画素を写すだけで新しい色を作らず、外は直しの出力のまま
         again = measure(i, fresh=True)
-        if broken_by_mend(i, item, before, again, tell=False):
+        if broken_by_mend(i, item, before, again):
             st["image"] = cur   # 門の外: 戻した絵を採らず、直しの出力へ戻す
             measure(i, fresh=True)
             return None
@@ -7363,6 +7382,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             # 取り消した直しは上の分岐で戻すので渡らない。仕上げは、出口の線の見張りが捨てる絵を渡さない
                             show_phase(st["image"], i)
                             mend_shown.add(i)
+                        note = mend_note.pop((i, item), None)
+                        if note and not s.get("reverted"):
+                            say(note)
                         if not s.get("reverted") and before is not None:
                             # 直す前に読めなかった項目が、直した後の絵で測れて崩れが出た。この直しの責任にはしない（_broken_by_mend）が、
                             # 見つかった崩れは消さない。前は、その項目の確かめる工程が直しより前に済んでいると、どこにも残らず
