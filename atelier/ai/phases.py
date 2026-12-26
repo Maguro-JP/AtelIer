@@ -1717,6 +1717,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """塗り以降の絵で、工程の計算で消えた形（指、目、小物。base_paint.lost_places）と、元の絵には無い（元の絵より重い）
         手・足・顔の崩れの囲みを、元の絵の色で細かく塗り重ねて直す。返すのは (絵, 塗り重ねた画素の数)。消えた形は検品の読みを待たずに
         色の差で見つける（B-833）。手・足・顔の囲みの外まで見るのは、元の絵の色を写すだけの下塗りで、細部から後は描き足した筆を消さない。
+        影・明暗・ハイライトの計算が囲みの外で潰した所は、筆を足す前に、計算のすぐ後で直す（shade_from_reference。B-836）。
         塗り残し（紙のままの所）は、塗り残しの検品の直しに任せる。仕上げは画風の筆が元の絵に無い色を置くので、色の差では決めず、検品が読んだ崩れだけを直す。
         元の絵にもある崩れは、塗り重ねても同じ形にしかならないので触らない。アタリで消した物、直しや赤ペンで変えた所、清書の線は残す。
         計算なので、同じ絵に 2 度掛けても変わらない"""
@@ -1772,8 +1773,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         絵の全体から崩れた所を拾う"""
         from atelier.ai import base_paint
         ref, (hold, ink) = shade_reference(), kept_pixels(img)
-        out, px = base_paint.repaint(img, ref, boxes, hold, ink, area)
         i = plan.current()["phase"] if not plan.done() else n - 1
+        out, px = base_paint.repaint(img, ref, boxes, hold, ink, area, fine=names[i] in ("明暗", "ハイライト", "仕上げ"))
         if px and names[i] == "下塗り":
             st["layers"] = {**st["layers"], "下塗り": base_paint.repaint(st["layers"]["下塗り"], ref, boxes, hold, None, area)[0]}
             st["layers"]["下塗り"].save(keep / f"layer-{4 + 1:02d}-下塗り.png")
@@ -3334,7 +3335,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """手本の明るさの形から kind（影・明暗・ハイライト）を描く。返すのは (絵, 変えた画素の数)。
         アタリで消した物の囲みには、手本の色を写さない（下塗りと同じく、消した物を塗り戻さない）"""
         from numpy import asarray
-        from atelier.ai import light_steps
+        from atelier.ai import base_paint, light_steps
         ref = shade_reference()
         removed = st.get("removed")
         hold = None
@@ -3342,7 +3343,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             hold = asarray(removed.convert("L").resize(img.size)) > 0
         # 線を強調する画風で守るのは清書の線の芯だけ（暗い面の縁の塗りのはみ出しを守らない。B-436）
         ink = (st.get("layers") or {}).get("清書") if strong_lines else None
-        out, hit = light_steps.from_reference(img, ref, kind, hold, keep_lines=strong_lines, ink=ink)   # 線を強調しない画風では、線は色で消えてよい
+
+        def lay(im, k):
+            # 線を強調しない画風では、線は色で消えてよい
+            laid, px = light_steps.from_reference(im, ref, k, hold, keep_lines=strong_lines, ink=ink)
+            if not over_base() or ref.size != laid.size:
+                return laid, px, 0
+            # 手本へ寄せるだけの計算が手本から遠ざけた所は、その場で塗り重ねて直す。手・足・顔の囲みの外（小物、囲みを取れない顔）は
+            # 検品も工程の出口も見ないので、潰れた物が知らせも無く仕上がりまで残った（B-836）
+            area = base_paint.pushed_away(im, laid, ref)
+            laid, back = paint_over(laid, None, area) if area is not None else (laid, 0)
+            return (im, 0, back) if back and laid.tobytes() == im.convert("RGB").tobytes() else (laid, px, back)
+
+        out, hit, back = lay(img, kind)
+        if back:
+            gate_log.append({"where": f"「{kind}」の計算（手本から遠ざかった所）", "why": [], "painted": back})
+            say(f"「{kind}」の計算でつぶれた所を、元の絵の色で塗り重ねました（{back} 画素）")
         ref_at = ref.convert("RGB").resize(img.size) if ref.size != img.size else ref.convert("RGB")
         out_try = out
         out, why, _numbers = pd.admit_toward(img, out, ref_at, skip=skip, memo=dirt_memo)
@@ -3353,7 +3369,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # （B-419。256×320 の風景で、描き終わりの手本と 24 より違う画素 14,617）。残りの工程まで掛けた絵が門を通るなら採る
             rest = out_try
             for k in later:
-                rest, _ = light_steps.from_reference(rest, ref, k, hold, keep_lines=strong_lines, ink=ink)
+                rest, _hit, _back = lay(rest, k)
             _, why_end, _ = pd.admit_toward(img, rest, ref_at, skip=skip, memo=dirt_memo)
             if not why_end:
                 out, why = out_try, []

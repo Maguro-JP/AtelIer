@@ -5,6 +5,8 @@
 - 元の絵と同じになった手を、読みの揺れで捨てない
 - 工程の計算で崩れた手・消えた物は、線だけの絵にも前の絵にも戻さず、模型も呼ばず、元の絵の色で 1 回塗り重ねて直る
 - 指 1 本・目のような小さい所が消えても、検品が読めたかに関わらず、その工程で元の絵の形に戻る（B-833）
+- 影・明暗・ハイライトの計算が、手・足・顔の囲みの外の物を潰しても、その工程の絵に出さない（B-836）
+- 明暗から後で塗り重ねた所に、色の段（縞）を残さない（B-835）
 - 元の絵にもある崩れは、隠さずに残った崩れとして 1 回だけ数え、直しの回を足さずに描き終わる
 """
 import os
@@ -18,7 +20,7 @@ os.environ.setdefault("ATELIER_CHECK", "off")
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from atelier.ai import base_paint, finish_recipes, phase_dirt, phase_tools as pt, phases, scene_strokes  # noqa: E402
+from atelier.ai import base_paint, finish_recipes, light_steps, phase_dirt, phase_tools as pt, phases, scene_strokes  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
 from tests.test_phase_tools import Clean, Rec  # noqa: E402
@@ -196,6 +198,43 @@ class ProPaintOverTest(unittest.TestCase):
         self.assert_painted_over(painter, said)
         self.assertNotEqual(got["image"].convert("RGB").getpixel(spot[:2]), RED)
         self.assertFalse([f for f in got["left"] if "指" in str(f)], got["left"])
+
+    def test_a_part_crushed_by_a_light_stage_never_shows_even_outside_the_known_boxes(self):
+        """顔の囲みを取れない絵の目や、囲みの外の小物。検品は崩れなしと読む。影・明暗・ハイライトのどれで潰れても、その工程で直る"""
+        gone, body = (30, 40, 38, 50), light_steps.from_reference
+        for stage in ("影", "明暗", "ハイライト"):
+            with self.subTest(stage=stage):
+                hits = []
+
+                def crush(img, ref, kind, *a, **kw):
+                    out, n = body(img, ref, kind, *a, **kw)
+                    if kind == stage:
+                        hits.append(kind)
+                        out = out.copy()
+                        out.paste(RED, gone)
+                    return out, n
+
+                with patch.object(light_steps, "from_reference", side_effect=crush):
+                    got, painter, said, pics, _layer = run(Clean, "red apple")
+                self.assertTrue(hits)
+                self.assert_painted_over(painter, said)
+                self.assertTrue(any(f"「{stage}」の計算でつぶれた所" in m for m in said))
+                for name, picture in [*pics.items(), ("最後", got["image"])]:
+                    self.assertFalse((np.asarray(picture.convert("RGB").crop(gone)) == RED).all(axis=2).any(), name)
+
+    def test_a_late_repaint_leaves_no_steps_of_color(self):
+        """なだらかな面を明暗の工程がぼかして潰した絵。段に分けた色と、塗った所の縁に残した差は、後の工程がならさず縞で残った"""
+        y, x = np.mgrid[0:80, 0:80]
+        src = np.stack([200 + x * .5, 150 + y * .6, 120 + (x + y) * .3], axis=2)
+        dent = 40 * np.exp(-((x - 40) ** 2 + (y - 40) ** 2) / 200.0)   # 縁へ向かって 0 になる、なだらかな潰れ
+        ref = Image.fromarray(src.astype(np.uint8), "RGB")
+        entry = Image.fromarray((src - 1).astype(np.uint8), "RGB")
+        now = Image.fromarray(np.clip(src - dent[..., None], 0, 255).astype(np.uint8), "RGB")
+        area = base_paint.pushed_away(entry, now, ref)
+        out, _px = base_paint.repaint(now, ref, area=area, fine=True)
+        self.assertLessEqual(np.abs(np.asarray(out, int) - np.asarray(ref, int)).max(), base_paint.NEAR)
+        self.assertIsNone(base_paint.pushed_away(entry, out, ref))
+        self.assertIsNone(base_paint.pushed_away(now, out, ref))   # 元の絵へ近づいた絵は、壊れた所に数えない
 
     def test_one_missing_finger_is_not_the_same_picture(self):
         src = Image.new("RGB", (200, 200), (90, 120, 160))
