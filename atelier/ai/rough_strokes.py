@@ -728,7 +728,23 @@ def subject_mask(lab, edges):
     return subject if 0.03 <= subject.mean() <= 0.85 else None
 
 
+_EDGES = {}   # 同じ絵の色の境目。持つのは最後の 1 枚だけ
+
+
 def outline_edges(base):
+    """measure_edges を、同じ絵では 1 回だけ測る。ラフの線を決める間に、輪郭・細部・調子が同じ絵を 4 回測り直していた（B-782）"""
+    import hashlib
+    rgb = base.convert("RGB")
+    key = rgb.size, hashlib.blake2b(rgb.tobytes(), digest_size=16).digest()
+    got = _EDGES.get(key)
+    if got is None:
+        got = measure_edges(base)
+        _EDGES.clear()
+        _EDGES[key] = got
+    return got[0].copy(), got[1]
+
+
+def measure_edges(base):
     """模型の絵の色の境目（真偽の升目、作業の大きさ）と、作業の大きさへの倍率。主役が読めれば、主役の周りの境目だけを残す
     （背景の模様・星・雪を線にしない）。主役の外形の輪を別に足すと、同じ所の境目と 2 重の線になった"""
     import numpy as np

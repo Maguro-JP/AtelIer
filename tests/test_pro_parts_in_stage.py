@@ -31,7 +31,8 @@ from tests.test_phases import CLEAN_HAND, HAND  # noqa: E402
 
 
 class ProPartsInStageTest(unittest.TestCase):
-    def test_six_finger_hand_is_redrawn_in_the_underpaint(self):
+    def test_six_finger_hand_of_another_shape_is_redrawn_in_the_underpaint(self):
+        """元の絵から持ち越した崩れのうち、下塗りで形が元の絵と違ってしまった手だけは、その工程の中で描き直す"""
         state = {"fixed": False, "calls": 0}   # アタリの直し（FIXES の全部の強さ）では直らず、後の工程まで残った手
 
         class Painter(Rec):
@@ -49,7 +50,7 @@ class ProPartsInStageTest(unittest.TestCase):
                 return dict(HAND) if color and not state["fixed"] else dict(CLEAN_HAND)
 
         said = []
-        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), patch.object(pt, "same_shape", return_value=False):
             painter = Painter()
             got = pro_stop.draw(painter, "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
                                 prefer_quality=True, pause_key="parts-in-stage", say=said.append)
@@ -57,6 +58,48 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertTrue(any(s.startswith("「下塗り／確かめ直す 手」") and "崩れは見つかりませんでした" in s for s in said),
                         [s for s in said if "下塗り" in s and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
+
+    def flat_paint_hand(self, inherited):
+        """元の絵の通りの形に塗れた手を、色の検品が崩れと読む絵を最後まで描く（B-780）。inherited は、同じ崩れが元の絵の手にもあるか。
+        返すのは（色の絵の描き直しの数, アタリの後の描き直しの数, 結果, 知らせ）"""
+        state = {"base": None, "calls": 0, "painted": 0}
+
+        class Painter(Rec):
+            def paint(self, *args, **kw):
+                state["base"] = super().paint(*args, **kw)
+                return state["base"]
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                state["calls"] += 1
+                if said and any(s.startswith("「下塗り／") for s in said):
+                    state["painted"] += 1
+                return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                painted = any(s.startswith("下塗りを") for s in said) and not pt.line_like(image)
+                source = state["base"] is not None and image.size == state["base"].size and image.tobytes() == state["base"].tobytes()
+                return dict(HAND) if painted and (inherited or not source) else dict(CLEAN_HAND)
+
+        said = []
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+            got = pro_stop.draw(Painter(), "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
+                                prefer_quality=True, pause_key=f"flat-hand-{inherited}", say=said.append)
+        return state, got, said
+
+    def test_hand_painted_in_the_shape_of_the_source_is_not_redrawn(self):
+        """平らな塗りの手は、形が元の絵と同じでも検品の読みが揺れる。前は下塗りの上で 3 回ずつ描き直し、下塗りごと捨てて塗り直した
+        （本物の模型の 3 枚で 14 回、262 歩が全部捨てられた）。見つけた崩れは、残った崩れとして数えたまま"""
+        for inherited in (False, True):
+            with self.subTest(inherited=inherited):
+                state, _got, said = self.flat_paint_hand(inherited)
+                hand = [s for s in said if "手" in s and not s.startswith("工程 ")]
+                self.assertTrue([s for s in said if s.startswith("「下塗り／確かめる 手」") and "指" in s], hand)
+                self.assertEqual(0, state["painted"], hand)
+                self.assertFalse([s for s in said if "下塗りを採らず" in s], hand)
+                self.assertEqual(1, len([s for s in said if s.startswith("下塗りを一つの面ずつ")]), hand)
+                self.assertTrue([s for s in said if s.startswith("「下塗り」の検品: 残った崩れ") and "指" in s], hand)
 
     def test_six_finger_hand_in_the_line_art_is_redrawn_in_the_line_stage(self):
         """線画・清書の線の絵の手も数える（B-456 の残り）。前は線の工程の項目に手が無く、線の絵の 6 本指は確かめるだけで通った"""

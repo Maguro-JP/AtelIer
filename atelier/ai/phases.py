@@ -302,6 +302,7 @@ LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測っ�
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
 TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
 FACE_MOVED = 0.25     # 小さい顔の描き込み: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
+FACE_ALIKE = 0.8       # 目の周りの絵を描き直しの前と後で見比べて、同じ目とみる相関（私の推測。同じ顔のままの 3 枚は 0.93 から）
 SHINE = 0.35          # 目の光の直し: 目の囲みの中だけを描き直す強さ
 DETAIL_LEAST = 0.03   # ディテール: 主役の内側の質感の密度がこれ未満なら、ディテールが薄い（私の推測）
 SPECKS_MOST = 8       # ディテール: 描き重ねで増えた新しい暗い塊（ゴミの線・点）がこれを超えたら採用しない
@@ -803,12 +804,42 @@ def keep_base_color(base, drawn):
     return Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8))
 
 
-def _same_face(before, after) -> bool:
-    """描き直しの前と後の体の点で、目と鼻が同じ所にあるか。前の目が読めない絵（後ろ向き・動物）は比べる物が無いので真"""
+def _same_face(before, after, raw=None, drawn=None) -> bool:
+    """描き直しの前と後の体の点で、目と鼻が同じ所にあるか。前の目が読めない絵（後ろ向き・動物）は比べる物が無いので真。
+    体の点は、溶けた瞳と髪に掛かった目を、実際の目から離れた所に読む。整った顔に描き直すほど読みが動き、同じ所にある良い顔を
+    「顔の位置」で 3 回とも捨てた（B-781）。前と後の絵（raw、drawn）があれば、点が動いた回だけ、目の所の画素がどこへ動いたかを測って決める"""
     if not all(k in before for k in ("left_eye", "right_eye")):
         return True
-    most = FACE_MOVED * max(8.0, math.dist(before["left_eye"][:2], before["right_eye"][:2]))
-    return all(k in after and math.dist(before[k][:2], after[k][:2]) <= most for k in ("left_eye", "right_eye", "nose") if k in before)
+    apart = max(8.0, math.dist(before["left_eye"][:2], before["right_eye"][:2]))
+    if all(k in after and math.dist(before[k][:2], after[k][:2]) <= FACE_MOVED * apart for k in ("left_eye", "right_eye", "nose") if k in before):
+        return True
+    if raw is None or drawn is None or raw.size != drawn.size:
+        return False
+    moved = [_moved_at(raw, drawn, before[k][:2], apart) for k in ("left_eye", "right_eye")]
+    return all(m is not None and m <= FACE_MOVED * apart for m in moved)
+
+
+def _moved_at(raw, drawn, at, apart):
+    """raw の点 at の周り（両目の間 apart の広さの四角）の絵が、drawn ではどれだけ離れた所にあるか（画素）。
+    平らで見比べられない所・似た所が見つからない（別の顔になった）ときは None"""
+    import numpy as np
+    from scipy import ndimage, signal
+    half, reach = max(4, round(apart / 2)), max(4, round(apart * 0.6))
+    a, b = (np.pad(ndimage.gaussian_filter(np.asarray(im.convert("L"), np.float32), half / 12), half + reach, mode="edge") for im in (raw, drawn))
+    x, y = round(at[0]) + half + reach, round(at[1]) + half + reach
+    if not (half + reach <= x < a.shape[1] - half - reach and half + reach <= y < a.shape[0] - half - reach):
+        return None
+    look = a[y - half:y + half + 1, x - half:x + half + 1]
+    if look.std() < 4:
+        return None
+    look, field = look - look.mean(), b[y - half - reach:y + half + reach + 1, x - half - reach:x + half + reach + 1]
+    field = field - field.mean()
+    ones = np.ones_like(look)
+    alike = signal.fftconvolve(field, look[::-1, ::-1], mode="valid")
+    spread = signal.fftconvolve(field * field, ones, mode="valid") - signal.fftconvolve(field, ones, mode="valid") ** 2 / look.size
+    alike = alike / np.sqrt(np.maximum(spread, 1.0) * float((look * look).sum()))
+    row, col = np.unravel_index(alike.argmax(), alike.shape)
+    return math.hypot(row - reach, col - reach) if alike[row, col] >= FACE_ALIKE else None
 
 
 def _parts_missing(res) -> bool:
@@ -2826,6 +2857,38 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             save_scene_plan("scene_pen_layout", image, paths, major)
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
+    traced_ahead = {}   # 筆が描いている間に裏でなぞった、次の線画の道。同じ元の絵・同じ呼び方のときだけ使う（trace_ahead、trace_base）
+
+    def trace_base(raw, trace_kw):
+        """元の絵をなぞった線画の道。筆が前の工程を描いている間になぞり終えていれば、それを 1 回だけ使う"""
+        from atelier.ai import trace_lines
+        got = traced_ahead.pop("paths", None)
+        if got is not None and got[0] == trace_kw and got[1].size == raw.size and got[1].tobytes() == raw.tobytes():
+            return got[2]
+        if not trace_kw:
+            pt.parts(raw)   # なぞる前に部位を読んでおく（髪のつやと、部位の境を、線の元で見分ける。直した土台では、まだ読んでいない）
+        return trace_lines.paths(raw, **trace_kw)
+
+    def trace_ahead(i):
+        """描き込みラフを画面の筆が描いている間に、次の線画がなぞる道を裏で作る（描く側は筆を待つだけなので、手が空いている）。
+        線画はアタリまでで決まった元の絵だけをなぞるので、答えは筆の描き終わりを待ってからなぞるのと同じ。前は筆を描き終えて
+        からなぞり始め、768×1152 の絵で 20 秒ほど何も動かなかった（B-782）。返すのは動いている糸（無ければ None）"""
+        import threading
+        raw = (st.get("base") or {}).get("image")
+        if not prefer_quality or names[i] != "描き込みラフ" or raw is None or st.get("ink_first") or _explicit_scene(st["prompt"]):
+            return None
+        raw = raw.copy()
+        trace_kw = {} if subject_kind(st["prompt"]) == "person" else {"figure": False}
+
+        def work():
+            try:
+                traced_ahead["paths"] = (trace_kw, raw, trace_base(raw, trace_kw))
+            except Exception:   # noqa: BLE001  先回りは無くてもよい。線画の工程が同じ所をなぞり、そこで訳を出す
+                traced_ahead.pop("paths", None)
+        thread = threading.Thread(target=work, name="線画の先回り", daemon=True)
+        thread.start()
+        return thread
+
     def ink_figure(tool, *, cleanup=False):
         from atelier.ai import figure_ink, scene_strokes
 
@@ -2859,9 +2922,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 顔の目・眉の線は人物の絵のときだけ。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）。
             # 線画は線の太さと色以外ほぼ完成した絵。切れた線をつなぐのも線画で終え、清書は同じ道の太さと色だけを変える
             trace_kw = {} if subject_kind(st["prompt"]) == "person" else {"figure": False}
-            if not trace_kw:
-                pt.parts(raw)   # なぞる前に部位を読んでおく（髪のつやと、部位の境を、線の元で見分ける。直した土台では、まだ読んでいない）
-            paths, major = trace_lines.paths(raw, **trace_kw)
+            paths, major = trace_base(raw, trace_kw)
             if prefer_quality and not trace_kw:
                 # 小さく写った目と口は、体の点で囲みを決め、その中だけを大きくしてなぞる
                 paths, major = trace_lines.closer(raw, paths, major, trace_lines.closer_boxes(base_points(raw), raw.size))
@@ -4567,7 +4628,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                          # あとに清書が来る線画: 窓は初めの描き込みだけで終え、描き足しの回は清書に任せる（draft_line_job）
                                          **({"draft_line": True} if pro_cleanup_follows and names[i] == "線画" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
+                ahead = trace_ahead(i)
                 on_preview(shown)
+                if ahead is not None:
+                    ahead.join()   # 筆が先に終わったら、なぞり終えるのを待つ（2 度なぞらない。続きの確かめと同時に模型を読まない）
                 brush_left[0] = go_on
                 shown_last[0] = key
                 shown_layers.add(lay)
@@ -5526,7 +5590,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             blind = not old_parts.get("readable") and without_parts.CD in str(old_parts.get("reason") or "")
             if not blind and (not parts.get("readable") or broken_parts(old_parts, parts, mask)):
                 worse.append("手・足・顔")
-            if not _same_face(before, points(new)):
+            if not _same_face(before, points(new), raw, new):
                 worse.append("顔の位置")
             if pd.spots_added(raw, new) > SPECKS_MOST or admit(raw, new, "小さい顔の描き込み") is raw:
                 worse.append("汚れ")
@@ -5615,6 +5679,32 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return True
         return any(items.item_of(f) == item for f in hr.get("bad", []))
 
+    def base_shape_kept(i, img, box):
+        """色の工程（下塗りから後）の絵 img の、手・足・顔の囲み box の形が、アタリで直しきった元の絵（土台）と同じか。同じなら、色の工程の
+        検品がそこに読む崩れは、平らな塗りでの読みの揺れか、アタリと線画で手を尽くした元の絵の崩れで、どちらも色の絵の上の描き直しでは
+        直らない。本物の模型の 3 枚で、色の工程の手の描き直し 14 回（264 歩）が、全部この形の手に掛けて全部捨てた物だった（B-780）"""
+        base = st.get("base") or {}
+        return (prefer_quality and "下塗り" in names and i >= names.index("下塗り") and bool(base.get("parts_tried"))
+                and pt.same_shape(base.get("image"), img, box))
+
+    def misread_parts(i, img, flaws, ref):
+        """工程 i の出口で新しく読めた形の崩れ flaws のうち、手・足・顔の、形が元の絵か比べる相手 ref と同じ囲みで読まれた物。
+        塗りは形を変えていないので、その工程の出力を捨てる理由にしない（B-780）"""
+        if not any(items.item_of(f) in items.REGION_ITEMS for f in flaws):
+            return []
+        res = hands_of(img, st.get("base_tags"))
+        out = []
+        for item, key in (("手", "hands"), ("足", "feet"), ("顔", "faces")):
+            bad = [h for h in res.get(key) or [] if h.get("box") and h.get("bad")]
+            kept = [h for h in bad if base_shape_kept(i, img, h["box"]) or (
+                i > names.index("下塗り") and pt.same_shape(ref, img, h["box"]))] if "下塗り" in names and i >= names.index("下塗り") else []
+            if not kept or any(not isinstance(h["bad"], (list, tuple)) for h in bad):
+                continue
+            broken = {str(x) for h in bad if h not in kept for x in h["bad"]}
+            jitter = {str(x) for h in kept for x in h["bad"]} - broken
+            out += [f for f in flaws if items.item_of(f) == item and (len(kept) == len(bad) or str(f).partition(": ")[2] in jitter)]
+        return out
+
     def line_shape(i, item):
         """Pro の線画で、形・数の項目（items.SHAPE_ITEMS）を直す所か。線画は清書の前段階で、線の太さと色のほかはほぼ完成した絵
         （利用者の設計）。形・数・崩れ（指の本数、手足、顔、持ち物、体の比）は線画で直しきり、清書では形を直さない"""
@@ -5627,6 +5717,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not prefer_quality or line_art or not 0 <= i < n - 1:
             return False
         return names[i] == "線画" or ("下塗り" in names and i >= names.index("下塗り"))
+
+    thrown_pure = set()   # 掛けたあと捨てて、直す前の絵へ戻した純粋な操作（pure_key）
+
+    def pure_key(item, how):
+        """今の絵に掛ける純粋な操作の見分け（項目・操作とその囲みや値・絵の画素）。同じなら、できる絵も同じ"""
+        img = st["image"]
+        return item, repr(sorted(how.items(), key=lambda kv: kv[0])), img.size, sha256(img.tobytes()).hexdigest()
 
     def queue_fix(i, item, flaws, res, k, why=None):
         """崩れを囲みの中だけで直す工程と、その項目の確かめ直しを差し込む。囲めない・手を替え尽くした崩れは、
@@ -5648,7 +5745,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         part_box = (prefer_quality and item in items.REGION_ITEMS and item in covers[i] and names[i] != "仕上げ"
                     and i >= LATE_FROM
                     and any(t == {"手": "hand", "足": "foot", "顔": "face"}[item] for _b, t in (res.get("regions") or [])))
-        own_parts = part_box and part_inherited(i, item)
+        same_as_base = False
+        if part_box and why is None and "下塗り" in names and i >= names.index("下塗り"):
+            # 形が元の絵と同じ囲みは描き直さない。色の絵で直せるのは、元の絵から持ち越した崩れのうち、形の違う囲みだけ
+            kind = {"手": "hand", "足": "foot", "顔": "face"}[item]
+            boxes = [(b, t) for b, t in res["regions"] if t == kind]
+            changed_shape = [(b, t) for b, t in boxes if not base_shape_kept(i, st["image"], b)]
+            if not changed_shape:
+                same_as_base = True
+                why = "元の絵と同じ形に塗れているので、色の絵の上では描き直しません。形はアタリと線画で直しています"
+            elif len(changed_shape) < len(boxes):
+                res = {**res, "regions": [(b, t) for b, t in res["regions"] if t != kind or (b, t) in changed_shape]}
+        own_parts = part_box and (same_as_base or part_inherited(i, item))
         shape_here = line_shape(i, item)
         if i >= 3 and item in items.SHAPE_ITEMS and not only_draw and not own_parts and not shape_here \
                 and not (names[i] == "仕上げ" and item in items.REGION_ITEMS):
@@ -5697,6 +5805,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             new = [candidate for candidate in new if candidate["how"].get("op") in PURE_OPS
                    or (own_parts and candidate["how"].get("mask") == "regions" and model_parts_at(i)
                        and not all(part_worn_out(st["image"].size, b, t) for b, t in candidate["how"]["regions"]))]
+            if new and all(pure_key(item, candidate["how"]) in thrown_pure for candidate in new):
+                # 同じ絵に同じ純粋な操作をもう一度掛けても、同じ絵を作って同じ理由で捨てるだけ。まだ試していない段の操作だけを試す
+                ahead = [x for j in range(1, NO_PROGRESS) for x in mends_for(i, item, flaws, res, k + j)
+                         if x["how"].get("op") in PURE_OPS and pure_key(item, x["how"]) not in thrown_pure]
+                new = ahead[:1]
+                if not new:
+                    why = "同じ絵に同じ直しをもう一度掛けても、採れなかったのと同じ絵になります"
             if why is None and had and not new and own_parts and model_parts_at(i):
                 why = f"同じ所を、ここまでの工程で {PART_TRIES} 回、強さを替えて描き直しています"
         if why is None and not new:
@@ -6012,6 +6127,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if _severity(found) > _severity(before_groups.get(key, ())) + 0.5 for flaw in found]
 
         new = new_in(hard_after)
+        misread = misread_parts(i, cur, new, ref)
+        if misread:
+            hard_after = [f for f in hard_after if f not in misread]
+            new = new_in(hard_after)
+            row["shape_misread"] = misread
+            gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": misread[:5], "same_shape": True})
+            say(f"「{names[i]}」で読めた{'、'.join(misread[:3])}は、元の絵と同じ形のまま塗れている所の読みの揺れなので、"
+                "工程の出力は採り、残った崩れとして数えます")
         if new and not (prefer_quality and names[i] in ("線画", "清書", "線の仕上げ") and ref is ent):
             # 捨てる前に、捨てる理由（新しく崩れた手・足・顔の囲み）だけを工程の入り口の絵へ戻して測り直す（線の見張りと同じ考え）。
             # 囲みの外は 1 画素も変えず、線は薄めない（restore_boxes_from_reference）。同じ基準で新しい崩れが消えれば採る。
@@ -7307,6 +7430,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             st.clear()
                             st.update(original)
                             memo["measured"][i] = (st["image"], st["prompt"], res)
+                            undone = next((x for x in reversed(plan.steps[:plan.pos]) if x["phase"] == i and x["kind"] == "mend"
+                                           and x.get("item") == item), None)
+                            if undone is not None and (undone.get("how") or {}).get("op") in PURE_OPS:
+                                thrown_pure.add(pure_key(item, undone["how"]))
                             lines_back = (st.get("layers") or {}).get("アタリ") if names[i] == "アタリ" else None
                             if lines_back is not None:
                                 # 下描きと一緒に、アタリの色鉛筆の線も直す前の線へ窓で戻す（捨てた直しの下描きから引き直した線を残さない）。

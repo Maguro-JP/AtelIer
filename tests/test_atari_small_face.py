@@ -33,6 +33,13 @@ def drawn_at(image, x, y):
     return sum(SKIN) - sum(image.getpixel((x, y))) > 60
 
 
+def eyes(draw, moved=0):
+    """両目（白目と瞳）。moved は右へのずれ"""
+    for x, y in (FACE["left_eye"], FACE["right_eye"]):
+        draw.ellipse((x + moved - 10, y - 7, x + moved + 10, y + 7), fill=(250, 250, 250), outline=(50, 30, 30), width=2)
+        draw.ellipse((x + moved - 4, y - 5, x + moved + 4, y + 5), fill=(120, 40, 30))
+
+
 def run(spoil=None, points=FACE):
     """顔の描き込みが済むまで Pro を流す。spoil は描き込んだ絵を悪くする物。返すのは（元の絵にした絵の一覧, 描き込みの囲みの一覧, 知らせ）"""
     masks, bases, said, new = [], [], [], []
@@ -44,13 +51,20 @@ def run(spoil=None, points=FACE):
             draw = ImageDraw.Draw(img)
             draw.ellipse((70, 30, 186, 150), fill=SKIN, outline=(60, 40, 40), width=3)
             draw.rectangle((80, 150, 176, 380), fill=(90, 120, 190), outline=(40, 40, 60), width=3)
+            if spoil in ("shifted reading", "eyes moved"):
+                eyes(draw)
             return img
 
         def redraw(self, prompt, seed, image, mask, on_step=None, strength=None, **kw):
             if strength != phases.LIFT:
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, strength=strength, **kw)
             masks.append(mask)
-            out = tint(image.convert("RGB"))
+            out = image.convert("RGB")
+            if spoil == "eyes moved":
+                draw = ImageDraw.Draw(out)
+                draw.rectangle((94, 60, 162, 90), fill=SKIN)
+                eyes(draw, 20)
+            out = tint(out)
             draw = ImageDraw.Draw(out)
             for x, y in ((128, 90), (185, 80), (128, 300)):   # 顔、手、胴
                 draw.rectangle((x - 9, y - 9, x + 9, y + 9), fill=(120, 130, 240))
@@ -68,7 +82,7 @@ def run(spoil=None, points=FACE):
 
         @staticmethod
         def points(image):
-            moved = 20 if spoil == "moved" and new else 0
+            moved = 20 if spoil in ("moved", "shifted reading", "eyes moved") and new else 0
             return {"readable": True, "points": {k: (x + moved, y) for k, (x, y) in points.items()}}
 
         @staticmethod
@@ -107,6 +121,19 @@ class SmallFaceTest(unittest.TestCase):
                 bases, masks, said = run(spoil)
                 self.assertEqual(len(masks), phases.LIFT_TRIES, said[-5:])   # 種を替えて試す
                 self.assertFalse(any(drawn_at(b, 128, 90) for b in bases))
+
+    def test_a_face_drawn_in_the_same_place_is_taken_even_when_the_point_reading_shifts(self):
+        """体の点の読みは、整った顔に描き直すほど動く。目の画素が同じ所にある顔は、1 回目で採る。前は同じ所の良い顔を
+        「顔の位置」で 3 回とも捨て、36 歩を使って溶けた瞳のまま仕上げた（B-781）"""
+        bases, masks, said = run("shifted reading")
+        self.assertEqual(len(masks), 1, said[-5:])
+        self.assertTrue(drawn_at(bases[-1], 128, 90), said[-5:])
+
+    def test_a_face_whose_eyes_really_moved_is_not_taken(self):
+        """読みだけでなく、目の画素も動いた顔（別の顔）は、今までどおり採らない"""
+        bases, masks, said = run("eyes moved")
+        self.assertEqual(len(masks), phases.LIFT_TRIES, said[-5:])
+        self.assertFalse(any(drawn_at(b, 128, 90) for b in bases))
 
     def test_a_hand_that_was_not_touched_does_not_block(self):
         """触っていない手は、検品の読みが揺れても、描き込みを捨てる理由にしない"""
