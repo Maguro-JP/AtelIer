@@ -23,14 +23,21 @@ class Parts:
 
 
 def read(picture) -> Parts:
+    from atelier.ai import plus_pipeline
     base = picture.convert("RGB")
     got = Parts(points=_tried(_points, base) or {}, labels=_tried(_labels, base))
     hands = _tried(_hands, base) or []
     got.boxes = boxes_from(got.points, base.size, hands)
+    if not got.points and not plus_pipeline.figure_seen(base):
+        return got   # 人物の写らない絵。体の部位が読めなくても、欠ける物は無い
     if not got.points:
         got.lacking.append("アタリの骨組みと、小さい目と口の線")
+    elif not hands:
+        got.lacking.append("アタリの指の骨")
+    if got.labels is None:
+        got.lacking.append("服と肌を分けた影の斜線" if got.points else "影の斜線")
     if not got.boxes:
-        got.lacking.append("手と顔の細かい塗り分け")
+        got.lacking.append("手と足と顔の細かい線と塗り分け")
     return got
 
 

@@ -30,8 +30,10 @@ ROUNDS, CLOSE = 200, 3e-3   # 色をそろえる計算の、回数の上限と�
 RIM = 4               # 縁の移り方を写す幅（画素。線と縁のにじみと、ぼけた物の縁の幅）
 RIM_NOISE = 60.0      # 縁とみない、色の揺れ（0〜255 の分散）
 DARKER = (3.0, 6.0)   # 影: 下塗りよりこれだけ暗い所から描き始め、次の幅で濃くなりきる（明るさ 0〜255）
-LIGHTER = 14.0        # ハイライト: 下塗りよりこれを超えて明るい所
-LIGHT_SOFT = 6.0      # ハイライトの縁のなだらかさ（明るさ 0〜255）
+WHITE_MOST = 0.05     # 明暗の白い膜の濃さの上限。これを超えて明るい所はハイライト。白い膜は濃さの分だけ色を抜くので、明るさの差（14）で
+                      # 決めると、元から明るい灯りの色が膜 1 枚で 3 割抜けて白くなった
+LIGHT_SOFT = 6.0      # ハイライトの縁のなだらかさの上限（明るさ 0〜255。白い膜で上げた分より緩くはしない）
+SHADE_LEAST = 64      # 影の斜線を引く絵の短い辺の下限（画素。これより小さい絵には、斜線 1 本の長さも入らない）
 W8 = np.array([0.299, 0.587, 0.114], np.float32)
 
 
@@ -56,7 +58,7 @@ def build(picture, *, points=None, labels=None, person=None, boxes=(), scene=Non
         person = bool(points) or plus_pipeline.figure_seen(base)
     out: list[Stage] = []
     drawn: dict = {}
-    lines = _lines(base, points or {}, labels, person, not person if scene is None else scene, stop)
+    lines = _lines(base, points or {}, labels, person, not person if scene is None else scene, boxes, stop)
     for phase in pro_design.LINES:
         stop()
         say(phase.name)
@@ -82,10 +84,11 @@ def _render(strokes, size):
     return render(strokes, size) if strokes else Image.new("RGB", size, "white")
 
 
-def _lines(base, points, labels, person, scene, stop):
+def _lines(base, points, labels, person, scene, boxes, stop):
     """線の工程の (レイヤー, ストローク) を順に。どれも Pro の線の部品で、元の絵だけから線を起こす"""
     from atelier.ai import atari_strokes, border_lines, ink_order, ink_shadow, rough_strokes, scene_strokes
     from atelier.ai.phases import ROUGH_DETAIL_ONLY
+    from atelier.dev.pro_flow import fine_lines
     from atelier.paint import pro_layers
     from atelier.person import body_frame
     size = base.size
@@ -109,38 +112,54 @@ def _lines(base, points, labels, person, scene, stop):
     yield pro_layers.line_layer(_render(detail, size), mono=True), detail
 
     stop()
-    paths, major, hair, eyes, close = _traced(base, points, labels, person, scene)
+    limbs = [b for b in boxes or () if not _on_face(b, points)] if person else []   # 顔の線は trace_lines.closer が受け持つ
+    paths, major, hair, eyes, close = _traced(base, points, labels, person, scene, limbs)
+    edges = fine_lines.limb_edges(base, limbs) if person and labels is None else None
     pen = scene_strokes.ink(base, paths, "pen", major_count=major, hair=hair, eyes=eyes, even=True, close=close)
-    pen = scene_strokes.fit_close(border_lines.soften(base, pen, size, split=False), close, None)
+    pen = scene_strokes.fit_close(border_lines.soften(base, pen, size, split=False, keep=edges), close, None)
+    pen = fine_lines.fit_limbs(pen, limbs)
+    pen = fine_lines.with_pupils(pen, eyes, base)
     pen = ink_order.order(pen, size, labels)
     plain = _render(pen, size)
-    hatch = ink_shadow.plan_any(base, plain, labels) or []   # 影の斜線は、線を全部引いた最後
+    # 影の斜線は、線を全部引いた最後。部位分けの無い人物の絵は、色だけで面を分けると壁と床にも引くので、服の所だけを渡す
+    shaded = fine_lines.clothed(base, points) if person and labels is None else base
+    hatch = [] if shaded is None or min(size) < SHADE_LEAST else ink_shadow.plan_any(shaded, plain, labels) or []
     yield pro_layers.line_layer(_render(pen + hatch, size)), pen + hatch
 
     stop()
     ink = scene_strokes.ink(base, paths, "gpen", major_count=major, hair=hair, eyes=eyes, close=close,
                             light=_light(base), reference=base)
     ink = scene_strokes.fit_close(border_lines.soften(base, ink, size, split=True, keep=_near_ink(plain)), close, "gpen")
+    ink = fine_lines.fit_limbs(ink, limbs, "gpen")
+    ink = fine_lines.with_pupils(ink, eyes, base)
     ink = ink_order.order(ink, size, labels)
     yield pro_layers.line_layer(_render(ink, size)), ink
 
 
-def _traced(base, points, labels, person, scene):
+def _traced(base, points, labels, person, scene, limbs):
     """線画と清書が同じ形で引く道。前髪・小さい目と口・道が落とした短い線まで、渡す前にそろえる"""
     from atelier.ai import trace_lines
     if not person:
         paths, major = trace_lines.paths(base, figure=False, scene=scene)
         return list(paths) + trace_lines.missed(base, paths, scene=scene), major, None, None, None
     from atelier.ai import focus_lines
+    from atelier.dev.pro_flow import fine_lines
     from atelier.person import bangs_lines, eye_fit, eye_strokes, hair_strokes
     paths, major = trace_lines.paths(base)
     paths, major = trace_lines.closer(base, paths, major, trace_lines.closer_boxes(points, base.size))
     paths = list(paths) + trace_lines.missed(base, paths)
     # 体の点があれば、点の所の瞳に形を当てはめた物を先に使う（色だけで探すと、小さい顔の目の片方を細い影と読んで丸を落とした）
-    eyes = eye_fit.measure(base, points) or eye_strokes.find(base, labels=labels)
+    eyes = fine_lines.whole_eyes(eye_fit.measure(base, points) or eye_strokes.find(base, labels=labels), base)
     paths, major = bangs_lines.place(base, paths, major, points, eyes, base.size)
     paths, major = focus_lines.sharp(base, paths, major, base.size)
+    paths, major = fine_lines.without_nose_light(paths, major, base, points)
+    paths, major = fine_lines.limbs(paths, major, base, limbs)
     return paths, major, hair_strokes.mask(base, base.size, labels=labels), eyes, trace_lines.close_up(points, eyes, base.size, base.size)
+
+
+def _on_face(box, points):
+    eyes = [points[n] for n in ("left_eye", "right_eye") if n in points]
+    return any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in (e[:2] for e in eyes))
 
 
 def _light(base):
@@ -201,7 +220,8 @@ def _colors(base, ink, boxes, person, labels, see, stop):
     smooth = _like_edges(rgb, rgb, 3, 49.0)
     want = smooth @ W8
     flat = np.asarray(see, np.float32) @ W8
-    top = flat + LIGHTER
+    lift = WHITE_MOST * (255 - flat)
+    top = flat + lift
 
     def film(goal):
         got = pro_layers.light_layer(Image.fromarray(np.repeat(_u8(goal)[..., None], 3, 2)), see)
@@ -213,7 +233,7 @@ def _colors(base, ink, boxes, person, labels, see, stop):
     layer, see = film(np.minimum(want, top))
     yield layer, see, []
 
-    share = np.clip((want - top) / LIGHT_SOFT, 0, 1)
+    share = np.clip((want - top) / np.clip(lift, 1.5, LIGHT_SOFT), 0, 1)
     layer = Image.fromarray(np.dstack([_u8(smooth), _u8(share * 255)]) * (share > 0)[..., None].astype(np.uint8), "RGBA")
     see = over(see, layer)
     yield layer, see, []

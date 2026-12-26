@@ -5,7 +5,8 @@
 """
 from __future__ import annotations
 
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QCursor
+from PySide6.QtWidgets import QToolTip
 
 LABEL = "描画モデル（Dev）…"
 PRO_LABEL = "新しい Pro（Dev）…"
@@ -28,6 +29,9 @@ def apply(window) -> None:
         pro.setToolTip("手元の絵を 1 枚選ぶと、構図ラフから仕上げまでの工程の絵を作って並べます。キャンバスの絵は変えません")
         menu.addAction(pro)
         window._dev_pro_action = pro
+        # 設定のメニューは説明を出さない作りなので、Dev の項目だけ、カーソルを合わせたときに自分で出す
+        for item in (action, pro):
+            item.hovered.connect(lambda item=item: QToolTip.showText(QCursor.pos(), item.toolTip(), menu))
     elif not on and action is not None:
         for name in ("_dev_action", "_dev_pro_action"):
             old = getattr(window, name)

@@ -23,7 +23,7 @@ class _Stopped(Exception):
 
 class _Bridge(QObject):
     step = Signal(int, str)            # 何回目か、作り始めた工程
-    done = Signal(int, object, object)   # 何回目か、Stage の列（失敗は None）、欠けた物の列か失敗の訳
+    done = Signal(int, object, object)   # 何回目か、Stage の列（失敗は None）、欠けた物の列
 
 
 class _View(QGraphicsView):
@@ -101,10 +101,11 @@ class StagesWindow(QDialog):
         top = QHBoxLayout()
         top.addWidget(self.pick)
         top.addWidget(self.halt)
-        top.addWidget(self.state, 1)
+        top.addStretch(1)
         top.addWidget(self.whole)
         box = QVBoxLayout(self)
         box.addLayout(top)
+        box.addWidget(self.state)   # 文が 2 行になっても切れないよう、ボタンとは別の行に置く
         box.addWidget(self.view, 1)
         box.addWidget(self.strip)
         self.resize(1000, 860)
@@ -153,9 +154,9 @@ class StagesWindow(QDialog):
             self.bridge.done.emit(turn, got, parts.lacking)
         except _Stopped:
             pass
-        except Exception as e:   # noqa: BLE001  裏のスレッドの失敗は、記録に残して画面に訳を出す
+        except Exception:   # noqa: BLE001  裏のスレッドの失敗は、記録に残して画面に出す
             logging.getLogger(__name__).exception("工程の絵を作れませんでした")
-            self.bridge.done.emit(turn, None, f"{type(e).__name__}: {e}")
+            self.bridge.done.emit(turn, None, None)
 
     def _on_step(self, turn, name):
         if turn == self._turn:
@@ -166,7 +167,7 @@ class StagesWindow(QDialog):
             return
         self._worker = None
         if stages is None:
-            self.state.setText(f"工程の絵を作れませんでした（{note}）")
+            self.state.setText("この絵からは工程の絵を作れませんでした。ほかの絵を選んでください（訳は記録に残しました）")
             self._buttons()
             return
         self.stages = stages
@@ -179,7 +180,7 @@ class StagesWindow(QDialog):
             self.strip.addItem(item)
         self.view.fitted = True
         self.strip.setCurrentRow(len(stages) - 1)
-        self.state.setText(f"{len(stages)} 工程ができました" + (f"。体の点か手と顔の場所が読めなかったので、{'、'.join(note)}はありません" if note else ""))
+        self.state.setText(f"{len(stages)} 工程ができました" + (f"（読めない所があり、{'・'.join(note)}はありません）" if note else ""))
         self._buttons()
 
     def _show(self, row):

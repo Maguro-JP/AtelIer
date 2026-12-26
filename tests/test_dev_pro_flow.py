@@ -56,6 +56,29 @@ class Stages(unittest.TestCase):
         self.assertLess(np.abs(under[90, 75] - base[90, 75]).max(), 12)
         self.assertLess(np.abs(under[90, 20] - base[90, 20]).max(), 12)
 
+    def test_bright_light_keeps_its_color_before_the_finish(self):
+        """明るい灯りの黄色を、明暗とハイライトで白く抜かない（白い膜を濃く掛けると、元から明るい所ほど色が抜ける）"""
+        from skimage.color import rgb2lab
+        from atelier.dev.pro_flow import stages
+        y, x = np.mgrid[0:120, 0:160].astype(np.float32)
+        glow = np.exp(-((x - 80) ** 2 + (y - 50) ** 2) / 900)[..., None]
+        lamp = np.clip(np.array([200, 140, 70]) * (1 - glow) + np.array([255, 250, 190]) * glow, 0, 255).astype(np.uint8)
+        base = Image.fromarray(lamp)
+        steps = stages._colors(base, np.zeros(lamp.shape[:2], bool), (), False, None, Image.new("RGB", base.size, "white"), lambda: None)
+        seen = [np.asarray(see) for _layer, see, _strokes in steps]
+
+        def chroma(a):
+            return float(np.hypot(*np.moveaxis(rgb2lab(a / 255.0)[..., 1:], 2, 0))[glow[..., 0] > 0.3].mean())
+        want = chroma(lamp)
+        for name, see in (("明暗", seen[3]), ("ハイライト", seen[4])):
+            self.assertGreater(chroma(see), 0.9 * want, name)
+
+    def test_tiny_picture_makes_every_stage(self):
+        """影の斜線も入らない小さな絵でも、落ちずに全工程ができる"""
+        from atelier.dev.pro_flow import stages
+        base = picture().resize((16, 16))
+        self.assertEqual(len(stages.build(base, person=False)), 11)
+
 
 class Entry(unittest.TestCase):
     def test_entry_shows_only_with_dev_and_lists_every_stage(self):
