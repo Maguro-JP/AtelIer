@@ -7,7 +7,7 @@
   環境変数: BENCH_SUBJECT（SUBJECTS の名前）、BENCH_METHODS（コンマ区切り）、BENCH_SEED、BENCH_SIZE、BENCH_STEPS、BENCH_LARGE_STEPS、
             BENCH_FAKE=1（模型を読まずに、台の流れだけを確かめる）
 方法: plain（拡大の模型だけ）、whole-強さ、map-崩れた手の強さ、hand-強さ（崩れた手だけを描く）、
-      both-強さ（崩れた手だけを描いてから、顔と手を弱めて全体を描き足し、広い色むらを元の絵に合わせる）、steps-歩数（1 段目の歩数を替えた絵）
+      both-手の強さ@全体の強さ（崩れた手だけを描いてから、顔と手を弱めて全体を描き足し、広い色むらを元の絵に合わせる。@ が無ければ 0.35）、steps-歩数（1 段目の歩数を替えた絵）
 """
 from __future__ import annotations
 
@@ -162,7 +162,7 @@ def run(out: Path, maker=None) -> int:
     def grow(box):
         return [v * k for v in box]
 
-    def one(method, value):
+    def one(method, value, whole=bq.WHOLE):
         """1 つの方法の絵。この題材で意味の無い方法は None"""
         if method == "plain":
             return big
@@ -179,7 +179,7 @@ def run(out: Path, maker=None) -> int:
         if method == "both":
             mended = made.get(f"hand-{value}") or one("hand", value) or big
             at = [(grow(b), bq.KEEP) for b in ([face] if face else []) + [b for b, _bad in spots]]
-            drawn = kit.large(prompt, seed, mended, bq.strength_map(big.size, at) if at else bq.WHOLE)
+            drawn = kit.large(prompt, seed, mended, bq.strength_map(big.size, at, whole) if at else whole)
             return bq.tone(drawn, mended)
         if method == "hand":
             broken = [b for b, bad in spots if bad]
@@ -196,13 +196,14 @@ def run(out: Path, maker=None) -> int:
 
     made = {}   # 描けた絵。続きの方法が、同じ手の描き直しを 2 度しない
     for name in (os.environ.get("BENCH_METHODS") or METHODS).split(","):
-        method, _, value = name.strip().partition("-")
+        method, _, rest = name.strip().partition("-")
+        value, _, whole = rest.partition("@")
         try:
             if method == "plain":
                 keep(name, big, peak)
                 continue
             with Peak() as took:
-                image = one(method, float(value or 0))
+                image = one(method, float(value or 0), float(whole or bq.WHOLE))
             if image is None:
                 print("BASE", name, "この題材では描く所がありません", flush=True)
             else:

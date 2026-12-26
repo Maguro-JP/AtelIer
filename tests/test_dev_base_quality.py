@@ -56,12 +56,13 @@ class Bench(unittest.TestCase):
 
     def test_whole_picture_is_drawn_on_the_mended_hand(self):
         """手を直した絵の上に全体を描き足す。手の描き直しは、前の方法で済んでいれば使い回す"""
-        _code, got, _files, kit = self.run_bench(BENCH_SUBJECT="wave", BENCH_METHODS="hand-0.6,both-0.6")
-        self.assertEqual([r["name"] for r in got["rows"]], ["base", "hand-0.6", "both-0.6"])
+        _code, got, _files, kit = self.run_bench(BENCH_SUBJECT="wave", BENCH_METHODS="hand-0.6,both-0.6@0.25")
+        self.assertEqual([r["name"] for r in got["rows"]], ["base", "hand-0.6", "both-0.6@0.25"])
         self.assertEqual(len(kit.asked), 2)
         prompt, _size, grid = kit.asked[1]
         self.assertEqual(prompt, base_bench.SUBJECTS["wave"][1])
         self.assertAlmostEqual(float(grid[237, 100]), bq.KEEP, places=2)   # 直した手を、また強く描き変えない
+        self.assertAlmostEqual(float(grid[5, 280]), 0.25, places=2)
 
     def test_animal_is_not_mended_as_a_person(self):
         code, got, _files, kit = self.run_bench(BENCH_SUBJECT="cat")
