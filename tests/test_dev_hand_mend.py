@@ -40,8 +40,10 @@ class Picking(unittest.TestCase):
         self.assertEqual(hm.better(was, hand(GOOD, [], 6.0)), "")
         self.assertTrue(hm.better(was, None))
         self.assertTrue(hm.better(was, hand(GOOD, ["ring 0.84（0.85〜1.02）"], 1.7)))
-        self.assertEqual(hm.better(was, hand(FIST, [], -1.0)), "")       # 指摘の消えた、曲げた手。点は正しくても低い
-        self.assertTrue(hm.better(was, hand(FIST, [], -3.0)))
+        self.assertTrue(hm.better(was, hand(GOOD, [], 6.0), 0.5))         # 囲みの縁で切れた手は、点が高くても使わない
+        self.assertTrue(hm.better(was, hand(FIST, [], -1.0)))             # 指が見えないだけの手は、良くなったと言えない
+        self.assertEqual(hm.better(was, hand({**FIST, "bent": list(hm.FINGERS)}, [], -1.0)), "")       # 指摘の消えた、曲げた手。点は正しくても低い
+        self.assertTrue(hm.better(was, hand({**FIST, "bent": list(hm.FINGERS)}, [], -3.0)))
         self.assertTrue(hm.better(hand(TORN, UNCOUNTED, 8.0), hand(GOOD, [], 4.0)))
         self.assertTrue(hm.better(was, hand({**GOOD, "fingers": {"count": 5, "rows": [6, 5, 5, 5, 5]}}, [], 6.0)))
 
@@ -56,7 +58,9 @@ class Mending(unittest.TestCase):
 
         def draw(words, seed, image, grid):
             drawn.append((words, seed, float(np.max(grid))))
-            return Image.new("RGB", image.size, (10, 20, 30))
+            done = image.copy()
+            done.paste((250, 200, 190), (110, 110, 190, 190))
+            return done
         # 元の絵、描き直す前の大きい絵、描き直した後、の順に読まれる
         looks = iter([[before], [hm.Hand([v * 1.5 for v in before.box], before.points * 1.5, before.measure, before.bad, before.score)]] + [[grown]] * 9)
         with mock.patch.object(hm, "look", lambda _im: next(looks)), mock.patch.object(hm, "labels_of", lambda _im: None), \
