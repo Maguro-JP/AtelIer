@@ -241,10 +241,10 @@ class ProLineMendRealSizeTest(unittest.TestCase):
 
 
 class LateCoverRedrawTest(unittest.TestCase):
-    def test_line_under_a_late_cover_is_drawn_again(self):
-        """覆い直す線（線を引いたあとに、覆い残しを覆う線）が今の手本の線の上を通ったら、覆い直したあとに線を引き直す（消してから描く）。
+    def test_late_cover_does_not_cut_the_line(self):
+        """覆い直す線（線を引いたあとに、覆い残しを覆う線）が今の手本の線の上を通っても、線が欠けない。間違えた線は消える。
         覆う線の道は升の重心をつなぐので、線の角では今の手本の線の上を通ることがある。あとに清書が来る線画の直しは描き足さないので、
-        引き直さないと、覆う線の通った所が白い切れ目のまま残った"""
+        削ると、覆う線の通った所が白い切れ目のまま残る。前は削ってから引き直し、いまは手本と合う画素を覆う線が変えない（line_aim）"""
         from PIL import ImageDraw, ImageFilter
         from atelier.paint.line_mend_job import COVER_TOOL, PAPER, LineMendJob
         from atelier.paint.refine_ops import composite
@@ -259,10 +259,13 @@ class LateCoverRedrawTest(unittest.TestCase):
         changed[100:141, 30:291] = True                                     # 直した所: 線のまわり
         gone = np.zeros((h, w), bool)
         gone[104:107, 60:120] = True                                        # 手本から消えた線（今の線には掛からない）
+        under = np.where(gone, 20.0, 255.0)                                 # 直しのレイヤーの下に、消えた線がまだ見えている
         xs = np.arange(40.0, 281.0, 2.0)
         pressures = 0.6 + 0.4 * np.sin(np.linspace(0.0, np.pi, len(xs)))   # 入りと抜きのある筆圧
         plan = [Op("pen", (20, 20, 20), 5.0, np.stack([xs, np.full_like(xs, 120.0)], 1), pressures, "line")]
         late = []
+
+        rounds = []
 
         class CrossingCover(LineMendJob):
             """覆い直しの回に 1 回だけ、今の手本の線を横切る覆う線を引く（升の重心をつなぐ道が、角で線の上を通った形）"""
@@ -279,27 +282,27 @@ class LateCoverRedrawTest(unittest.TestCase):
                 rounds.append(ops)
                 return ops
 
-        rounds = []
         canvas = make_canvas(w, h)
         p = ToolPlayer(canvas, threaded=False)
         p.paced = False
-        p.start(CrossingCover(now, "pen", changed, gone, plan=plan, topup=False), canvas.current)
+        p.start(CrossingCover(now, "pen", changed, gone, plan=plan, under=under, topup=False), canvas.current)
         while p.active():
             p.step(0.05)
         self.assertFalse(p.error, p.error)
         self.assertTrue(late, "覆い直しの回を通っていない（試験が確かめる所に届いていない）")
-        seen = lum_of(composite(np.full((h, w, 3), 255, np.uint8), layer_rgba(canvas, canvas.current)).astype(np.float32))
+        paper = np.repeat(under[..., None], 3, axis=2).astype(np.uint8)
+        seen = lum_of(composite(paper, layer_rgba(canvas, canvas.current)).astype(np.float32))
+        left = int((gone & (seen < 235)).sum())
         want = lum_of(np.asarray(now).astype(np.float32)) < 128
         want[:, :150] = want[:, 171:] = False                               # 覆い直す線（x=160、太さ 3）が通った所とそのまわり
         cut = int((want & (seen >= 128)).sum())
-        again = [o for o in rounds[0] if tuple(o.color) != PAPER]
-        print(f"\n覆い直す線が横切った所: 今の手本の暗い画素 {int(want.sum())} のうち見えない {cut}、引き直した線 {len(again)} 本", file=sys.stderr)
-        self.assertLessEqual(cut, CUT_MOST, "覆い直す線が通った今の手本の線を、引き直していない")
-        self.assertEqual(len(again), 1, "引き直すのは、覆い直す線が通った所の線だけ")
-        k = int(np.argmin(np.abs(xs - again[0].points[0][0])))
-        np.testing.assert_allclose(again[0].points, plan[0].points[k:k + len(again[0].points)])
-        np.testing.assert_allclose(again[0].pressures, pressures[k:k + len(again[0].points)], err_msg="引き直した線の筆圧が、描く側のストロークと違う")
-        self.assertLess(float(np.ptp(again[0].points[:, 0])), 40.0, "覆い直す線が通っていない所まで、線を引き直した")
+        again = [o for ops in rounds for o in ops if tuple(o.color) != PAPER]
+        print(f"\n覆い直す線が横切った所: 今の手本の暗い画素 {int(want.sum())} のうち見えない {cut}、引き直した線 {len(again)} 本、"
+              f"残った間違いの線 {left} 画素", file=sys.stderr)
+        self.assertLessEqual(cut, CUT_MOST, "覆い直す線が通った所で、今の手本の線が欠けた")
+        self.assertEqual(left, 0, "手本から消えた線が残った")
+        for o in again:   # 引き直すなら、覆い直す線が通った所だけ
+            self.assertLess(float(np.ptp(o.points[:, 0])), 40.0, "覆い直す線が通っていない所まで、線を引き直した")
 
 
 class KeptLineAtCrossingTest(unittest.TestCase):
@@ -480,8 +483,35 @@ class CoverLeftOverTest(unittest.TestCase):
         for name, pixels in (("1 画素", [(60, 30)]), ("2 画素", [(100, 120), (101, 120)]), ("3 画素", [(148, 40), (149, 40), (150, 40)])):
             ops, hit = self.covered_by(job, shape, pixels)
             self.assertTrue(ops and all(hit), f"今の手本の線から離れた覆い残し（{name}）を、覆い直していない")
-            # 升（実寸で 4 画素）でたどると、3 画素の残りを太さ 2 の点 1 つで覆い、まわりへはみ出す。1 画素の升でたどると太さ 1
-            self.assertLessEqual(max(float(o.size) for o in ops), 1.5, f"覆い残し（{name}）を、太い線で覆い直した")
+
+    def test_cover_clears_the_specks_and_keeps_the_line(self):
+        """覆い残しの点は消え、すぐ脇の今の手本の線は 1 画素も変わらない（覆う線の太さは問わない。見えている結果で確かめる）"""
+        from PIL import ImageDraw
+        from atelier.paint.line_mend_job import LineMendJob
+        from atelier.paint.tool_player import ToolPlayer, layer_rgba
+        from tests.test_pro_draw_with_tools import make_canvas
+        w, h = 240, 160
+        im = Image.new("RGB", (w, h), "white")
+        ImageDraw.Draw(im).line([(20, 80), (220, 80)], fill=(20, 20, 20), width=5)   # 今の手本: 横の線（y が 78〜82）
+        goal = lum_of(np.asarray(im).astype(np.float32))
+        left = np.zeros((h, w), bool)
+        left[74, 60] = left[86, 100:102] = left[40, 148:151] = True   # 線の縁から 4 画素の点、離れた点
+        under = np.where(left, 20.0, goal)   # 直しのレイヤーの下: 今の線は描けていて、消えた線の点が残っている
+        job = LineMendJob(im, "pen", left, left, under=under, topup=False)
+        job.first_ops = lambda start=(0.0, 0.0): job._cover_ops(start, left)
+        canvas = make_canvas(w, h)
+        player = ToolPlayer(canvas, threaded=False)
+        player.paced = False
+        player.start(job, canvas.current)
+        while player.active():
+            player.step(0.05)
+        self.assertFalse(player.error, player.error)
+        self.assertGreater(player.strokes_done, 0)
+        layer = layer_rgba(canvas, canvas.current)
+        a = layer[..., 3].astype(np.float32) / 255.0
+        seen = under * (1.0 - a) + lum_of(layer[..., :3].astype(np.float32)) * a
+        self.assertGreater(float(seen[left].min()), 235.0, "覆い残しの点が残った")
+        self.assertLessEqual(float(np.abs(seen - under)[goal < 128].max()), 1.0, "覆う線が、脇の今の手本の線を削った")
 
     def test_speck_beside_the_line_is_left(self):
         job, shape = self.job()

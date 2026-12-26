@@ -260,33 +260,23 @@ def _gaps(missing: np.ndarray, t: np.ndarray) -> np.ndarray:
     return dilate(keep, JOIN_PX) & t
 
 
-def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str, round_no: int, start=(0.0, 0.0),
-                protect=None, only=None) -> list:
-    """塗りの工程の描き足しと消し。塗らない所に付いた色を消してから、色の違う所を細い筆で塗り直す。
-    only（bool の配列）を渡すと、その画素の中だけを直す。protect の画素は消さない"""
+def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str, round_no: int, start=(0.0, 0.0), only=None) -> list:
+    """塗りの工程の描き足し。色の違う所を細い筆で上から塗り直す。消しゴムは使わない（塗り以降は塗り重ねて直す。B-822）。
+    塗らない所にはみ出した色は、仕上げの画素合わせ（finish_pixels）が、下の見え方の色で上から塗る。
+    only（bool の配列）を渡すと、その画素の中だけを直す"""
     region = region_of(sample, below_rgb)
     vis = composite(below_rgb, layer_rgba)
     A = rgb_on_white(sample)
-    h, w = region.shape
     bad = channel_max(np.abs(vis.astype(np.int16) - A.astype(np.int16))) > COLOR_TOL
     cap = max(2.0, 40.0 / (1 + round_no))
     if only is not None:
         bad = bad & np.asarray(only, bool)
-    spill = _own(bad & ~region & (layer_rgba[..., 3] > 0), protect)
-    if only is not None:
-        # 1 色を整える回は塗り足すだけにし、はみ出しは全部の色を塗ったあとの比べでまとめて消す
-        spill = np.zeros_like(spill)
-    keep = (layer_rgba[..., 3] > 0) & ~spill & (~bad if protect is None else ~bad | protect)
-    ops = _erase_ops(spill, w, cap, start, keep)
     fix = bad & region
-    if fix.sum() >= SPECK:
-        # 消す所を消したあとの見え方から塗り直す（消した所は下の見え方に戻る）
-        vis2 = vis.copy()
-        vis2[spill] = below_rgb[spill]
-        # 塗りの消しゴムは塗りのレイヤーの画素しか消せない。下のレイヤーの線を「消す所」とみた操作（fill_ops の erase）は
-        # 何も消さずに消しゴムだけが出て、このレイヤーに前からある色を削った。塗りの工程では使わない
-        ops += [op for op in fill_ops(A, vis2, tool, start=start, size_cap=cap, only=fix) if op.kind != "erase"]
-    return ops
+    if fix.sum() < SPECK:
+        return []
+    # 塗りの消しゴムは塗りのレイヤーの画素しか消せない。下のレイヤーの線を「消す所」とみた操作（fill_ops の erase）は
+    # 何も消さずに消しゴムだけが出て、このレイヤーに前からある色を削った。塗りの工程では使わない
+    return [op for op in fill_ops(A, vis, tool, start=start, size_cap=cap, only=fix) if op.kind != "erase"]
 
 
 FINISH_TOL = 8        # 仕上げの画素合わせで直す、手本との色の差（各色の差の最大）。これより違う画素を 1 つも残さない（8 は目で見分けにくい差。私の推測）

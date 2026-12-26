@@ -1,7 +1,8 @@
 """描いている間に、描けている正しい画素を消さない（薄くしない）ことを、窓の道具の立て方で最後まで描き、コマごとに数える（B-820〜B-822）。
 
 「消えた」は、手本と合って見えていた画素が、あとのコマで手本から離れて見えること。道具の種類は問わない（紙の色で覆う、薄い灰色の線を
-重ねる、下のレイヤーを薄くする、のどれも同じ）。見るのは清書までの線の工程。塗りは上から塗り重ねて直すので数えない。
+重ねる、下のレイヤーを薄くする、のどれも同じ）。塗りは上から塗り重ねて直すので、塗り重ねの筆が掛かる画素は
+数えず、隠す・薄くする・透明に戻す動きが無いことを見る。
 消さないために直しそのものを省くと、間違えた線が残る。なので、どの場面でも、足す所が描けて、消える線が消えることも一緒に確かめる。
 """
 import os
@@ -163,8 +164,55 @@ class CleanInkTest(unittest.TestCase):
         player.stop()
 
 
-class ColorStrokeTest(unittest.TestCase):
+class ColorStageTest(unittest.TestCase):
+    def test_painting_never_hides_fades_or_erases(self):
+        """塗りの初回と直しの回。前からあるレイヤーは、表示・濃さ・マスク・画素のどれも変わらず、塗りに入る 1 コマで見え方も変わらない。
+        塗ったレイヤーの画素は透明に戻らない。線画にだけある線は、塗りに入る前（清書を描き終えたとき）に消えている"""
+        from PIL import Image, ImageDraw
+        from atelier.paint import tool_player as tp
+        stage = Stage()
+        lines = [line(y, x1=200) for y in (80, 160, 240)]
+        stage.draw(self, lines + [line(400, x1=200)], kind="線画", tool="pen")
+        stage.previous, stage.rounds = None, 0
+        _b, end, _g, lost = stage.draw(self, lines)
+        self.assertEqual(0, int(lost.sum()))
+        self.assertEqual(0, int((end[390:411] < 230).sum()), "清書に無い線画の線が、清書を描き終えても見えている")
 
+        def look():
+            return {id(x): (x.name, x.visible, x.opacity, None if x.mask is None else x.mask.cacheKey(), x.image.cacheKey())
+                    for x in stage.canvas.layers}
+        first = Image.new("RGB", SIZE, "white")
+        ImageDraw.Draw(first).rectangle((60, 60, 220, 260), fill=(200, 120, 90))
+        second = first.copy()
+        ImageDraw.Draw(second).rectangle((60, 180, 220, 300), fill=(250, 210, 190))
+        previous = None
+        for rounds, img in enumerate((first, second)):
+            kept, before = look(), shown(stage.canvas)
+            tag = {"phase": "下塗り", "no": 5, "need": 9, "total": 9, "layer": "塗り", "tool": "brush"}
+            index, job = stage.win._tool_prepare(img, "塗り", "brush", parts_tag=tag, previous=previous, rounds=rounds)
+            self.assertEqual(0, int((shown(stage.canvas) != before).sum()), "塗りに入る 1 コマで、見え方が変わった")
+            work = stage.canvas.layers[index]
+            self.assertNotIn(id(work), kept, "描いたレイヤーを使い回して塗り替えた")
+            player = tp.ToolPlayer(stage.canvas, threaded=False)
+            player.paced = False
+            player.start(job, index)
+            most, painted = np.zeros(SIZE[::-1], int), 0
+            while player.active():
+                player.step(0.05)
+                alpha = tp.layer_rgba(stage.canvas, index)[..., 3].astype(int)
+                self.assertFalse(((most > 0) & (alpha == 0)).any(), "塗った画素を透明に戻した")
+                most = np.maximum(most, alpha)
+                now = look()
+                self.assertEqual(kept, {k: now.get(k) for k in kept}, "塗りの間に、前からあるレイヤーを変えた")
+            self.assertFalse(player.error, player.error)
+            painted = int((most > 0).sum())
+            self.assertGreater(painted, 10000, "塗りを通っていない")
+            previous = img
+        got = shown(stage.canvas)[280:295, 80:200]
+        self.assertLess(abs(float(got.mean()) - float(np.asarray(second.convert("L"))[280:295, 80:200].mean())), 12, "直しの色が塗れていない")
+
+
+class CoverOrderTest(unittest.TestCase):
     def test_covers_are_not_laid_first(self):
         """間違えた線をまとめて消してから描かない。離れた所で消えるだけの線も、近くの線を引く直前に 1 本ずつ消す"""
         from atelier.paint.line_mend_job import woven

@@ -99,7 +99,8 @@
 | （AtelIer で足した） | `paint/tool_player.py`（Pro モードの工程を、アプリの道具で 1 本ずつ描く。手本と比べて描き足し・消しを繰り返す） |
 | （AtelIer で足した） | `paint/draft_line_job.py`（あとに清書が来る Pro の線画を、初めの描き込みだけで終える道具の頼み。描き足しは清書に任せる） |
 | （AtelIer で足した） | `paint/added_line_job.py`（引き終えた線の上へ、新しい線だけを足す道具の頼み。線画の最後に引く影の斜線） |
-| （AtelIer で足した） | `paint/line_same.py`（線画・清書の直しの絵で、描いてある線と同じ線の 1〜2 画素の揺れを、直す所から外す） |
+| （AtelIer で足した） | `paint/line_aim.py`（線画・清書の道具の 1 本が、手本と合っている画素を変えないように、画素ごとの濃さの上限を決める） |
+| （AtelIer で足した） | `paint/under_fade.py`（次の線の工程を描く間、下の工程の線を、ペンが通った所から消していく） |
 | （AtelIer で足した） | `paint/tool_queue.py`（Pro モードで届いた工程を、届いた順に 1 つずつ道具で描く順番待ち。窓が 1 つ持つ） |
 | （AtelIer で足した） | `paint/tool_ops.py`（AI が道具で描く操作（道具・1 色・太さ・点と筆圧の列）の形） |
 | （AtelIer で足した） | `paint/line_ops.py`（線の手本を 1 本ずつのストロークに分ける） |

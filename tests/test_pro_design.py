@@ -273,6 +273,8 @@ class ProDesignTest(unittest.TestCase):
         """線は 1 本ずつ置く（1 コマで進むストロークは 1 本だけ。道具の先の外で絵が変わらない）"""
         self.assertEqual(self.rec.n["N4"], 1, self.rec.n)
         self.assertEqual(self.rec.n["N1"], 0, self.rec.n)
+        self.assertGreater(self.rec.n["under_px"], 0, self.rec.n)   # 下の工程の線は、ペンが通った所から薄くなる
+        self.assertEqual(self.rec.n["under_far"], 0, self.rec.n)    # ペンが通っていない所の下の線は、薄くしない
 
     def test_one_color_at_a_time(self):
         """色は 1 色ずつ置く（1 本のストロークが置く色は 1 つ）"""

@@ -135,7 +135,7 @@ class ToolJob:
     def refine(self, layer_rgba: np.ndarray, round_no: int, start=(0.0, 0.0)) -> list:
         self._prepare()
         if self.kind == "fill":
-            ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start, protect=self.protect)
+            ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start)
             for op in ops:
                 op.group = None   # 全部の色を塗ったあとの直し。色ごとの整えはしない
             return ops
@@ -174,7 +174,7 @@ class ToolJob:
             return sc, ops
         sc = score_colors(composite(self.below, layer_rgba), self.sample, self.region & own)
         # 直しの 1 回目から、初めの塗りより細い筆にする（round_no + 1。初めの太さでは、縁の細い塗り残しを広く塗り直した）
-        ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no + 1, start, protect=self.protect, only=own)
+        ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no + 1, start, only=own)
         for op in ops:
             op.group = None
             op.touch = group   # 整えている色（測る台が、どの色の所の筆かを数えるのに使う）

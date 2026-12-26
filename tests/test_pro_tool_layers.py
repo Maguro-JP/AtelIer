@@ -200,11 +200,11 @@ class ProToolLayersTest(unittest.TestCase):
             self.assertEqual([l.name for l in w.canvas.layers], base + [r[2] for r in SEQ[:k]], phase)
         self.assertEqual(states["アタリ"], [("構図ラフ", 0.4, True), ("アタリ", 1.0, True)])
         self.assertEqual(states["線画"], [("構図ラフ", 0.15, True), ("アタリ", 0.4, True), ("線画", 1.0, True)])
-        # 清書: 線画とは別のレイヤー。線画を薄くし、アタリとラフ画を隠す
+        # 清書: 線画とは別のレイヤー。アタリとラフ画は清書に移るとき、線画は清書を描き終えたときに隠す
         # 清書を置くときは線画 0.3・アタリ 0.2・ラフ画 0.1（docs/knowledge/decisions.md 2026-12-05）
-        self.assertEqual(states["清書"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True), ("清書", 1.0, True)])
-        # 塗り: 清書の線を残す。ラフ画とアタリは清書のときに隠したまま、線画は薄いまま（消さない）
-        self.assertEqual(states["下塗り"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
+        self.assertEqual(states["清書"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False), ("清書", 1.0, True)])
+        # 塗り: 清書の線を残す。塗りに入ってから隠す・薄くするレイヤーは無い
+        self.assertEqual(states["下塗り"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
                                           ("清書", 1.0, True), ("塗り", 1.0, True)])
         # 色の工程で見えている絵は工程の絵に近い（道具で描いたので画素は同じにならない。色の差の平均で見る）
         self.assertLess(mad(self.flat(), SEQ[-1][1]), 12.0)
@@ -321,7 +321,7 @@ class ProToolLayersTest(unittest.TestCase):
         final.paste((250, 120, 120), (40, 40, 60, 60))
         self._place_final(final)
         # 清書は塗りの下に置き（decisions.md 2026-12-05 の順。線は下絵で色で消えてよい）、描き終えたあとも隠さない（0.1.308）
-        self.assertEqual(self.pro_state(), [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
+        self.assertEqual(self.pro_state(), [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
                                             ("清書", 1.0, True), ("塗り", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 12.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
@@ -383,11 +383,11 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), after), 1.0)
 
     def test_line_ending_puts_last_lines_on_clean_layer(self):
-        """線で終わる頼みで清書まで描いた回: 最後の線は清書のレイヤーに道具で描き、アタリ・構図ラフは隠し、線画は薄いまま残す。塗りは作らない"""
+        """線で終わる頼みで清書まで描いた回: 最後の線は清書のレイヤーに道具で描き、アタリ・構図ラフ・線画は隠す（レイヤーは残す）。塗りは作らない"""
         self._run(SEQ[:4])
         final = figure(5, (0, 0, 0))
         self._place_final(final)
-        self.assertEqual(self.pro_state(), [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
+        self.assertEqual(self.pro_state(), [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
                                             ("清書", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 12.0)
 

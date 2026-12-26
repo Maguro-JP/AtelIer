@@ -278,7 +278,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             self._under_end()   # 前の工程を描き終える前に止めた回の分
             held = None
         if held is None:
-            if kind not in pro.FADE or getattr(layer, "under_done", False):
+            if kind not in pro.FADE:
                 return
             earlier = pro.KINDS[:pro.KINDS.index(kind)]   # 分けたレイヤー（落ち影・トーン）も KINDS にある
             low = []   # [(工程の名前, レイヤー, 前の濃さ, 描き終わりの濃さ)]
@@ -291,11 +291,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
                 if name in live and live[name].opacity == previous:
                     # 線の直しと、隠した前のレイヤーも一緒に薄くする
                     low += [(name, live[k], previous, value) for k in live
-                            if (k == name or k.startswith((f"{name}（直し", f"{name}（前"))) and live[k].opacity == previous]
+                            if (k == name or k.startswith((f"{name}（直し", f"{name}（前"))) and live[k].opacity == previous
+                            and kind not in getattr(live[k], "under_done", ())]   # 1 つの工程が 1 枚を薄くするのは 1 回だけ（利用者が出し直した線画を、清書の直しの回に隠さない）
             if not low:
-                layer.under_done = True
                 return
-            fade = UnderFade(self.canvas, [(x, value / previous) for _name, x, previous, value in low], target_ink(sample),
+            # 清書の元の線画は、清書を描き終えたら隠す（_under_end）。筆が通った所も、同じ所まで薄くしておく
+            fade = UnderFade(self.canvas, [(x, 0.0 if name == "線画" else value / previous) for name, x, previous, value in low], target_ink(sample),
                              goal=lum(sample.convert("RGB")))
             held = self._pro_under = (kind, layer, low, fade)
         from PySide6.QtCore import QRect
@@ -309,17 +310,23 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         job.on_stroke = lambda op, fade=held[3]: fade.stroke(op, pixels)
 
     def _under_end(self):
-        """工程を描き終えた。下の線の工程のレイヤーを、決まりの濃さにする（描いている間のマスクは外す）"""
+        """工程を描き終えた。下の線の工程のレイヤーを、決まりの濃さにする（描いている間のマスクは外す）。清書の元の線画は隠す（濃さは
+        決まりの値にしておき、利用者が出したときに見える）。前は塗りに入る 1 コマで隠していた。塗り以降は、隠す・薄くする動きをしない（B-822）"""
         held, self._pro_under = getattr(self, "_pro_under", None), None
         if held is None:
             return
-        _kind, layer, low, fade = held
+        kind, _layer, low, fade = held
         fade.restore()
-        layer.under_done = True
         live = self._run_layers()
-        for _name, x, previous, value in low:
+        done = []
+        for name, x, previous, value in low:
+            x.under_done = (*getattr(x, "under_done", ()), kind)
             if x.opacity == previous:   # 描いている間に利用者が変えた濃さは残す
                 x.opacity = value
+                if name == "線画":
+                    done.append(x)
+        from atelier.paint import pro_guard
+        pro_guard.retire_line_art(done)
         for name in dict.fromkeys(name for name, *_ in low):
             if name in live:
                 self._hold_mended(name, live)
@@ -585,7 +592,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             self._under_begin(kind, live, live.get(kind, layer), sample, job)
             job.line_x = None if rounds is None else tool_motion.line_ratio(kind, speed_round)
             return index, job
-        self._under_end()   # 清書を描き終える前に止めた・失敗した回でも、色の工程では下の線を決まりの濃さにする
+        # 清書を描き終える前に止めた・失敗した回の線画は、いまの見え方のまま残す（塗り以降は、下の線を薄くしない・隠さない。上から塗る）
+        self._pro_under = None
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md
         #   2026-12-05）。清書は色のレイヤーの下に置き、色で消えてよい。線を強調する画風は、描き終えたあとに一番上の

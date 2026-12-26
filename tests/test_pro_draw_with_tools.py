@@ -755,9 +755,19 @@ class WindowDriver:
         return [] if t is None else [t.paper]
 
 
+def under_hidden(canvas):
+    """窓が、下の線の工程を薄くするために置いたマスク（atelier/paint/under_fade.py）の、画素ごとの隠す量。無ければ None"""
+    fade = getattr(canvas.window(), "_pro_under", None)
+    got = [np.frombuffer(m.constBits(), np.uint8).reshape(m.height(), m.bytesPerLine() // 4, 4)[:, :m.width(), 3].copy()
+           for _layer, _was, m, _keep in (fade[3].items if fade else [])]
+    return np.max(got, axis=0) if got else None
+
+
 def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
     """窓の Pro モードの描く道を最後まで進め、N1〜N7・N9 を数える（レイヤーを立てたコマは別に数える）。
-    on_frame(コマの番号, Frame) はコマごとに呼ぶ（写しを撮る台本が使う）"""
+    on_frame(コマの番号, Frame) はコマごとに呼ぶ（写しを撮る台本が使う）。
+    下の線の工程を、ペンが通った所から薄くした画素は、描いているレイヤーの筆の跡ではないので N1・N2・N9 と別に数える
+    （under_px）。ペンが引き終えた線の決まりの幅（under_fade.REACH）より外で薄くした画素（under_far）は 0 であること"""
     import atelier.paint.canvas as cmod
     canvas = driver.canvas
     real = cmod.stamp
@@ -771,8 +781,10 @@ def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
     cmod.stamp = spy
     n = {"N1": 0, "N2": 0, "N3": 0, "N4": 0, "N9": 0, "frames": 0, "drawing_frames": 0, "setup_frames": 0,
          "setup_with_strokes": 0, "setup_changed_px": 0, "N6_seen": 0, "N6_checked": 0, "N6_screen_px": [], "N7_mm_s": {}, "N7_jump_px": 0.0,
-         "frame_ms": []}
+         "frame_ms": [], "under_px": 0, "under_far": 0}
     stroke_before, stroke_after = {}, {}
+    from atelier.paint import under_fade
+    paths, hidden = {}, None   # ストロークごとの道、下の線を隠している量
     try:
         prev = visible(canvas, driver.tip_items())
         last_tip = None
@@ -789,6 +801,21 @@ def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
                 n["setup_frames"] += 1
                 continue
             ch = np.abs(cur - prev).max(axis=2) > CHANGE
+            for i in f.strokes:
+                got = paths.setdefault(i, ([], []))
+                got[0].extend(f.path)
+                got[1].extend(f.radii)
+            was, hidden = hidden, under_hidden(canvas)
+            if hidden is not None and not f.setup:
+                faded = hidden > (0 if was is None else was)
+                if faded.any():
+                    near = np.zeros_like(ch)
+                    reach = max(2, round(under_fade.REACH * min(w, h)))
+                    for i in f.strokes | {max(paths, default=-1)} & set(paths):   # 引き終えたコマには、新しい点が無いことがある
+                        near |= capsule_mask(ch.shape, paths[i][0], [v + reach + 1 for v in paths[i][1]])
+                    n["under_far"] += int((faded & ~near).sum())
+                    n["under_px"] += int((faded & ch).sum())
+                    ch &= ~faded
             n["drawing_frames"] += int(f.drawing)
             n["N4"] = max(n["N4"], len(f.strokes))
             if f.setup and f.strokes:
@@ -934,6 +961,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.assertEqual(1, n["N4"], n)
         self.assertEqual(1, n["N5"], n)
         self.assertEqual(0, n["N9"], n)
+        self.assertEqual(0, n["under_far"], n)   # 下の工程の線を薄くするのは、ペンが通った所だけ
         self.assertEqual(0.0, n["N6_share"], n)   # Pro の描く様子に筆の印を出さない（F103）
         # 道具ごとにも見る（0.1.355 で色の工程と線の工程に筆の印を出したデグレを、どの道具の工程でも止める）
         tools = n.get("N6_tools", {})
@@ -958,9 +986,9 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         # この試験の回が送る工程は 5 つ（WINDOW_SEQ）。0.1.236 から影・明暗・ハイライト、0.1.244 から仕上げも工程の
         # レイヤーの種類（pro.KINDS）にあるが、送っていない工程のレイヤーは立てない。立てたレイヤーは種類の順に並ぶ
         self.assertEqual([x[0] for x in n["layers"]], [k for k in pro.KINDS if k in ("構図ラフ", "アタリ", "線画", "清書", "塗り")], n["layers"])   # 送った 5 つの工程のレイヤーだけ（描き込みラフは送っていない）
-        # 隠すのは清書に移るときのラフ画とアタリだけ（pro_guard.retire_sketches）。0.1.230 から Pro が描いている間は
-        # レイヤーの表示を切り替えないので、線画は清書を置くときに薄くした（0.3）まま見えている
-        self.assertEqual(n["layers"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
+        # ラフ画とアタリは清書に移るとき（pro_guard.retire_sketches）、線画は清書を描き終えたとき（retire_line_art）に隠す。
+        # 下塗りの間に見えるのは、清書の線と色だけ（docs/knowledge/decisions.md 2026-12-12）
+        self.assertEqual(n["layers"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
                                        ("清書", 1.0, True), ("塗り", 1.0, True)])
         # 工程ごとに、その工程の道具で描いた（描いた工程の記録）。描き終わりの絵は塗りの筆で近づけた
         names = [r["name"] for r in n["log"]]

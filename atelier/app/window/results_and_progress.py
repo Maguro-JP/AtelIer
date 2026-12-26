@@ -1323,11 +1323,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
         return write
 
-    def _retire_sketches(self, kind: str, live: dict, *, line: bool = False) -> list:
+    def _retire_sketches(self, kind: str, live: dict) -> list:
         """Pro の工程が線画から先へ進んだら、ラフ画とアタリのレイヤーを隠す。返りは隠した名前。
         清書に入ったとき（清書から後の種類が、清書より前の種類の次に来たとき）と、色の工程（塗り）に入ったときの、移り目の 1 回だけ隠す。
         見えたままだと、清書がラフ画とアタリの線まで清書しようとし、下塗りの間もラフ画が見え続けた。
-        line（工程の知らせから呼ぶとき）は、色の工程に入ったときに線画も隠す（清書があるときだけ。下塗りの間に見えるのは清書の線と色だけにする）。
+        清書の元の線画は、ここでは隠さない。清書を描き終えたときに隠してある（pro_tool_draw の _under_end。塗り以降は何も隠さない）。
         表示に戻すのは利用者だけで、同じ工程の中で利用者が出したレイヤーは隠し直さない。選んだレイヤーと並びには触らない。
         Pro の見張り（atelier/paint/pro_guard.py）があれば、ラフ画とアタリは見張りの通す口（retire_sketches）で隠す"""
         from atelier.paint import pro_layers as pro
@@ -1342,10 +1342,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             hidden = pro.retire_sketches(live)
         else:
             hidden = pro_guard.retire_sketches(live, kind)
-        ink = live.get("線画")
-        if line and kind == "塗り" and "清書" in live and ink is not None and ink.visible:
-            ink.visible = False   # 清書の元になった線画。清書の線と 2 重に見えないように（pro.hide_for の塗りと同じ決まり）
-            hidden.append("線画")
         if hidden:
             self.canvas.rebuild()
             if hasattr(self, "_refresh_layers"):
@@ -1354,7 +1350,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
     def _pro_phase_status(self, msg: str) -> list:
         """工程の知らせ（「工程 i/N「名前／…」」）で、Pro の工程が清書か色の工程に入ったことを知り、絵が届く前にラフ画とアタリ
-        （色の工程では線画も）を隠す。工程の絵が届くのは描き終えてからなので、絵を待つと下塗りを描いている間ずっとラフ画と線画が見えた"""
+        を隠す。工程の絵が届くのは描き終えてからなので、絵を待つと清書を描いている間ずっとラフ画が見えた"""
         import re
         m = re.search(r"工程 \d+/\d+「([^」／]+)", msg or "")
         if m is None:
@@ -1371,7 +1367,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         queue = getattr(self, "_pro_tool_queue", None)
         if queue is not None and (queue.active() or queue.waiting()):
             return []   # 道具がまだ前の工程を描いている。描いている線のレイヤーを隠さない（届いた絵の側で隠す）
-        return self._retire_sketches(phases.layer_of(name), self._pro_live(), line=True)
+        return self._retire_sketches(phases.layer_of(name), self._pro_live())
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
                  exact_color: bool = False, line_overlay: bool | None = None, content_of=None):
