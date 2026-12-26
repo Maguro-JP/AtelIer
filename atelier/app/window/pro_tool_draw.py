@@ -228,13 +228,14 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
         from atelier.app.window.image_convert import qimage_to_pil_rgba
-        from atelier.paint import pro_layers as pro
+        from atelier.paint import hand_ink, pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         canvas = self.canvas
+        self._pro_know_prior()
         if pro.is_blank(qimage_to_pil_rgba(canvas.flatten())):
             if getattr(getattr(self, "mode", None), "currentIndex", lambda: 0)() == 0 and canvas.size_px() != tuple(img_size):
                 for layer in canvas.layers:
-                    layer.image = layer.image.scaled(img_size[0], img_size[1], Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                    hand_ink.resize(layer, lambda image: image.scaled(img_size[0], img_size[1], Qt.IgnoreAspectRatio, Qt.FastTransformation))
                 canvas.rebuild()
                 canvas.fit()
         else:
@@ -853,7 +854,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         return pro.ink_core(px, self.INK_KEEP)
 
     def _tool_replace(self):
-        """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーだけにする。
+        """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーと、
+        描いている間に利用者が足した・描き足した物（_pro_added）だけにする。並びは描いていたときのまま（見え方を変えない）。
         並びの丸ごとを 1 手で積むので、元に戻すで前の絵に戻る。前の工程を描き終えてから行う（描いている途中にレイヤーの番号を変えない）。
         白いだけのキャンバスから描いた回も同じ形（紙と工程のレイヤー）にそろえる"""
         from PySide6.QtGui import QColor
@@ -862,14 +864,18 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         live = self._run_layers()
         canvas = self.canvas
         # 工程のレイヤーは、いまの並びのまま残す（工程の表の順。直しのレイヤーは直した工程のすぐ上、線の重ねは一番上）
-        kinds = [x for x in canvas.layers if x is not live.get(pro.PAPER) and any(x is v for v in live.values())]
-        if not kinds:
+        if not any(x is v for k, v in live.items() if k != pro.PAPER for x in canvas.layers):
             return None
+        added = self._pro_added(live)
+        kept = [x for x in canvas.layers if any(x is v for v in [*live.values(), *(y for y, _under in added)])]
         canvas.snapshot_all(whole=True)
         canvas._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない（place_result の置き換えと同じ）
         paper = live.get(pro.PAPER) or Layer(pro.PAPER, blank(*canvas.size_px(), QColor("white")))
         selected = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
-        canvas.layers = [paper] + kinds
+        self._pro_only_drawn(added)
+        canvas.layers = kept if pro.PAPER in live else [paper] + kept   # 紙より下にあった物は、紙の下のまま
+        if self._pro_prior is not None:   # 残した物は、次の絵の描き終わりでも外さない
+            self._pro_prior -= {x.uid for x, _under in added}
         live[pro.PAPER] = paper
         canvas.set_selection(None)
         # 選んでいたレイヤーが外れたときは、一番上の色の工程のレイヤーを選ぶ（一番上は線の重ねのことがある）

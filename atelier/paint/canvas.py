@@ -104,7 +104,7 @@ class Layer:
     # キャンバスの側に番号と戻した回数で控えると、元に戻す・やり直すのあとに合わなくなり、隠れたまま仕上がった（B-710）
     hid_for_result: bool = field(default=False, compare=False, repr=False)
     lines: tuple = field(default=(), compare=False, repr=False)   # Pro のアタリで、このレイヤーに引くと決めた線（pro_atari_lines）
-    hand: hand_ink.HandInk | None = field(default=None, compare=False, repr=False)   # 利用者が描き足した画素の覚え（Pro のアタリだけ）
+    hand: hand_ink.HandInk | None = field(default=None, compare=False, repr=False)   # 利用者が描き足した画素の覚え（Pro のアタリと、描く前からあったレイヤー）
     seen_at: int = field(default=0, compare=False, repr=False)   # 利用者がレイヤーの欄で表示を最後に替えたときの印（seen_mark と同じ数）
     mend_of: int = field(default=0, compare=False, repr=False)   # Pro の直しのレイヤーが、どの工程のレイヤー（uid）の直しか
     # Pro が付け直した工程の名前（隠した物を描き直した「塗り（前）」）。空は付け直していない。名前と違い、利用者の改名では変わらず、
@@ -1059,7 +1059,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         n = int(hit.sum())
         if not n:
             return 0
-        if i == self.current:
+        if i == self.current and self.layers[i] is not getattr(self, "ai_brush_layer", None):   # snapshot は、筆の途中のレイヤーから描く先を替える
             self.snapshot()
         else:
             self._push(self._one(i))
@@ -1100,12 +1100,14 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if (corners[:, 3] == 255).all() and (corners == corners[0]).all():
             paper = QColor(int(corners[0, 0]), int(corners[0, 1]), int(corners[0, 2]))
         for k, layer in enumerate(self.layers):
-            img = blank(nw, nh, paper if k == 0 else None)
-            p = QPainter(img)
-            p.setCompositionMode(QPainter.CompositionMode_Source)
-            p.drawImage(left, top, layer.image)
-            p.end()
-            layer.image = img
+            def wider(image, fill=paper if k == 0 else None):
+                img = blank(nw, nh, fill)
+                p = QPainter(img)
+                p.setCompositionMode(QPainter.CompositionMode_Source)
+                p.drawImage(left, top, image)
+                p.end()
+                return img
+            hand_ink.resize(layer, wider)
             if layer.tone and isinstance(layer.tone.get("region"), np.ndarray):
                 layer.tone = dict(layer.tone, region=np.pad(layer.tone["region"], ((top, bottom), (left, right))))
         self.rebuild()          # 大きさが変わると印を消すので、ずらした印をあとで置く
@@ -1185,7 +1187,15 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if self.editing_mask():
             self.snapshot_mask()
             return
+        self._leave_brush_layer()
         self._push(self._one(self.current))
+
+    def _leave_brush_layer(self):
+        """利用者が描く前に呼ぶ。AI の筆の途中の仮のレイヤー（Plus）を選んでいれば、すぐ上に利用者のレイヤーを足して選ぶ。
+        仮のレイヤーは筆を上げるときに外すので、そこへ描いた線も一緒に消えた（B-753）"""
+        brush = getattr(self, "ai_brush_layer", None)
+        if brush is not None and 0 <= self.current < len(self.layers) and self.layers[self.current] is brush:
+            self.add_layer()
 
     def _one(self, i: int) -> tuple:
         """レイヤー i の絵の 1 手。利用者が描き足した画素の覚えも一緒に持つ（絵だけを戻すと、消えた線を描き足しと覚えたままになる）"""
@@ -1676,6 +1686,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             raise ValueError("ブラシの太さは1〜500画素の整数にしてください")
 
         old = (self.tool, self.brush, QColor(self.color), self.size, self.carry, self.stroke_len)
+        self._leave_brush_layer()
         layer_index = self.current
         # この口の線は絵に描く（元に戻すも絵の 1 手で積む）。マスクを編集中でも、線がマスクへ入って絵と食い違わないようにする
         self._mask_hold = True
@@ -2626,7 +2637,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             return False
         self.used_color.emit()
         self.snapshot()
-        img = layer.image
+        img = self.layers[self.current].image   # 控えを積むときに、描く先が新しいレイヤーに替わることがある
         p = QPainter(img)
         p.setRenderHint(QPainter.Antialiasing)
         if self.selection is not None:

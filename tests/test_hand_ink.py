@@ -57,6 +57,47 @@ class HandInkTest(unittest.TestCase):
         self.assertFalse((own[30:50] | own[110:130]).any(), "筆の線を利用者の物と覚えた")
         self.assertEqual(0, int((own & (self.alpha() == 0)).sum()), "描いていない画素を覚えた")
 
+    def test_only_the_added_strokes_are_taken_out_of_a_layer_from_before(self):
+        """前からある絵の上に描いた線だけを取り出す。縁のぼけに、下の紙の白や前の絵の色を残さない"""
+        c = self.canvas
+        for under in ("#ffffff", "#145ac8"):
+            with self.subTest(under):
+                c.new_canvas(200, 160)
+                layer = c.layers[1]
+                layer.image.fill(QColor(under))
+                hand_ink.start(layer, keep_base=True)
+                self.assertFalse(hand_ink.drew_on(layer))
+                c.select(1)
+                c.draw_stroke([(30, 90), (170, 60)], color="#c80a1e", size=9)
+                look = c.flatten()
+                self.assertTrue(hand_ink.drew_on(layer))
+                got = hand_ink.only_own(layer)
+                px = np.frombuffer(got.constBits(), np.uint8).reshape(160, 200, 4).astype(int)   # 青・緑・赤・透明度
+                a = px[..., 3]
+                self.assertTrue(((a > 0) & (a < 255)).any(), "縁のぼけが無い")
+                want = np.rint(np.array([30, 10, 200]) * a[..., None] / 255)
+                self.assertLessEqual(np.abs(px[..., :3] - want)[a > 0].max(), 2, "線の色に、下の色が混ざっている")
+                layer.image = got   # 同じ下地に重ねると、描いたときの見え方に戻る
+                c.layers[0].image.fill(QColor(under))
+                again = c.flatten()
+                gap = hand_ink._pixels(again).copy().view(np.uint8).astype(int) - hand_ink._pixels(look).copy().view(np.uint8).astype(int)
+                self.assertLessEqual(np.abs(gap).max(), hand_ink.EDGE_FIT)
+
+    def test_a_resized_layer_keeps_only_the_added_strokes(self):
+        """余白を足しても、前からある絵を利用者の物と数えない"""
+        c = self.canvas
+        c.new_canvas(200, 160)
+        for layer in c.layers:
+            hand_ink.start(layer, keep_base=True)
+        c.select(0)
+        c.draw_stroke([(30, 90), (170, 90)], color="#c80a1e", size=9)
+        before = int(hand_ink.own(c.layers[0]).sum())
+        c.add_margin(10, 20, 30, 0)
+        own = hand_ink.own(c.layers[0])
+        self.assertEqual((own.shape, int(own.sum())), ((180, 240), before))
+        self.assertTrue(own[110, 60:160].all())
+        self.assertFalse(hand_ink.drew_on(c.layers[1]))
+
     def test_the_next_press_does_not_compare_the_whole_picture(self):
         self.by_brush(40)
         self.canvas.select(1)
