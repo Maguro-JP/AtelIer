@@ -15,6 +15,7 @@ SAME_ROUND = 0.5  # 画素の並びへの丸めで足す幅
 SAME_LEAST = 1.0  # 揺れの幅がこれより細い小さな絵では、揺れとみる所を作らない（どの違いも直す）
 REACH = 2.0       # 離れて動いた所から、この幅（揺れの幅の何倍か）までの違いも一緒に直す（動いた線の縁を残さない。私の推測）
 JOINT_LEAST = 5   # つながった・離れたとみるすき間の、一番小さい大きさ（画素。私の推測）
+MOVED_SHARE = 0.5  # ひと続きの違いのうち、本当に動いた所がこの割合より多ければ、全部を直す（私の推測）
 SKIRT = 1         # 直す所の線の縁のぼけ（画素）
 
 
@@ -67,6 +68,7 @@ def same_width(size) -> float:
 def real_change(was: np.ndarray, now: np.ndarray) -> np.ndarray:
     """線の有無 was（描いてある手本）と now（今の手本）の違いのうち、本当に直す所（bool）。揺れの幅より離れて動いた・消えた・足された
     線と、線と線のすき間がつながった・離れた所"""
+    from atelier.paint.stroke_marks import label
     diff = was ^ now
     r = same_width(was.shape)
     if not r or not diff.any():
@@ -78,6 +80,14 @@ def real_change(was: np.ndarray, now: np.ndarray) -> np.ndarray:
     far = (a & ~near(b, r)) | (b & ~near(a, r))
     got = (a ^ b) & near(far, REACH * r)
     got |= joined(a, b, r) | joined(b, a, r)   # つながったすき間と、離れたすき間
+    # ひと続きの違いの半分より多くが本当に動いていれば、残りも同じ線の動いた所なので一緒に直す。動いた向きに沿って走る所は
+    # 横へ 1〜2 画素しか動かず、そこだけ描いてある線のまま残すと、動いた線の途中が前の位置へ折れた
+    d = a ^ b
+    lab, n = label(d)
+    every, moved = (np.bincount(lab[m], minlength=n + 1) for m in (d, got))
+    whole = moved > MOVED_SHARE * every
+    whole[0] = False
+    got |= whole[lab]
     out = np.zeros_like(diff)
     out[box] = got
     return out
