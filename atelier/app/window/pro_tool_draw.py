@@ -446,9 +446,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             n = 1
             while (name := f"{kind}（前）" if n == 1 else f"{kind}（前{n}）") in taken:
                 n += 1
-            hidden.name = name
+            hidden.name = hidden.stage_key = name
             if own:
                 live[name] = hidden
+                if previous is not None:
+                    # 前の物の手本も持たせる。元に戻すで前の物が「塗り」に戻ったとき、次に届く直しの絵との違いをこれで決める
+                    self._pro_src[name] = previous
         fresh = kind not in live
         layer = self._tool_layer(kind, live)
         if fresh:
