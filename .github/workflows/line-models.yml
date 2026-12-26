@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [claude/DEV-line-art]
-    paths: [tools/line_models/check.py, .github/workflows/line-models.yml, atelier/dev/pro_flow/line_net.py]
+    paths: [tools/line_models/check.py, .github/workflows/line-models.yml, atelier/dev/pro_flow/line_net.py, atelier/dev/pro_flow/read_lines.py, atelier/dev/pro_flow/model_lines.py]
 permissions:
   contents: read
 concurrency:

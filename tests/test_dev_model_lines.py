@@ -40,7 +40,10 @@ class ModelLines(unittest.TestCase):
         # 光る物の縁。暗い筋は無いが、模型の図には輪が出ている
         read = ring()
         read[:, 24:32] = 1   # 絵の縁の線は、模型が読んでも引かない
-        paths = model_lines.trace_furrows(drawn(0 * ALL), ALL, read)
+        read[100:380, 236:244] = 1   # 絵に何も無い所の線も引かない
+        y, x = np.mgrid[:480, :480] - 239.5
+        light = drawn(0.3 * (np.hypot(x, y) < 160))
+        paths = model_lines.trace_furrows(light, ALL, read)
         self.assertEqual(len(paths), 1)
         self.assertLess(np.abs(np.hypot(*(paths[0][0] - 239.5).T) - 160).max(), 0.5)
 
@@ -51,6 +54,15 @@ class ModelLines(unittest.TestCase):
         self.assertEqual(len(made), 1)
         press = [q[2] for q in made[0]["points"]]
         self.assertLess(max(press[0], press[-1]), 0.5 * max(press))
+
+    def test_a_clear_mouth_near_hair_stays_and_a_faint_scrap_goes(self):
+        y, x = np.mgrid[:480, :480]
+        dark = np.exp(-((x - 200) / 3.0) ** 2) + np.exp(-((x - 300) / 3.0) ** 2)
+        for row, deep in ((160, 1.0), (320, 0.08)):
+            dark += deep * np.exp(-((y - row) / 3.0) ** 2) * (np.abs(x - 250) < 27)
+        paths = model_lines.trace_furrows(drawn(np.clip(dark, 0, 1).astype(np.float32)), ALL)
+        rows = sorted(round(float(p[:, 0].mean())) for p, _b in paths if 215 < p[:, 1].mean() < 285)
+        self.assertEqual(rows, [160])
 
     def test_a_furrow_the_models_did_not_read_is_not_drawn(self):
         self.assertEqual(model_lines.trace_furrows(drawn(ring()), 0 * ALL), [])

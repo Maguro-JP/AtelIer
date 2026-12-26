@@ -15,7 +15,7 @@ import numpy as np
 GATE = (0.03, 0.28)    # 網の図が前より薄ければ線にせず、後ろより濃ければ筋の濃さのまま
 ZOOM = 4               # 道の座標は、元の絵のこの倍
 PEN = (22, 22, 25)
-PEN_THICK = (0.62, 1.15)   # 線画の細いペンの太さ（元の絵の画素）。清書の太さの違いは、この狭い幅に縮める
+PEN_THICK = (0.78, 1.2)   # 線画の細いペンの太さ（元の絵の画素）。清書の太さの違いは、この狭い幅に縮める
 SWEEP = (46.0, 90.0)   # 描き込みラフの、鉛筆で一息に引く長さ（元の絵の画素）
 SWAY = 0.9             # 描き込みラフの手の揺れ（元の絵の画素）
 
@@ -83,7 +83,7 @@ def fine(stroke):
         return {**stroke, "color": PEN}
     low, high = PEN_THICK
     return {**stroke, "color": PEN, "width": low + (high - low) * min(1.0, stroke["width"] / 2.0),
-            "points": [(x, y, 0.35 + 0.65 * p) for x, y, p in stroke["points"]]}
+            "points": [(x, y, 0.6 + 0.4 * p) for x, y, p in stroke["points"]]}
 
 
 def sketch(paths, size):

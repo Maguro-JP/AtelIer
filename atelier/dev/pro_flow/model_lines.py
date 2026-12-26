@@ -18,7 +18,7 @@ DOT = 3.0             # はっきり濃ければ残す点の長さ
 FAINT_SHORT = 26.0    # 薄い線は、これより短ければ外す
 LONG_FAINT = 34.0     # 薄くても、これより長く続いていれば線とみる（手のひらのしわ）
 CROWD = 0.42          # 並んで走る隣の線との間の、この割合より太くしない（目・前髪・ひだが黒い塊にならない）
-THIN = 0.9            # 込み合う所でも、これより細くしない（紙の画素）
+THIN = 1.25           # 線の途中を、これより細くしない（紙の画素）。ペンの太さは段になっていて、これより細い所は消えかけて点々に見えた
 RUNG = 15.0           # 両端が別の線に突き当たる、これより短い線は、並んだ線の間に渡った屑とみて外す
 GAP = 22.0            # 切れた線の端どうしをつなぐ距離の上限
 STRAIGHT_GAP = 4.0    # 長くまっすぐな線の端どうしは、GAP のこの倍までつなぐ
@@ -27,13 +27,14 @@ TURN = 0.75           # つなぐ向きのずれの上限（ラジアン）
 CORNER = 0.9          # 角とみる曲がり（ラジアン。角はならさない）
 CALM = 5.0            # 線をならす幅
 RULED = 45.0          # まっすぐなら定規で引いた線とみる長さ（元の絵の画素）
-WIDTHS = (1.1, 4.2)   # ストロークの太さの範囲（2 倍の紙の画素）
+WIDTHS = (1.3, 4.2)   # ストロークの太さの範囲（2 倍の紙の画素）
 INK = (24, 22, 26)
 SHADE_DEEP, SHADE_ALIKE, SHADE_STEP, SHADE_FREE = 3.0, 8.0, 25.0, 60.0   # 影の境とみる、筋の浅さ（明るさ）、両脇の色みの差、明るさの差、道の途中でも切る長さ
 BETWEEN, DOUBLE = 10.0, 5.6   # 2 本の線に挟まれたとみる距離と、二重線とみる距離
 CLOSE = 9.0           # 込み合った所で、弱い方を間引く隣との距離
 EDGE = (20.0, 32.0)   # 物の縁とみる、両脇の色みの差と明るさの差
-SCRAP = 32.0          # 宙に浮いた切れ端とみる長さ
+SEEN = 5.0            # 線のまわりに、これより大きい色の違いが無ければ、元の絵に無い線とみる
+SCRAP = (24.0, 32.0)  # 宙に浮いた切れ端とみる長さ。はっきり濃い線（髪に近い口）は短い方で見る
 FURROW = (1.8, 2.8, 4.4)   # 描かれた線の筋を見る幅（4 倍に広げた絵の画素）
 PLAIN = 2.6           # 線のふつうの深さがこれより浅い絵は、線を描かずに塗った絵とみる
 FULL = (2.2, 8.0)     # 一番濃い線とみる筋の深さの範囲（明るさ 0〜100 のうち）
@@ -282,7 +283,7 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0):
     drawn = deep[::4, ::4][gate[::4, ::4] > 0.6]
     usual = float(np.percentile(drawn, 60)) if drawn.size else FULL[1]   # この絵の線の、ふつうの深さ
     if read is not None and usual < PLAIN:
-        return _from_map(read, strong, weak, calm)
+        return _on_picture(_from_map(read, strong, weak, calm), lab, 2.0)
     full = np.clip(2.6 * np.sqrt(np.repeat(np.repeat(small, 4, 0), 4, 1)[:deep.shape[0], :deep.shape[1]]),
                    np.clip(usual, *FULL), FULL[1])
     deep = nd.gaussian_filter(np.minimum(deep / full, 1.6) * gate, 1.0)
@@ -302,12 +303,28 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0):
         more = rest > np.maximum(deep, weak)
         deep[more], ny[more], nx[more] = rest[more], my[more], mx[more]
         on, dy, dx = _tops(deep, ny, nx, weak)
-    return _no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)))
+    paths = _no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)))
+    return _on_picture(paths, lab, 2.0)
+
+
+def _on_picture(paths, lab, unit):
+    """元の絵に見える違いの無い所（平らな壁、髪のなだらかな面）を走る線を切り落とす"""
+    from scipy import ndimage as nd
+    small = nd.gaussian_filter(lab[::4, ::4], (0.7, 0.7, 0))   # 元の絵の画素に戻して見る
+    around = sum((nd.maximum_filter(small[..., c], 5) - nd.minimum_filter(small[..., c], 5)) ** 2 for c in range(3)) ** 0.5
+    kept = []
+    for p, band in paths:
+        shown = _runs(nd.map_coordinates(around, p.T / 4, order=1, mode="nearest") > SEEN, 4 * unit)
+        if shown.all():
+            kept.append((p, band))
+        else:
+            kept += [(p[s:e], band[s:e]) for s, e in _spans(shown) if _length(p[s:e]) > 2 * SHORT * unit]
+    return kept
 
 
 def _no_frame(deep, ny, nx):
     """絵の縁のすぐ内側で縁と平行に走る線は、模型が読んだ絵の縁そのものなので消す"""
-    for part, across in ((np.s_[:56], ny), (np.s_[-56:], ny), (np.s_[:, :56], nx), (np.s_[:, -56:], nx)):
+    for part, across in ((np.s_[:36], ny), (np.s_[-36:], ny), (np.s_[:, :36], nx), (np.s_[:, -36:], nx)):
         deep[part][np.abs(across[part]) > 0.95] = 0
 
 
@@ -431,10 +448,10 @@ def _no_scraps(paths, unit):
     tree = cKDTree(np.concatenate([p for p, _b in paths]))
     kept = []
     for i, (p, band) in enumerate(paths):
-        if _length(p) < SCRAP * unit:
+        if _length(p) < SCRAP[float(np.median(band[:, 0])) < 0.8] * unit:
             def others(q, r):
                 return any(owner[j] != i for j in tree.query_ball_point(q, r * unit))
-            if not others(p[0], 4) and not others(p[-1], 4) and others(p[len(p) // 2], SCRAP):
+            if not others(p[0], 4) and not others(p[-1], 4) and others(p[len(p) // 2], SCRAP[1]):
                 continue
         kept.append((p, band))
     return kept
@@ -659,10 +676,11 @@ def strokes(paths, picture, scale, paper=2.0, widths=WIDTHS, color=INK):
     out = []
     for i, ((p, band), w) in enumerate(zip(paths, heavy)):
         size = _length(p)
-        wide = band[:, 1] * k * (0.36 + 0.62 * w)   # 元の絵で太い線は太く。外の輪郭は少し太く、中の線は少し細く
+        wide = band[:, 1] * k * (0.34 + 0.9 * w)   # 元の絵で太い線は太く。外の輪郭は少し太く、中の線は少し細く
         wide = np.clip(wide, *widths) * np.clip(band[:, 0] / 0.45, 0.45, 1)   # 薄れる所は細く抜く
         wide *= min(1.0, 0.7 + 0.3 * size / (30 * scale))   # 短い線は細く
-        wide = np.minimum(wide, np.maximum(np.maximum(THIN, 0.55 * wide), CROWD * k * room[i]))
+        wide = np.minimum(wide, np.maximum(0.55 * wide, CROWD * k * room[i]))
+        wide = np.maximum(wide, THIN)
         ruled = size > RULED * scale and _bow(p) < 0.012 * size
         if ruled:   # 柱や窓枠のように長くまっすぐな線は、途中で細らせず、同じ太さで引く
             wide = np.full(len(p), float(np.clip(np.median(wide), 1.15 * widths[0], widths[1])))
@@ -675,6 +693,8 @@ def strokes(paths, picture, scale, paper=2.0, widths=WIDTHS, color=INK):
             reach = min((34 if end else 16) * scale, (0.5 if end else 0.3) * size) if free else min(5 * scale, 0.2 * size)
             if ruled:
                 reach = min(reach, 6 * scale)
+            elif free:   # 抜きの長さは太さに見合わせる。細い線を長く抜くと、先が消えかけて点々になる
+                reach *= float(np.clip(np.median(wide) / 2.6, 0.35, 1))
             low = 0.16 if free else 0.85
             wide = wide * (low + (1 - low) * np.clip(away / max(reach, 1e-6), 0, 1) ** 0.8)
         most = float(wide.max())
