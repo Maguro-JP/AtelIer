@@ -332,6 +332,36 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             return None
         return dilate(diff, self.LINE_MEND_GROW)
 
+    def _line_settle(self, kind: str, img, sample, previous, existing, added=None):
+        """線画・清書の直しの絵 sample から、描いてある線が 1〜2 画素揺れただけの所を外す（line_same）。返りは (前の手本, 今の手本)。
+        次の直しは、届いた絵ではなく、実際に描いた手本と比べる（届いた絵と比べると、小さな揺れが回ごとに積もって見落とす）"""
+        from hashlib import sha1
+        from atelier.paint import pro_layers as pro
+        if kind not in ("線画", "清書"):
+            return previous, sample
+
+        def key(pic):
+            return pic.size, sha1(pic.convert("RGB").tobytes(), usedforsecurity=False).digest()
+        shown = self.__dict__.setdefault("_pro_line_shown", {})
+        last = shown.get(kind)
+        if added is not None:
+            # 線を足すだけの回（影の斜線）は手本を替えない。描いた手本の覚えにだけ、足した線を写す
+            if last is not None and last[0] == key(added):
+                import numpy as np
+                from PIL import Image
+                from atelier.paint.tool_ops import rgb_on_white
+                now = rgb_on_white(sample)
+                put = (now != rgb_on_white(pro.fit(added, sample.size))).any(axis=2)
+                shown[kind] = (key(img), Image.fromarray(np.where(put[..., None], now, rgb_on_white(last[1])).astype(np.uint8)))
+            return previous, sample
+        if previous is not None and existing is not None and (existing[..., 3] > 0).any():
+            from PIL import Image
+            from atelier.paint.line_same import settle
+            previous = last[1] if last is not None and last[0] == key(previous) else pro.fit(previous, sample.size)
+            sample = Image.fromarray(settle(previous, sample))
+        shown[kind] = (key(img), sample)
+        return previous, sample
+
     def _added_onto(self, kind: str, live: dict, index: int, sample, plain, existing):
         """足す線（影の斜線）を描くレイヤーの番号と、同じ工程の見えている線（RGBA）。描くのは工程のレイヤー。直しのレイヤーの紙の色の
         覆いが足す線を隠す回だけ、一番上の直しのレイヤーに描く"""
@@ -480,6 +510,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             plan = pro.stroke_ops(parts_tag, img.size, canvas.size_px(), tool, color=color) if parts_tag else None
             # ラフ画は消しゴムを使わない（描き重ねるだけ）。あとに清書が来る線画（印の draft_line）は初めの描き込みだけで終え、
             # 手本に合わせる描き足しの回は清書に任せる（draft_line_job。線画で清書しない）
+            previous, sample = self._line_settle(kind, img, sample, previous, None if fresh else existing, added)
             changed = self._line_mend_area(kind, previous, sample, existing) if not fresh and added is None else None
             gone = None
             if changed is not None:

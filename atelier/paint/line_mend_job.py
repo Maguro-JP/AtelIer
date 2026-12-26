@@ -24,6 +24,7 @@ COVER_MARGIN = 2.0   # 覆う線を消える線より太くする幅（直径。
 COVER_DONE = 235     # 直しのレイヤーの不透明さがこれ以上の画素は、下の線が見えない（覆えた）とみる（下の線が 1 割も透けない。私の推測）
 PAPER_MIN = 250      # 直しのレイヤーで、3 つの色がどれもこれ以上の画素は紙の色の覆い（線ではない。窓の pro_tool_draw と同じ物差し）
 COVER_BLEED = 1.0    # 覆う線の縁のにじみが、線の太さの外へ届く幅（画素。私の推測）
+PAIR_SHARE = 0.05    # 前の線を覆ったあと、すぐ引く今の線を探す幅（絵の短い辺の割合。832 で 42 画素。私の推測）
 KEEP_NEAR = 0        # 下に描いてある線からこの画素までの今の手本の線は、描いてある線の縁の揺れとみる（これから引く線ではない。私の推測）
 KEEP_REACH = 16      # これから引く線のまわりで、一緒になぞり直す幅（直した所の線のいちばん太い幅）の上限（画素。私の推測）
 
@@ -67,6 +68,39 @@ def within(ops: list, mask) -> list:
             if b > a:
                 out.append(Op(op.tool, op.color, op.size, op.points[a:b + 1], op.pressures[a:b + 1], op.kind,
                               lead=op.lead + float(op.arc[a])))
+    return out
+
+
+def woven(covers: list, draws: list, reach: float = 0.0) -> list:
+    """間違えた線を覆う線 covers と、今の手本の線 draws を、「1 本の所を覆ったら、すぐそこに今の線を引く」順に並べる。
+    今の線は draws の順のまま引く。覆いは、穂先が掛かる今の線のうち一番先に引く線の直前に置く（引いた線をあとの覆いが削らない）。
+    どの線にも掛からない覆い（離れて動いた線の前の位置）は、reach 画素の内で一番近い今の線の直前に置き、近くに引く線が無ければ
+    （消えただけの線）初めに置く。前は覆う線を全部置いてから引いたので、直す所の線がまとめて消えて見えた（B-820）"""
+    if not covers or not draws:
+        return covers + draws
+    from scipy.spatial import cKDTree
+
+    def dots(op):
+        at = np.linspace(0.0, op.length, max(2, int(op.length) + 1))
+        return np.column_stack([np.interp(at, op.arc, op.points[:, k]) for k in (0, 1)])
+    paths = [dots(op) for op in draws]
+    owner = np.repeat(np.arange(len(draws)), [len(p) for p in paths])
+    tree = cKDTree(np.concatenate(paths))
+    half = np.array([float(op.size) / 2.0 for op in draws])
+    before: dict = {}   # 今の線の番号（-1 は初め） → その直前に置く覆い
+    for op in covers:
+        mine, r = dots(op), float(op.size) / 2.0 + COVER_BLEED
+        close = tree.sparse_distance_matrix(cKDTree(mine), r + float(half.max()), output_type="coo_matrix")
+        hit = owner[close.row][close.data <= r + half[owner[close.row]]]
+        if len(hit):
+            at = int(hit.min())
+        else:
+            far, k = tree.query(mine)
+            at = int(owner[k[np.argmin(far)]]) if float(far.min()) <= reach else -1
+        before.setdefault(at, []).append(op)
+    out = before.get(-1, [])
+    for i, op in enumerate(draws):
+        out += before.get(i, []) + [op]
     return out
 
 
@@ -191,11 +225,10 @@ class LineMendJob(ToolJob):
     def first_ops(self, start=(0.0, 0.0)) -> list:
         self._prepare()
         ops = self._cover_ops(start)
+        reach = PAIR_SHARE * min(self.changed.shape)
         if self.plan:
-            return ops + within(self.plan, self.changed)
-        if ops:
-            start = tuple(ops[-1].points[-1][:2])
-        return ops + self._traced_ops(start, self.changed & ~self._kept())
+            return woven(ops, within(self.plan, self.changed), reach)
+        return woven(ops, self._traced_ops(start, self.changed & ~self._kept()), reach)
 
     def _swept(self, ops: list, bleed: float) -> np.ndarray:
         """操作の穂先が通る所（bool）。bleed は穂先の縁のにじみとして、線の太さの外へ足す幅（画素）"""
@@ -271,7 +304,7 @@ class LineMendJob(ToolJob):
         from atelier.paint.refine_ops import refine_lines
         self._prepare()
         ops = self._cover_ops(start, self._uncovered(layer_rgba))
-        ops += self._redraw_ops(ops, start)
+        ops = woven(ops, self._redraw_ops(ops, start))
         if not self.topup:
             return ops
         seen = self._seen(layer_rgba)
