@@ -15,14 +15,21 @@ SMALL_SIDE = 200      # 囲みの短い辺がこれ（画素）より小さい�
 LEAST = 7.0           # 拡大してなぞった線の、これより短い物（画素）は引かない
 WINDOW = 320          # 拡大してなぞる切り出しの辺の下限（画素）
 CRISP = 15.0          # 絵全体を拡大してなぞる、縁の鋭さの下限（Lab／画素。強い方から 5% の値）。生き物の写実の絵は 16〜21、堂と町は 9 まで
+MORE_LINES = 1.1      # 絵全体を拡大してなぞった線の長さの合計が、元の大きさの線のこの倍を超えたら使わない
 CRISP_LONGEST = 1024  # 絵全体を拡大してなぞる絵の長い辺の上限（画素。広さの分だけ時間が増える）
 STEP = 25.0           # 物の境とみる、両脇の色の差（Lab）
 SCRAP = 0.22          # 物の境でも暗い筋でもない線を切れ端とみる長さ（囲みの短い辺の倍）
 JOIN = 0.16           # 肌の縁の上で切れた線をつなぐ距離の上限（囲みの短い辺の倍）
 SNAP = 6.0            # 囲みの縁で切った線の端どうしをつなぐ距離（画素）
-LID_SHARE = 0.75      # 上まぶたの幅が、もう片方の目のこの割合より短い目は、線の一部しか読めていない
+SAME = 3.0            # 元の道と拡大した道を、同じ線とみる距離（画素）
+TOUCH = 1.5           # 端がほかの線に触れているとみる距離（画素）
+BROKEN = 5            # 途中が抜けたとみる長さ（画素）
+SEEN = 6.0            # 元の道が絵の境の上にあるとみる、両脇の色の差（Lab。床に落ちた影の縁は 8 ほど）
+LID_SHARE = 0.8      # 上まぶたの幅が、もう片方の目のこの割合より短い目は、線の一部しか読めていない
 LID_SEEN = 0.6        # もう片方から写したまぶたの下に、暗い線がこの割合より続いていれば採る
+SHINE_REACH = 1.15    # 光の丸が読めない目で、光を探す瞳の輪の広さ（測った瞳の倍）
 PUPIL = (0.25, 0.5)   # 瞳孔の半径の範囲（瞳の半径の倍）
+THIN = 3.0            # 細い輪とみる、2 本の線の間の平均（画素）。線の太さと同じほどなので、輪のままでは黒い塊になる
 NOSE = (0.15, 0.9, 0.35)   # 鼻を探す所（2 つの目の真ん中から下へ、始めと終わり。横の半分。目の間の倍）
 NOSE_RING = (0.35, 0.6)    # 光の縁とみる、丸まった道の大きさの上限（目の間の倍）と、両端の間の長さの上限（道の長さの倍）。口は伸びているか、もっと広い
 VALLEY = 2.5          # 描かれた線とみる、両脇より暗い差（Lab の明るさ）
@@ -34,7 +41,9 @@ def _length(path):
 
 
 def limbs(paths, major, picture, boxes):
-    """手・足の囲み boxes の中の道を、拡大した絵からなぞった道に替える。返すのは (道, 主の線の数)"""
+    """手・足の囲み boxes の中の道を、拡大した絵からなぞった道に替える。返すのは (道, 主の線の数)。
+    替えるのは、拡大した絵の方が続けて読めた線だけ。囲みには腕・袖・床と机の影の縁も入り、中を全部入れ替えると、
+    元の大きさで 1 本に読めていたそれらの線が、点々に切れたり抜けたりした"""
     from atelier.ai import stroke_shapes, trace_lines
     boxes = [b for b in boxes or () if min(b[2] - b[0], b[3] - b[1]) < SMALL_SIDE]
     for group in _touching(boxes):
@@ -42,13 +51,15 @@ def limbs(paths, major, picture, boxes):
         box = [tuple(b) for b in group]
         inner = [(run, a, b) for p in found for run, a, b in trace_lines._split_at(p, box, True) if _length(run) >= LEAST]
         inner = _closed_skin(_without_shine(inner, picture, group), picture, group)
-        inner = [(type(run)(stroke_shapes.rdp(run, 0.3)), a, b) for run, a, b in inner]
         if not inner:
             continue
+        whole = _better_whole(paths, picture, box, inner)
+        inner = _beside(inner, [run for runs in whole.values() for run in runs])
+        inner = [(type(run)(stroke_shapes.rdp(run, 0.3)), a, b) for run, a, b in inner]
         gates = [q for p, a, b in inner for q, cut in ((p[0], a), (p[-1], b)) if cut]
         long, short = [], []
         for i, p in enumerate(paths):
-            for run, a, b in trace_lines._split_at(p, box, False):
+            for run, a, b in _outside(p, box, whole.get(i, ())):
                 if (a or b) and _length(run) < trace_lines.CORE_LEAST:
                     continue
                 run = list(stroke_shapes.rdp(run, 0.3)) if a or b else p
@@ -64,6 +75,115 @@ def limbs(paths, major, picture, boxes):
             (long if _length(p) >= least else short).append(p)
         paths, major = long + short, len(long)
     return paths, major
+
+
+def _in(box, dense):
+    return np.array([any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in box) for x, y in dense])
+
+
+def _stretches(on):
+    """真の続く所の (始め, 終わり)"""
+    edge = np.flatnonzero(np.diff(np.r_[0, np.asarray(on, int), 0]))
+    return list(zip(edge[::2], edge[1::2]))
+
+
+def _breaks(at, near, owner, runs, trees):
+    """道 at の上を、拡大した道 runs が切れずに続いているか。near は点ごとの、すぐ脇にある点の番号。
+    次の線へ移る所では、その場で 2 本が触れ合っていなければ切れとみる（離れた所でつながっていても、見た目は切れている）"""
+    on = None   # 道の始めから切れずにたどれる線
+    for q, ids in zip(at, near):
+        now = {int(owner[i]) for i in ids}
+        if not now:
+            continue
+        if on is None:
+            on = now
+            continue
+        on = (on & now) | {j for j in now - on if any(
+            math.dist(end, q) <= 2 * SAME and trees[v].query(end)[0] <= TOUCH
+            for i in on for u, v in ((i, j), (j, i)) for end in (runs[u][0], runs[u][-1]))}
+        if not on:
+            return True
+    return False
+
+
+def _better_whole(paths, picture, box, inner):
+    """囲みの中の元の道のうち、そのまま残す所を {道の番号: [点の列]} で返す。残すのは、全部が絵の境か筋の上にあり、
+    拡大した道では途中が切れるか抜ける所。拡大した道で端まで続く線、絵に根拠の無い線（指をまたいだ線）、
+    拡大した道に無い肌の中の線（照りと影の縁）は残さない。囲みの外から続いて来る線は、肌の色の机の上でも残す"""
+    from scipy import ndimage
+    from scipy.spatial import cKDTree
+    from skimage.color import rgb2lab
+    from atelier.ai import subject_shape, trace_lines
+    lab = ndimage.gaussian_filter(rgb2lab(np.asarray(picture)), (0.6, 0.6, 0)).astype(np.float32)
+    in_skin = ndimage.binary_erosion(subject_shape.skin(picture), iterations=2)
+    runs = [np.asarray([q[:2] for q in trace_lines._dense(run)], float) for run, _a, _b in inner]
+    owner = np.repeat(np.arange(len(runs)), [len(run) for run in runs])
+    tree, trees = cKDTree(np.concatenate(runs)), [cKDTree(run) for run in runs]
+    out = {}
+    for i, p in enumerate(paths):
+        dense = [tuple(q[:2]) for q in trace_lines._dense(p)]
+        for start, end in _stretches(_in(box, dense)):
+            run = dense[start:end]
+            if len(run) < LEAST:
+                continue
+            at = np.asarray(run, float)
+            near = tree.query_ball_point(at, SAME)
+            seen = np.array([len(n) > 0 for n in near])
+            missing = [(a, b) for a, b in _stretches(~seen) if b - a >= BROKEN]
+            through = start > 0 or end < len(dense)   # 囲みの外から続いて来る線
+            if through and not missing and not _breaks(at, near, owner, runs, trees):
+                continue   # 拡大した道でも 1 本に続いている
+            if not through and sum(b - a for a, b in missing) < 0.5 * len(run):
+                continue   # 囲みの中だけの線は、手と足の細かい形。拡大した道に無い物だけを残す
+            dark, step = _sides(lab, run)
+            if any(b - a > BROKEN + 1 for a, b in _stretches((dark < VALLEY) & (step < SEEN))):
+                continue
+            q = np.clip(np.rint(at).astype(int), 0, (picture.width - 1, picture.height - 1))
+            flesh = in_skin[q[:, 1], q[:, 0]]
+            if any(max((d - c for c, d in _stretches(flesh[a:b])), default=0) >= BROKEN for a, b in missing
+                   if not (a == 0 and start > 0 or b == len(run) and end < len(dense))):
+                continue
+            out.setdefault(i, []).append(run)
+    return out
+
+
+def _outside(path, box, whole):
+    """道のうち、囲みの外と、そのまま残す所 whole を (点の列, 始めが切り口か, 終わりが切り口か) で返す"""
+    from atelier.ai import trace_lines
+    dense = [tuple(q[:2]) for q in trace_lines._dense(path)]
+    stay = {q for run in whole for q in run}
+    keep = ~_in(box, dense) | np.array([q in stay for q in dense])
+    return [(dense[a:b], a > 0, b < len(dense)) for a, b in _stretches(keep) if b - a >= 2]
+
+
+def _beside(inner, whole):
+    """残した元の線 whole のすぐ脇を並んで走る所を、拡大した道から外す。切り口は、残した線の上まで延ばす"""
+    from scipy.spatial import cKDTree
+    from atelier.ai import trace_lines
+    if not whole:
+        return inner
+    spots = np.concatenate([np.asarray(run, float) for run in whole])
+    tree, out = cKDTree(spots), []
+    for run, a, b in inner:
+        dense = [tuple(q[:2]) for q in trace_lines._dense(run)]
+        far, at = tree.query(np.asarray(dense, float))
+        if far.max() <= 2 * SAME:
+            continue   # 端から端まで脇を走る短い線は、同じ線の 2 本目
+        double = np.zeros(len(dense), bool)
+        for i, j in _stretches(far <= SAME):
+            double[i:j] = j - i > 3 * SAME   # 交わる線は、短くしか近づかない
+        if not double.any():
+            out.append((run, a, b))
+            continue
+        for i, j in _stretches(~double):
+            part = dense[i:j]
+            if i:
+                part = [tuple(spots[at[i]])] + part
+            if j < len(dense):
+                part = part + [tuple(spots[at[j - 1]])]
+            if _length(part) >= LEAST + SAME:
+                out.append((type(run)(part), a and i == 0, b and j == len(dense)))
+    return out
 
 
 def _touching(boxes):
@@ -105,13 +225,17 @@ def crisp(picture):
     return float(np.percentile(np.sqrt(sum(ndimage.gaussian_gradient_magnitude(lab[..., c], 0.7) ** 2 for c in range(3))), 95)) >= CRISP
 
 
-def enlarged(picture, scene):
-    """絵全体を拡大してなぞった (道, 主の線の数)"""
+def enlarged(picture, scene, paths, major):
+    """絵全体を拡大してなぞった (道, 主の線の数)。元の大きさの道 paths より線がずっと増える絵では、paths のまま。
+    長い髪と着物のひだのように細い筋の束がある絵では、拡大すると 1 本の筋の両脇が別の線に分かれ、全体が黒く込み合った"""
     from atelier.ai import trace_lines
-    found, major = trace_lines.paths(trace_lines._enlarged(picture, ZOOM), figure=False, scale=ZOOM, scene=scene)
+    found, main = trace_lines.paths(trace_lines._enlarged(picture, ZOOM), figure=False, scale=ZOOM, scene=scene)
     found = _back(found)
     kept = [_length(p) >= LEAST for p in found]
-    return [p for p, k in zip(found, kept) if k], sum(kept[:major])
+    fine = [p for p, k in zip(found, kept) if k]
+    if sum(map(_length, fine)) > MORE_LINES * sum(map(_length, paths)):
+        return paths, major
+    return fine, sum(kept[:main])
 
 
 def _sides(lab, path):
@@ -159,6 +283,10 @@ def _closed_skin(inner, picture, group):
     つなぐのは、間がずっと肌の縁の上にある組だけ"""
     from skimage.graph import route_through_array
     from scipy import ndimage
+    from scipy.spatial import cKDTree
+    from atelier.ai import trace_lines
+    if not inner:
+        return inner
     # 節の線と爪で割れた肌を埋め、外の輪郭だけを見る（節の線の端どうしをつなぐと、手の甲に稲妻の形が出た）
     skin = ndimage.binary_fill_holes(ndimage.binary_closing(skin_of(picture, group), iterations=3))
     edge = ndimage.binary_dilation(skin) & ~ndimage.binary_erosion(skin)
@@ -174,6 +302,7 @@ def _closed_skin(inner, picture, group):
     ends = [(i, e) for i, (_r, a, b) in enumerate(inner) for e, cut in ((0, a), (-1, b)) if not cut and away[cell(inner[i][0][e])] <= 3]
     pairs = sorted((math.dist(inner[i][0][e][:2], inner[j][0][f][:2]), i, e, j, f) for n, (i, e) in enumerate(ends) for j, f in ends[n + 1:] if i != j)
     used, extra = set(), []
+    lines = cKDTree(np.concatenate([np.asarray([q[:2] for q in trace_lines._dense(run)], float) for run, _a, _b in inner]))
     for far, i, e, j, f in pairs:
         if far > reach:
             break
@@ -187,6 +316,8 @@ def _closed_skin(inner, picture, group):
         if near[route[:, 0], route[:, 1]].max() > 3 or len(route) > 1.6 * far + 4:
             continue
         way = ndimage.gaussian_filter1d(route[:, ::-1].astype(float) + (x0, y0), 1.5, axis=0, mode="nearest")
+        if lines.query(way)[0].max() < SAME:
+            continue   # 間には、もう線がある。脇に並べて引くと、手首に小さな輪が残った
         way = [tuple(inner[i][0][e][:2])] + [tuple(v) for v in way[1:-1]] + [tuple(inner[j][0][f][:2])]
         used |= {(i, e), (j, f)}
         extra.append([type(inner[i][0])(way), False, False])
@@ -211,6 +342,28 @@ def _nose(points):
     a, b = sorted((tuple(map(float, a[:2])), tuple(map(float, b[:2]))))
     gap = math.dist(a, b)
     return ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (b[0] - a[0]) / gap, (b[1] - a[1]) / gap, gap) if gap > 4 else None
+
+
+def thin_rings(paths, box):
+    """囲み box（口）の中の細い輪を、2 本の線の真ん中を通る 1 本に替える。閉じた口の線は暗い筋で、大きくしてなぞると
+    筋の上の縁と下の縁が輪になる。小さい顔では間が線の太さより狭く、口が黒い塊になった"""
+    from atelier.ai import trace_lines
+    out = []
+    for p in paths:
+        q = np.asarray([v[:2] for v in trace_lines._dense(p)], float)
+        if (len(q) < 6 or math.dist(q[0], q[-1]) > TOUCH or (q < box[:2]).any() or (q > box[2:]).any()
+                or 0.5 * abs(np.dot(q[:-1, 0], q[1:, 1]) - np.dot(q[1:, 0], q[:-1, 1])) > THIN * _length(q) / 2):
+            out.append(p)
+            continue
+        far = np.linalg.norm(q[:, None] - q[None], axis=-1)
+        i, j = sorted(np.unravel_index(far.argmax(), far.shape))
+        halves = [q[i:j + 1], np.concatenate([q[j:], q[1:i + 1]])[::-1]]
+
+        def even(half):
+            at = np.r_[0, np.cumsum(np.linalg.norm(np.diff(half, axis=0), axis=1))]
+            return np.stack([np.interp(np.linspace(0, at[-1], 12), at, half[:, k]) for k in (0, 1)], 1)
+        out.append(type(p)(tuple(v) for v in (even(halves[0]) + even(halves[1])) / 2))
+    return out
 
 
 def without_nose_light(paths, major, picture, points):
@@ -269,7 +422,7 @@ def whole_eyes(eyes, picture):
     from scipy import ndimage
     if not eyes:
         return eyes
-    eyes = [dict(e, shines=[_round(s) for s in e.get("shines") or ()]) for e in eyes]
+    eyes = [dict(e, shines=[_round(s) for s in e.get("shines") or _wider_shines(e, picture)]) for e in eyes]
     if len(eyes) != 2:
         return eyes
     light = ndimage.gaussian_filter(np.asarray(picture.convert("L"), np.float32), 0.7)
@@ -305,6 +458,16 @@ def whole_eyes(eyes, picture):
     return eyes
 
 
+def _wider_shines(eye, picture):
+    """瞳の縁に掛かる光。瞳の輪は 1〜2 画素の測りの揺れで小さく出ることがあり、その輪の内だけを探すと、片目だけ光の丸が抜けた"""
+    from atelier.person import eye_strokes
+    x0, y0, x1, y1 = eye["box"]
+    cx, cy, rx, ry = eye["iris"]
+    lum, sat = eye_strokes._lum_sat(np.asarray(picture)[y0:y1, x0:x1])
+    found = eye_strokes._shines(lum, sat, eye["mask"], (x0, y0), (cx, cy, SHINE_REACH * rx, SHINE_REACH * ry))
+    return [loop for loop in found if np.mean([q[1] for q in loop]) <= cy]   # 中心より下の白い所は、瞳の下の反射
+
+
 def _round(loop):
     q = np.asarray(loop, float)
     middle = q.mean(axis=0)
@@ -316,19 +479,24 @@ def _round(loop):
 
 def with_pupils(strokes, eyes, picture):
     """瞳の丸の中に、元の絵の瞳孔（一番暗い塊）の線を足す。瞳の線（eye_strokes）のすぐ後に引く。
-    瞳孔が読めない目（瞳の中に、周りより暗い所が無い）には足さない"""
+    瞳孔が読めない目（瞳の中に、周りより暗い所が無い）には足さない。上まぶたに掛からない瞳は輪が最後の 1 こま手前で終わるので、閉じる"""
     from scipy import ndimage
     from atelier.ai import stroke_shapes
     light = ndimage.gaussian_filter(np.asarray(picture.convert("L"), np.float32), 0.8)
     left, out = list(eyes or ()), []
     for st in strokes:
-        out.append(st)
         if st.get("what") != "目・瞳" or not left:
+            out.append(st)
             continue
         middle = np.mean([p[:2] for p in st["points"]], axis=0)
         eye = min(left, key=lambda e: math.dist(e["iris"][:2], middle))
         left.remove(eye)
         cx, cy, rx, ry = eye["iris"]
+        ends = st["points"][0], st["points"][-1]
+        if math.dist(ends[0][:2], ends[1][:2]) < 0.2 * rx:   # 両端が細いままだと、つないだ所だけ線が切れて見える
+            even = np.median([p[2] for p in st["points"]])
+            st = dict(st, points=[(x, y, max(p, float(even))) for x, y, p in (*st["points"], ends[0])])
+        out.append(st)
         yy, xx = np.mgrid[max(0, int(cy - ry)):int(cy + ry) + 1, max(0, int(cx - rx)):int(cx + rx) + 1]
         yy, xx = yy[(yy[:, 0] < light.shape[0])], xx[(yy[:, 0] < light.shape[0])]
         away = np.hypot((xx - cx) / rx, (yy - cy) / ry)

@@ -22,7 +22,7 @@ NUDGES = ((0, 0), (0, 0.04), (0, -0.04), (-0.04, 0))   # 読める点を探す�
 OFTEN = 6                # 目と認める、読めた回数（25 回のうち。人の目は 8 回から、動物の並んだ絵は 5 回まで）
 
 
-def find(picture):
+def find(picture, stop=lambda: None):
     """体の点と同じ形の {"right_eye": (x, y), "left_eye": (x, y)}（絵の左が right_eye）。読めなければ空"""
     from PIL import Image
     from scipy import ndimage
@@ -48,15 +48,16 @@ def find(picture):
                 if gap < eye_fit.LEAST_GAP or spot in tried:   # 2 通りの肌の色で、同じ組が出る
                     continue
                 tried.add(spot)
+                stop()
                 if whole is None:
                     whole = rgb2lab(np.asarray(picture))
-                eyes = _steady(whole, [(x * k, y * k) for x, y in (a, b)], gap)
+                eyes = _steady(whole, [(x * k, y * k) for x, y in (a, b)], gap, stop)
                 if eyes:
-                    return _readable(picture, eyes, gap)
+                    return _readable(picture, eyes, gap, stop)
     return {}
 
 
-def _steady(lab, spots, gap):
+def _steady(lab, spots, gap, stop):
     """仮の点を動かしながら瞳を当てはめ、OFTEN 回以上読めたときの、瞳の真ん中の中央値。目でない所は、少し動かすと読めなくなる"""
     from atelier.person import eye_fit
     seen = (eye_fit.SOME_SEEN, eye_fit.SOME_RIM, eye_fit.SOME_SIDE)
@@ -64,6 +65,7 @@ def _steady(lab, spots, gap):
     def read(moves):
         out = []
         for dx, dy in moves:
+            stop()
             got = eye_fit._pair(lab, [(x + dx * gap, y + dy * gap) for x, y in spots], seen)
             if got is not None:
                 out.append([eye_fit._place(e, *e["iris"][:2]) for e in got])
@@ -80,10 +82,11 @@ def _steady(lab, spots, gap):
     return dict(right_eye=tuple(map(float, right)), left_eye=tuple(map(float, left)))
 
 
-def _readable(picture, eyes, gap):
+def _readable(picture, eyes, gap, stop):
     """線を引く側の測り（eye_fit.measure）で瞳が読める点。瞳のちょうど真ん中でも読めないことがあり、丸の無い目になった"""
     from atelier.person import eye_fit
     for dx, dy in NUDGES:
+        stop()
         moved = {name: (x + dx * gap, y + dy * gap) for name, (x, y) in eyes.items()}
         if eye_fit.measure(picture, moved):
             return moved
