@@ -316,7 +316,7 @@ class LibraryPanel(QWidget):
 
         self.works = _grid()
         self.works.setToolTip("保存先にある絵。未完成の絵も「未完成」の印を付けて並びます。右クリックか下のスタンプで評価（❤️😐👎🤢）と印（💥）を付けると、"
-                              "裏で好みを学びます。右クリックの「キャラクターとして登録…」で、名前を付けてキャラクターにできます")
+                              "好みを学びます。右クリックの「キャラクターとして登録…」で、名前を付けてキャラクターにできます")
         self.works.setItemDelegate(StampDelegate(self.works))
         self.works.itemSelectionChanged.connect(self._sync_stamp_bar)
         self.works.customContextMenuRequested.connect(lambda pos: self._menu(self.works, pos))
@@ -333,7 +333,7 @@ class LibraryPanel(QWidget):
         self.docs.customContextMenuRequested.connect(lambda pos: self._menu(self.docs, pos))
         self.docs.itemDoubleClicked.connect(self.view_item)
         add = QPushButton("資料を足す")
-        add.setToolTip("好きな絵柄の絵やメモの画像を置きます。言葉を付けると、裏で好みに入ります")
+        add.setToolTip("好きな絵柄の絵やメモの画像を置きます。言葉を付けると、好みに入ります")
         add.clicked.connect(self.add_doc)
         dl.addWidget(self.docs, 1)
         dl.addWidget(add)

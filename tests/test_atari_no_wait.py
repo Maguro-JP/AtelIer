@@ -151,7 +151,7 @@ class AtariNoWaitTest(unittest.TestCase):
 
 
 class TellTest(unittest.TestCase):
-    """裏の描き直しの間、進み具合の欄と状態の帯が 5 秒より短い間に変わる（B-563）"""
+    """筆が止まっている間も、進み具合の欄が 5 秒より短い間に変わる（B-563）"""
     setUp = T.ProWindowDrawsWithToolsTest.setUp
     _close = T.ProWindowDrawsWithToolsTest._close
     begin_run = T.ProWindowDrawsWithToolsTest.begin_run
@@ -180,11 +180,19 @@ class TellTest(unittest.TestCase):
                 act.last_step = time.time() - ago
                 act._show_time()
                 seen.append((act.detail.text(), w.statusBar().currentMessage()))
-            self.assertEqual(3, len(set(seen)), seen)
             for detail, bar in seen:
-                self.assertIn("2/4 回目", detail)
-                self.assertIn("（3/20）", detail)
+                self.assertEqual("手を描いています（3/20）", detail)   # 裏で描き直していることは言わない（B-757）
                 self.assertEqual(detail, bar)
+            w.statusBar().clearMessage()
+            with patch.object(w, "thread", object()), patch.object(w, "_drop_empty_mends"), patch.object(w, "sync_library_picture"):
+                w._tool_idle()   # 筆の順番待ちが空いたときの状態の帯も、同じ文にする
+            self.assertEqual("手を描いています（3/20）", w.statusBar().currentMessage())
+            times = []
+            for took in (10, 14, 90):   # 動いていることは、1 秒ごとに変わる経過で分かる
+                act.started = time.time() - took
+                act._show_time()
+                times.append(act.time.text())
+            self.assertEqual(3, len(set(times)), times)
             self.assertNotIn("長く進んでいません", act.alive.text(), "1 段が 80 秒の模型で、進んでいるのに止まったと言った")
         # 1 段の長さが分かったあと、その 3 倍を過ぎたら言う
         act.behind_at = time.time() - 80

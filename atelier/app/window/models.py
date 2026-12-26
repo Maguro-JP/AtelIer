@@ -168,7 +168,7 @@ class ModelsMixin:
         self.upgrader = Fetcher()
         self.upgrader.finished.connect(switch, Qt.QueuedConnection)
         self.watch_fetch(self.upgrader, "言葉の模型")
-        self.statusBar().showMessage(f"新しい言葉の模型 {new.name} を裏で取っています", 6000)
+        self.statusBar().showMessage(f"新しい言葉の模型 {new.name} を取っています", 6000)
         threading.Thread(target=self.upgrader.run, args=(None, new), daemon=True).start()
 
     def ask_words_once(self, pick=None, force: bool = False):
