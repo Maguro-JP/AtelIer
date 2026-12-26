@@ -17,6 +17,24 @@ on:
         description: Pro モードと同じ道具で描く
         type: boolean
         default: true
+      ways:
+        description: draws は工程の試し。base は元の絵の質の比べ（atelier/dev/base_bench.py）
+        default: draws
+      subjects:
+        description: base の題材（JSON の一覧）
+        default: '["wave"]'
+      methods:
+        description: base の方法（空なら全部）
+        default: ""
+      size:
+        description: base の大きさ（空なら題材の大きさ）
+        default: ""
+      steps:
+        description: base の歩数（空なら今の Pro と同じ 40）
+        default: ""
+      large_steps:
+        description: base の広げて描く歩数の元（空なら 28）
+        default: ""
   push:
     branches: ["claude/HOTFIX-precise-**"]
     paths:
@@ -30,10 +48,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: precise-fast-${{ github.ref }}-${{ inputs.seed || 'default' }}
+  group: precise-fast-${{ github.ref }}-${{ inputs.seed || 'default' }}-${{ inputs.ways || 'draws' }}-${{ inputs.subjects }}-${{ inputs.methods }}
   cancel-in-progress: true
 jobs:
   precise-fast:
+    if: inputs.ways != 'base'
     runs-on: ubuntu-latest
     timeout-minutes: 180   # 25 歩の見本を種 3 つ描く組が 60 分で打ち切られた（run 46225651281）。中身は減らさず上限を延ばす
     strategy:
@@ -99,4 +118,47 @@ jobs:
         with:
           name: precise-fast-${{ matrix.name }}
           path: fast-out
+          retention-days: 7
+  base:
+    if: inputs.ways == 'base'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        subject: ${{ fromJSON(inputs.subjects || '["wave"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 置き場を空ける
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g; nproc; grep -m1 "model name" /proc/cpuinfo
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6
+      - name: 分野の部品
+        run: python scripts/extensions.py fetch
+      - name: 元の絵と、質を上げる方法を描く
+        timeout-minutes: 330   # 上限で切れても、描けた絵を artifact に残す
+        env:
+          QT_QPA_PLATFORM: offscreen
+          LLM_HOME: ${{ runner.temp }}/llm
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          ATELIER_FETCH: "1"
+          BENCH_MODEL: cagliostrolab/animagine-xl-4.0
+          BENCH_SUBJECT: ${{ matrix.subject }}
+          BENCH_SEED: ${{ inputs.seed || '7' }}
+          BENCH_METHODS: ${{ inputs.methods }}
+          BENCH_SIZE: ${{ inputs.size }}
+          BENCH_STEPS: ${{ inputs.steps }}
+          BENCH_LARGE_STEPS: ${{ inputs.large_steps }}
+        run: python -u -m atelier.dev.base_bench base-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: base-${{ matrix.subject }}
+          path: base-out
           retention-days: 7
