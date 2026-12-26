@@ -3528,11 +3528,16 @@ def match_eye_color(image, boxes, prompt: str = ""):
     x0, y0, x1, y1 = parts[off]
     part = a[y0:y1, x0:x1].copy()
     m = masks[off]
-    # 色合いを移す: 画素ごとの明るさと、瞳の中の色の濃淡（陰・光）は保ち、色の向きの平均だけを合わせる先の平均にずらす
-    src, dst = cols[off], cols[ref]
+    # 色合いを移す: 画素ごとの明るさと、瞳の中の色の濃淡（陰・光）は保ち、色の向きの平均だけを合わせる先の平均にずらす。
+    # 色の向きは明るさで割って比べる（検品の picture_flaws.eye_colors と同じ物差し）。前は引き算の差をそのまま移したので、陰の中の
+    # 暗い目の弱い色を明るい目に移して灰色にし、差が 42.3 から 65.9 へ開いて、直しが毎回捨てられた（B-801）
+    src, dst = cols[off] / cols[off].mean(), cols[ref] / cols[ref].mean()
     px = part[m]
     lum = px.mean(1, keepdims=True)
-    new = lum + (px - lum) - (src - src.mean()) + (dst - dst.mean())
+    far = px - lum + lum * (dst - src)
+    # 0〜255 に収まらない濃さは、明るさを保ったまま薄める（切り落とすと、その画素の明るさが変わる）
+    room = np.where(far > 0, 255 - lum, lum) / np.maximum(np.abs(far), 1e-3)
+    new = lum + far * np.minimum(1.0, room.min(1, keepdims=True))
     part[m] = np.clip(new, 0, 255)
     out = a.copy()
     out[y0:y1, x0:x1] = part

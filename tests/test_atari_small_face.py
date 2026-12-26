@@ -10,10 +10,10 @@ from unittest.mock import patch
 
 os.environ.setdefault("ATELIER_CHECK", "off")
 
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageChops, ImageDraw, ImageOps  # noqa: E402
 
 from atelier import without_parts  # noqa: E402
-from atelier.ai import phases  # noqa: E402
+from atelier.ai import face_shift, phases  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
 from tests.test_phase_tools import CLEAN_HAND, Clean, Rec  # noqa: E402
@@ -54,6 +54,8 @@ def run(spoil=None, points=FACE):
             draw = ImageDraw.Draw(out)
             for x, y in ((128, 90), (185, 80), (128, 300)):   # 顔、手、胴
                 draw.rectangle((x - 9, y - 9, x + 9, y + 9), fill=(120, 130, 240))
+            if spoil == "moved":
+                out.paste(out.crop((60, 20, 180, 160)), (72, 20))
             if spoil == "dirt":
                 for k in range(40):
                     x, y = 90 + 7 * (k % 10), 112 + 7 * (k // 10)
@@ -68,7 +70,7 @@ def run(spoil=None, points=FACE):
 
         @staticmethod
         def points(image):
-            moved = 20 if spoil == "moved" and new else 0
+            moved = 20 if spoil == "swayed reading" and new else 0   # 顔は動いていないのに、体の点の読みだけがずれる
             return {"readable": True, "points": {k: (x + moved, y) for k, (x, y) in points.items()}}
 
         @staticmethod
@@ -114,6 +116,12 @@ class SmallFaceTest(unittest.TestCase):
         self.assertTrue(drawn_at(bases[-1], 128, 90), said[-5:])
         self.assertEqual(masks[0].getpixel((200, 80)), 0, "直し終えた手まで描き直している")
 
+    def test_a_swayed_reading_of_the_same_face_does_not_block(self):
+        """動いていない顔を、体の点の読みの揺れで捨てない（本物の描き直しを捨て、顔が元の絵のまま残った。B-800）"""
+        bases, masks, said = run("swayed reading")
+        self.assertEqual(len(masks), 1, said[-5:])
+        self.assertTrue(drawn_at(bases[-1], 128, 90), said[-5:])
+
     def test_without_the_person_extension_the_better_face_is_still_taken(self):
         """人物の拡張が無いと手・足・顔を読めないが、読めないことを「悪くなった」と数えない"""
         bases, masks, said = run("no extension")
@@ -125,6 +133,38 @@ class SmallFaceTest(unittest.TestCase):
         big = {**FACE, "left_eye": (178, 75), "right_eye": (78, 75)}
         _bases, masks, _said = run(points=big)
         self.assertEqual(masks, [])
+
+
+class FaceShiftTest(unittest.TestCase):
+    """顔が動いたかを、本物の模型の描き直し（強さ 0.3）の前と後の絵で測る"""
+    POINTS = {"left_eye": (141, 95), "right_eye": (83, 105), "nose": (114, 113)}
+    EYE = (128, 75, 165, 112)
+
+    def setUp(self):
+        self.before, self.after = (Image.open(Path(__file__).parent / "fixtures" / f"small-face-{n}.png").convert("RGB") for n in ("before", "after"))
+
+    def moved_eye(self, down):
+        """画面の右の目だけを down 画素下へずらした絵"""
+        out = self.after.copy()
+        out.paste(self.after.getpixel((112, 130)), self.EYE)
+        out.paste(self.after.crop(self.EYE), (self.EYE[0], self.EYE[1] + down))
+        return out
+
+    def test_a_redrawn_face_in_the_same_place_is_the_same(self):
+        self.assertLess(face_shift.moved(self.before, self.after, self.POINTS), phases.FACE_MOVED)
+        # 体の点が、頬や眉に外れて読まれても変わらない
+        off = {**self.POINTS, "left_eye": (137, 100), "right_eye": (97, 131)}
+        self.assertLess(face_shift.moved(self.before, self.after, off), phases.FACE_MOVED)
+
+    def test_a_moved_eye_a_moved_face_and_another_face_are_found(self):
+        self.assertGreater(face_shift.moved(self.before, self.moved_eye(9), self.POINTS), phases.FACE_MOVED)
+        self.assertGreater(face_shift.moved(self.before, ImageChops.offset(self.after, 9, 0), self.POINTS), phases.FACE_MOVED)
+        self.assertGreater(face_shift.moved(self.before, ImageOps.mirror(self.after), self.POINTS), phases.FACE_MOVED)
+
+    def test_nothing_to_compare(self):
+        self.assertIsNone(face_shift.moved(self.before, self.after, {}))
+        flat = Image.new("RGB", self.before.size, SKIN)
+        self.assertIsNone(face_shift.moved(flat, flat, self.POINTS))
 
 
 if __name__ == "__main__":

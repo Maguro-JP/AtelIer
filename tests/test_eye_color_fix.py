@@ -56,6 +56,25 @@ class EyeColorFixTest(unittest.TestCase):
         self.assertTrue(result["readable"], result)
         self.assertFalse(result["bad"], result)
 
+    def test_eyes_in_different_light_are_matched_by_hue(self):
+        """片目が影、片目が光の中でも、そろえた後の差は検品の線より小さく、瞳の明るさ（影・線）は変わらない。
+        前は暗い目の弱い色をそのまま明るい目へ移して灰色にし、直しで差が開いた（本物の記録で 42.3 から 60.8。B-801）"""
+        for left, right in (((49, 11, 29), (155, 77, 93)), ((20, 36, 58), (190, 90, 60)), ((60, 110, 170), (62, 22, 20))):
+            with self.subTest(left=left, right=right):
+                img = two_eyes(left=left, right=right)
+                before = pf.eye_colors(img, POINTS)
+                self.assertTrue(before["bad"], before)
+                out, _n = pt.match_eye_color(img, before["boxes"], "1girl")
+                self.assertLess(pf.eye_colors(out, POINTS)["diff"], 10)
+                a, b = (np.asarray(i).astype(float).mean(2) for i in (img, out))
+                self.assertLess(np.abs(a - b).max(), 1.5)
+
+    def test_an_eye_and_a_lock_of_hair_are_not_a_pair(self):
+        """片目と前髪の先を両目とみた組では、色をそろえない（髪を塗る。B-801 の記録の囲みと、体の点の目の幅 55 画素）"""
+        points = {"left_eye": (447, 143), "right_eye": (398, 169)}
+        self.assertTrue(phases._one_eye_twice([(433, 160, 446, 173), (410, 145, 423, 158)], points))
+        self.assertFalse(phases._one_eye_twice([(424, 157, 453, 186), (358, 145, 387, 174)], points))
+
     def test_asked_color_decides_which_eye_is_kept(self):
         img = two_eyes()
         boxes = pf.eye_colors(img, POINTS)["boxes"]

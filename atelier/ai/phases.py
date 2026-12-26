@@ -301,7 +301,9 @@ LIFT_LEAST = 256      # 小さい顔の描き込み: 短い辺がこれより小
 LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
 TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
-FACE_MOVED = 0.25     # 小さい顔の描き込み: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
+FACE_MOVED = 0.12     # 小さい顔の描き込み: 顔の中に、両目の間のこの割合より動いた所がある絵は採らない（face_shift で測る。本物の描き直し 5 枚は 0.05 まで、
+                      # 片目だけを 0.15 ずらした絵は 0.14〜0.15、別の顔は 0.44。体の点の読みで見ていたときは、読みの揺れのために 0.25 だった。私の推測）
+EYES_CLOSEST = 0.7    # 目の色: 見つけた両目の離れが、体の点の目の幅のこの割合より小さければ、両目ではないとみる（_one_eye_twice）
 SHINE = 0.35          # 目の光の直し: 目の囲みの中だけを描き直す強さ
 DETAIL_LEAST = 0.03   # ディテール: 主役の内側の質感の密度がこれ未満なら、ディテールが薄い（私の推測）
 SPECKS_MOST = 8       # ディテール: 描き重ねで増えた新しい暗い塊（ゴミの線・点）がこれを超えたら採用しない
@@ -803,12 +805,18 @@ def keep_base_color(base, drawn):
     return Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8))
 
 
-def _same_face(before, after) -> bool:
-    """描き直しの前と後の体の点で、目と鼻が同じ所にあるか。前の目が読めない絵（後ろ向き・動物）は比べる物が無いので真"""
-    if not all(k in before for k in ("left_eye", "right_eye")):
-        return True
-    most = FACE_MOVED * max(8.0, math.dist(before["left_eye"][:2], before["right_eye"][:2]))
-    return all(k in after and math.dist(before[k][:2], after[k][:2]) <= most for k in ("left_eye", "right_eye", "nose") if k in before)
+def _face_moved(before, after, points) -> float:
+    """描き直しの前と後の絵で、顔のうち一番動いた所の動き（両目の間に対する割合）。points は前の絵の体の点。
+    前の目が読めない絵（後ろ向き・動物）と、模様の無い顔は、比べる物が無いので 0"""
+    from atelier.ai import face_shift
+    return face_shift.moved(before, after, points) or 0.0
+
+
+def _one_eye_twice(boxes, points) -> bool:
+    """目の色を比べた 2 つの囲みが、両目にしては近すぎるか。片目と前髪の先の組（B-801 の記録では、体の点の目の幅の半分）で
+    色をそろえると、髪を目の色に塗る。体の点の目の幅は、本物の絵で実際の幅の 0.7〜1.4 倍"""
+    (a, b), eyes = boxes, [points[k][:2] for k in ("left_eye", "right_eye")]
+    return math.dist(((a[0] + a[2]) / 2, (a[1] + a[3]) / 2), ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) < EYES_CLOSEST * math.dist(*eyes)
 
 
 def _parts_missing(res) -> bool:
@@ -4135,6 +4143,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             else:
                 (unmeasured if se.get("absent") or _parts_missing(se) else unread)["透け"] = se.get("reason", "透けを測れません")
             ec = pf.eye_colors(img, pts or {}, person=_is_person())
+            if ec.get("boxes") and _one_eye_twice(ec["boxes"], pts):
+                ec = {"readable": False, "reason": "両目の場所を確かめられません（見つけた 2 つが近すぎます）"}
             if ec.get("readable"):
                 numbers["eye_color_diff"] = ec["diff"]
                 # 左右で違う目の色（heterochromia）を頼んだ絵では、色の違いは頼んだ通り
@@ -5526,8 +5536,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             blind = not old_parts.get("readable") and without_parts.CD in str(old_parts.get("reason") or "")
             if not blind and (not parts.get("readable") or broken_parts(old_parts, parts, mask)):
                 worse.append("手・足・顔")
-            if not _same_face(before, points(new)):
-                worse.append("顔の位置")
+            shift = _face_moved(raw, new, before)
+            if shift > FACE_MOVED:
+                worse.append(f"顔の位置（両目の間の {shift:.2f} 倍動いた）")
             if pd.spots_added(raw, new) > SPECKS_MOST or admit(raw, new, "小さい顔の描き込み") is raw:
                 worse.append("汚れ")
             if worse:
