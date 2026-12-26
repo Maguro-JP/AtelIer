@@ -37,11 +37,10 @@ class ProTracesWhileTheBrushDrawsTest(unittest.TestCase):
         real = trace_lines.paths
 
         def paths(raw, *args, **kw):
-            got = real(raw, *args, **kw)
             if not args:   # 小さい絵を大きくしてなぞり直す内側の呼び出しは数えない
                 traced.append(raw.tobytes())
                 started.set()
-            return got
+            return real(raw, *args, **kw)
 
         class Painter(Rec):
             def paint(self, *args, **kw):
