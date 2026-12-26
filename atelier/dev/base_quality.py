@@ -23,6 +23,17 @@ OPEN_HAND = "correct hand, five fingers, anatomically correct fingers"
 # 下ろして指の隠れた手に「五本の指」と渡すと、開いた手の指を隠れた所へ描こうとして崩れた
 LOWERED_HAND = "arm at side, relaxed hand, hand hanging down, curled fingers, thumb, clean hand outline"
 
+# 上げた手のしぐさ。下ろした手だけを描く回に渡すと、下ろした手の脇に手を振る動きの線が描かれた
+RAISED_TAGS = {"waving", "hand up", "hands up", "arm up", "arms up", "raised hand", "peace sign", "v", "double v", "salute", "thumbs up",
+               "pointing", "pointing at viewer", "outstretched arm", "outstretched arms", "outstretched hand", "reaching", "reaching out"}
+
+
+def hand_prompt(words: str, prompt: str) -> str:
+    """手だけを描く回に渡す言葉。頼みの後ろの言葉は変えず、下ろした手のときだけ、上げた手のしぐさを外す"""
+    if words == LOWERED_HAND:
+        prompt = ", ".join(t for t in (t.strip() for t in prompt.split(",")) if t.lower() not in RAISED_TAGS)
+    return f"{words}, {prompt}"
+
 
 def strength_map(size, spots, whole: float = WHOLE):
     """場所ごとの強さ（高さ×幅の配列）。spots は [(枠, 強さ)] で、後ろの物が勝つ。囲みの縁は周りの強さへなだらかにつなぐ"""

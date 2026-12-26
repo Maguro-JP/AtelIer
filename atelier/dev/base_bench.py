@@ -174,7 +174,7 @@ def run(out: Path, maker=None) -> int:
             if mine:
                 now = now or big
                 grid = bq.strength_map(big.size, mine, 0.0)
-                now = bq.inside(kit.large(f"{words}, {prompt}", seed, now, grid), now, grid)
+                now = bq.inside(kit.large(bq.hand_prompt(words, prompt), seed, now, grid), now, grid)
         return now
 
     def one(method, value, whole=bq.WHOLE):
