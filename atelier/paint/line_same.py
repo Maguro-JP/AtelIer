@@ -16,6 +16,8 @@ SAME_LEAST = 1.0  # 揺れの幅がこれより細い小さな絵では、揺れ
 REACH = 2.0       # 離れて動いた所から、この幅（揺れの幅の何倍か）までの違いも一緒に直す（動いた線の縁を残さない。私の推測）
 JOINT_LEAST = 5   # つながった・離れたとみるすき間の、一番小さい大きさ（画素。私の推測）
 MOVED_SHARE = 0.5  # ひと続きの違いのうち、本当に動いた所がこの割合より多ければ、全部を直す（私の推測）
+LINK = 2          # 1 本の線の違いの途切れをつなぐ幅（画素。1 では 832×1216 の線画で動いた線の縁が 19 画素残り、2 で 0）
+CORE = 5          # 直す所からこの幅（画素）の線は、芯の濃さも今の手本にそろえる（太い線の幅の半分ほど。私の推測）
 SKIRT = 1         # 直す所の線の縁のぼけ（画素）
 
 
@@ -61,7 +63,7 @@ def joined(a: np.ndarray, b: np.ndarray, r: float) -> np.ndarray:
 
 def same_width(size) -> float:
     """この大きさの絵で、同じ線の揺れとみる幅（画素）。小さな絵では 0（揺れとみる所を作らない）"""
-    w = SAME * min(size) / SAME_SIDE + SAME_ROUND
+    w = SAME * min(1.0, min(size) / SAME_SIDE) + SAME_ROUND   # 大きな絵でも 2 画素まで（3 画素離れた線は残りとして見える）
     return w if w >= SAME_LEAST else 0.0
 
 
@@ -82,12 +84,14 @@ def real_change(was: np.ndarray, now: np.ndarray) -> np.ndarray:
     got |= joined(a, b, r) | joined(b, a, r)   # つながったすき間と、離れたすき間
     # ひと続きの違いの半分より多くが本当に動いていれば、残りも同じ線の動いた所なので一緒に直す。動いた向きに沿って走る所は
     # 横へ 1〜2 画素しか動かず、そこだけ描いてある線のまま残すと、動いた線の途中が前の位置へ折れた
+    # （1 本の線の縁の違いも所々で途切れるので、LINK 画素までの途切れをつないだつながりでも見る）
     d = a ^ b
-    lab, n = label(d)
-    every, moved = (np.bincount(lab[m], minlength=n + 1) for m in (d, got))
-    whole = moved > MOVED_SHARE * every
-    whole[0] = False
-    got |= whole[lab]
+    for link in (d, near(d, LINK)):
+        lab, n = label(link)
+        every, moved = (np.bincount(lab[m], minlength=n + 1) for m in (d, got))
+        whole = moved > MOVED_SHARE * every
+        whole[0] = False
+        got |= d & whole[lab]
     out = np.zeros_like(diff)
     out[box] = got
     return out
@@ -107,6 +111,7 @@ def settle(previous, sample):
     if (real == diff).all():
         return b
     keep = near(diff & ~real, SKIRT) & ~near(real, SKIRT)   # 揺れただけの線の縁
-    # 線の有無が同じ画素の濃さの違いも、線のそばでは揺れの縁なので描いてある方のまま。線から離れた所は今の手本
-    keep |= (was | now) & ~near(real, SKIRT)
+    # 線の有無が同じ画素の濃さの違いも、揺れただけの線では描いてある方のまま。直す所のそばの線は、芯まで今の手本にそろえる
+    # （芯だけ前の絵にすると、ぼけた縁に濃い芯の混ざった線になり、なぞった線が乱れて前の線の点が残った）
+    keep |= was & now & ~near(real, CORE)
     return np.where(keep[..., None], a, b).astype(np.uint8)
