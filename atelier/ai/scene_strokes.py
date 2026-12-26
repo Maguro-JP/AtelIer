@@ -553,11 +553,13 @@ def _tee_ends(paths, reach):
     return out
 
 
-def _outer_weight(xy, width, shape, light, lum=None):
+def _outer_weight(xy, width, shape, light, lum=None, kept=None):
     """外の輪郭の線の、点ごとの胴の筆圧（0〜1）。曲がり角で太く、まっすぐ伸びる所で細く、影の側の縁で太い。
     shape は線で囲んだ形（真偽の配列）、light は光の来る向き（light_steps.light_or_assumed の dx・dy）。
     lum（元の絵の明るさ、shape と同じ大きさ）があれば、縁のすぐ内側が奥より暗い所（絵の影が縁に落ちている所）も影の側とみる。
-    光の向きだけでは、上下の明るさの差（髪と脚の色の差）に引かれて左右の影が読めなかった"""
+    光の向きだけでは、上下の明るさの差（髪と脚の色の差）に引かれて左右の影が読めなかった。
+    kept は、同じ shape・lum の 1 枚の絵の中で使い回す覚え（辞書）。形の外向きは絵ごとに同じなのに、前は輪郭の線 1 本ごとに測り直し、
+    清書の線を決める時間の 6 割（768×1152、輪郭 70 本で 10.9 秒）の間、筆が止まっていた（B-782）"""
     import numpy as np
     from scipy.ndimage import distance_transform_edt, gaussian_filter, gaussian_filter1d
     a = np.asarray(xy, np.float64)
@@ -577,8 +579,13 @@ def _outer_weight(xy, width, shape, light, lum=None):
     shade = np.zeros(n)
     if shape is not None and shape.any():
         # 形の外向き: 形の内側の距離の勾配の逆向き（縁を少しぼかして向きをならす）
-        inside = gaussian_filter(distance_transform_edt(shape) - distance_transform_edt(~shape), max(2.0, width))
-        gy, gx = np.gradient(inside)
+        kept = {} if kept is None else kept
+        if "gap" not in kept:
+            kept["gap"] = distance_transform_edt(shape) - distance_transform_edt(~shape)
+        soft = max(2.0, width)
+        if soft not in kept:
+            kept[soft] = np.gradient(gaussian_filter(kept["gap"], soft))
+        gy, gx = kept[soft]
         h, w = shape.shape
         xs = np.clip(np.rint(a[:, 0]).astype(int), 0, w - 1)
         ys = np.clip(np.rint(a[:, 1]).astype(int), 0, h - 1)
@@ -604,7 +611,9 @@ def _outer_weight(xy, width, shape, light, lum=None):
             deep, inside_deep = at(deep_d)
             v = np.clip((deep - near) / OUTER_DARK, 0.0, 1.0) * inside_deep
             # 縁の内側が形の中のふつうの明るさより暗い所（暗い色の面・影の塊が縁に接する所）も、影の側として太くする
-            mid = float(np.median(lum[shape]))
+            if "mid" not in kept:
+                kept["mid"] = float(np.median(lum[shape]))
+            mid = kept["mid"]
             v = np.maximum(v, np.clip((mid - near) / (2.0 * OUTER_DARK), 0.0, 1.0))
             u = np.clip(0.5 * u + v * v * (3 - 2 * v), 0.0, 1.0)
         shade = gaussian_filter1d(u, sig, mode="nearest")
@@ -652,6 +661,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         lum = np.asarray(reference.convert("L").resize((w, h)).filter(ImageFilter.GaussianBlur(2)), np.float32)
     is_hair, root = _hair_of(paths, hair)
     strokes, touches, silhouettes = [], [], []
+    kept = {}   # 外の輪郭の線どうしで使い回す測り（_outer_weight）
     for i, path in enumerate(paths):
         closed = path[0] == path[-1]
         points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1, keep=CORNER_KEEP)
@@ -702,7 +712,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
             t0, t1 = tees[i]
             if xy and path[0] != path[-1] and math.dist(xy[0], path[0]) > math.dist(xy[0], path[-1]):
                 t0, t1 = t1, t0
-            weight = _outer_weight(xy, width, shape, light, lum)
+            weight = _outer_weight(xy, width, shape, light, lum, kept)
             lo_in = max(tip, OUTER_TEE) if (j0 and t0) else tip
             lo_out = max(tip, OUTER_TEE) if (j1 and t1) else tip
             env = [min(gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0 and not t0, joint_out=True, low=lo_in, body=(1.0, 0.0), joint=1.0),

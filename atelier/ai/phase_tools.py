@@ -2908,6 +2908,31 @@ def follows_lines(image, trace, box) -> bool:
                 and (distance_transform_edt(~now)[was] <= reach).mean() >= FOLLOW_LEAST)
 
 
+SHAPE_SAME_MOST = 0.25     # 囲みの中の色の差のうち、3 画素より太い物が、囲みの明暗の幅のこの割合までなら、形は手本と同じとみる（私の推測。
+                           # 本物の模型の 3 枚で、下塗り・影・明暗の手と足は 0.18 まで、描き直して形の変わった手は 0.42 から）
+SHAPE_CONTRAST_LEAST = 12  # 囲みの明暗の幅がこれより小さければ、形を見比べられない（私の推測）
+
+
+def same_shape(reference, image, box) -> bool:
+    """囲みの中の形が手本と同じか。陰を面の 1 色にまとめた塗りの、なだらかな色の差は形の違いに数えない。指が 1 本消える・増える・
+    くっつくと、3 画素より太い所の色が囲みの明暗の幅の 4 分の 1 より大きく変わる。大きさの違う絵・平らで比べられない囲みは偽"""
+    import numpy as np
+    from scipy import ndimage
+    if reference is None or image is None or reference.size != image.size:
+        return False
+    w, h = image.size
+    x0, y0, x1, y1 = max(0, int(box[0])), max(0, int(box[1])), min(w, int(box[2]) + 1), min(h, int(box[3]) + 1)
+    if x1 - x0 < 6 or y1 - y0 < 6:
+        return False
+    a, b = (np.asarray(im.convert("RGB").crop((x0, y0, x1, y1)), np.float32) for im in (reference, image))
+    width = float((np.percentile(a, 95, axis=(0, 1)) - np.percentile(a, 5, axis=(0, 1))).max())
+    if width < SHAPE_CONTRAST_LEAST:
+        return False
+    gap = np.abs(ndimage.gaussian_filter(a, (1, 1, 0)) - ndimage.gaussian_filter(b, (1, 1, 0))).max(axis=2)
+    thick = ndimage.grey_opening(gap, footprint=ndimage.generate_binary_structure(2, 1))   # 縁の 1〜2 画素のずれを外す
+    return float(thick.max()) <= SHAPE_SAME_MOST * width
+
+
 def restore_boxes_from_reference(image, reference, boxes, keep_lines=True):
     """囲みの中を手本（土台の絵）の画素に戻す。縁は数画素でなめらかにつなぐ。囲みの外は 1 画素も変えない。
     返すのは (絵, 変えた画素の数)。手本の大きさが違えば合わせる。
