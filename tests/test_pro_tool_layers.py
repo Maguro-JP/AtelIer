@@ -525,6 +525,53 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertFalse(old.visible)
         self.assertTrue(np.array_equal(np.asarray(qimage_to_pil_rgba(old.image)), before))
 
+    def test_the_final_replacement_keeps_what_the_user_drew(self):
+        """描き終わりに前の絵を外すとき、描いている間に足したレイヤーと、描く前からあるレイヤーに描き足した分を残す。
+        工程のレイヤーと見え方は、描き終わる前と同じ"""
+        from PySide6.QtGui import QColor, QPainter
+        from atelier.paint.canvas import Layer, blank
+        w, c = self.w, self.w.canvas
+
+        def paint(i):
+            c.select(i)
+            c.snapshot()
+            q = QPainter(c.layers[i].image)
+            q.fillRect(2, 2, 10, 10, QColor(200, 10, 30))
+            q.end()
+            c.rebuild()
+        for before in ("白紙", "前の絵"):
+            with self.subTest(before):
+                c.new_canvas(W, H)
+                if before == "前の絵":
+                    q = QPainter(c.layers[0].image)
+                    q.fillRect(50, 50, 40, 40, QColor(20, 90, 200))
+                    q.end()
+                self.begin_run()
+                w._pro_watch()
+                for k, row in enumerate(SEQ[:3], 1):
+                    self.send(row[0], row[1], k)
+                paint(1)
+                c.snapshot_all()
+                c.layers.append(Layer("USER", blank(W, H)))
+                c.rebuild()
+                paint(len(c.layers) - 1)
+                w._pro_keep_paused("鍵")   # 止めて再開しても、止める前に描いた物を覚えている
+                w._pro_reset()
+                w._pro_resume("鍵")
+                for k, row in enumerate(SEQ[3:], 4):
+                    self.send(row[0], row[1], k)
+                stages, look = self.pro_state(), self.flat().tobytes()
+                w._tool_replace()
+                names = [x.name for x in c.layers]
+                self.assertEqual((names.count("USER"), names.count("レイヤー 1"), names.count("背景")), (1, 1, 0), names)
+                for name in ("USER", "レイヤー 1"):
+                    alpha = np.asarray(self.layer(name).image.constBits(), np.uint8).reshape(H, W, 4)[..., 3]
+                    self.assertEqual(int((alpha > 0).sum()), 100, name)
+                self.assertEqual([x for x in self.pro_state() if x[0] != pro.PAPER], [x for x in stages if x[0] != pro.PAPER])
+                self.assertEqual(self.flat().tobytes(), look, "描き終わりの置き換えで見え方が変わった")
+                c.undo()
+                self.assertIn("背景", [x.name for x in c.layers])
+
     def test_hidden_layer_of_the_first_picture_is_not_kept_for_the_second(self):
         """2 枚描く回の 2 枚目では、1 枚目の隠した工程のレイヤーは前の絵の物なので、2 枚目の追跡に入れない（再開をはさんでも同じ）"""
         w = self.w

@@ -6,12 +6,13 @@ AI の筆の線と利用者の線を色で見分けると、筆と同じ色や�
 - 控えとの比べは、筆が重ねる前・元に戻すに積む前・覚えを読むときに行う（look）。どの道具・貼り付け・結合で変わっても、レイヤーの絵が
   変わったことで分かるので、道具ごとに覚える所を足さなくてよい
 - 消しゴムは描き足しに数えない（薄くなっただけの線は、筆の線のまま）
+- 描き始めに、前からあるレイヤーも覚え始める（start の keep_base）。描き終わりに前の絵を外すとき、描き足した分だけを取り出して残す（only_own）
 - 覚えは書き換えずに作り直す。元に戻すの控えは同じ覚えを指すだけで済み、戻せば覚えも一緒に戻る
 - 作業ファイルには書かない。読み直したレイヤーは、この回の工程のレイヤーとして使わない
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from PySide6.QtGui import QImage, QPainter
@@ -22,6 +23,7 @@ class HandInk:
     seen: QImage                      # 最後に確かめたときのレイヤーの絵（暗黙の共有。描くまでは写さない）
     own: np.ndarray | None = None     # 利用者が描いた画素（bool。None はまだ無い）
     key: int = 0                      # 確かめたときのレイヤーの絵の cacheKey。変わっていなければ、画素を比べない
+    base: QImage | None = None        # 描き始めの絵（描く前からあったレイヤーだけ）。描き足した分を取り出すときに、下にあった色を除く
 
 
 def _pixels(img: QImage) -> np.ndarray:
@@ -32,14 +34,15 @@ def _pixels(img: QImage) -> np.ndarray:
     return np.frombuffer(img.constBits(), np.uint32).reshape(img.height(), img.bytesPerLine() // 4)[:, :img.width()]
 
 
-def start(layer):
-    """今の絵を筆が置いた物とみて、覚え始める（立てたばかりの透明なレイヤーで呼ぶ）"""
-    layer.hand = _hand(layer)
+def start(layer, keep_base: bool = False):
+    """今の絵を利用者の描き足しでない物とみて、覚え始める（工程のレイヤーは立てたばかりの透明な所で、keep_base を付けて
+    前からあるレイヤーは描き始めに呼ぶ）"""
+    layer.hand = HandInk(QImage(layer.image), None, layer.image.cacheKey(), QImage(layer.image) if keep_base else None)
 
 
 def _hand(layer, own=None) -> HandInk:
     """layer の今の絵まで確かめた覚え"""
-    return HandInk(QImage(layer.image), own, layer.image.cacheKey())
+    return HandInk(QImage(layer.image), own, layer.image.cacheKey(), layer.hand.base if layer.hand is not None else None)
 
 
 def look(layer):
@@ -69,13 +72,13 @@ def brushed(layer, area=None):
     if area is None or kept.seen.size() != layer.image.size():
         layer.hand = _hand(layer, kept.own)
         return
-    seen, own_ = QImage(kept.seen), kept.own
+    seen, own_, base = QImage(kept.seen), kept.own, kept.base
     layer.hand = kept = None   # 控えの持ち主を 1 つにして、写さずに書けるようにする（元に戻すの手も持っていれば、Qt が 1 度だけ写す）
     p = QPainter(seen)
     p.setCompositionMode(QPainter.CompositionMode_Source)
     p.drawImage(area.topLeft(), layer.image, area)
     p.end()
-    layer.hand = HandInk(seen, own_, layer.image.cacheKey())
+    layer.hand = HandInk(seen, own_, layer.image.cacheKey(), base)
 
 
 def drew(layer, area):
@@ -111,7 +114,7 @@ def add(layer, box, covered: np.ndarray):
     own = np.zeros((h, w), bool) if layer.hand.own is None else layer.hand.own.copy()
     x, y = box
     own[y:y + covered.shape[0], x:x + covered.shape[1]] |= covered
-    layer.hand = HandInk(layer.hand.seen, own, layer.hand.key)
+    layer.hand = replace(layer.hand, own=own)
 
 
 def own(layer) -> np.ndarray:
@@ -127,3 +130,71 @@ def own(layer) -> np.ndarray:
 def merged(base, mine: np.ndarray):
     """直しのレイヤーを base に重ねたあとに呼ぶ。mine は、重ねる前に集めた、利用者が描いた画素（全部のレイヤーの own の和）"""
     base.hand = _hand(base, mine if mine.any() else None)
+
+
+def resize(layer, change):
+    """レイヤーの絵の大きさを change（絵 → 絵。広げる、余白を足すなど）で変え、覚えも同じ形に変える。
+    絵だけを変えると画素の対応が分からなくなり、前の絵の全部を利用者の物と数える"""
+    look(layer)
+    kept = layer.hand
+    layer.image = change(layer.image)
+    if kept is None:
+        return
+    own_ = kept.own
+    if own_ is not None:
+        h, w = own_.shape
+        bits = np.where(own_, np.uint32(0xFFFFFFFF), np.uint32(0))
+        marks = QImage(bits.data, w, h, w * 4, QImage.Format_ARGB32_Premultiplied).copy()
+        filled = marks.copy()
+        filled.fill(0)
+        marks, filled = change(marks), change(filled)   # change が埋めた所（余白の紙の色）は、描き足しに数えない
+        own_ = (_pixels(marks) >> 24 > 127) & (_pixels(filled) >> 24 == 0) & (_pixels(layer.image) >> 24 > 0)
+    layer.hand = HandInk(QImage(layer.image), own_, layer.image.cacheKey(), None if kept.base is None else change(kept.base))
+
+
+def drew_on(layer) -> bool:
+    """描く前からあったレイヤー（start の keep_base）に、描き始めてから利用者が描いた物があるか"""
+    return layer.hand is not None and layer.hand.base is not None and bool(own(layer).any())
+
+
+EDGE_FIT = 8   # 縁の色を「線の色と下の色の混ざり」とみてよい差の上限（0〜255。私の推測）
+
+
+def only_own(layer) -> QImage:
+    """描き始めの絵を除いた、利用者が描いた物だけの絵（ほかは透明）。
+    描いた画素をそのまま取り出すと、線の縁のぼけに紙の白や前の絵の色が混ざって残るので、縁は線の芯の色と濃さに分ける。
+    混ざりとして説明できない画素（いくつもの色が重なる所など）は、見えていた色のまま残す"""
+    mine = own(layer)
+    now = np.where(mine, _pixels(layer.image), np.uint32(0)).astype(np.uint32)
+    h, w = mine.shape
+    base = layer.hand.base if layer.hand is not None else None
+    if base is not None and (base.width(), base.height()) == (w, h) and mine.any():
+        was = _pixels(base)
+        over = mine & (was >> 24 > 0)   # 下に前の絵があった所
+        if over.any():
+            now = _unmixed(now, was, mine, over)
+    return QImage(np.ascontiguousarray(now).data, w, h, w * 4, QImage.Format_ARGB32_Premultiplied).copy()
+
+
+def _unmixed(now: np.ndarray, was: np.ndarray, mine: np.ndarray, over: np.ndarray) -> np.ndarray:
+    """over の画素の色を、近くの線の芯の色と下の色 was の混ざりとして解き、芯の色を濃さだけ薄めた画素に替える"""
+    from scipy import ndimage as ndi
+    depth = ndi.distance_transform_edt(np.pad(mine, 1))[1:-1, 1:-1]   # 線の外からの深さ。絵の端も線の外とみる
+    label, n = ndi.label(mine, np.ones((3, 3)))
+    deepest = np.concatenate(([0.0], np.atleast_1d(ndi.maximum(depth, label, np.arange(1, n + 1)))))
+    core = mine & (depth >= deepest[label] / 2)
+    ys, xs = np.nonzero(over & ~core)
+    if not len(ys):
+        return now
+    iy, ix = ndi.distance_transform_edt(~core, return_distances=False, return_indices=True)[:, ys, xs]
+
+    def channels(px):
+        return px[:, None] >> np.array([0, 8, 16, 24], np.uint32) & 255
+    ink, seen, under = (channels(px).astype(np.float32) for px in (now[iy, ix], now[ys, xs], was[ys, xs]))
+    way = ink - under
+    part = np.clip(((seen - under) * way).sum(1) / np.maximum((way * way).sum(1), 1), 0, 1)[:, None]
+    fits = np.abs(under + way * part - seen).max(1) <= EDGE_FIT
+    alone = np.rint(ink * part).astype(np.uint32) << np.array([0, 8, 16, 24], np.uint32)
+    out = now.copy()
+    out[ys[fits], xs[fits]] = np.bitwise_or.reduce(alone, 1)[fits]
+    return out
