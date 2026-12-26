@@ -1,14 +1,15 @@
 """手元の絵を 1 枚選び、工程ごとの絵を描く順に並べて見る窓（AtelIer Dev）。キャンバスには触らない。
 
-作るのに 1〜3 分かかるので裏のスレッドで作り、できた工程の数を出す。窓を閉じるか「止める」を押すと、次の区切りで終わる。
+作るのに数分かかるので裏のスレッドで作り、今作っている工程と経った秒を出す。窓を閉じるか「止める」を押すと、次の区切りで終わる。
 """
 from __future__ import annotations
 
 import logging
 import threading
+import time
 
 from PIL import Image, ImageOps
-from PySide6.QtCore import QObject, QSize, Qt, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QDialog, QFileDialog, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QVBoxLayout)
@@ -72,12 +73,16 @@ class StagesWindow(QDialog):
         self._turn = 0                 # 止めたあとに届いた古い結果を捨てるための番号
         self._stop = threading.Event()
         self._worker = None
+        self._doing, self._since = "", 0.0   # 今している事と、始めた時刻
+        self.tick = QTimer(self)
+        self.tick.setInterval(1000)
+        self.tick.timeout.connect(self._tell)
         self.bridge = _Bridge(self)
         self.bridge.step.connect(self._on_step)
         self.bridge.done.connect(self._on_done)
 
         self.pick = QPushButton("絵を選ぶ…")
-        self.pick.setToolTip(f"手元の絵を 1 枚選びます。選ぶとすぐに工程の絵を作り始めます（1〜3 分）。長い辺が {LONGEST} を超える絵は縮めて作ります")
+        self.pick.setToolTip(f"手元の絵を 1 枚選びます。選ぶとすぐに工程の絵を作り始めます（数分かかります。今の工程と経った秒は下に出ます）。長い辺が {LONGEST} を超える絵は縮めて作ります")
         self.pick.clicked.connect(self.choose)
         self.halt = QPushButton("止める")
         self.halt.setToolTip("作るのを止めます")
@@ -137,7 +142,10 @@ class StagesWindow(QDialog):
         self._turn += 1
         self._stop = threading.Event()
         self._worker = threading.Thread(target=self._make, args=(self._turn, picture, self._stop), daemon=True)
-        self.state.setText("絵を読んでいます")
+        self._clear()   # 前の絵の工程を、今の絵の物と読み違えないように片づける
+        self._doing, self._since = "絵の中の人物と手足を読んでいます", time.monotonic()
+        self._tell()
+        self.tick.start()
         self._worker.start()
         self._buttons()
 
@@ -149,7 +157,8 @@ class StagesWindow(QDialog):
             from atelier.dev.pro_flow import read_parts, stages
             parts = read_parts.read(picture)
             stop()
-            got = stages.build(picture, points=parts.points, labels=parts.labels, boxes=parts.boxes, stop=stop,
+            got = stages.build(picture, points=parts.points, labels=parts.labels, boxes=parts.boxes,
+                               person=bool(parts.person), stop=stop,
                                say=lambda name: self.bridge.step.emit(turn, name))
             self.bridge.done.emit(turn, got, parts.lacking)
         except _Stopped:
@@ -160,12 +169,24 @@ class StagesWindow(QDialog):
 
     def _on_step(self, turn, name):
         if turn == self._turn:
-            self.state.setText(f"{name}を作っています")
+            from atelier.ai import pro_design
+            names = [p.name for p in pro_design.PHASES]
+            self._doing = f"{name}を作っています（{names.index(name) + 1}／{len(names)}）"
+            self._tell()
+
+    def _tell(self):
+        self.state.setText(f"{self._doing}  {int(time.monotonic() - self._since)} 秒")
+
+    def _clear(self):
+        self.stages = []
+        self.strip.clear()
+        self.view.put(QPixmap())
 
     def _on_done(self, turn, stages, note):
         if turn != self._turn:
             return
         self._worker = None
+        self.tick.stop()
         if stages is None:
             self.state.setText("この絵からは工程の絵を作れませんでした。ほかの絵を選んでください（訳は記録に残しました）")
             self._buttons()
@@ -194,6 +215,7 @@ class StagesWindow(QDialog):
     def stop(self):
         self._stop.set()
         self._turn += 1
+        self.tick.stop()
         if self._worker is not None:
             self._worker = None
             self.state.setText("止めました")

@@ -24,6 +24,7 @@ KEEP = 40.0           # 下塗りの面をまとめる組の上限（flat_shapes
 KEEP_STEPS = (20.0, 6)   # 面をまとめる上限を、この値から KEEP まで何段で上げるか（似た組から先にまとめる）
 NARROW = 9            # くっきりした縁とみる色の変わる幅の上限（画素。これより広い変わり方は、なだらかな光と陰）
 EVEN = 100.0          # 隣の画素と色をそろえる強さ（面の色に留まる強さを 1 とする）
+TINT_EVEN = 2.0       # 色みをそろえる強さ（弱いほど、小さい赤みまで下塗りに残る）
 EDGE_LEAST = 1.0      # 縁とみない、鋭さの上限（Lab／画素。紙と塗りの粒）
 EDGE_STOP = 0.8       # 鋭さが EDGE_LEAST をこれだけ超えるごとに、色が縁を越えにくくなる
 ROUNDS, CLOSE = 200, 3e-3   # 色をそろえる計算の、回数の上限と、終わりにする残りの割合
@@ -104,8 +105,8 @@ def _lines(base, points, labels, person, scene, boxes, stop):
 
     stop()
     atari = []
-    if points or not person:   # 体の点の無い人物には引かない（点を見当で置くと、頭の丸が壁に、手足の線が体の外に出た）
-        atari, _record = atari_strokes.strokes(base, body_frame.measure(base, points), labels=labels, person=bool(points))
+    if _body(points) or not person:   # 体の点の無い人物には引かない（点を見当で置くと、頭の丸が壁に、手足の線が体の外に出た）
+        atari, _record = atari_strokes.strokes(base, body_frame.measure(base, points), labels=labels, person=_body(points))
     yield pro_layers.line_layer(_render(atari, size)), atari
 
     stop()
@@ -140,21 +141,30 @@ def _traced(base, points, labels, person, scene, limbs):
     """線画と清書が同じ形で引く道。前髪・小さい目と口・道が落とした短い線まで、渡す前にそろえる"""
     from atelier.ai import trace_lines
     if not person:
+        from atelier.dev.pro_flow import fine_lines
+        if fine_lines.crisp(base):
+            return *fine_lines.enlarged(base, scene), None, None, None
         paths, major = trace_lines.paths(base, figure=False, scene=scene)
         return list(paths) + trace_lines.missed(base, paths, scene=scene), major, None, None, None
     from atelier.ai import focus_lines
     from atelier.dev.pro_flow import fine_lines
     from atelier.person import bangs_lines, eye_fit, eye_strokes, hair_strokes
     paths, major = trace_lines.paths(base)
-    paths, major = trace_lines.closer(base, paths, major, trace_lines.closer_boxes(points, base.size))
-    paths = list(paths) + trace_lines.missed(base, paths)
+    trace_lines.drawn_truth(base)   # 線の元は最後に測った 1 枚だけが残る。拡大した切り出しを測る前に、後で missed が使う物を測っておく
     # 体の点があれば、点の所の瞳に形を当てはめた物を先に使う（色だけで探すと、小さい顔の目の片方を細い影と読んで丸を落とした）
     eyes = fine_lines.whole_eyes(eye_fit.measure(base, points) or eye_strokes.find(base, labels=labels), base)
+    paths, major = trace_lines.closer(base, paths, major, fine_lines.eye_boxes(trace_lines.closer_boxes(points, base.size), eyes))
+    paths = list(paths) + trace_lines.missed(base, paths)
     paths, major = bangs_lines.place(base, paths, major, points, eyes, base.size)
     paths, major = focus_lines.sharp(base, paths, major, base.size)
     paths, major = fine_lines.without_nose_light(paths, major, base, points)
     paths, major = fine_lines.limbs(paths, major, base, limbs)
     return paths, major, hair_strokes.mask(base, base.size, labels=labels), eyes, trace_lines.close_up(points, eyes, base.size, base.size)
+
+
+def _body(points):
+    """体の点が、目だけでなく胴まであるか"""
+    return any(n in (points or {}) for n in ("left_shoulder", "right_shoulder"))
 
 
 def _on_face(box, points):
@@ -265,9 +275,17 @@ def undercoat(rgb, ink, boxes=(), stop=lambda: None):
     lab3 = rgb2lab(rgb / np.float32(255)).astype(np.float32)
     faces = _faces(lab3, ink, part_shape.hold((rgb.shape[1], rgb.shape[0]), boxes))
     stop()
-    even = _even(_face_colors(rgb, faces), _sharp(lab3))
+    sharp = _sharp(lab3)
+    even = _even(_face_colors(rgb, faces), sharp)
     stop()
-    return _u8(_like_edges(rgb, even, RIM, RIM_NOISE))
+    # 影と明暗は明るさだけの膜なので、色みは下塗りが持つ。面の色のならしだけでは、手のひらや頬の赤み、空の水色のような
+    # 小さくなだらかな色が周りに混ざり、仕上げまで灰色がかって見えた。明るさは変えない
+    tint = _even(rgb.astype(np.float32), sharp, TINT_EVEN) - even
+    even += tint - (tint @ W8)[..., None]
+    stop()
+    got = _like_edges(rgb, even, RIM, RIM_NOISE)
+    # 明るい肌の赤みは、赤が 255 を超えて切られると抜ける。色みを残して、その分だけ暗くする
+    return _u8(got - np.maximum(got.max(2, keepdims=True) - 255, 0))
 
 
 def _faces(lab3, ink, finer):
@@ -302,7 +320,7 @@ def _sharp(lab3):
     return np.maximum(slope - ndimage.grey_opening(slope, footprint=disk), 0)
 
 
-def _even(paint, sharp):
+def _even(paint, sharp, tie_most=EVEN):
     """面の段のうち、元の絵に鋭い縁の無い所をならす。隣との色の差と、面の色からの差の和が一番小さい絵を解く
     （縦横の順に掃いてならすと、灯りの周りに縦と横の筋と四角が出た）"""
     from scipy.sparse import coo_matrix, diags
@@ -314,7 +332,7 @@ def _even(paint, sharp):
         over_edge = np.maximum(np.maximum(sharp[a], sharp[b]) - EDGE_LEAST, 0) / EDGE_STOP
         first.append(at[a].ravel())
         second.append(at[b].ravel())
-        tie.append((EVEN * np.exp(-over_edge ** 2)).ravel())
+        tie.append((tie_most * np.exp(-over_edge ** 2)).ravel())
     i, j, v = (np.concatenate(x) for x in (first, second, tie))
     links = coo_matrix((np.r_[-v, -v].astype(np.float32), (np.r_[i, j], np.r_[j, i])), (h * w, h * w)).tocsr()
     middle = 1 - np.asarray(links.sum(axis=1)).ravel()

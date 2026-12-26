@@ -73,6 +73,56 @@ class Stages(unittest.TestCase):
         for name, see in (("明暗", seen[3]), ("ハイライト", seen[4])):
             self.assertGreater(chroma(see), 0.9 * want, name)
 
+    def test_small_soft_tint_stays_in_every_color_stage(self):
+        """手のひらや頬のような、小さくなだらかな赤みが、下塗りからハイライトまで残る（影と明暗は色みを持たない膜なので、
+        下塗りで周りと混ざると、仕上げまで灰色がかって見える）"""
+        from skimage.color import rgb2lab
+        from atelier.dev.pro_flow import stages
+        y, x = np.mgrid[0:120, 0:120].astype(np.float32)
+        blush = np.exp(-((x - 60) ** 2 + (y - 60) ** 2) / (2 * 7 ** 2))[..., None]
+        skin = np.clip(np.array([250, 226, 212]) * (1 - blush) + np.array([244, 186, 172]) * blush, 0, 255).astype(np.uint8)
+        base = Image.fromarray(skin)
+        steps = stages._colors(base, np.zeros(skin.shape[:2], bool), (), False, None, Image.new("RGB", base.size, "white"), lambda: None)
+
+        def red(a):
+            a = rgb2lab(np.asarray(a) / 255.0)[..., 1]
+            return float(a[55:66, 55:66].mean() - a[:20, :20].mean())
+        want = red(skin)
+        for k, (_layer, see, _strokes) in enumerate(steps):
+            self.assertGreater(red(see), 0.8 * want, k)
+
+    def test_shine_in_a_finger_is_not_a_line(self):
+        """小さい手の線は輪郭だけ。指の中の照りの縁を、指の中を走る線として引かない"""
+        from atelier.dev.pro_flow import fine_lines
+        big = Image.new("RGB", (1600, 1600), (196, 140, 116))
+        draw = ImageDraw.Draw(big)
+        for k in range(3):
+            draw.rounded_rectangle((560 + 170 * k, 460, 680 + 170 * k, 900), 60, fill=(246, 206, 190), outline=(120, 60, 50), width=8)
+            draw.rounded_rectangle((640 + 170 * k, 520, 660 + 170 * k, 860), 10, fill=(255, 236, 228))
+        base = big.resize((400, 400), Image.LANCZOS)
+        paths, _major = fine_lines.limbs([], 0, base, [(125, 100, 270, 240)])
+        self.assertTrue(paths)
+        from atelier.ai import trace_lines
+        spots = [q for p in paths for q in trace_lines._dense(p)]
+        for k in range(3):
+            left, right = 140 + 42.5 * k, 170 + 42.5 * k
+            inside = [q for q in spots if left + 6 < q[0] < right - 6 and 135 < q[1] < 205]
+            self.assertLess(len(inside), 10, k)
+            sides = [q for q in spots if min(abs(q[0] - left), abs(q[0] - right)) < 4 and 135 < q[1] < 205]
+            self.assertGreater(len(sides), 100, k)
+
+    def test_unread_person_is_not_told_as_no_person(self):
+        """体の点の模型が無く、目も読めない絵は、人物が写らない絵と決めずに、欠けるかもしれない物を伝える"""
+        from atelier.dev.pro_flow import read_parts
+        with mock.patch.object(read_parts, "_points", return_value=None), mock.patch.object(read_parts, "_labels", return_value=None):
+            got = read_parts.read(picture())
+        self.assertIsNone(got.person)
+        self.assertTrue(got.lacking)
+        with mock.patch.object(read_parts, "_points", return_value={}), mock.patch.object(read_parts, "_labels", return_value=None):
+            got = read_parts.read(picture())
+        self.assertIs(got.person, False)
+        self.assertEqual(got.lacking, [])
+
     def test_tiny_picture_makes_every_stage(self):
         """影の斜線も入らない小さな絵でも、落ちずに全工程ができる"""
         from atelier.dev.pro_flow import stages
@@ -117,6 +167,9 @@ class Entry(unittest.TestCase):
                 time.sleep(0.01)
             self.assertEqual(d.strip.count(), 11, d.state.text())
             self.assertEqual([layer.image for layer in w.canvas.layers], before)
+            d.start(str(path))   # 次の絵を作り始めたら、前の絵の工程を残さない
+            self.assertEqual(d.strip.count(), 0)
+            d.stop()
             self.assertEqual(entry(False), [])
             self.assertFalse(d.isVisible())
 

@@ -13,6 +13,12 @@ import numpy as np
 ZOOM = 2              # 小さい手・足をなぞるときの拡大。3 倍以上は、布と髪の細かい切れ端が増えた
 SMALL_SIDE = 200      # 囲みの短い辺がこれ（画素）より小さい手・足を拡大する。大きい手は元の大きさで形が取れる
 LEAST = 7.0           # 拡大してなぞった線の、これより短い物（画素）は引かない
+WINDOW = 320          # 拡大してなぞる切り出しの辺の下限（画素）
+CRISP = 15.0          # 絵全体を拡大してなぞる、縁の鋭さの下限（Lab／画素。強い方から 5% の値）。生き物の写実の絵は 16〜21、堂と町は 9 まで
+CRISP_LONGEST = 1024  # 絵全体を拡大してなぞる絵の長い辺の上限（画素。広さの分だけ時間が増える）
+STEP = 25.0           # 物の境とみる、両脇の色の差（Lab）
+SCRAP = 0.22          # 物の境でも暗い筋でもない線を切れ端とみる長さ（囲みの短い辺の倍）
+JOIN = 0.16           # 肌の縁の上で切れた線をつなぐ距離の上限（囲みの短い辺の倍）
 SNAP = 6.0            # 囲みの縁で切った線の端どうしをつなぐ距離（画素）
 LID_SHARE = 0.75      # 上まぶたの幅が、もう片方の目のこの割合より短い目は、線の一部しか読めていない
 LID_SEEN = 0.6        # もう片方から写したまぶたの下に、暗い線がこの割合より続いていれば採る
@@ -29,19 +35,14 @@ def _length(path):
 
 def limbs(paths, major, picture, boxes):
     """手・足の囲み boxes の中の道を、拡大した絵からなぞった道に替える。返すのは (道, 主の線の数)"""
-    from PIL import Image
     from atelier.ai import stroke_shapes, trace_lines
-    for x0, y0, x1, y1 in boxes or ():
-        if min(x1 - x0, y1 - y0) >= SMALL_SIDE:
-            continue
-        r = round(0.25 * max(x1 - x0, y1 - y0))   # 縁の線の向きを、囲みの外まで見て決める
-        ax, ay, bx, by = max(0, x0 - r), max(0, y0 - r), min(picture.width, x1 + r), min(picture.height, y1 + r)
-        part = picture.crop((ax, ay, bx, by)).resize(((bx - ax) * ZOOM, (by - ay) * ZOOM), Image.BICUBIC)
-        found, _n = trace_lines.paths(part, scale=1)
-        found = [type(p)(((q[0] + 0.5) / ZOOM - 0.5 + ax, (q[1] + 0.5) / ZOOM - 0.5 + ay) for q in p) for p in found]
-        box = [(x0, y0, x1, y1)]
-        inner = [(type(p)(stroke_shapes.rdp(run, 0.3)), a, b) for p in found for run, a, b in trace_lines._split_at(p, box, True)
-                 if _length(run) >= LEAST]
+    boxes = [b for b in boxes or () if min(b[2] - b[0], b[3] - b[1]) < SMALL_SIDE]
+    for group in _touching(boxes):
+        found = _enlarged_paths(picture, group)
+        box = [tuple(b) for b in group]
+        inner = [(run, a, b) for p in found for run, a, b in trace_lines._split_at(p, box, True) if _length(run) >= LEAST]
+        inner = _closed_skin(_without_shine(inner, picture, group), picture, group)
+        inner = [(type(run)(stroke_shapes.rdp(run, 0.3)), a, b) for run, a, b in inner]
         if not inner:
             continue
         gates = [q for p, a, b in inner for q, cut in ((p[0], a), (p[-1], b)) if cut]
@@ -63,6 +64,133 @@ def limbs(paths, major, picture, boxes):
             (long if _length(p) >= least else short).append(p)
         paths, major = long + short, len(long)
     return paths, major
+
+
+def _touching(boxes):
+    """重なる囲みを組にする（両足は重なることが多い。別々になぞると、片方の縁でもう片方の靴の線が切れた）"""
+    groups = []
+    for b in boxes:
+        near = [g for g in groups if any(b[0] < o[2] and o[0] < b[2] and b[1] < o[3] and o[1] < b[3] for o in g)]
+        groups = [g for g in groups if g not in near] + [[o for g in near for o in g] + [b]]
+    return groups
+
+
+def _enlarged_paths(picture, group):
+    """囲みの組の周りを ZOOM 倍にしてなぞった道（元の絵の座標）。
+    なぞりには拡大した倍率を渡し、拡大も trace_lines と同じ、縁の脇に暗い筋の出ない方法で行う。どちらも欠くと、1 本の線の両脇の
+    色の境まで別の線と読まれ、指の中と靴の縁が二重三重になった。切り出しが小さすぎると、切れた線をつなぐ距離（絵の辺の割合）が
+    1 画素ほどになって指の股が切れるので、WINDOW までは周りも一緒に切り出す"""
+    from atelier.ai import trace_lines
+    x0, y0, x1, y1 = (f(b[k] for b in group) for k, f in enumerate((min, min, max, max)))
+    r = 0.25 * max(x1 - x0, y1 - y0)   # 縁の線の向きを、囲みの外まで見て決める
+    rx, ry = (round(max(r, (WINDOW - side) / 2)) for side in (x1 - x0, y1 - y0))
+    ax, ay = max(0, x0 - rx), max(0, y0 - ry)
+    part = trace_lines._enlarged(picture.crop((ax, ay, min(picture.width, x1 + rx), min(picture.height, y1 + ry))), ZOOM)
+    return _back(trace_lines.paths(part, scale=ZOOM)[0], ax, ay)
+
+
+def _back(paths, ax=0, ay=0):
+    """拡大した絵の道を、元の絵の座標へ戻す"""
+    return [type(p)(((q[0] + 0.5) / ZOOM - 0.5 + ax, (q[1] + 0.5) / ZOOM - 0.5 + ay) for q in p) for p in paths]
+
+
+def crisp(picture):
+    """縁のくっきりした、大きくない絵か。人物の写らない絵では手足の囲みが無いので、こういう絵は全体を拡大してなぞる
+    （生き物の足の指と目の輪が、元の大きさでは地面の線とつながった）。縁のぼけた場面を拡大すると、薄い形が抜け、縁が何重にもなった"""
+    from scipy import ndimage
+    from skimage.color import rgb2lab
+    if max(picture.size) > CRISP_LONGEST:
+        return False
+    lab = rgb2lab(np.asarray(picture))
+    return float(np.percentile(np.sqrt(sum(ndimage.gaussian_gradient_magnitude(lab[..., c], 0.7) ** 2 for c in range(3))), 95)) >= CRISP
+
+
+def enlarged(picture, scene):
+    """絵全体を拡大してなぞった (道, 主の線の数)"""
+    from atelier.ai import trace_lines
+    found, major = trace_lines.paths(trace_lines._enlarged(picture, ZOOM), figure=False, scale=ZOOM, scene=scene)
+    found = _back(found)
+    kept = [_length(p) >= LEAST for p in found]
+    return [p for p, k in zip(found, kept) if k], sum(kept[:major])
+
+
+def _sides(lab, path):
+    """道の点ごとの、(両脇より暗い差, 両脇の色の差)"""
+    from scipy import ndimage
+    q = np.asarray(path, float)[:, :2]
+    t = np.gradient(ndimage.gaussian_filter1d(q, 2, axis=0, mode="nearest"), axis=0)
+    n = np.stack([-t[:, 1], t[:, 0]], 1) / np.maximum(np.hypot(*t.T), 1e-6)[:, None]
+
+    def at(r, channels=(0, 1, 2)):
+        z = q + r * n
+        return np.stack([ndimage.map_coordinates(lab[..., c], [z[:, 1], z[:, 0]], order=1, mode="nearest") for c in channels], 1)
+    a, b = at(3.0), at(-3.0)
+    middle = np.min([at(r, (0,))[:, 0] for r in (-1, -0.5, 0, 0.5, 1)], axis=0)
+    dark, step = np.minimum(a[:, 0], b[:, 0]) - middle, np.linalg.norm(a - b, axis=1)
+    return ndimage.median_filter(dark, 7, mode="nearest"), ndimage.median_filter(step, 7, mode="nearest")
+
+
+def _without_shine(inner, picture, group):
+    """光と照りの縁をなぞった道を外す。線は、両脇より暗い筋か、物の境。照りの縁はどちらでもなく、塗りの工程が描く。
+    肌の中の弱い色の段はどの長さでも、ほかの物の中では短い切れ端だけを外す"""
+    from scipy import ndimage
+    from skimage.color import rgb2lab
+    from atelier.ai import trace_lines
+    lab = ndimage.gaussian_filter(rgb2lab(np.asarray(picture)), (0.6, 0.6, 0)).astype(np.float32)
+    inside = ndimage.binary_erosion(skin_of(picture, group), iterations=3)
+    scrap = SCRAP * min(min(b[2] - b[0], b[3] - b[1]) for b in group)
+    out = []
+    for run, a, b in inner:
+        dense = [tuple(q[:2]) for q in trace_lines._dense(run)]
+        if len(dense) < 3:
+            continue
+        dark, step = _sides(lab, dense)
+        faint = (dark < VALLEY) & (step < STEP)
+        at = np.clip(np.rint(np.asarray(dense)).astype(int), 0, (picture.width - 1, picture.height - 1))
+        in_skin = inside[at[:, 1], at[:, 0]].mean() > 0.5
+        if faint.mean() > 0.5 and (in_skin or _length(run) < scrap):
+            continue
+        out.append((run, a, b))
+    return out
+
+
+def _closed_skin(inner, picture, group):
+    """肌の縁の上で切れている線の端どうしをつなぐ。壁と肌の明るさが近い指の股で、輪郭が切れた。
+    つなぐのは、間がずっと肌の縁の上にある組だけ"""
+    from skimage.graph import route_through_array
+    from scipy import ndimage
+    # 節の線と爪で割れた肌を埋め、外の輪郭だけを見る（節の線の端どうしをつなぐと、手の甲に稲妻の形が出た）
+    skin = ndimage.binary_fill_holes(ndimage.binary_closing(skin_of(picture, group), iterations=3))
+    edge = ndimage.binary_dilation(skin) & ~ndimage.binary_erosion(skin)
+    away = ndimage.distance_transform_edt(~edge) if edge.any() else None
+    if away is None:
+        return inner
+    reach = JOIN * min(min(b[2] - b[0], b[3] - b[1]) for b in group)
+    inner = [[run, a, b] for run, a, b in inner]
+    w, h = picture.size
+
+    def cell(q):
+        return min(h - 1, max(0, round(q[1]))), min(w - 1, max(0, round(q[0])))
+    ends = [(i, e) for i, (_r, a, b) in enumerate(inner) for e, cut in ((0, a), (-1, b)) if not cut and away[cell(inner[i][0][e])] <= 3]
+    pairs = sorted((math.dist(inner[i][0][e][:2], inner[j][0][f][:2]), i, e, j, f) for n, (i, e) in enumerate(ends) for j, f in ends[n + 1:] if i != j)
+    used, extra = set(), []
+    for far, i, e, j, f in pairs:
+        if far > reach:
+            break
+        if (i, e) in used or (j, f) in used or far < 1:
+            continue
+        p, q = cell(inner[i][0][e]), cell(inner[j][0][f])
+        y0, x0 = max(0, min(p[0], q[0]) - 12), max(0, min(p[1], q[1]) - 12)
+        near = away[y0:max(p[0], q[0]) + 13, x0:max(p[1], q[1]) + 13]
+        route, _cost = route_through_array(0.1 + near ** 2, (p[0] - y0, p[1] - x0), (q[0] - y0, q[1] - x0), geometric=True)
+        route = np.asarray(route)
+        if near[route[:, 0], route[:, 1]].max() > 3 or len(route) > 1.6 * far + 4:
+            continue
+        way = ndimage.gaussian_filter1d(route[:, ::-1].astype(float) + (x0, y0), 1.5, axis=0, mode="nearest")
+        way = [tuple(inner[i][0][e][:2])] + [tuple(v) for v in way[1:-1]] + [tuple(inner[j][0][f][:2])]
+        used |= {(i, e), (j, f)}
+        extra.append([type(inner[i][0])(way), False, False])
+    return inner + extra
 
 
 def fit_limbs(strokes, boxes, tool=None):
@@ -120,6 +248,19 @@ def without_nose_light(paths, major, picture, points):
                 out.append(type(p)(stroke_shapes.rdp([tuple(v) for v in q[run]], 0.3)))
                 count += i < major
     return out, count
+
+
+def eye_boxes(boxes, eyes):
+    """目を大きくしてなぞる囲み boxes（左の目、右の目、口）の横を、測れた目の幅に縮める。
+    囲みは目の間の割合で決まるので、顔の端に近い目では横の耳まで入り、耳が黒い切れ端になった"""
+    if len(boxes) != 3 or not eyes or len(eyes) != 2:
+        return boxes
+    out = []
+    for box, eye in zip(boxes, sorted(eyes, key=lambda e: e["iris"][0])):
+        x0, _y0, x1, _y1 = eye["box"]
+        more = 0.1 * (x1 - x0)
+        out.append((max(box[0], x0 - more), box[1], min(box[2], x1 + more), box[3]) if x0 < box[2] and box[0] < x1 else box)
+    return out + [boxes[2]]
 
 
 def whole_eyes(eyes, picture):
@@ -214,6 +355,17 @@ def limb_edges(picture, boxes):
     """手・足の肌と、すぐ外の物の境の画素（真偽の配列）。壁と肌の色が近いと、指の輪郭を色の境と読んで薄い灰色で引いた。
     部位分けがあれば border_lines が自分で見分けるので、これは部位分けの読めない絵だけに渡す"""
     from scipy import ndimage
+    out = np.zeros((picture.height, picture.width), bool)
+    for box in boxes or ():
+        x0, y0, x1, y1 = box
+        skin = skin_of(picture, [box])[y0:y1, x0:x1]
+        out[y0:y1, x0:x1] |= ndimage.binary_dilation(skin, iterations=3) & ~ndimage.binary_erosion(skin, iterations=3, border_value=1)
+    return out
+
+
+def skin_of(picture, boxes):
+    """囲みごとの、真ん中に多く縁に少ない色の塊（手・足の肌。靴なら靴）の画素（真偽の配列）"""
+    from scipy import ndimage
     from scipy.cluster.vq import kmeans2
     from skimage.color import rgb2lab
     out = np.zeros((picture.height, picture.width), bool)
@@ -238,7 +390,7 @@ def limb_edges(picture, boxes):
         parts, _n = ndimage.label(skin)
         ids = np.unique(parts[away < 0.22])
         skin = np.isin(parts, ids[ids > 0])
-        out[y0:y1, x0:x1] |= ndimage.binary_dilation(skin, iterations=3) & ~ndimage.binary_erosion(skin, iterations=3, border_value=1)
+        out[y0:y1, x0:x1] |= skin
     return out
 
 
