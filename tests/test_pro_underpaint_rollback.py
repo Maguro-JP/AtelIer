@@ -1,6 +1,6 @@
-"""Rejected Pro pigment must not replace the accepted ink while Pro returns to the underpaint.
+"""崩れた下塗りの色を最後の絵に残さず、線だけの絵へも戻さないこと。
 
-崩れた下塗りは採らずに採用済みの清書へ戻し、下塗りの中で崩れの所を直してから先へ進む（保留にも、回数での打ち切りにもしない。B-396）"""
+前は崩れた下塗りを捨てて採用済みの清書へ戻し、線だけの絵を見せてから塗り直した（B-830）。今は元の絵の色で上から塗り重ねる"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -16,13 +16,13 @@ from tests import pro_stop
 
 
 class ProUnderpaintRollbackTest(unittest.TestCase):
-    def test_rejected_shape_keeps_last_accepted_ink(self):
-        self.check_rollback("shape_back")
+    def test_a_lost_object_is_painted_over_not_rolled_back_to_ink(self):
+        self.check_painted_over("shape_back")
 
-    def test_rejected_line_loss_keeps_last_accepted_ink(self):
-        self.check_rollback("line_back")
+    def test_lost_lines_are_put_back_without_rolling_back_to_ink(self):
+        self.check_painted_over("line_back")
 
-    def check_rollback(self, marker):
+    def check_painted_over(self, marker):
         bad = (189, 77, 185)
         checked_ink = []
 
@@ -55,15 +55,14 @@ class ProUnderpaintRollbackTest(unittest.TestCase):
                              0.0 if marker == "line_back" and corrupted(current) else 1.0):
             got = pro_stop.draw(Rec(), "red apple, cel shading", 7, (64, 96), Path(d) / "stage",
                                 checks=Checks, prefer_quality=True, pause_key="underpaint-rejected", confirm=confirm)
-            rejected = [r for r in got["history"] if r["phase"] == "下塗り" and marker in r]
-            self.assertGreaterEqual(len(rejected), 1)
-            self.assertGreaterEqual(got["backs"], 1)
+            self.assertEqual(got["backs"], 0)
             self.assertEqual(len(checked_ink), 1)
-            for row in rejected:
-                # 採らなかった下塗りの代わりに置いた絵は、採用済みの清書そのもの
-                self.assertEqual(Image.open(row["image"]).convert("RGB").tobytes(),
-                                 checked_ink[0].convert("RGB").tobytes())
-            # 下塗りの中で崩れの所を直してから先へ進む（崩れた色は最後の絵に残らない）
+            painted = [r for r in got["history"] if r["phase"] == "下塗り" and r.get("image")]
+            self.assertTrue(painted)
+            for row in painted:   # 下塗りの記録の絵は、線だけの絵ではない
+                self.assertNotIn("shape_back", row)
+                self.assertNotIn("line_back", row)
+                self.assertNotEqual(Image.open(row["image"]).convert("RGB").tobytes(), checked_ink[0].convert("RGB").tobytes())
             self.assertTrue(any(s["name"].startswith("影／") and s["status"] == "done" for s in got["plan"]), got["plan"][-3:])
             self.assertFalse(corrupted(got["image"].convert("RGB")))
 

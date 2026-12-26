@@ -263,7 +263,7 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertIsNone(w.thread, "回の進みが 120 秒止まった")
         return log
 
-    def assert_finished_without_repeating(self, log, allow_redo=False):
+    def assert_finished_without_repeating(self, log):
         rounds = [m for m in log if "から直しの工程を足して続けます" in m]
         stalled = [m for m in log if "進みが止まったので" in m]
         unfinished = [m for m in log if "途中の絵として保存します" in m]
@@ -271,10 +271,6 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertEqual(unfinished, [], "検品を通らないまま途中の絵として描き終えた")
         self.assertIn("描きました", self.said, self.said)
         # 同じ直しを同じ崩れで 2 回出さない（直しが崩れを消せていれば、同じ崩れの直しは 1 回で済む）
-        if allow_redo:
-            # 見張りが出力を捨てて工程へ戻ったときは、戻った工程で同じ直しをもう 1 回だけ掛けてよい（捨てた出力の直しは残らない）
-            cut = max((k for k, m in enumerate(log) if "新しく出たので" in m), default=-1)
-            log = log[cut + 1:]
         mends = [re.sub(r"^工程 \d+/\d+", "", m) for m in log if re.match(r"工程 \d+/\d+「[^」]*／直す", m)]
         repeated = sorted({m for m in mends if mends.count(m) > 1})
         self.assertEqual(repeated, [], f"同じ直しを同じ崩れで繰り返した（仕上げへ戻った回 {len(rounds)}）")
@@ -306,21 +302,20 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertLessEqual(len(thrown), 1, thrown)
         self.assert_finished_without_repeating(log)
 
+    def assert_never_goes_back(self, log):
+        """塗り以降は、崩れた出力を捨てて前の絵へ戻さず、上から塗り重ねて直す（B-830、B-831）"""
+        back = ("新しく出たので", "入り口の絵へ戻しました", "へ戻り、")
+        self.assertEqual([], [m for m in log if any(b in m for b in back)])
+
     def test_pro_finish_mends_a_broken_hand_that_the_check_reports(self):
-        """仕上げの検品が手の崩れを出したら、手の囲みの中を手本（土台）へ戻す直しが実際に動き、測り直した検品が崩れを外す。
-        直しは 1 回で、囲みの中の土台との差を崩れの境の下まで下げる（B-412 で足した直す手を、検品の出す崩れで動かす）"""
+        """仕上げの手本合わせが手を崩したら、手の囲みの中を元の絵の色で 1 回塗り重ね、測り直した検品が崩れを外す"""
         hands = []
         log = self.run_pro(hands=hands)
         self.assert_finished_without_repeating(log)
+        self.assert_never_goes_back(log)
         checks = [h[1] for h in hands if h[0] == "check" and h[1] is not None]
-        # 仕上げで手を崩した後の直しだけを数える（下塗りの出口の見張りが手の囲みを戻すのは、別の工程の直し）
-        smeared_at = next(k for k, h in enumerate(hands) if h[0] == "smear")
-        fixes = [h for h in hands[smeared_at:] if h[0] == "fix" and h[3]]
         self.assertTrue(any(g > HAND_GAP for g in checks), f"検品が手の崩れを 1 度も出していない: {checks}")
-        self.assertEqual(len(fixes), 1, fixes)
-        _fix, before, after, _n = fixes[0]
-        self.assertGreater(before, HAND_GAP)
-        self.assertLessEqual(after, HAND_GAP)
+        self.assertEqual(1, len([m for m in log if "「仕上げ」" in m and "塗り重ねました" in m]), log[-20:])
         self.assertLessEqual(checks[-1], HAND_GAP, f"直したあとの検品にまだ手の崩れが出ている: {checks}")
 
     def test_pro_finish_does_not_redo_a_fix_that_broke_a_hand(self):
@@ -335,38 +330,23 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertEqual(len([f for f in fixes if f[2]]), 1, fixes)
         self.assert_finished_without_repeating(log)
 
-    def test_pro_finish_keeps_lines_the_guard_saw_lost_in_a_thrown_output(self):
-        """囲めない形・数の崩れ（物の重複）で形・数の見張りが仕上げの出力を捨てたとき、その出力で消えていた線も直しの側へ渡し、
-        戻った仕上げの同じ直しでは、その線を残して直す（keep_guarded_lines が窓の経路で働く）。線の見張りはもう捨てない"""
+    def test_pro_finish_with_lost_lines_and_a_duplicate_is_not_thrown_away(self):
+        """仕上げに囲めない崩れ（物の重複）と線の薄れが一緒に出ても、仕上げの出力を捨てて戻らず、その場で直して描き終わる"""
         log = self.run_pro(one_ear=True, fixes=[], lighten=True, duplicate=True)
-        self.assertTrue(any("形・数の崩れが新しく出たので" in m for m in log), "物の重複で仕上げが捨てられていない")
-        self.assertTrue(any("前の絵の線と形を残します" in m for m in log), "戻った仕上げの直しで、捨てた理由の線が当たっていない")
-        self.assertFalse(any("線画の線が消えたので" in m for m in log))
-        self.assertFalse(any("線画の線が消えた所" in m for m in log), "線を残さずに直し、出口で戻すことになった")
-        self.assert_finished_without_repeating(log, allow_redo=True)
-
-    def test_pro_shape_guard_puts_back_only_the_broken_hand_and_keeps_the_stage(self):
-        """細部の筆が手の囲みを小さく崩したとき、出口の形・数の見張りは、捨てる理由（新しく崩れた手の囲み）だけを工程の入り口の絵へ
-        戻して測り直し、1 回で通して細部の出力を採る（窓の経路で通す）。前は囲みの縁の 1 画素の輪を半分しか戻さず（差 13.5 → 4.8）、
-        細部の出力を捨てて細部へ戻った"""
-        hands = []
-        log = self.run_pro(hands=hands, smear="detail")
-        self.assertTrue(any(h[0] == "smear" for h in hands), "細部の筆が手を崩していない（試験の組み立て）")
-        self.assertFalse(any("「細部」で形・数の崩れが新しく出たので" in m for m in log))
-        self.assertTrue(any("「細部」で新しく崩れた所" in m and "入り口の絵へ戻しました" in m for m in log), log[-20:])
+        self.assertTrue(any("塗り重ねました" in m for m in log), "物の重複を塗り重ねていない")
+        self.assert_never_goes_back(log)
         self.assert_finished_without_repeating(log)
 
-    def test_pro_redone_stage_keeps_the_hand_box_the_shape_guard_threw_away(self):
-        """囲めない崩れ（物の重複）と手の崩れが同じ細部の出力に出て、形・数の見張りが出力を捨てたとき、捨てた手の囲みを覚えて
-        戻った細部の筆に当て、同じ囲みを崩さない（窓の経路で通す）。戻った細部の出口では、もう手の囲みを戻さずに通る"""
-        hands = []
-        log = self.run_pro(hands=hands, smear="detail", duplicate=True)
-        thrown = [k for k, m in enumerate(log) if "「細部」で形・数の崩れが新しく出たので" in m]
-        self.assertEqual(len(thrown), 1, [log[k] for k in thrown])
-        after = log[thrown[0] + 1:]
-        self.assertTrue(any("「細部」の出口の見張りが前に捨てた所" in m for m in after), after[:20])
-        self.assertFalse(any("「細部」で新しく崩れた所" in m for m in after), "戻った細部の筆に、捨てた囲みが当たっていない")
-        self.assert_finished_without_repeating(log, allow_redo=True)
+    def test_pro_detail_that_breaks_a_hand_is_painted_over_in_the_same_stage(self):
+        """細部の筆が手の囲みを崩したとき（囲めない崩れが一緒に出た回も）、細部の出力を捨てず、描き直しもせず、その場で塗り重ねて採る"""
+        for duplicate in (False, True):
+            with self.subTest(duplicate=duplicate):
+                hands = []
+                log = self.run_pro(hands=hands, smear="detail", duplicate=duplicate)
+                self.assertEqual(1, len([h for h in hands if h[0] == "smear"]), "細部の筆を描き直した（または崩していない）")
+                self.assertTrue(any("「細部」" in m and "塗り重ねました" in m for m in log), log[-20:])
+                self.assert_never_goes_back(log)
+                self.assert_finished_without_repeating(log)
 
 
 class FinishToolsTest(unittest.TestCase):

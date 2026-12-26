@@ -1,12 +1,8 @@
-"""Pro の色の工程で見つけた手・足・顔の崩れ（6 本指の手など）を、その工程の中で囲みだけ描き直して直す（B-456）。
+"""Pro で見つけた手・足・顔の崩れ（6 本指の手など）を、塗る前の元の絵と線の絵で、囲みだけ描き直して直す（B-456、B-830）。
 
-前はパーツをアタリと仕上げでしか直さず、Pro のアタリには模型の描き直しが無く、仕上げの直しは囲みを土台の画素へ戻すだけだった。
-土台からある 6 本指の手は、清書から仕上げまで「確かめるだけ」で通り、最後に残った崩れになった（hires-bench の上げた手。
-本物の検品は下塗りの手本で「指が多い（親指の外に 5 本。4 本のはず）」を返していた）。
-
-偽の検品は、色の絵の手に 6 本指を返し、手の囲みが描き直されたら通す。確かめること:
-- 下塗りの確かめで手の崩れを見つけ、その工程の中で模型の囲みの描き直しを呼ぶ
-- 描き直したあと、同じ工程の確かめ直しで崩れが消え、残った崩れに手が無い
+土台からある 6 本指の手は、前は清書から仕上げまで「確かめるだけ」で通った。確かめること:
+- 元の絵と線の絵の手の崩れは、塗り始める前に模型の囲みの描き直しで直す
+- 塗り始めてからは手を描き直さず、直しきれなかった崩れは残った崩れとして出す
 """
 import os
 import sys
@@ -31,7 +27,7 @@ from tests.test_phases import CLEAN_HAND, HAND  # noqa: E402
 
 
 class ProPartsInStageTest(unittest.TestCase):
-    def test_six_finger_hand_is_redrawn_in_the_underpaint(self):
+    def test_six_finger_hand_of_the_source_is_not_redrawn_after_the_colors_start(self):
         state = {"fixed": False, "calls": 0}   # アタリの直し（FIXES の全部の強さ）では直らず、後の工程まで残った手
 
         class Painter(Rec):
@@ -53,10 +49,10 @@ class ProPartsInStageTest(unittest.TestCase):
             painter = Painter()
             got = pro_stop.draw(painter, "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
                                 prefer_quality=True, pause_key="parts-in-stage", say=said.append)
-        self.assertTrue(state["fixed"], [s for s in said if "手" in s and not s.startswith("工程 ")])
-        self.assertTrue(any(s.startswith("「下塗り／確かめ直す 手」") and "崩れは見つかりませんでした" in s for s in said),
-                        [s for s in said if "下塗り" in s and "手" in s])
-        self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
+        # 形の直しは塗る前の元の絵で終える。塗り始めてから模型で描き直すと、別の形の手になる（B-830）。崩れは隠さずに残った崩れへ出す
+        self.assertFalse(state["fixed"], [s for s in said if "手" in s and not s.startswith("工程 ")])
+        self.assertLessEqual(state["calls"], len(FIXES))
+        self.assertEqual(1, len([f for f in got.get("left") or [] if "指が 6 本" in str(f)]), got.get("left"))
 
     def test_six_finger_hand_in_the_line_art_is_redrawn_in_the_line_stage(self):
         """線画・清書の線の絵の手も数える（B-456 の残り）。前は線の工程の項目に手が無く、線の絵の 6 本指は確かめるだけで通った"""
