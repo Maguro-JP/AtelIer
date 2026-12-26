@@ -73,6 +73,7 @@ class StagesWindow(QDialog):
         self._turn = 0                 # 止めたあとに届いた古い結果を捨てるための番号
         self._stop = threading.Event()
         self._worker = None
+        self._last = None              # 最後に始めたスレッド。止めた後も、次の区切りまで動いている
         self._doing, self._since = "", 0.0   # 今している事と、始めた時刻
         self.tick = QTimer(self)
         self.tick.setInterval(1000)
@@ -141,7 +142,7 @@ class StagesWindow(QDialog):
         picture.thumbnail((LONGEST, LONGEST), Image.LANCZOS)
         self._turn += 1
         self._stop = threading.Event()
-        self._worker = threading.Thread(target=self._make, args=(self._turn, picture, self._stop), daemon=True)
+        self._worker = self._last = threading.Thread(target=self._make, args=(self._turn, picture, self._stop, self._last), daemon=True)
         self._clear()   # 前の絵の工程を、今の絵の物と読み違えないように片づける
         self._doing, self._since = "絵の中の人物と手足を読んでいます", time.monotonic()
         self._tell()
@@ -149,13 +150,16 @@ class StagesWindow(QDialog):
         self._worker.start()
         self._buttons()
 
-    def _make(self, turn, picture, stopped):
+    def _make(self, turn, picture, stopped, before):
         def stop():
             if stopped.is_set():
                 raise _Stopped
         try:
             from atelier.dev.pro_flow import read_parts, stages
-            parts = read_parts.read(picture)
+            if before is not None:   # 止めた絵の計算と並べて回すと、どちらも遅くなる
+                before.join()
+            stop()
+            parts = read_parts.read(picture, stop, lambda what: self.bridge.step.emit(turn, f"絵の中の{what}を読んでいます"))
             stop()
             got = stages.build(picture, points=parts.points, labels=parts.labels, boxes=parts.boxes,
                                person=bool(parts.person), stop=stop,
@@ -171,7 +175,7 @@ class StagesWindow(QDialog):
         if turn == self._turn:
             from atelier.ai import pro_design
             names = [p.name for p in pro_design.PHASES]
-            self._doing = f"{name}を作っています（{names.index(name) + 1}／{len(names)}）"
+            self._doing = f"{name}を作っています（{names.index(name) + 1}／{len(names)}）" if name in names else name
             self._tell()
 
     def _tell(self):

@@ -24,15 +24,21 @@ class Parts:
     person: bool | None = None                    # 人物の絵か。None は、体の点の模型が無くて確かめられなかった
 
 
-def read(picture) -> Parts:
+def read(picture, stop=lambda: None, say=lambda _what: None) -> Parts:
+    """stop は区切りごとに呼ぶ。例外を出すと、そこで読むのをやめる。say には、読み始める物の名前を渡す"""
     from atelier.ai import plus_pipeline
     from atelier.dev.pro_flow import find_eyes
     base = picture.convert("RGB")
-    points = _tried(_points, base)
-    got = Parts(points=points or {}, labels=_tried(_labels, base))
+
+    def search(image):   # 目を探すのは長くかかるので、途中でも止められるようにする
+        return find_eyes.find(image, stop)
+    say("人物の体")
+    points = _tried(_points, base, stop)
+    got = Parts(points=points or {}, labels=_tried(_labels, base, stop))
     seen = bool(got.points) or plus_pipeline.figure_seen(base)
     if not got.points:   # 目だけでも場所が分かれば、目と口の線は引ける
-        got.points = _tried(_eyes if seen else find_eyes.find, base) or {}
+        say("顔の目")
+        got.points = _tried(_eyes if seen else search, base, stop) or {}
         seen = seen or bool(got.points)
     got.person = True if seen else None if points is None else False
     if got.person is False:
@@ -40,7 +46,8 @@ def read(picture) -> Parts:
     if got.person is None:
         got.lacking.append("人物の絵なら、アタリの骨組みと、目・口・手・足の細かい線")
         return got
-    hands = _tried(_hands, base) or []
+    say("手と足")
+    hands = _tried(_hands, base, stop) or []
     got.boxes = boxes_from(got.points, base.size, hands)
     whole = "left_shoulder" in got.points or "right_shoulder" in got.points
     if not whole:
@@ -52,10 +59,12 @@ def read(picture) -> Parts:
     return got
 
 
-def _tried(measure, base):
+def _tried(measure, base, stop):
+    stop()
     try:
         return measure(base)
     except Exception:   # noqa: BLE001  測れなくても絵は作れる。訳は記録に残し、欠ける物は lacking で画面に出す
+        stop()   # 止めたための例外は、読めなかったこととして扱わない
         logging.getLogger(__name__).warning("%s を読めませんでした", measure.__name__, exc_info=True)
         return None
 

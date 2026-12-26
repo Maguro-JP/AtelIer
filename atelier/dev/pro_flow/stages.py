@@ -114,7 +114,7 @@ def _lines(base, points, labels, person, scene, boxes, stop):
 
     stop()
     limbs = [b for b in boxes or () if not _on_face(b, points)] if person else []   # 顔の線は trace_lines.closer が受け持つ
-    paths, major, hair, eyes, close = _traced(base, points, labels, person, scene, limbs)
+    paths, major, hair, eyes, close = _traced(base, points, labels, person, scene, limbs, stop)
     edges = fine_lines.limb_edges(base, limbs) if person and labels is None else None
     pen = scene_strokes.ink(base, paths, "pen", major_count=major, hair=hair, eyes=eyes, even=True, close=close)
     pen = scene_strokes.fit_close(border_lines.soften(base, pen, size, split=False, keep=edges), close, None)
@@ -137,27 +137,36 @@ def _lines(base, points, labels, person, scene, boxes, stop):
     yield pro_layers.line_layer(_render(ink, size)), ink
 
 
-def _traced(base, points, labels, person, scene, limbs):
+def _traced(base, points, labels, person, scene, limbs, stop):
     """線画と清書が同じ形で引く道。前髪・小さい目と口・道が落とした短い線まで、渡す前にそろえる"""
     from atelier.ai import trace_lines
     if not person:
         from atelier.dev.pro_flow import fine_lines
-        if fine_lines.crisp(base):
-            return *fine_lines.enlarged(base, scene), None, None, None
         paths, major = trace_lines.paths(base, figure=False, scene=scene)
-        return list(paths) + trace_lines.missed(base, paths, scene=scene), major, None, None, None
+        paths = list(paths) + trace_lines.missed(base, paths, scene=scene)
+        stop()
+        if fine_lines.crisp(base):
+            paths, major = fine_lines.enlarged(base, scene, paths, major)
+        return paths, major, None, None, None
     from atelier.ai import focus_lines
     from atelier.dev.pro_flow import fine_lines
     from atelier.person import bangs_lines, eye_fit, eye_strokes, hair_strokes
     paths, major = trace_lines.paths(base)
+    stop()
     trace_lines.drawn_truth(base)   # 線の元は最後に測った 1 枚だけが残る。拡大した切り出しを測る前に、後で missed が使う物を測っておく
     # 体の点があれば、点の所の瞳に形を当てはめた物を先に使う（色だけで探すと、小さい顔の目の片方を細い影と読んで丸を落とした）
     eyes = fine_lines.whole_eyes(eye_fit.measure(base, points) or eye_strokes.find(base, labels=labels), base)
-    paths, major = trace_lines.closer(base, paths, major, fine_lines.eye_boxes(trace_lines.closer_boxes(points, base.size), eyes))
+    stop()
+    near = fine_lines.eye_boxes(trace_lines.closer_boxes(points, base.size), eyes)
+    paths, major = trace_lines.closer(base, paths, major, near)
+    if len(near) == 3:
+        paths = fine_lines.thin_rings(paths, near[-1])
     paths = list(paths) + trace_lines.missed(base, paths)
+    stop()
     paths, major = bangs_lines.place(base, paths, major, points, eyes, base.size)
     paths, major = focus_lines.sharp(base, paths, major, base.size)
     paths, major = fine_lines.without_nose_light(paths, major, base, points)
+    stop()
     paths, major = fine_lines.limbs(paths, major, base, limbs)
     return paths, major, hair_strokes.mask(base, base.size, labels=labels), eyes, trace_lines.close_up(points, eyes, base.size, base.size)
 

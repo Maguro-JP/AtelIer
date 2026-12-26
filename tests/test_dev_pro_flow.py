@@ -111,6 +111,52 @@ class Stages(unittest.TestCase):
             sides = [q for q in spots if min(abs(q[0] - left), abs(q[0] - right)) < 4 and 135 < q[1] < 205]
             self.assertGreater(len(sides), 100, k)
 
+    def test_a_line_passing_by_the_hand_is_not_broken(self):
+        """手足の囲みを通り抜ける、手足でない線（床に落ちた影の縁）は、元の大きさで続けて読めていれば切らずに残す"""
+        from atelier.ai import trace_lines
+        from atelier.dev.pro_flow import fine_lines
+        big = Image.new("RGB", (1600, 1600), (188, 180, 178))
+        draw = ImageDraw.Draw(big)
+        draw.rectangle((0, 960, 1600, 1600), fill=(168, 160, 160))
+        draw.rounded_rectangle((560, 460, 680, 900), 60, fill=(246, 206, 190), outline=(120, 60, 50), width=8)
+        base = big.resize((400, 400), Image.LANCZOS)
+        line = [(40.0, 239.5), (360.0, 239.5)]
+        with mock.patch.object(fine_lines, "_enlarged_paths", return_value=[   # 拡大した道では、影の縁が途中で切れている
+                [(140.0, 120.0), (140.0, 220.0)], [(100.0, 239.5), (150.0, 239.5)], [(190.0, 239.5), (290.0, 239.5)]]):
+            paths, _major = fine_lines.limbs([line], 1, base, [(110, 100, 270, 260)])
+        along = [[q for q in trace_lines._dense(p) if abs(q[1] - 239.5) < 2] for p in paths]
+        self.assertGreater(max(len(run) for run in along), 300)
+        self.assertLess(sum(len(run) for run in along), 340)   # 同じ所を 2 本で引かない
+
+    def test_stop_ends_the_reading_of_the_person(self):
+        """止めるを押すと、人物と手足を読む途中でも終わる。読めなかった絵として先へ進まない"""
+        from atelier.dev.pro_flow import read_parts
+
+        class Stopped(Exception):
+            pass
+        calls = []
+
+        def stop():
+            calls.append(1)
+            if len(calls) > 3:
+                raise Stopped
+        with mock.patch.object(read_parts, "_points", return_value=None), mock.patch.object(read_parts, "_labels", return_value=None), \
+                mock.patch("atelier.dev.pro_flow.find_eyes.find", side_effect=lambda _p, s: [s() for _ in range(9)]):
+            with self.assertRaises(Stopped):
+                read_parts.read(picture(), stop)
+
+    def test_a_whole_iris_ring_is_closed(self):
+        """上まぶたに掛からない瞳の輪は、始めと終わりがつながる（1 こま分あいて、瞳の下が切れて見えた）"""
+        import math
+        from atelier.dev.pro_flow import fine_lines
+        ring = [(50 + 20 * math.cos(a), 50 + 22 * math.sin(a), 0.45 if k in (0, 47) else 1.0)
+                for k, a in enumerate(math.pi / 2 + 2 * math.pi * k / 48 for k in range(1, 49))]
+        stroke = {"tool": "gpen", "color": (22, 22, 25), "width": 3.0, "what": "目・瞳", "points": ring}
+        eye = {"iris": (50.0, 50.0, 20.0, 22.0)}
+        got = fine_lines.with_pupils([stroke], [eye], Image.new("RGB", (100, 100), "white"))[0]["points"]
+        self.assertEqual(got[0][:2], got[-1][:2])
+        self.assertEqual({q[2] for q in got}, {1.0})   # つなぎ目だけ細くならない
+
     def test_unread_person_is_not_told_as_no_person(self):
         """体の点の模型が無く、目も読めない絵は、人物が写らない絵と決めずに、欠けるかもしれない物を伝える"""
         from atelier.dev.pro_flow import read_parts
