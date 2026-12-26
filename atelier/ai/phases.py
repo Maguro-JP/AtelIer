@@ -1045,8 +1045,9 @@ def _face_bad(res: dict) -> list[str]:
 def _with_pupils(eyes, again):
     """eyes（顔の点から測った目）に瞳孔の縁が無ければ、again()（体の点から測り直した目）に両目ともあるときだけ、そちらを使う。
     瞳の幅が 1 画素違うだけで瞳孔が読めたり読めなかったりし、点を替えただけで瞳の中が空の輪になった"""
-    if not eyes or all(e.get("pupil_ring") is not None for e in eyes) or any("sparks" not in e for e in eyes):
-        return eyes   # sparks の無い目は、瞳の中を見るには小さすぎる（測り直しても同じ）
+    if not eyes or all(e.get("pupil_ring") is not None for e in eyes) or any(
+            "sparks" not in e or e.get("shade") for e in eyes):
+        return eyes   # sparks の無い目は、瞳の中を見るには小さすぎる。shade のある目は、中を黒く塗るので空の輪にならない
     other = again()
     if not other or len(other) != len(eyes) or any(e.get("pupil_ring") is None for e in other):
         return eyes

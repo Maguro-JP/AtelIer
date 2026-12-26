@@ -368,6 +368,7 @@ CARRY_ALONE = 0.02    # ほかの線に届かない続きは、これより長�
 CARRY_NEAR = 2.5      # ほかの線からこの画素の内に来たら、そこへ届いたとみて止める（並んで走る 2 本目にしない。私の推測）
 CARRY_ROUND = 36      # 自分の線でも、端から道のりでこれ（画素）より離れた所へ戻ったら、輪が閉じたとみて止める（私の推測）
 CARRY_SOFT = 0.015    # ぼけた縁・淡い縁の上を、ほかの線に届くまで延ばす長さの上限（割合、短い辺。私の推測）
+ROUND_BACK = 0.75     # 両端の間が、道のりのこれ倍より近い線を、回り込む線とみる（私の推測）
 CARRY_BEND = 0.25     # 1 画素ごとに、続きの向きへ寄せる割合（私の推測）
 CARRY_TURN, CARRY_TURN_RUN = 0.77, 10   # 人の絵で、この長さ（画素）の内に向きがこれ（cos、40 度）より曲がる続きは、照りや髪の隙間の先を回り込む所なので、曲がる前で止める（私の推測）
 
@@ -572,12 +573,13 @@ def _carry_on(reference, lines, scene=False):
     if found:
         from atelier.ai import focus_lines
         # ぼけた色の移り変わり（玉ぼけ、日だまりの縁、床の影、布の照り）は、続いていても物の線にならない。くっきりした縁の先の、
-        # ほかの線まであと少しの所だけは、柔らかくても届かせる。人の外では、淡い縁（木漏れ日、壁と床の影）の先へも延ばさない
+        # ほかの線まであと少しの所か、まっすぐ届く所（巾木の上の縁）だけは、柔らかくても届かせる。人の外では、淡い縁（木漏れ日、壁と床の影）の先へも延ばさない
         known, ahead = focus_lines.widths(reference, lines), focus_lines.widths(reference, [f[2] for f in found])
         near = CARRY_SOFT * unit
         room = _rooms(reference, [f[2] for f in found]) if not scene else [False] * len(found)
         found = [f for f, g, out_ in zip(found, ahead, room) if not (
-            focus_lines.blurred(known[f[0]], known) or (focus_lines.blurred(g, known) and (not f[3] or len(f[2]) > near))
+            focus_lines.blurred(known[f[0]], known) or (
+                focus_lines.blurred(g, known) and (not f[3] or (len(f[2]) > near and focus_lines._bow(f[2]) > focus_lines.STRAIGHT)))
             or (out_ and focus_lines.pale(g) and (not f[3] or len(f[2]) > near)))]
         if not scene:
             # ぼけた線（このあと focus_lines.sharp が外す）へはつながない。鼻筋の陰の境が、鼻の先の短い線と 1 本になって残った
@@ -599,7 +601,10 @@ def _carry_on(reference, lines, scene=False):
                 if i in closed:
                     continue
                 closed.add(i)
-            grown[i] = grown[i] + more if at_end else more[::-1] + grown[i]
+            longer = grown[i] + more if at_end else more[::-1] + grown[i]
+            if not scene and _rounds_light(reference, longer) and not _rooms(reference, [longer])[0]:
+                continue   # 人の外では、明るい窓の小窓のような物の縁も回り込む
+            grown[i] = longer
             lay(more[:-1] or more, i)
     return [type(line)(p) if type(line) is not list else p for line, p in zip(lines, grown)]
 
@@ -949,6 +954,8 @@ def unbroken(before, after, skip=()):
         for a, b in _runs(lost):
             if b - a < 2 or ((a == 0 or b == len(dense)) and not shut):
                 continue
+            if far[a:b].max() <= 2 * CLOSER_BESIDE < (b - a) / 4:
+                continue   # すぐ脇を、替えた線がずっと並んで走っている（同じ縁を 2 本にしない）
             run = dense[a:b]
             if any(((run >= s[:2]) & (run <= s[2:])).all(1).mean() > 0.5 for s in skip):
                 continue
@@ -2047,6 +2054,16 @@ def _lit_inside(reference, points):
         return bool(np.isin(at, GLOSSY).mean() > 0.8)
     light, red, yellow = got[3]
     return light >= GLOSS_LIGHT and min(red, yellow) > 0 and math.hypot(red, yellow) >= GLOSS_SKIN
+
+
+def _rounds_light(reference, points):
+    """ぐるりと回って、中が外と同じ色味で明るいだけの所（布や鎧の照り）を囲む線か。照りの縁の短い弧を延ばすと、胸の照りが
+    閉じた輪になり、付いた物の形に見えた"""
+    length = sum(math.dist(a[:2], b[:2]) for a, b in zip(points, points[1:]))
+    if len(points) < 3 or math.dist(points[0][:2], points[-1][:2]) > ROUND_BACK * length:
+        return False
+    got = _inside(reference, points)
+    return got is not None and got[0] <= -HOLE_DARK and _same_color(got[2], got[3])
 
 
 def _loop(points, length, unit):

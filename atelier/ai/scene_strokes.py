@@ -966,6 +966,25 @@ def _beside_eyes(whole, cut, eyes):
     return out
 
 
+def _rejoin(paths, major_count, runs):
+    """runs（切られた所）を、両側に残った線へつなぎ戻した (道, 主の線の数)。目の近くだけの短い線のままだと、目の線として外される"""
+    lines = [(i < major_count, path) for i, path in enumerate(paths)]
+    for run in runs:
+        joined, major, kind = [tuple(q[:2]) for q in run], False, list
+        for at_end in (False, True):
+            tip = joined[-1 if at_end else 0]
+            ends = [(math.dist(path[k][:2], tip), i, k) for i, (_, path) in enumerate(lines) for k in (0, -1)]
+            far, i, k = min(ends, default=(math.inf, 0, 0))
+            if far > 1.5:
+                continue
+            first, path = lines.pop(i)
+            major, kind = major or first, type(path) if type(path) is not list else kind
+            path = [tuple(q[:2]) for q in (path if (k == 0) == at_end else path[::-1])]
+            joined = joined + path[1:] if at_end else path[:-1] + joined
+        lines.append((major, kind(joined)))
+    return [p for m, p in lines if m] + [p for m, p in lines if not m], sum(m for m, _ in lines)
+
+
 def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None, even=False, close=None):
     """Trace the measured silhouettes with the app pen and explicit pressure.
     hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる。
@@ -977,8 +996,7 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
     if eyes:
         whole = paths
         paths, major_count = eye_strokes.cut_paths(paths, major_count, eyes, image.size)
-        beside = _beside_eyes(whole, paths, eyes)
-        paths, major_count = list(paths[:major_count]) + beside + list(paths[major_count:]), major_count + len(beside)
+        paths, major_count = _rejoin(paths, major_count, _beside_eyes(whole, paths, eyes))
     if tool == "gpen":
         return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes, light=light, reference=reference, close=close)
     is_hair, root = _hair_of(paths, hair)

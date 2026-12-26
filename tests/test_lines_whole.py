@@ -491,6 +491,8 @@ class PartsStayInTheirPlaceTest(unittest.TestCase):
         ends = [line[:20], line[30:]]
         self.assertEqual(reach([[q[::-1] for q in p] for p in ends + trace_lines.unbroken([line], ends)], 0, 200, 100), 1.0)
         self.assertEqual(trace_lines.unbroken([line], [line[:20]]), [])
+        beside = [(103.5, float(y)) for y in range(76, 125, 4)]   # 同じ縁を少し脇で引き直した線がある所へは、2 本目を足さない
+        self.assertEqual(trace_lines.unbroken([line], [*ends, beside]), [])
         self.assertEqual(trace_lines.unbroken([line], ends, [(80, 60, 120, 140)]), [])
 
     def test_a_whole_eye_is_not_swapped_for_scraps(self):
@@ -503,6 +505,37 @@ class PartsStayInTheirPlaceTest(unittest.TestCase):
         self.assertTrue(trace_lines._enough([lid], scraps + [lock], box, 100.0))
         self.assertFalse(trace_lines._enough([lid], scraps + [brow], box, 100.0))
         self.assertFalse(trace_lines._enough(scraps, [lid], box, 100.0))
+
+
+class LightOnClothTest(unittest.TestCase):
+    def test_an_arc_round_a_highlight_is_not_closed_into_a_ring(self):
+        """布の丸い照りを回り込む線だけを見分ける。暗い穴を回る線と、ゆるい弧は、延ばしてよい（B-795）"""
+        t = np.linspace(0.3, 2 * np.pi - 0.9, 60)
+        arc = [(100 + 30 * float(np.cos(v)), 100 + 30 * float(np.sin(v))) for v in t]
+        for light, want in (((245, 125, 110), True), ((110, 15, 15), False)):
+            image = Image.new("RGB", (200, 200), (205, 45, 40))
+            ImageDraw.Draw(image).ellipse([70, 70, 130, 130], fill=light)
+            image = image.filter(ImageFilter.GaussianBlur(1))
+            self.assertIs(trace_lines._rounds_light(image, arc), want)
+            self.assertFalse(trace_lines._rounds_light(image, arc[:20]))
+
+
+class CheekBesideTheEyeTest(unittest.TestCase):
+    def test_the_outline_beside_the_eye_is_not_cut(self):
+        """目の囲みの角に掛かるだけで、目の線に触れずに脇を通る輪郭は切らない。目の上を通る線は切ったまま（B-794）"""
+        from atelier.ai import scene_strokes
+        eye = {"iris": (100.0, 100.0, 12.0, 16.0), "upper": [(80.0, 95.0), (100.0, 82.0), (118.0, 92.0)],
+               "lower": [(82.0, 110.0), (116.0, 112.0)], "width": 40.0}
+        cheek, lock = ([(x, float(y)) for y in range(40, 161, 2)] for x in (126.0, 110.0))
+        cut = [[q for q in p if keep(q[1])] for p in (cheek, lock) for keep in (lambda y: y < 78, lambda y: y > 118)]
+        got = scene_strokes._beside_eyes([cheek, lock], cut, [eye])
+        self.assertEqual(len(got), 1)
+        self.assertEqual({q[0] for q in got[0]}, {126.0})
+        # 目の近くだけの短い線ではなく、両側の線と 1 本に戻る
+        lines, major = scene_strokes._rejoin(cut, 1, got)
+        self.assertEqual((len(lines), major), (3, 1))
+        self.assertEqual((min(q[1] for q in lines[0]), max(q[1] for q in lines[0])), (40.0, 160.0))
+        self.assertEqual({q[0] for q in lines[0]}, {126.0})
 
 
 class PupilTest(unittest.TestCase):
@@ -518,6 +551,8 @@ class PupilTest(unittest.TestCase):
         self.assertIs(phases._with_pupils(seen, lambda: self.fail("測り直さない")), seen)
         small = [{"iris": e["iris"]} for e in blank]
         self.assertIs(phases._with_pupils(small, lambda: self.fail("測り直さない")), small)
+        filled = [dict(e, shade=[[(1, 1), (2, 1), (2, 2)]]) for e in blank]
+        self.assertIs(phases._with_pupils(filled, lambda: self.fail("測り直さない")), filled)
         self.assertIsNone(phases._with_pupils(None, lambda: self.fail("測り直さない")))
 
 
