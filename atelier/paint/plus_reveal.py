@@ -496,7 +496,7 @@ class ColorReplay:
         try:
             key, seeds, order = self._groups()
             self._grouped["value"] = (key, seeds, order, _thin_strips(key))
-            self._grouped["leaks"] = _leak_pieces(key, self._left.copy())
+            self._grouped["leaks"] = _leak_pieces(key, self._left.copy(), self._grouped.get("eye_from"))
         except Exception as error:   # noqa: BLE001  画面の糸の _paint で、同じ失敗として出し直す
             self._grouped["error"] = error
         finally:
@@ -808,6 +808,13 @@ class ColorReplay:
                         last = tip
                 yield from self.flush()
 
+    def _open_at(self, x, y, reach, region, origin):
+        """(x, y) から reach 画素の内の、region（origin は左上の位置）の中に、まだ塗っていない画素があるか"""
+        oy, ox = origin
+        ay, ax = max(0, y - oy - reach), max(0, x - ox - reach)
+        part = region[ay:y - oy + reach + 1, ax:x - ox + reach + 1]
+        return bool((part & self._left[ay + oy:ay + oy + part.shape[0], ax + ox:ax + ox + part.shape[1]]).any())
+
     def _mostly_done(self, run, region, origin, rr):
         """中を埋める太い筆の 1 本（run の点）が通る所に、塗る画素がほとんど残っていないか。前の帯の丸が届いた所を太い筆で
         もう一度たどり、30 画素ほどの区切りを 4 つ運んで 2 画素だけ置く筆があった"""
@@ -854,41 +861,53 @@ class ColorReplay:
         return pending.pop(best)
 
     def _close_leaks(self, key, seeds, leaks, box):
-        """塗り終えた形のまわりに残った塗り漏れ（_leak_pieces。別の色の細い筋と数画素のかけら）のうち、まわりを塗り終えた物を、
-        その場で 1 つずつその色の筆で塗る。今の筆の位置から近い順。
+        """塗り終えた形のまわりに残った塗り漏れのうち、まわりを塗り終えた物を、その場で 1 つずつその色の筆で塗る。今の筆の位置から近い順。
+        塗り漏れは、別の色の細い筋と数画素のかけら（_leak_pieces の mask）と、まわりを塗った面で囲まれた面。1 つ塗ると隣の面も
+        囲まれることがあるので、囲まれた物が無くなるまで続ける。
         前は色の番まで待たせたので、塗った面の中と面の間に前の絵のままの点と筋が残り（768×1152 の塗りで平均 3,528 画素）、
-        あとの色の筆が絵じゅうを回って 1 つずつ拾った。まわりがまだ塗れていない物は、最後の隣の面を塗り終えたときに塗る"""
+        あとの色の筆が絵じゅうを回って 1 つずつ拾った。面も広い色から塗ったので、塗った面の間に白い穴が残った"""
         import numpy as np
-        y0, y1, x0, x1 = box
         at = leaks["box"]
-        some = np.flatnonzero(leaks["wait"] & (at[:, 0] < y1 + 2) & (at[:, 1] > y0 - 2) & (at[:, 2] < x1 + 2) & (at[:, 3] > x0 - 2))
-        if not len(some):
-            return
         left = self._left.reshape(-1)
-        ready = []
-        for i in some.tolist():
-            ring = leaks["ring"][i]
-            if left[ring].sum() <= LEAK_OPEN * leaks["size"][i][1]:
-                ready.append(i)
-        while ready:
+        ready, todo = [], [box]
+        while todo or ready:
+            for y0, y1, x0, x1 in todo:
+                some = np.flatnonzero(leaks["wait"] & (at[:, 0] < y1 + 2) & (at[:, 1] > y0 - 2) & (at[:, 2] < x1 + 2) & (at[:, 3] > x0 - 2))
+                for i in some.tolist():
+                    ring = leaks["ring"][i]
+                    if left[ring].sum() <= (FACE_OPEN if leaks["face"][i] else LEAK_OPEN) * leaks["size"][i][1]:
+                        ready.append(i)
+                        leaks["wait"][i] = False
+            todo = []
+            if not ready:
+                return
             here = self._where()
-            # 同じ色の近いかけらを続けて塗る（色を替えるたびに筆を洗うので、少し遠くても同じ色を先に）
-            j = 0 if here is None else min(range(len(ready)), key=lambda k: math.dist(here, leaks["mid"][ready[k]])
-                                           + (0 if tuple(int(v) for v in seeds[int(leaks["key"][ready[k]])]) == self.color else self.radius))
+            j = 0
+            if here is not None:
+                # 同じ色の近いかけらを続けて塗る（色を替えるたびに筆を洗うので、少し遠くても同じ色を先に）
+                q = at[ready].astype(float)
+                gap = np.hypot(np.maximum(np.maximum(q[:, 2] - here[0], here[0] - q[:, 3]), 0),
+                               np.maximum(np.maximum(q[:, 0] - here[1], here[1] - q[:, 1]), 0))
+                same = np.array([tuple(int(v) for v in seeds[int(leaks["key"][k])]) == self.color for k in ready])
+                j = int(np.argmin(gap + np.where(same, 0, self.radius)))
             i = ready.pop(j)
-            leaks["wait"][i] = False
+            if not left[leaks["at"][i]].any():
+                continue
             g = int(leaks["key"][i])
             a0, a1, b0, b1 = at[i].tolist()
-            piece = np.zeros((a1 - a0, b1 - b0), bool)
-            ys, xs = np.divmod(leaks["at"][i], key.shape[1])
-            piece[ys - a0, xs - b0] = True
-            piece &= self._left[a0:a1, b0:b1]
-            if not piece.any():
-                continue
             color = tuple(int(v) for v in seeds[g])
             if self.color != color or self._tip is None or math.dist(self._tip, leaks["mid"][i]) > 2 * self.radius:
                 yield from self._lift()
-            yield from self._cover(piece, (a0, b0), color)
+            if leaks["face"][i]:
+                only = np.zeros_like(self._left)
+                only.reshape(-1)[leaks["at"][i]] = True
+                yield from self._paint_group(key, seeds, g, leaks, only)
+            else:
+                piece = np.zeros((a1 - a0, b1 - b0), bool)
+                ys, xs = np.divmod(leaks["at"][i], key.shape[1])
+                piece[ys - a0, xs - b0] = True
+                yield from self._cover(piece & self._left[a0:a1, b0:b1], (a0, b0), color)
+            todo = [(a0, a1, b0, b1)]
 
     def _cover(self, mask, origin, color, room=None, travel=None):
         """mask（origin を左上とする四角。どれも同じ色 color のまだ塗っていない画素）を、残りの形の真ん中（尾根）に沿って、残りの幅に
@@ -968,6 +987,9 @@ class ColorReplay:
             last = None
             for x, y in path:
                 r = float(math.floor(size[y - oy, x - ox] * 10) / 10)
+                reach = int(r + 1.5)
+                if not self._open_at(x, y, reach, m, origin):
+                    continue   # 前の筆が通って、もう塗り終えた所。寄らずに次へ（寄ると、塗った上を滑るだけの運びになった）
                 if self._tip is None:
                     last = (x, y)
                 else:
@@ -1105,6 +1127,100 @@ class ColorReplay:
             out.append((lab == k, (float(xs.mean()), float(ys.mean()))))
         return out
 
+    def _paint_group(self, key, seeds, g, leaks, only=None):
+        """色 g の画素（only があれば、その面の画素だけ）を、形ごとに塗り切る。形を 1 つ塗るごとに、まわりを塗り終えた面とかけらも
+        塗る（_close_leaks。only の面を塗っている間は、呼んだ _close_leaks が続ける）"""
+        import numpy as np
+        r = self.radius
+        h, w = key.shape
+        ys, xs = np.nonzero(key == g if only is None else only)
+        if not self._left[ys, xs].any():
+            return
+        # 色を替えるときは筆を上げる（筆を洗って次の色を付ける。前の色の筆と次の色の筆を同じコマに出さない。#436）
+        if self.near_group:
+            yield from self._lift()
+        # 色の箱を、縁に届く分だけ広げる
+        m = self.box_margin
+        y0, y1 = max(0, int(ys.min()) - m), min(h, int(ys.max()) + 1 + m)
+        x0, x1 = max(0, int(xs.min()) - m), min(w, int(xs.max()) + 1 + m)
+        mine = key[y0:y1, x0:x1] == g
+        if only is not None:
+            mine = only[y0:y1, x0:x1]
+        if not (mine & self._left[y0:y1, x0:x1]).any():
+            return   # 前の色の筆が、境目の筋として全部置いた
+        # この色の筆が置くのは、この色の画素だけ。前はこの色に 2 画素の内で接する別の色の細い筋（色の境目のぼけ）も同じ筆で
+        # 置き、筆の色と違う色が同じコマに現れた（#436）。筋は、その色の番にその色の筆で塗る
+        allow = mine
+        # 形の中の各画素から形の外までの距離。筆の丸はその手前まで（筆の丸が形の中に収まる太さ。細い所は細い筆、
+        # 広い所でも self.radius まで）。前は形の幅によらず極太の筆の跡を見せ、形からはみ出して塗っているように見えた
+        # 筆の太さを決める形は、この色の画素の間の細い隙間を埋めた形（_solid。模型の絵の塗りは、粒やぼけで同じ色の
+        # 面に別の色の点が散り、点ごとに筆が 1 画素まで細った）。置くのは前と同じくこの色の画素だけなので、隣の色は塗らない。
+        # 埋めた所の半分以上がこの色の画素の時だけ（散った点の面）。まばらな色（細い影やハイライトの筋）は、埋めると筆が何も置かない
+        # 所を運ぶ道のりが増えた（570×700 の影で、いつも埋めると 66,280 → 75,042 画素）
+        solid = self._solid(key, g, (y0, y1, x0, x1))
+        self._fit = (_inner_depth(solid, max(mine.shape)), (y0, x0))
+        color = tuple(int(v) for v in seeds[g])
+        todo = mine & self._left[y0:y1, x0:x1]
+        whole = None
+        if self.near_group:
+            whole = np.zeros_like(self._left)
+            whole[y0:y1, x0:x1] = mine
+            # 塗り漏れになる細い筋とかけらは、まわりを塗り終えたときに塗る（_close_leaks）。ここでは色の番の形だけを塗る
+            big = todo & ~leaks["mask"][y0:y1, x0:x1] if only is None else todo
+            todo = big if big.any() else todo
+        shapes = self._shapes(todo, 1)
+        while shapes:
+            here = self._where()
+            j = 0 if here is None else min(range(len(shapes)), key=lambda i: math.dist(
+                here, (shapes[i][1][0] + x0, shapes[i][1][1] + y0)))
+            region, _ = shapes.pop(j)
+            rr, gap = r, False
+            if self.near_group:
+                if self.color != color:   # 囲まれた面を別の色で塗ったあと
+                    yield from self._lift()
+                ry, rx = np.nonzero(region)
+                a0, a1, b0, b1 = int(ry.min()), int(ry.max()) + 1, int(rx.min()), int(rx.max()) + 1
+                yield from self._paint_shape(region, allow, (y0, x0), rr, color, False, region & todo & self._left[y0:y1, x0:x1])
+                rest = (region & todo & self._left[y0:y1, x0:x1])[a0:a1, b0:b1]
+                if rest.any():
+                    yield from self._cover(rest, (y0 + a0, x0 + b0), color, self._fit[0][a0:a1, b0:b1], whole)
+                if only is None:
+                    fit = self._fit
+                    yield from self._close_leaks(key, seeds, leaks, (y0 + a0, y0 + a1, x0 + b0, x0 + b1))
+                    self._fit = fit   # 囲まれた面を別の色で塗ったあと、この色の形に戻す
+                continue
+            while True:
+                todo = region & mine & self._left[y0:y1, x0:x1]
+                if not todo.any():
+                    break
+                if gap and self.speck_sweep:
+                    # 太い筆の残り（散った点と細い隙間）は、1 画素の筆で 1 点ずつ打たず、残りのかけらを筆を付けたまま
+                    # 続けてなぞる（_sweep。置くのはこの色の画素だけ）。前は 1 画素の筆の区切りが残りの画素の数だけ並び
+                    # （570×700 の塗りで 1,130 区切り）、点が 1 つずつ現れた（#433）
+                    full = np.zeros_like(self._left)
+                    full[y0:y1, x0:x1] = region & mine
+                    travel = np.zeros_like(self._left)
+                    travel[y0:y1, x0:x1] = mine
+                    yield from self._sweep(full, color, self.speck_radius(), travel)
+                    break
+                # 筆の幅で届かなかった隙間は、その形を離れる前に細い筆で埋める（色の全部の形を塗ってから隙間を巡り直すと、
+                # 絵じゅうを跳び回った）
+                parts = self._shapes(todo, rr) if gap else [(region, (0.0, 0.0))]
+                while parts:
+                    here = self._where()
+                    j = 0 if here is None else min(range(len(parts)), key=lambda i: math.dist(
+                        here, (parts[i][1][0] + x0, parts[i][1][1] + y0)))
+                    part, _ = parts.pop(j)
+                    yield from self._paint_shape(part, allow, (y0, x0), rr, color, gap, todo)
+                left = int((region & mine & self._left[y0:y1, x0:x1]).sum())
+                if gap and rr == 0 and left and left >= int(todo.sum()):
+                    # 一番細い筆でも進まない画素は、最後の筆で 1 画素ずつ埋める（同じ所を回り続けない）
+                    if self.sweep_left:
+                        full = np.zeros_like(self._left)
+                        full[y0:y1, x0:x1] = region & mine
+                        yield from self._sweep(full, color)
+                    break
+                rr, gap = (max(0, rr // 3) if rr > 1 else 0), True
     def _paint(self):
         import numpy as np
         while not self._ready.wait(self._ready_wait):
@@ -1114,7 +1230,6 @@ class ColorReplay:
         if "error" in self._grouped:
             raise self._grouped["error"]
         key, seeds, order, _strips = self._grouped["value"]
-        r = self.radius
         h, w = key.shape
         pending = list(order)
         eye_from = self._grouped.get("eye_from", len(seeds))
@@ -1128,87 +1243,7 @@ class ColorReplay:
         where = [by[cuts[g]:cuts[g + 1]] for g in range(len(seeds))]   # 色ごとの画素の平らな番号
         while pending:
             g = self._next_group(pending, where, sizes, eye_from, w)
-            ys, xs = np.nonzero(key == g)
-            if not self._left[ys, xs].any():
-                continue
-            # 色を替えるときは筆を上げる（筆を洗って次の色を付ける。前の色の筆と次の色の筆を同じコマに出さない。#436）
-            if self.near_group:
-                yield from self._lift()
-            # 色の箱を、縁に届く分だけ広げる
-            m = self.box_margin
-            y0, y1 = max(0, int(ys.min()) - m), min(h, int(ys.max()) + 1 + m)
-            x0, x1 = max(0, int(xs.min()) - m), min(w, int(xs.max()) + 1 + m)
-            mine = key[y0:y1, x0:x1] == g
-            if not (mine & self._left[y0:y1, x0:x1]).any():
-                continue   # 前の色の筆が、境目の筋として全部置いた
-            # この色の筆が置くのは、この色の画素だけ。前はこの色に 2 画素の内で接する別の色の細い筋（色の境目のぼけ）も同じ筆で
-            # 置き、筆の色と違う色が同じコマに現れた（#436）。筋は、その色の番にその色の筆で塗る
-            allow = mine
-            # 形の中の各画素から形の外までの距離。筆の丸はその手前まで（筆の丸が形の中に収まる太さ。細い所は細い筆、
-            # 広い所でも self.radius まで）。前は形の幅によらず極太の筆の跡を見せ、形からはみ出して塗っているように見えた
-            # 筆の太さを決める形は、この色の画素の間の細い隙間を埋めた形（_solid。模型の絵の塗りは、粒やぼけで同じ色の
-            # 面に別の色の点が散り、点ごとに筆が 1 画素まで細った）。置くのは前と同じくこの色の画素だけなので、隣の色は塗らない。
-            # 埋めた所の半分以上がこの色の画素の時だけ（散った点の面）。まばらな色（細い影やハイライトの筋）は、埋めると筆が何も置かない
-            # 所を運ぶ道のりが増えた（570×700 の影で、いつも埋めると 66,280 → 75,042 画素）
-            solid = self._solid(key, g, (y0, y1, x0, x1))
-            self._fit = (_inner_depth(solid, max(mine.shape)), (y0, x0))
-            color = tuple(int(v) for v in seeds[g])
-            todo = mine & self._left[y0:y1, x0:x1]
-            whole = None
-            if self.near_group:
-                whole = np.zeros_like(self._left)
-                whole[y0:y1, x0:x1] = mine
-                # 塗り漏れになる細い筋とかけらは、まわりを塗り終えたときに塗る（_close_leaks）。ここでは色の番の形だけを塗る
-                big = todo & ~leaks["mask"][y0:y1, x0:x1]
-                todo = big if big.any() else todo
-            shapes = self._shapes(todo, r)
-            while shapes:
-                here = self._where()
-                j = 0 if here is None else min(range(len(shapes)), key=lambda i: math.dist(
-                    here, (shapes[i][1][0] + x0, shapes[i][1][1] + y0)))
-                region, _ = shapes.pop(j)
-                rr, gap = r, False
-                if self.near_group:
-                    ry, rx = np.nonzero(region)
-                    a0, a1, b0, b1 = int(ry.min()), int(ry.max()) + 1, int(rx.min()), int(rx.max()) + 1
-                    yield from self._paint_shape(region, allow, (y0, x0), rr, color, False, region & todo & self._left[y0:y1, x0:x1])
-                    rest = (region & todo & self._left[y0:y1, x0:x1])[a0:a1, b0:b1]
-                    if rest.any():
-                        yield from self._cover(rest, (y0 + a0, x0 + b0), color, self._fit[0][a0:a1, b0:b1], whole)
-                    yield from self._close_leaks(key, seeds, leaks, (y0 + a0, y0 + a1, x0 + b0, x0 + b1))
-                    continue
-                while True:
-                    todo = region & mine & self._left[y0:y1, x0:x1]
-                    if not todo.any():
-                        break
-                    if gap and self.speck_sweep:
-                        # 太い筆の残り（散った点と細い隙間）は、1 画素の筆で 1 点ずつ打たず、残りのかけらを筆を付けたまま
-                        # 続けてなぞる（_sweep。置くのはこの色の画素だけ）。前は 1 画素の筆の区切りが残りの画素の数だけ並び
-                        # （570×700 の塗りで 1,130 区切り）、点が 1 つずつ現れた（#433）
-                        full = np.zeros_like(self._left)
-                        full[y0:y1, x0:x1] = region & mine
-                        travel = np.zeros_like(self._left)
-                        travel[y0:y1, x0:x1] = mine
-                        yield from self._sweep(full, color, self.speck_radius(), travel)
-                        break
-                    # 筆の幅で届かなかった隙間は、その形を離れる前に細い筆で埋める（色の全部の形を塗ってから隙間を巡り直すと、
-                    # 絵じゅうを跳び回った）
-                    parts = self._shapes(todo, rr) if gap else [(region, (0.0, 0.0))]
-                    while parts:
-                        here = self._where()
-                        j = 0 if here is None else min(range(len(parts)), key=lambda i: math.dist(
-                            here, (parts[i][1][0] + x0, parts[i][1][1] + y0)))
-                        part, _ = parts.pop(j)
-                        yield from self._paint_shape(part, allow, (y0, x0), rr, color, gap, todo)
-                    left = int((region & mine & self._left[y0:y1, x0:x1]).sum())
-                    if gap and rr == 0 and left and left >= int(todo.sum()):
-                        # 一番細い筆でも進まない画素は、最後の筆で 1 画素ずつ埋める（同じ所を回り続けない）
-                        if self.sweep_left:
-                            full = np.zeros_like(self._left)
-                            full[y0:y1, x0:x1] = region & mine
-                            yield from self._sweep(full, color)
-                        break
-                    rr, gap = (max(0, rr // 3) if rr > 1 else 0), True
+            yield from self._paint_group(key, seeds, g, leaks)
         if self.sweep_left and self._left.any():
             # どの色の筆でも残った画素。最後の筆で 1 色ずつ埋め、最後のコマを採用した絵とそろえる（1 つの筆で別の色を置かない。#436）
             for g in order:
@@ -1371,6 +1406,7 @@ DONE_SHARE = 0.05   # 太い筆の丸の中の、まだ塗っていない所が�
 LEAK_THIN = 6.0     # 塗り漏れになる細い筋: 画素の数が、幅の半分の 2 乗のこの倍以上（4×4 の点は 4、幅 3・長さ 20 の筋は 15。私の推測）
 LEAK_DEPTH = 3.0    # 塗り漏れになる細い筋の、幅の半分の上限（画素）
 LEAK_DOT = 8        # 筋でなくても塗り漏れとみるかけらの画素の数の上限
+FACE_OPEN = 0.55    # 面のまわり 2 画素のうち、まだ塗っていない所がこの割合までなら、囲まれた面とみて先に塗る（0.4 より、室内の影の塗り漏れが 268 から 186 に減った）
 LEAK_OPEN = 0.15    # かけらのまわり 2 画素のうち、まだ塗っていない所がこの割合までなら、まわりを塗り終えたとみる（私の推測）
 
 
@@ -1433,15 +1469,17 @@ def _join_specks(goal, key, seeds):
     return out
 
 
-def _leak_pieces(key, need):
+def _leak_pieces(key, need, eye_from=None):
     """塗り残すと漏れに見える、別の色の細い筋と数画素のかけらの一覧。1 つごとに、色の番号・画素の番号・四角・真ん中・まわり 2 画素の
-    番号を持つ。まとまった点（ボタンや目の光）は物の細部なので入れない（色の番に塗る）"""
+    番号を持つ。
+    face が True の物は、まわりを塗り終えたら塗る面（広さによらない）。目の所の組（eye_from より大きい番号）は、決まった順で塗るので入れない"""
     import numpy as np
     from atelier.paint.stroke_marks import dilate, label
     h, w = key.shape
-    out = {"mask": np.zeros(key.shape, bool), "key": [], "at": [], "ring": [], "mid": [], "size": []}
+    out = {"mask": np.zeros(key.shape, bool), "key": [], "at": [], "ring": [], "mid": [], "size": [], "face": []}
     boxes = []
     for g in np.unique(key[key >= 0]).tolist():
+        eye = eye_from is not None and g >= eye_from
         ys, xs = np.nonzero(key == g)
         y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
         m = key[y0:y1, x0:x1] == g
@@ -1451,13 +1489,18 @@ def _leak_pieces(key, need):
         np.maximum.at(deep, lab.reshape(-1), _inner_depth(m, math.ceil(LEAK_DEPTH) + 1).reshape(-1))
         leak = (size <= LEAK_DOT) | ((deep <= LEAK_DEPTH) & (size >= LEAK_THIN * deep ** 2))
         leak[0] = False
-        ys, xs = np.nonzero(leak[lab])
+        some = np.zeros(n + 1, bool) if eye else size > 0
+        some |= leak
+        some[0] = False
+        ys, xs = np.nonzero(some[lab])
         v = lab[ys, xs]
         by = np.argsort(v, kind="stable")
         ys, xs = ys[by] + y0, xs[by] + x0
         cut = np.flatnonzero(np.diff(v[by])) + 1
         for yy, xx in zip(np.split(ys, cut), np.split(xs, cut)) if len(ys) else ():
-            out["mask"][yy, xx] = True
+            leaking = bool(leak[lab[yy[0] - y0, xx[0] - x0]])
+            if leaking:
+                out["mask"][yy, xx] = True
             a0, a1, b0, b1 = int(yy.min()), int(yy.max()) + 1, int(xx.min()), int(xx.max()) + 1
             p0, q0 = max(0, a0 - 2), max(0, b0 - 2)
             me = np.zeros((min(h, a1 + 2) - p0, min(w, b1 + 2) - q0), bool)
@@ -1468,6 +1511,7 @@ def _leak_pieces(key, need):
             if not len(yy):
                 continue   # 変わらない画素だけのかけら。塗る物が無い
             out["key"].append(g)
+            out["face"].append(not leaking)
             out["at"].append(yy * w + xx)
             mid = int(np.argmin((yy - yy.mean()) ** 2 + (xx - xx.mean()) ** 2))
             out["mid"].append((float(xx[mid]), float(yy[mid])))

@@ -220,21 +220,23 @@ class PlusPaceTest(unittest.TestCase):
             replay = ColorReplay(before, image)
             if close is not None:
                 replay.close_px = close
-            path, last = 0.0, None
+            path, laid, last = 0.0, 0.0, None
             for tip in replay.steps:
+                put = replay.take_dirty() is not None
                 if tip is None:
                     last = None
                     continue
                 if last is not None:
                     path += math.dist(last, tip[:2])
+                    laid += math.dist(last, tip[:2]) * put
                 last = tip[:2]
-            got[close] = (path, replay.current.tobytes())
+            got[close] = (path, replay.current.tobytes(), laid)
         self.assertEqual(got[None][1], image.tobytes())
         self.assertEqual(got[0][1], got[None][1], "太い筆にして描き終わりの絵が変わった")
         # 前は「close_px = 0 の 0.6 倍より短い」で見た（13,510 → 7,959 画素）。残りを幅に合う太さの筆で塗る直し（B-790）で、
         # close_px = 0 の側も 6,463 画素まで短くなり、比では測れなくなった。道のりそのものを、前の値より短い上限で見る
         self.assertLess(got[None][0], 7000, f"筆の道のりが長い（close_px = 0 は {got[0][0]:.0f}、今は {got[None][0]:.0f}）")
-        self.assertLessEqual(got[None][0], got[0][0], "太い筆にして道のりが延びた")
+        self.assertLessEqual(got[None][2], got[0][2], "太い筆にして、色を置く道のりが延びた")
 
     def test_one_frame_never_jumps_far_ahead_of_the_pace(self):
         """大きな区切り（1 区切りで 60 画素）の再生も、1 コマに進む道のりは速さ × 16 ミリ秒ほどに抑え、足りない分は筆を止めて待つ"""

@@ -11,8 +11,8 @@
 - 筆を変える: 丸い筆で、崩れの所の穴と隙間を埋める形にして塗り直す
 - 元の色を置く: 崩れの所の画素に、手本（元絵）の色を 1 画素ずつそのまま置く。上の 4 つは 1 つの塊を 1 色で塗るので、
   塊の中の色の違いや、絵の広い所に及ぶ塗りの違い（MEND_MOST を超える）を直せず、保留で止まって絵が描き終わらなかった
-- 描き直す: 手本との差が小さい所（REDRAW_DIFF）まで崩れの所とみて周りへ広げ、その所だけを手本の画素で描き直す。
-  ここまでで崩れの所は手本と同じ画素、ほかの所も手本との差は REDRAW_DIFF 以内になる。それでも崩れと言われたら、
+- 描き直す: 手本との差が小さい所（REDRAW_DIFF）まで崩れの所とみて、その所を手本の画素で描き直し、周りは離れるほど弱く
+  手本の色へ寄せる（描き直した所の縁を段にしない）。ここまでで崩れの所は手本と同じ画素、ほかの所も手本との差は REDRAW_DIFF 以内になる。それでも崩れと言われたら、
   手本とほぼ同じ絵を違って読んだ検品の読み違いとみる。下塗りが手本（土台）そのものになる直しはしない（土台は見せない決まり）
 """
 from __future__ import annotations
@@ -76,7 +76,7 @@ def mend(fill, reference, method):
     塗るのは崩れの所（method で広げた範囲）だけで、外の画素は fill のまま"""
     import numpy as np
     from PIL import Image
-    from scipy.ndimage import binary_closing, binary_dilation, label
+    from scipy.ndimage import binary_closing, binary_dilation, distance_transform_edt, label
 
     if fill is None or reference is None:
         return None
@@ -88,7 +88,7 @@ def mend(fill, reference, method):
     a, b = _arrays(fill, reference)
     r = max(2, round(min(fill.size) / 32))
     if method == "広く":
-        mask = binary_dilation(mask, iterations=r)
+        mask = distance_transform_edt(~mask) <= r   # 丸い筆の形で広げる。binary_dilation の繰り返しは、ひし形に広がる
     elif method == "筆を変える":
         yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
         disk = (xx * xx + yy * yy) <= r * r
@@ -124,24 +124,23 @@ def mend(fill, reference, method):
 
 
 def _place(fill, reference, method):
-    """崩れの所（method で決めた範囲）の画素を、手本の画素そのままに置き換えた絵。変わる画素が無ければ None。
-    範囲の外の画素は fill のまま"""
+    """崩れの所の画素を、手本の画素に置き換えた絵。変わる画素が無ければ None。
+    「描き直す」は、崩れの所の周りまで、離れるほど弱く手本の色へ寄せる（筆の幅の端で 0）。前は周りまで同じ強さで手本の画素に
+    置き換えたので、なだらかな壁・肌・布の中に、広げた形（ひし形）の縁が斜めの角ばった段になって、帯が重なって見えた（B-770）"""
     import numpy as np
     from PIL import Image
-    from scipy.ndimage import binary_dilation
+    from scipy.ndimage import distance_transform_edt
 
     a, b = _arrays(fill, reference)
     diff = np.abs(a - b).max(axis=2)
     if method == "元の色を置く":
-        mask = diff > MEND_DIFF
+        pull = (diff > MEND_DIFF).astype(np.float32)
     else:
         mask = diff > REDRAW_DIFF
-        if mask.any():
-            mask = binary_dilation(mask, iterations=max(2, round(min(fill.size) / 32))) & (diff > 0)
-    if not mask.any():
-        return None
-    out = a.copy()
-    out[mask] = b[mask]
+        if not mask.any():
+            return None
+        pull = np.clip(1 - distance_transform_edt(~mask) / max(2, round(min(fill.size) / 32)), 0, 1).astype(np.float32)
+    out = np.round(a + (b - a) * pull[..., None]).astype(np.int16)
     if np.array_equal(out, a) or np.array_equal(out, b):
         return None   # 変わらないか、手本（土台）そのものになる（土台は見せない）
     return Image.fromarray(out.astype(np.uint8), "RGB")

@@ -313,17 +313,21 @@ def _fill_keys(A, fill, key, kinds, colors, seeds):
         ys, xs = np.nonzero(fill)
         best_n = np.zeros(len(ys), np.int32)
         best_c = lab.copy()
+        tall = px.T.astype(np.int16)
         for c in range(k):
-            n = box_count(full == c, 2)[ys, xs]
-            ok = np.abs(px - seed_arr[c]).max(axis=1) <= TOL_MEASURED
-            better = ok & (n > best_n)
-            best_n[better] = n[better]
-            best_c[better] = c
+            # 幅の中に入る画素だけを数える（色ごとに全部の画素を 3 色まとめて測ると、描き始めるまでの計算の 3 分の 1 を占めた）
+            ok = np.abs(tall[0] - seed_arr[c, 0]) <= TOL_MEASURED
+            ok &= np.abs(tall[1] - seed_arr[c, 1]) <= TOL_MEASURED
+            ok &= np.abs(tall[2] - seed_arr[c, 2]) <= TOL_MEASURED
+            at = np.flatnonzero(ok)
+            n = box_count(full == c, 2)[ys[at], xs[at]]
+            better = n > best_n[at]
+            best_n[at[better]] = n[better]
+            best_c[at[better]] = c
         lab = best_c
     base = len(kinds)
     key[fill] = base + lab
-    sums = np.zeros((k, 3), np.float64)
-    np.add.at(sums, lab, px)
+    sums = np.stack([np.bincount(lab, weights=px[:, j], minlength=k) for j in range(3)], axis=1)
     cnt = np.bincount(lab, minlength=k)
     for c in range(k):
         kinds.append("fill")

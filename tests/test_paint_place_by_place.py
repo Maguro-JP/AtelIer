@@ -93,20 +93,23 @@ class PaintPlaceByPlaceTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertLess(numbers[name], most, numbers)
 
-    def test_pro_paints_each_place_once_and_stays_near(self):
+    def pro_numbers(self, before, after, radius, **how):
+        """Pro の色の筆（human_paint.plan）で塗り切り、塗り漏れ（紙の見える所）・道のり・筆・点の筆・手本との差を数える"""
         from atelier.paint import human_paint
-        after = picture()
         w, h = after.size
-        out = np.full((h * w, 3), 255, np.int16)
+        start = np.asarray(before, np.int16).reshape(-1, 3)
+        out = start.astype(np.float32)
         times = np.zeros(h * w, np.int32)
-        need = human_paint.todo_of(np.full((h, w, 3), 255, np.int16), np.asarray(after, np.int16), True)
+        need = human_paint.todo_of(start.reshape(h, w, 3), np.asarray(after, np.int16), True)
         drawn = lifted = 0.0
-        strokes = done = mark = 0
+        strokes = dots = done = mark = laid = 0
         last, up, leaks, ink = None, True, [], None
-        for e in human_paint.plan(Image.new("RGB", after.size, "white"), after, round(min(w, h) / 15), cover=True):
+        for e in [*human_paint.plan(before, after, radius, **how), ("lift",)]:
             if e[0] == "lift":
                 up = True
-                strokes += 1
+                strokes += laid > 0
+                dots += 0 < laid <= 4
+                laid = 0
                 continue
             _kind, tip, idx, _caps, color = e
             if color != ink and done - mark >= need.sum() / 25:   # 1 つの面を離れるとき
@@ -120,14 +123,30 @@ class PaintPlaceByPlaceTest(unittest.TestCase):
             last, up = tip[:2], False
             times[idx] += 1
             done += len(idx)
-            out[idx] = color[:3]
+            laid += len(idx)
+            see = color[3] / 255 if len(color) > 3 else 1.0
+            out[idx] = start[idx] * (1 - see) + np.array(color[:3], np.float32) * see
         gone = np.abs(out - np.asarray(after, np.int16).reshape(-1, 3)).max(axis=1)
-        numbers = {"塗り漏れ": float(np.mean(leaks)), "紙の上": drawn, "上げて移る": lifted, "筆": strokes,
-                   "塗り直し": int((times > 1).sum()), "手本と 16 より違う": int((gone > 16).sum())}
-        # 直す前: 塗り漏れ 2,109・紙の上 56,024・上げて移る 127,541・塗り直し 2,339。直したあと: 707・41,135・19,622・0
-        for name, most in (("塗り漏れ", 1200), ("紙の上", 46000), ("上げて移る", 50000), ("塗り直し", 50), ("手本と 16 より違う", 1)):
+        return {"塗り漏れ": float(np.mean(leaks or [0])), "紙の上": drawn, "上げて移る": lifted, "筆": strokes, "点の筆": dots,
+                "手本と 8 より違う": int((gone > 8).sum()), "手本と 16 より違う": int((gone > 16).sum())}
+
+    def within(self, numbers, most):
+        for name, top in most.items():
             with self.subTest(name):
-                self.assertLess(numbers[name], most, numbers)
+                self.assertLess(numbers[name], top, numbers)
+
+    def test_pro_paints_each_place_once_and_stays_near(self):
+        after = picture()
+        numbers = self.pro_numbers(Image.new("RGB", after.size, "white"), after, round(min(after.size) / 15), cover=True)
+        # 塗り直しの画素は上限に数えない。広い面の筆は、中と縁のかけらの下にも色を置いてから、かけらを上から塗る（紙の白を残さない塗り方）
+        self.within(numbers, {"塗り漏れ": 300, "紙の上": 46000, "上げて移る": 40000, "点の筆": 1000, "手本と 16 より違う": 1})
+
+    def test_pro_finish_leaves_no_leaks_and_few_dots(self):
+        """仕上げ（exact）も、面ごとに塗る。粒のある手本に合わせ切る工程なので、点の筆が一番多く出る"""
+        after = picture().crop((80, 60, 240, 220))
+        before = after.filter(ImageFilter.GaussianBlur(2.0)).point(lambda v: int(v * 0.94))
+        numbers = self.pro_numbers(before, after, round(320 / 15), exact=True, allow_white=True)
+        self.within(numbers, {"塗り漏れ": 300, "点の筆": 800, "手本と 8 より違う": 1})
 
 
 if __name__ == "__main__":
