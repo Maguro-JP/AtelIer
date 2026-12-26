@@ -80,6 +80,22 @@ class ModelLines(unittest.TestCase):
         dark = model_lines.black_dots(Image.fromarray(a), 4)
         self.assertTrue(dark[260, 260])
         self.assertFalse(dark[222, 222] or dark[100, 100])
+        a[:480, :480][np.hypot(x - 222, y - 222)[:480, :480] < 9] = 4   # 中に光の無い黒い丸は、耳や暗いすき間かもしれないので塗らない
+        self.assertFalse(model_lines.black_dots(Image.fromarray(a), 4).any())
+
+    def test_a_soft_edge_of_a_thing_is_one_line_and_a_shade_on_a_limb_is_not(self):
+        from scipy import ndimage as nd
+        a = np.full((960, 960, 3), (150.0, 120, 95))
+        a[160:640, 160:800] = (245, 215, 165)   # ぼけた光の窓。暗い筋も、網の図の線も無い
+        a[700:900, 300:600] = (245, 215, 200)   # 肌の色の足
+        a[700:900, 440:600] = (215, 170, 150)   # 足の中の影
+        a = Image.fromarray(np.uint8(nd.gaussian_filter(a, (6, 6, 0))))
+        paths = model_lines.trace_furrows(a, np.ones((960, 960), np.float32), np.zeros((960, 960), np.float32), person=True)
+        at = np.concatenate([p for p, _b in paths])
+        for y in (160, 640):   # 窓の上と下の辺が、端から端まである
+            on = at[np.abs(at[:, 0] - y) < 8, 1]
+            self.assertTrue(len(on) and np.ptp(on) > 0.85 * 640, y)
+        self.assertFalse(((np.abs(at[:, 1] - 440) < 10) & (at[:, 0] > 720) & (at[:, 0] < 880)).any())
 
     def test_three_line_stages_share_one_shape_and_add_nothing(self):
         # 目が 2 つあり、切れ目の薄い輪郭が 1 本につながった絵。線画・清書・ラフは、描いてある所から離れない
@@ -115,6 +131,11 @@ class ModelLines(unittest.TestCase):
             with self.assertRaises(ValueError):
                 line_net.take(fake.as_uri(), Path(d) / "w.pth", line_net.SHA)
             self.assertEqual([f.name for f in Path(d).iterdir()], ["from.bin"])   # 違う物を残さない
+            from atelier.files import pause_keep
+            gone = (Path(d) / "none.bin").as_uri()
+            with mock.patch.object(pause_keep, "ROOT", Path(d) / "paused"), mock.patch("time.sleep"), self.assertRaises(Exception):
+                line_net.take(gone, Path(d) / "w.pth", line_net.SHA)
+            self.assertFalse(list(Path(d).glob("paused/*")))   # 頼んでいない取得を「再開」に並べない
             lacking = []
             picture = drawn(ring()).resize((160, 160), 1)
             with mock.patch.object(line_net, "widen", lambda _p: line_net.take(fake.as_uri(), Path(d) / "c.pth", line_net.WIDEN_SHA)):

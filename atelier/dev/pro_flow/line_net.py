@@ -27,7 +27,8 @@ def _digest(path):
 
 def take(url, path, sha):
     """重みを path に置いて返す。手元の物も sha256 を確かめ、違えば取り直す。取った物が違えば残さずに例外を出す"""
-    from atelier.files.fetch_file import fetch_resumable
+    from atelier.files import pause_keep
+    from atelier.files.fetch_file import FetchPaused, fetch_resumable
     if path.exists() and _digest(path) == sha:
         return path
 
@@ -35,7 +36,12 @@ def take(url, path, sha):
         if _digest(part) != sha:
             raise ValueError(f"取った物が、決めた版の {path.name} と違います")
     path.parent.mkdir(parents=True, exist_ok=True)
-    return fetch_resumable(url, path, retries=1, timeout=20, check=check)
+    try:
+        return fetch_resumable(url, path, retries=1, timeout=20, check=check)
+    except FetchPaused as e:   # 頼まれた取得ではないので、「再開」の一覧に残さない。次に線を読むときに続きから取る
+        if e.key:
+            pause_keep.clear(e.key)
+        raise
 
 
 def widen(picture):

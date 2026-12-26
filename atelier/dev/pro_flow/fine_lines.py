@@ -34,6 +34,9 @@ NOSE = (0.15, 0.9, 0.35)   # 鼻を探す所（2 つの目の真ん中から下�
 NOSE_RING = (0.35, 0.6)    # 光の縁とみる、丸まった道の大きさの上限（目の間の倍）と、両端の間の長さの上限（道の長さの倍）。口は伸びているか、もっと広い
 VALLEY = 2.5          # 描かれた線とみる、両脇より暗い差（Lab の明るさ）
 BONE = 0.2            # 胴と手足の内側とみる幅（骨の両側。肩の幅の倍）
+TORSO = 1.5           # 腰の点が無いときの、肩から腰まで（肩の幅の倍）
+WEAR = 4.0            # 服とみて広げる距離の上限（BONE の幅の倍）
+SAME_CLOTH = 0.45     # 同じ色の続きのうち、これより多くが骨の上に載れば同じ服とみる
 
 
 def _length(path):
@@ -563,15 +566,22 @@ def skin_of(picture, boxes):
 
 
 def clothed(picture, points):
-    """部位分けの無い人物の絵で、影の斜線を引いてよい所（胴と手足の、肌でない所）（真偽の配列）。
-    体の点が足りなければ None（人物と壁を見分けられないので、斜線を引かない）"""
+    """部位分けの無い人物の絵で、影の斜線を引いてよい所（服）（真偽の配列）。胴と手足の骨の上の、肌でない所から、同じ色の続く所へ広げる
+    （骨の太さだけでは、袴と広い袖の影が全部外れた）。腰の点が無い上半身の絵は、肩からまっすぐ下を胴とみる。
+    肩の点が無ければ None（人物と壁を見分けられないので、斜線を引かない）"""
     from PIL import Image, ImageDraw
-    from atelier.ai import subject_shape
+    from scipy import ndimage
+    from skimage.color import rgb2lab
+    from atelier.ai import ink_shadow, subject_shape
+    from atelier.dev.pro_flow import model_lines
     p = {k: tuple(map(float, v[:2])) for k, v in (points or {}).items()}
-    trunk = [p.get(n) for n in ("left_shoulder", "right_shoulder", "right_hip", "left_hip")]
-    if None in trunk:
+    one, two = p.get("left_shoulder"), p.get("right_shoulder")
+    if one is None or two is None:
         return None
-    half = BONE * max(math.dist(trunk[0], trunk[1]), 0.4 * math.dist(trunk[0], trunk[3]))
+    down = TORSO * math.dist(one, two)
+    low = [p.get(f"{side}_hip") or (q[0], q[1] + down) for side, q in (("right", two), ("left", one))]
+    trunk = [one, two, *low]
+    half = BONE * max(math.dist(one, two), 0.4 * math.dist(one, low[1]))
     sheet = Image.new("L", picture.size, 0)
     pen = ImageDraw.Draw(sheet)
     pen.polygon(trunk, fill=255)
@@ -581,4 +591,15 @@ def clothed(picture, points):
                 a, b = p.get(f"{side}_{a}"), p.get(f"{side}_{b}")
                 if a and b:
                     pen.line([a, b], fill=255, width=max(1, round(2 * half)))
-    return (np.asarray(sheet) > 0) & ~subject_shape.skin(picture)
+    body = np.asarray(sheet) > 0
+    bare = subject_shape.skin(picture) | model_lines._wide(rgb2lab(np.asarray(picture.convert("RGB"))), body)   # 肌と、脚の間や腕の外に見える壁
+    out = body & ~bare
+    near = ndimage.distance_transform_edt(~out) < WEAR * half
+    plain, keys = ink_shadow.hue_labels(picture)
+    for key in keys:
+        marks, n = ndimage.label((plain == key) & near & ~bare)
+        size = np.bincount(marks.ravel(), minlength=n + 1)
+        grown = np.bincount(marks[out], minlength=n + 1) > SAME_CLOTH * size   # 骨の上に多くが載る色の続きは、同じ服
+        grown[0] = False
+        out |= grown[marks]
+    return out

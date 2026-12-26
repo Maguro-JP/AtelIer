@@ -37,6 +37,14 @@ SEEN = 5.0            # 線のまわりに、これより大きい色の違い�
 SCRAP = (24.0, 32.0)  # 宙に浮いた切れ端とみる長さ。はっきり濃い線（髪に近い口）は短い方で見る
 FURROW = (1.8, 2.8, 4.4)   # 描かれた線の筋を見る幅（4 倍に広げた絵の画素）
 PLAIN = 2.6           # 線のふつうの深さがこれより浅い絵は、線を描かずに塗った絵とみる
+FACE_FAINT = (2.0, 0.4)   # 鼻と口のある所の薄い筋を強める倍率と、網の図の濃さの下限（小さい口の真ん中と鼻は、網が線と読まない）
+DASH = 0.075          # 宙に浮いた切れ端とみる、縦横のまっすぐな線の長さの上限（絵の短い辺の倍）
+SKIN_ALIKE, SKIN_STEP, SKIN_TURN = 28.0, 38.0, 10.0   # 両脇とも肌の色で、色の濃さ・明るさ・色みの差がこれより小さい段は影の境とみる
+                      # （ももと首の影は、色の濃さも変わる。手と、肌に近い色の壁との境は、色みが変わる）
+FLAT = 1.2            # 縁の無い所とみる、色の変わり方の上限（Lab／画素）
+STEP_SOFT = 2.0       # 物の境を測るときのぼかし（元の絵の画素）
+STEP_SEEN = (0.9, 2.0)   # 物の境とみる色の段の傾き（Lab／画素）。濃い方がどこかにあり、薄い方まで続く所
+STEP_CLEAR = 4.5      # もう線のある所とみる距離（元の絵の画素）
 FULL = (2.2, 8.0)     # 一番濃い線とみる筋の深さの範囲（明るさ 0〜100 のうち）
 
 
@@ -154,8 +162,8 @@ def _joined(lines, ends, pairs):
     return out
 
 
-def _bridge(lines, dark, gap, seen):
-    """切れた線の端どうしを、向きが合い、間に図の濃さが残る所だけ、なめらかな曲線でつなぐ"""
+def _bridge(lines, dark, gap, seen, short=False):
+    """切れた線の端どうしを、向きが合い、間に図の濃さが残る所だけ、なめらかな曲線でつなぐ。short は、線の長さより広い間もつなぐ"""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
     ends = [(i, e) for i in range(len(lines)) for e in (0, 1)]
@@ -168,17 +176,20 @@ def _bridge(lines, dark, gap, seen):
     for a, b in cKDTree(at).query_pairs(STRAIGHT_GAP * gap):
         i, j = ends[a][0], ends[b][0]
         far = float(np.hypot(*(at[b] - at[a])))
-        if far < 1e-6 or far > 1.2 * max(size[i], size[j]) or (i == j and size[i] < 4 * far):
+        if far < 1e-6 or (far > 1.2 * max(size[i], size[j]) and not short) or (i == j and size[i] < 4 * far):
             continue
         ahead = (at[b] - at[a]) / far
         ta, tb = (math.acos(float(np.clip(v, -1, 1))) for v in (way[a] @ ahead, -(way[b] @ ahead)))
-        if max(ta, tb) > TURN and far > 4:
+        if max(ta, tb) > (1.1 if short else TURN) and far > 4:
             continue
         if far > gap and (max(ta, tb) > 0.1 or min(size[i], size[j]) < 1.2 * far):   # 遠い端は、柱や床のまっすぐな線だけ
             continue
         t = np.linspace(0, 1, max(3, int(far)))[1:-1, None]
         reach = 0.4 * far
-        p0, p1, p2, p3 = at[a], at[a] + reach * way[a], at[b] + reach * way[b], at[b]
+        out_a, out_b = way[a], way[b]
+        if short:   # 口は、端の傾きのまま延ばすと「く」の字に折れるので、寝かせてつなぐ
+            out_a, out_b = (v / max(np.hypot(*v), 1e-6) for v in (out_a + 1.5 * ahead, out_b - 1.5 * ahead))
+        p0, p1, p2, p3 = at[a], at[a] + reach * out_a, at[b] + reach * out_b, at[b]
         run = (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3
         if far > 10:   # 間を別の線が横切るなら、手前に物がある（指の後ろの窓枠）
             k = np.clip(np.rint(run[3:-3]).astype(int), 0, (dark.shape[0] - 1, dark.shape[1] - 1))
@@ -271,11 +282,11 @@ def _tops(deep, ny, nx, weak):
     return on, dy, dx
 
 
-def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0, face=None):
+def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0, face=None, person=False):
     """はっきり 4 倍に広げた絵の、両脇より暗い筋（描かれた線）を道にする。gate は線の模型が線と読んだ度合い（同じ大きさ、0〜1）。
     線の位置と太さは絵の筋そのものから取り、影の境や布の織り目のように、模型が線と読まなかった筋を gate で落とす。
     read は模型の線の図（同じ大きさ）。光る物の縁のように、暗い筋は無いが模型が線と読んだ所だけは、これで引く。
-    face は鼻と口のある所（真ん中の y, x と半径）。ここの短い線は切れ端とみない"""
+    face は鼻と口のある所（真ん中の y, x と半径）。ここの短い線は切れ端とみず、薄い筋も拾う。person は人物の絵か"""
     from scipy import ndimage as nd
     from skimage.color import rgb2lab
     lab = rgb2lab(np.asarray(picture.convert("RGB"))).astype(np.float32)
@@ -284,10 +295,14 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0, fa
     drawn = deep[::4, ::4][gate[::4, ::4] > 0.6]
     usual = float(np.percentile(drawn, 60)) if drawn.size else FULL[1]   # この絵の線の、ふつうの深さ
     if read is not None and usual < PLAIN:
-        return _on_picture(_from_map(read, strong, weak, calm, face), lab, 2.0)
+        return _no_dashes(with_borders(_on_picture(_from_map(read, strong, weak, calm, face), lab, 2.0, face), picture, person, face),
+                          min(deep.shape), face, 2.0)
     full = np.clip(2.6 * np.sqrt(np.repeat(np.repeat(small, 4, 0), 4, 1)[:deep.shape[0], :deep.shape[1]]),
                    np.clip(usual, *FULL), FULL[1])
-    deep = nd.gaussian_filter(np.minimum(deep / full, 1.6) * gate, 1.0)
+    bare = np.minimum(deep / full, 1.6)
+    deep = nd.gaussian_filter(bare * gate, 1.0)
+    if face is not None:
+        _faint_nose(deep, bare, gate, ny, nx, strong, weak, face)
     on, dy, dx = _tops(deep, ny, nx, weak)
     if read is not None:
         marks, n = nd.label(on, np.ones((3, 3), int))
@@ -304,11 +319,220 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0, fa
         more = rest > np.maximum(deep, weak)
         deep[more], ny[more], nx[more] = rest[more], my[more], mx[more]
         on, dy, dx = _tops(deep, ny, nx, weak)
-    paths = _no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)), face)
-    return _on_picture(paths, lab, 2.0)
+    paths = _no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0, face), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)), face,
+                       _skin(picture) if person else None)
+    paths = _on_picture(paths, lab, 2.0, face)
+    if face is not None:
+        paths = _no_shine(paths, picture, face, 2.0)
+    return _no_dashes(with_borders(paths, picture, person, face), min(deep.shape), face, 2.0)
 
 
-def _on_picture(paths, lab, unit):
+def _faint_nose(deep, bare, gate, ny, nx, strong, weak, face):
+    """線の無い所にぽつんとある、薄い鼻と口の筋を、鼻と口のある所（face）だけ強めて deep に足す。
+    もう線のある所のそばは強めない（鼻筋の影が箱の形の線に、鼻先の光の縁が丸い線になった）"""
+    from scipy import ndimage as nd
+    (y, x), r = face
+    top, left = max(0, int(y - r)), max(0, int(x - r))
+    here = np.s_[top:int(y + r) + 1, left:int(x + r) + 1]
+    rows, cols = np.ogrid[here]
+    own = deep[here]
+    if min(own.shape) < 9:
+        return
+    more = nd.gaussian_filter(np.minimum(bare[here] * np.maximum(gate[here], FACE_FAINT[1]) * FACE_FAINT[0], 1.6), 1.0)
+    more[np.hypot(rows - y, cols - x) > r] = 0
+    marks, _n = nd.label(more > weak, np.ones((3, 3), int))
+    now, _n = nd.label(own > weak, np.ones((3, 3), int))
+    line = _tallest(own, now) > strong
+    line[0] = False
+    clear = nd.distance_transform_edt(~line[now]) if line.any() else np.full(own.shape, r)
+    for i, where in enumerate(nd.find_objects(marks), 1):
+        one = marks[where] == i
+        if more[where][one].max() > strong and clear[where][one].min() > 0.4 * r and max(one.shape) < 0.6 * r:
+            own[where][one] = more[where][one]
+
+
+def _no_shine(paths, picture, face, unit):
+    """髪のつや（まわりが暗い、髪の中の小さい明るい所）の縁を引いた、筋の無い線を外す。つやの帯が、れんがや小さな輪の並びになった"""
+    from scipy import ndimage as nd
+    from skimage.color import rgb2lab
+    from atelier.ai import subject_shape
+    small = _small(picture)
+    light = nd.gaussian_filter(rgb2lab(np.asarray(small))[..., 0], 0.7)
+    (y, x), r = face
+    y, x, gap = y / 4, x / 4, r / 0.42 / 4   # 目の間。目の真ん中は、口のある所から 0.55 倍だけ上
+    top, low = max(0, int(y - 2.6 * gap)), max(0, int(y - 0.75 * gap))
+    left, right = max(0, int(x - 1.5 * gap)), int(x + 1.5 * gap)
+    part = light[top:low, left:right]
+    if min(part.shape) < 12:
+        return paths
+    hair = np.percentile(part, 30)
+    marks, n = nd.label(part > hair + 8)
+    skin = nd.mean(subject_shape.skin(small)[top:low, left:right], marks, np.arange(n + 1))
+    shine = np.zeros(light.shape, bool)
+    for i, where in enumerate(nd.find_objects(marks), 1):
+        y0, x0 = (max(0, w.start - 3) for w in where)
+        box = np.s_[y0:where[0].stop + 3, x0:where[1].stop + 3]
+        one = marks[box] == i
+        ring = nd.binary_dilation(one, iterations=2) & ~one
+        at_edge = where[0].start == 0 or where[1].start == 0 or where[1].stop == part.shape[1] or where[0].stop == part.shape[0]
+        if not at_edge and skin[i] < 0.4 and one.sum() < 0.5 * gap * gap and np.mean(part[box][ring] < hair + 8) > 0.8:
+            shine[top:low, left:right][box] |= one
+    if not shine.any():
+        return paths
+    near = nd.distance_transform_edt(~shine)
+    kept = []
+    for p, band in paths:
+        q = (p + 0.5) / 4 - 0.5
+        head = _headings(p)
+        side = np.stack([-head[:, 1], head[:, 0]], 1)
+        a, b, mid = (nd.map_coordinates(light, (q + k * side).T, order=1, mode="nearest") for k in (2.5, -2.5, 0))
+        rim = (nd.map_coordinates(near, q.T, order=1, mode="nearest") < 2.5) & (np.minimum(a, b) - mid < 2)
+        rim = _runs(rim, 3 * unit)
+        if _length(p) > 1.5 * r and rim.mean() < 0.3:   # つやのそばを通るだけの、頭の輪郭と長い髪の筋
+            rim[:] = False
+        kept += [(p[s:e], band[s:e]) for s, e in _spans(~rim) if _length(p[s:e]) > (SHORT * unit if rim.any() else 0)]
+    return kept
+
+
+def _no_dashes(paths, size, face, unit):
+    """どこにもつながらずに宙に浮いた、縦か横のまっすぐな短い線（壁の板目や窓のにじみの切れ端）を外す。
+    同じ形の線は髪の筋にもあるので、頭のまわりでは外さない。size は絵の短い辺（4 倍の絵の画素）"""
+    from scipy.spatial import cKDTree
+    if len(paths) < 2:
+        return paths
+    owner = np.concatenate([np.full(len(p), i) for i, (p, _b) in enumerate(paths)])
+    tree = cKDTree(np.concatenate([p for p, _b in paths]))
+    kept = []
+    for i, (p, band) in enumerate(paths):
+        long, way = _length(p), np.abs(p[-1] - p[0])
+        head = face is not None and np.hypot(*(p[len(p) // 2] - face[0])) < 6.5 * face[1]
+        if not head and long < DASH * size and min(way) < 0.06 * max(way) and _bow(p) < 0.03 * long:
+            if not any(owner[j] != i for e in (0, -1) for j in tree.query_ball_point(p[e], 5 * unit)):
+                continue
+        kept.append((p, band))
+    return kept
+
+
+def _small(picture):
+    return picture.convert("RGB").resize((picture.width // 4, picture.height // 4), 4)   # 4 = BOX
+
+
+def _skin(picture):
+    """肌の画素の割合（元の絵の大きさ、0〜1）。肌に近い色の壁と床は、広く平らに続くので外す"""
+    from scipy import ndimage as nd
+    from skimage.color import rgb2lab
+    from atelier.ai import subject_shape
+    small = _small(picture)
+    return nd.gaussian_filter((subject_shape.skin(small) & ~_wide(rgb2lab(np.asarray(small)))).astype(np.float32), 1.0)
+
+
+def _wide(lab, body=None):
+    """壁・床・空のように、縁に仕切られずに広く続く所（真偽の配列、lab と同じ大きさ）。
+    body（人物の体のある所）を渡すと、体に多く載る広い所（上着など）は除く"""
+    from scipy import ndimage as nd
+    steep = np.sqrt(sum(nd.gaussian_gradient_magnitude(lab[..., c], 1.0) ** 2 for c in range(3)))
+    marks, n = nd.label(steep < FLAT)
+    size = np.bincount(marks.ravel(), minlength=n + 1)
+    big = size > 0.03 * marks.size
+    frame = np.concatenate([marks[0], marks[-1], marks[:, 0], marks[:, -1]])
+    big |= (np.bincount(frame, minlength=n + 1) > 0.02 * len(frame)) & (size > 0.002 * marks.size)
+    big[0] = False
+    if body is not None:
+        big &= np.bincount(marks[body], minlength=n + 1) < 0.35 * size
+    return nd.binary_dilation(big[marks], iterations=4)
+
+
+def _step_lines(lab):
+    """ぼけた色の段の、一番急な所をつないだ道（lab と同じ大きさの画素）"""
+    from scipy import ndimage as nd
+    from skimage.morphology import skeletonize
+    tall, across = ([nd.gaussian_filter(lab[..., c], STEP_SOFT, order=o, mode="nearest") for c in range(3)] for o in ((1, 0), (0, 1)))
+    yy, xx, xy = sum(v * v for v in tall), sum(v * v for v in across), sum(a * b for a, b in zip(tall, across))
+    steep = np.sqrt((yy + xx) / 2 + np.hypot((xx - yy) / 2, xy))
+    turn = 0.5 * np.arctan2(2 * xy, xx - yy)
+    on, dy, dx = _tops(steep, np.sin(turn), np.cos(turn), STEP_SEEN[0])
+    marks, _n = nd.label(on, np.ones((3, 3), int))
+    good = _tallest(steep, marks) > STEP_SEEN[1]
+    good[0] = False
+    lines = [np.array([(y + dy[y, x] * on[y, x], x + dx[y, x] * on[y, x]) for y, x in c]) for c in chains(skeletonize(good[marks]))]
+    lines = _bridge(_pair_up(_no_spurs(lines, 5.0), 3.0), steep, 8.0, 0.5 * STEP_SEEN[0])
+    return [smooth(q, 3.0) for q in lines if _length(q) > 36]
+
+
+def _turned(one, two):
+    """2 つの色（a, b）の、濃さではなく色みの違い"""
+    return np.abs(one[0] * two[1] - one[1] * two[0]) / np.maximum(np.maximum(np.hypot(*one), np.hypot(*two)), 1.0)
+
+
+def _is_border(p, soft, wide, skin):
+    """色の段の道 p が物の境か。同じ物の中の影と照りの境は、色みが変わらず、まっすぐでも長くもない。
+    wide は壁や床のように広く続く所。どちらの脇もそうでなければ、服や足の中の影とみて、はっきり違う色だけを境とする。
+    skin は肌の割合。両脇とも肌の長い段は、ももや腕の影"""
+    from scipy import ndimage as nd
+    head = _headings(p)
+    side = np.stack([-head[:, 1], head[:, 0]], 1)
+
+    def at(a, r):
+        return nd.map_coordinates(a, (p + r * side).T, order=1, mode="nearest")
+    one, two = (np.array([np.median(at(c, r)) for c in soft]) for r in (6.0, -6.0))
+    step, hue = abs(one[0] - two[0]), float(np.hypot(*(one[1:] - two[1:])))
+    turned = float(_turned(one[1:], two[1:]))
+    size, bow = _length(p), _bow(p)
+    if max(np.median(at(wide, 6.0)), np.median(at(wide, -6.0))) < 0.5:
+        limb = min(np.median(at(skin, 6.0)), np.median(at(skin, -6.0))) > 0.5
+        if limb and not (bow < 0.012 * size and size > 0.3 * min(wide.shape)):   # まっすぐで長い段は、肌に近い色の柱と壁
+            return turned > 8 and step + hue > 30
+        return (turned > 8 and step + hue > 30) or (size > 0.17 * min(wide.shape) and bow < 0.08 * size and step + hue > 10)
+    straight = bow < 0.012 * size
+    if straight and ((size > 100 and step + hue > 9) or (size > 45 and turned > 6 and step + hue > 13)):
+        return True
+    return ((size > 45 and turned > 6 and step + hue > 20)
+            or (turned > 4.5 and step > 20) or (size > 90 and bow < 0.08 * size and step + hue > 10))
+
+
+def with_borders(paths, picture, person=False, face=None):
+    """ぼけた物の境（窓の光の縁、台、棚、離れた袖）に線を足す。暗い筋が無く、網の図にも薄くしか出ないので、
+    筋と図だけで引くと、窓の上の辺や袖の外の輪郭が丸ごと抜けた。もう線のある所には足さない。picture は 4 倍に広げた絵"""
+    from scipy import ndimage as nd
+    from scipy.spatial import cKDTree
+    from skimage.color import rgb2lab
+    lab = rgb2lab(np.asarray(_small(picture))).astype(np.float32)
+    h, w = lab.shape[:2]
+    if min(h, w) < 48:
+        return paths
+    soft = [nd.gaussian_filter(lab[..., c], STEP_SOFT) for c in range(3)]
+    wide = _wide(lab).astype(np.float32) if person else np.ones((h, w), np.float32)   # 人物の無い絵は、物が大きく映るので見分けない
+    skin = _skin(picture) if person else np.zeros((h, w), np.float32)
+    have = cKDTree((np.concatenate([p for p, _b in paths]) + 0.5) / 4 - 0.5) if paths else None
+    added = []
+    for q in _step_lines(lab):
+        clear = (q > 5).all(1) & (q < (h - 6, w - 6)).all(1)
+        if have is not None:
+            clear &= have.query(q)[0] > STEP_CLEAR
+        added += [q[s:e] for s, e in _spans(_runs(clear, 2)) if _length(q[s:e]) > 28 and _is_border(q[s:e], soft, wide, skin)]
+    if not added:
+        return paths
+    usual = np.median(np.concatenate([b for _p, b in paths]), 0) if paths else np.array([0.6, 5.0])
+    every = [(resample((q + 0.5) * 4 - 0.5), None) for q in added]
+    every = [(p, np.tile(np.minimum(usual, (0.6, 6.0)), (len(p), 1))) for p, _b in every]
+    points, bands = (np.concatenate([x[k] for x in (*paths, *every)]) for k in (0, 1))
+    blank = np.zeros((h * 4, w * 4), np.float32)
+    mouth = [_is_mouth(p, face) for p, _b in paths]
+    lines = _reach(_bridge([p for p, _b in (*[q for q, m in zip(paths, mouth) if not m], *every)], blank, 28.0, 0.0), blank.shape, 28.0)
+    near = cKDTree(points)
+    out = [q for q, m in zip(paths, mouth) if m]   # 鼻と口は、足した線とつながない
+    for q in lines:
+        p = _ruled(resample(q), 2.0)
+        out.append((p, bands[near.query(p)[1]]))
+    return out
+
+
+def _is_mouth(p, face):
+    """鼻と口のある所にすっかり入る、短い線か"""
+    return face is not None and _length(p) < 1.1 * face[1] and float(np.hypot(*(p - face[0]).T).max()) < face[1]
+
+
+def _on_picture(paths, lab, unit, face=None):
     """元の絵に見える違いの無い所（平らな壁、髪のなだらかな面）を走る線を切り落とす"""
     from scipy import ndimage as nd
     small = nd.gaussian_filter(lab[::4, ::4], (0.7, 0.7, 0))   # 元の絵の画素に戻して見る
@@ -316,7 +540,7 @@ def _on_picture(paths, lab, unit):
     kept = []
     for p, band in paths:
         shown = _runs(nd.map_coordinates(around, p.T / 4, order=1, mode="nearest") > SEEN, 4 * unit)
-        if shown.all():
+        if shown.all() or _is_mouth(p, face):
             kept.append((p, band))
         else:
             kept += [(p[s:e], band[s:e]) for s, e in _spans(shown) if _length(p[s:e]) > 2 * SHORT * unit]
@@ -342,15 +566,16 @@ def _from_map(read, strong, weak, calm, face=None):
     deep[:, :6] = deep[:, -6:] = 0
     _no_frame(deep, ny, nx)
     on, dy, dx = _tops(deep, ny, nx, weak)
-    return _thinned(_no_scraps(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0), 2.0, face), 2.0)
+    return _thinned(_no_scraps(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0, face), 2.0, face), 2.0)
 
 
-def _no_shades(paths, lab, unit, deep=1.0, face=None):
+def _no_shades(paths, lab, unit, deep=1.0, face=None, skin=None):
     """描かれた線ではない道（影と光の境、照りの縁、隣の線の写り）を、点ごとに見て切り落とす。
     描かれた線は両脇のどちらより暗い。そうでない（浅い）所のうち、次の物を線にしない。
     - 両脇が同じ色みで明るさの差も小さく、端が抜けているか、道の全部がそう見える所（服と髪の影の境）
     - 並んだ 2 本の線の間に挟まれた所（指の照りの縁）と、深い線のすぐ脇を並んで走る所（二重線）
-    柱や床のまっすぐな長い線は残す。deep はこの絵の線のふつうの深さ（はっきり描かれた絵を 1 とする）"""
+    柱や床のまっすぐな長い線は残す。deep はこの絵の線のふつうの深さ（はっきり描かれた絵を 1 とする）。
+    skin は肌の割合（元の絵の大きさ）。両脇とも肌の段は、色みが少し変わっていても影の境とみる"""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
     paths = [(p, band) for p, band in paths if len(p) > 3]
@@ -375,6 +600,9 @@ def _no_shades(paths, lab, unit, deep=1.0, face=None):
     shallow = valley < SHADE_DEEP * deep
     hue, step = ease(np.hypot(a[1] - b[1], a[2] - b[2])), ease(np.abs(a[0] - b[0]))
     alike = (hue < SHADE_ALIKE) & (step < SHADE_STEP)
+    if skin is not None:
+        both = np.minimum(*(nd.map_coordinates(skin, (every + k * 5 * unit * side).T / 4, order=1, mode="nearest") for k in (1, -1)))
+        alike |= (both > 0.5) & (hue < SKIN_ALIKE) & (step < SKIN_STEP) & (ease(_turned(a[1:], b[1:])) < SKIN_TURN)
     tree = cKDTree(every)
     far, near = tree.query(every, k=64, distance_upper_bound=BETWEEN * unit)
     here = np.minimum(near, len(every) - 1)
@@ -389,6 +617,9 @@ def _no_shades(paths, lab, unit, deep=1.0, face=None):
     for i, (p, band) in enumerate(paths):
         k = slice(at[i], at[i + 1])
         size = _length(p)
+        if _is_mouth(p, face):   # 薄く描いてあるので、影と見分けない
+            kept.append((p, band))
+            continue
         if size > SHADE_FREE * unit and np.hypot(*(p[-1] - p[0])) > 0.995 * size and not extra[k].mean() > 0.6:
             kept.append((p, band))
             continue
@@ -467,7 +698,7 @@ def _tallest(a, marks):
     return out
 
 
-def _follow(power, dy, dx, on, level, dark, strong, weak, calm, unit):
+def _follow(power, dy, dx, on, level, dark, strong, weak, calm, unit, face=None):
     """尾根の画素をつなぎ、切れ目と屑を直し、ならした道にする"""
     from scipy import ndimage as nd
     from skimage.morphology import skeletonize
@@ -487,14 +718,20 @@ def _follow(power, dy, dx, on, level, dark, strong, weak, calm, unit):
     lines = _pair_up(lines, 3.0 * unit)
     lines = _no_rungs(lines, RUNG * unit)
     lines = _no_ghosts(lines, level, 5.0 * unit)
-    lines = _bridge(lines, level, GAP * unit, GAP_SEEN * weak)
-    lines = _bridge(lines, level, 0.5 * GAP * unit, 0.0)
+    mouth = [q for q in lines if len(q) > 1 and _is_mouth(q, face)]
+    lines = [q for q in lines if not (len(q) > 1 and _is_mouth(q, face))]   # 鼻と口は、頬に垂れた髪の筋とはつながない
+    for gap, seen in ((GAP * unit, GAP_SEEN * weak), (0.5 * GAP * unit, 0.0)):
+        lines, mouth = _bridge(lines, level, gap, seen), _bridge(mouth, level, gap, seen)
+    flat = [abs(q[-1] - q[0])[1] > abs(q[-1] - q[0])[0] for q in mouth]   # 両端だけが濃い、閉じた口は、薄い真ん中をつなぐ。立った線は鼻筋なのでつながない
+    lines += [q for q, m in zip(mouth, flat) if not m]
+    if any(flat):
+        lines += _bridge([q for q, m in zip(mouth, flat) if m], level, 0.8 * face[1], 0.0, True)
     lines = _reach(lines, level.shape, 7.0 * unit)
     out = []
     for q in lines:
         size = _length(q)
         seen = nd.map_coordinates(level, resample(q).T, order=1, mode="nearest")
-        if size < SHORT * unit and (size < DOT * unit or seen.max() < 2 * strong):   # はっきり濃い点（鼻先）は残す
+        if size < SHORT * unit and (size < DOT * unit or seen.max() < (1 if _is_mouth(q, face) else 2) * strong):   # はっきり濃い点（鼻先）は残す
             continue
         if size < FAINT_SHORT * unit and np.median(seen) < strong:
             continue
@@ -707,6 +944,7 @@ def strokes(paths, picture, scale, paper=2.0, widths=WIDTHS, color=INK):
 
 
 DARK = 0.25           # まつ毛と瞳の濃い所とみる暗さ（一番暗い所から肌までの、暗い側のこの割合）
+DOT_SHINE = 45.0      # 黒い目の中の光とみる明るさの下限
 DOT_DARK = 13.0       # 黒い目とみる明るさの上限（0〜100）
 EYE = (0.36, 0.29)    # 目のまわりとみる楕円の半径（2 つの目の間の倍。横、縦）
 
@@ -790,7 +1028,7 @@ def eye_shapes(big, z, points):
         floor, skin = np.percentile(light[inside], (2, 85))
         dark = (light < floor + DARK * (skin - floor)) & inside
         runs = dark.copy()   # 外側で縦に長く続く暗い所は、まつ毛ではなく横の髪
-        long = nd.binary_opening(np.pad(dark, 1), np.ones((max(3, int(0.2 * gap)), 1), bool))[1:-1, 1:-1]
+        long = nd.binary_opening(np.pad(dark, 1), np.ones((max(3, int(0.14 * gap)), 1), bool))[1:-1, 1:-1]
         runs[long & (np.abs(xx - cx) > 0.24 * gap)] = False
         dark = nd.binary_opening(runs, iterations=1) if runs.any() else runs
         marks, n = nd.label(dark)
@@ -801,14 +1039,34 @@ def eye_shapes(big, z, points):
         dark = keep[marks]
         holes, n = nd.label(~dark)
         dark |= (np.bincount(holes.ravel(), minlength=n + 1) < (0.025 * gap) ** 2)[holes]
-        dark = nd.gaussian_filter(dark.astype(np.float32), 0.0045 * gap) > 0.5   # まつ毛の塊の縁のちぎれをならす
+        dark |= _pupil(light, floor, (cy - y0, cx - x0), gap)
+        dark = nd.gaussian_filter(dark.astype(np.float32), 0.007 * gap) > 0.5   # まつ毛の塊の縁のちぎれをならす
         shape[y0:y1, x0:x1] |= dark
     return shape
 
 
+def _pupil(light, floor, middle, gap):
+    """瞳の真ん中の、まわりの虹彩より暗い丸（瞳孔）。大きい目では、まつ毛より明るいので輪だけになっていた。読めなければ空"""
+    from scipy import ndimage as nd
+    rows, cols = np.ogrid[:light.shape[0], :light.shape[1]]
+    away = np.hypot(rows - middle[0], cols - middle[1]) / gap
+    none = np.zeros(light.shape, bool)
+    core, rim = light[away < 0.045], light[(away > 0.09) & (away < 0.14)]
+    if gap < 400 or core.size < 20 or not rim.size:   # 小さい目の瞳孔は、まつ毛と同じ濃さで描いてあり、もう塗れている
+        return none
+    low, high = np.percentile(core, 25), np.median(rim)
+    if high - low < 8:
+        return none
+    seen = nd.gaussian_filter(light, 0.006 * gap) < (low + high) / 2
+    y, x = (v.mean() for v in np.nonzero(seen & (away < 0.06)))
+    one = nd.binary_opening(seen & (np.hypot(rows - y, cols - x) < 0.078 * gap), iterations=max(1, int(0.01 * gap)))
+    return one if one.sum() > 0.5 * math.pi * (0.078 * gap) ** 2 else none
+
+
 def black_dots(big, z):
     """動物の黒い目のような、まわりより際立って黒い、丸くまとまった小さい形（真偽の配列、big の大きさ）。
-    体の点が無い絵では目の場所が分からないので、形だけで決める"""
+    体の点が無い絵では目の場所が分からないので、形だけで決める。中に小さな光の無い物は、耳や、物の間の暗いすき間と
+    見分けられないので塗らず、線だけで引く"""
     from scipy import ndimage as nd
     from skimage.color import rgb2lab
     from skimage.measure import regionprops
@@ -830,6 +1088,8 @@ def black_dots(big, z):
         got, _n = nd.label(core)
         core = got == got[np.unravel_index(deep.argmax(), deep.shape)]
         shape = regionprops(core.astype(int))[0]
+        if (light[y0:y1, x0:x1][core] > DOT_SHINE).sum() < 4:
+            continue
         ring = nd.binary_dilation(core, iterations=4) & ~nd.binary_dilation(core, iterations=2)
         if shape.axis_minor_length < 0.72 * shape.axis_major_length or core.sum() < 0.4 * one.sum():
             continue
@@ -874,6 +1134,7 @@ def _cut(paths, free, scale, least=4.0):
 
 
 SHADE_GAP = 0.0092    # 影の斜線の間隔（絵の短い辺の倍）。線ごとに 0.75〜1.35 倍に散らす
+SHADE_WIDE = 1.5      # 引いてよい所の分からない絵（室内、動物）で、間隔を広げる倍率（絵の全体に引くと込み合う）
 SHADE_LONG = (0.035, 0.085)   # 影の斜線の長さの範囲（同じ）
 SHADE_NEAR = 0.045     # 影とみるときに比べる、近くの広さ（同じ）
 SHADE_BEND = 0.3      # 1 本の斜線の曲がりの上限（ラジアン）
@@ -917,7 +1178,7 @@ def shadow_lines(picture, paths, scale, paper=2.0, where=None, color=(48, 47, 52
     turn = np.stack([nd.gaussian_filter(c, unit * 0.03, truncate=6) for c in turn])
     angle = 0.5 * np.arctan2(turn[1], turn[0]) + math.radians(SHADE_TILT)
     rng = np.random.default_rng(7)
-    gap = SHADE_GAP * unit
+    gap = SHADE_GAP * unit * (SHADE_WIDE if where is None else 1)
     taken = np.zeros((h, w), bool)   # 引いた線から、間隔の下限より近い所
     disk = np.hypot(*np.mgrid[-int(gap) - 1:int(gap) + 2, -int(gap) - 1:int(gap) + 2]) <= 0.7 * gap
     reach = disk.shape[0] // 2
