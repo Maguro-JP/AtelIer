@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QProgressBar, QSizePolicy, QTabWidget,
                                QToolButton, QVBoxLayout, QWidget)
 
@@ -25,6 +25,28 @@ WAIT_TITLE = (("前の処理の後片付けを待っています", "前の処理
 def fmt(sec: float) -> str:
     sec = int(sec)
     return f"{sec // 60}分{sec % 60:02d}秒" if sec >= 60 else f"{sec}秒"
+
+
+class _ShortName(QLabel):
+    """1 行の名前。欄が狭ければ、描くときの幅に合わせて「…」で縮める。幅を固定すると欄がそれより狭くならず、横のボタンが外へ出る"""
+
+    def __init__(self):
+        super().__init__("")
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def show_name(self, name: str):
+        self.setText(name)
+        self.setToolTip(name)
+        self.setMaximumWidth(min(460, self.fontMetrics().horizontalAdvance(name) + 6))   # 「再開」を名前のすぐ横に置く
+
+    def minimumSizeHint(self):
+        return QSize(40, super().minimumSizeHint().height())
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, self.fontMetrics().elidedText(self.text(), Qt.ElideRight, self.width()))
 
 
 class ActivityPanel(QWidget):
@@ -90,8 +112,7 @@ class ActivityPanel(QWidget):
         # 止めた絵の名前と、2 件以上あるときに選ぶ一覧。左の自分の行に「再開」と並べる。前は「再開」の横の細い矢印
         # （幅 12 画素ほど）だけで、緊急停止のすぐ左・欄の × の真下にあり、押し間違えやすく、開くまで何を再開するか見えなかった
         self.resume_head = QLabel("止めた絵")
-        self.resume_name = QLabel("")
-        self.resume_name.setTextFormat(Qt.PlainText)
+        self.resume_name = _ShortName()
         self.resume_pick = QComboBox()
         self.resume_pick.setObjectName("resumePick")
         self.resume_pick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -206,14 +227,6 @@ class ActivityPanel(QWidget):
         lay = self.progress_view.layout()
         width = self.progress_view.width()
         self.resume_head.setVisible(bool(self._choices) and width >= 300)   # 狭い欄では見出しを外し、絵の名前と「再開」を残す
-        if len(self._choices) == 1:   # 1 件だけの長い名前は、途中で切らずに「…」で縮める（全部の名前は説明に出る）
-            name = self._choices[0][0]
-            fm = self.resume_name.fontMetrics()
-            head = 0 if self.resume_head.isHidden() else self.resume_head.sizeHint().width() + 6
-            room = max(40, min(460, width - self.resume_tool.sizeHint().width() - head - 30))
-            self.resume_name.setText(fm.elidedText(name, Qt.ElideRight, room))
-            self.resume_name.setFixedWidth(min(room, fm.horizontalAdvance(name) + 6))
-            self.resume_name.setToolTip(name)
         lay.activate()
         h = lay.heightForWidth(width) if lay.hasHeightForWidth() and width > 50 else lay.sizeHint().height()
         h = max(h, lay.minimumSize().height())
@@ -237,6 +250,7 @@ class ActivityPanel(QWidget):
         self.resume_pick.setCurrentIndex(next((i for i, c in enumerate(self._choices) if c[2] == self.picked_key), 0) if many else -1)
         self.resume_pick.blockSignals(False)
         self.resume_pick.setVisible(many)
+        self.resume_name.show_name(self._choices[0][0] if self._choices else "")
         self.resume_name.setVisible(bool(self._choices) and not many)
         self.resume_tool.setVisible(bool(label))
         self._tell_pick()

@@ -1115,6 +1115,9 @@ class ProResumeAcceptedPictureTest(Flow):
             self.assertEqual(picked,[])   # 選んだだけでは始まらない
             w.offer_paused(quiet=True)
             self.assertTrue(pick.currentText().startswith("R&B b"))   # 出し直しても選んだ物のまま
+            w.offer_paused()
+            self.assertEqual(pick.currentIndex(),0)   # 知らせを出したときは、知らせた絵が始まる
+            pick.setCurrentIndex(next(i for i in range(pick.count()) if pick.itemText(i).startswith("R&B b")))
             tool.click()
             self.assertEqual(picked,["b"])
             self.assertTrue(tool.isHidden())
@@ -1165,6 +1168,14 @@ class ProResumeAcceptedPictureTest(Flow):
         QApplication.processEvents()
         head,row=(view.layout().itemAt(i).minimumSize().width() for i in (0,1))
         self.assertLessEqual(row,head)   # 狭い欄でも、この行のせいで緊急停止が欄の外へ出ない
+        view.resize(700,view.height())
+        panel.offer_resume("続きから",None,[("とても長い名前の絵 "*12,None,"a")])
+        QApplication.processEvents()
+        view.resize(200,view.height())   # 長い名前を広い欄で出してから狭めても、「再開」が欄の中に残る
+        QApplication.processEvents()
+        tool=panel.resume_tool
+        self.assertEqual(view.width(),200)
+        self.assertLessEqual(tool.mapTo(view,QPoint(0,0)).x()+tool.width(),200)
 
     def test_the_picked_picture_starts_even_when_names_are_the_same(self):
         """B-756: 名前と時刻が同じ絵があっても、出し直したあとに選んだ絵が始まり、「再開」の説明にもその絵の名前が出る"""
