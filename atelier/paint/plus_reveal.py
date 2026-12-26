@@ -4,6 +4,8 @@ import threading
 
 from PIL import Image, ImageChops, ImageDraw
 
+from atelier.paint.stroke_marks import walk_nearest as _walk_nearest
+
 
 def _spine_path(yy, xx, start, radius):
     """かけら（画素の y, x）を塗る筆の通り道。長い向き（主軸）に沿って、start に近い端から反対の端まで 1 本で通る。
@@ -494,6 +496,7 @@ class ColorReplay:
         try:
             key, seeds, order = self._groups()
             self._grouped["value"] = (key, seeds, order, _thin_strips(key))
+            self._grouped["leaks"] = _leak_pieces(key, self._left.copy())
         except Exception as error:   # noqa: BLE001  画面の糸の _paint で、同じ失敗として出し直す
             self._grouped["error"] = error
         finally:
@@ -539,8 +542,10 @@ class ColorReplay:
         key = np.full(self._left.shape, -1, np.int32)
         kinds, colors, seeds = [], [], []
         if self._left.any():
-            _fill_keys(self._goal, self._left, key, kinds, colors, seeds)
-        sizes = np.bincount(key[key >= 0], minlength=len(kinds))
+            _fill_keys(self._goal, self._reach_over(), key, kinds, colors, seeds)
+        if self.near_group and len(kinds) > 1:
+            key = _join_specks(self._goal, key, seeds)
+        sizes = np.bincount(key[self._left], minlength=len(kinds))
         order = sorted(range(len(kinds)), key=lambda g: (-int(sizes[g]), g))
         order = [g for g in order if sizes[g]]
         # 目の所は、ほかを塗り終えてから 白目 → 瞳の下塗り → 瞳の縁と上の暗い所 → 瞳孔 → 下の光 → ハイライト の順に塗る
@@ -552,6 +557,20 @@ class ColorReplay:
             roles = eye_strokes.paint_roles(self._goal)
             key, seeds, order = eye_strokes.reorder_groups(key, seeds, order, roles)
         return key, seeds, order
+
+    def _reach_over(self):
+        """色をまとめる所。変わる画素と、変わる画素の間に散った、変わらない画素（半径 _bridge の内で挟まれた所）。影・明暗・ハイライトは
+        面の中の変わる画素が模型の絵の粒でまだらに抜け、変わる画素だけで形を作ると、壁のような広い面が 1〜4 画素のかけら数千個に割れて、
+        その 1 つずつに筆を置いた（768×1152 のハイライトで 5,116 個）。間の変わらない画素も同じ面とみて、太い筆でまとめて塗る。
+        変わらない画素は手本と同じ色なので、筆が通っても 1 画素も変えない（_dab は変わる画素だけに置く）"""
+        if not self.near_group:
+            return self._left
+        from atelier.paint.stroke_marks import dilate
+        r = self._bridge()
+        return self._left | ~dilate(~dilate(self._left, r), r)
+
+    def _bridge(self):
+        return max(2, self.radius // 3)
 
     def _dab(self, start, end, radius, allow, origin):
         """start から end へ、半径 radius の丸い筆を 1 回運ぶ。置くのは allow（いま塗っている色の画素。origin は allow の
@@ -722,8 +741,15 @@ class ColorReplay:
         ring[core] = np.ceil((d[core] - first) / lane).astype(np.int32) + 1
         # 輪 0 は形の縁の画素そのもの。収まる太さ（縁では画素 1 つ）の筆で縁を一続きになぞる。帯の丸だけで縁まで
         # 届かせると、縁の点を結ぶ弦が内へ反る所で縁の画素が細かく残り、細い筆で絵じゅうを巡り直した
-        ring[near & (d > 0) & (d < 1.5)] = 0
+        if self.near_group:
+            # 縁の画素と、幅 3 画素までの細い所は、残りの筆（_cover）が受け持つ。Plus は縁をなぞる筆を見せない（_paint_shape）ので、
+            # 輪 0 は並べない。前は並べてから捨て、次の帯を「見せない縁の筆の終わり」から始めたので、筆が遠い所から塗り始めた
+            ring[d < 2.0] = -1
+        else:
+            ring[near & (d > 0) & (d < 1.5)] = 0
         ys, xs = np.nonzero(ring >= 0)
+        if not len(ys) and self.near_group:
+            return []
         if not len(ys):
             ys, xs = np.nonzero(near & (d > 0))
             if not len(ys):
@@ -765,6 +791,8 @@ class ColorReplay:
                     runs.append([])
                 runs[-1].append(p)
             for run in runs:
+                if self.near_group and self._mostly_done(run, region, origin, rr):
+                    continue   # 残りの筆（_cover）が、残りの幅に合う太さで塗る
                 if ring and rr >= 2 and sum(math.dist(a, b) for a, b in zip(run, run[1:])) < 2 * rr:
                     # 筆の幅より短い筆（離れた 1〜2 点だけの所）は、真ん中の点で形に沿った 1 本にする
                     run = _stroke_across(run[len(run) // 2], region, origin, rr)
@@ -779,6 +807,19 @@ class ColorReplay:
                         yield from self._stroke(last, tip, size, allow, origin, color, stage, show=stride)
                         last = tip
                 yield from self.flush()
+
+    def _mostly_done(self, run, region, origin, rr):
+        """中を埋める太い筆の 1 本（run の点）が通る所に、塗る画素がほとんど残っていないか。前の帯の丸が届いた所を太い筆で
+        もう一度たどり、30 画素ほどの区切りを 4 つ運んで 2 画素だけ置く筆があった"""
+        oy, ox = origin
+        found = area = 0
+        for x, y in run:
+            y0, x0 = max(oy, y - rr), max(ox, x - rr)
+            y1, x1 = max(y0, min(oy + region.shape[0], y + rr + 1)), max(x0, min(ox + region.shape[1], x + rr + 1))
+            left = self._left[y0:y1, x0:x1] & region[y0 - oy:y1 - oy, x0 - ox:x1 - ox]
+            found += int(left.sum())
+            area += left.size
+        return found < DONE_SHARE * area
 
     # 次の色を選ぶとき、広さが一番広い残りの色のこの割合までの色は同じ広さとみなし、今の筆先から近い色を先に塗る（私の推測）
     NEAR_SIZE = 0.8
@@ -812,40 +853,154 @@ class ColorReplay:
                 best, best_d = i, d
         return pending.pop(best)
 
-    def _edge_strips(self, key, seeds, strips, box, g):
-        """色 g を塗り終えた所の縁に接する、別の色の細い筋（色と色の境目のぼけ。_thin_strips）を、筋の色ごとに筆を替えて細い筆で
-        なぞる。前はこの筋を色 g の筆が一緒に置き、1 コマに 2 色が現れた（#436）。筋の色の番まで待たせると、塗った面と面の間に
-        前の絵のままの線が残る（#309）ので、塗り終えた面の縁を、その場で 1 色ずつ仕上げる"""
+    def _close_leaks(self, key, seeds, leaks, box):
+        """塗り終えた形のまわりに残った塗り漏れ（_leak_pieces。別の色の細い筋と数画素のかけら）のうち、まわりを塗り終えた物を、
+        その場で 1 つずつその色の筆で塗る。今の筆の位置から近い順。
+        前は色の番まで待たせたので、塗った面の中と面の間に前の絵のままの点と筋が残り（768×1152 の塗りで平均 3,528 画素）、
+        あとの色の筆が絵じゅうを回って 1 つずつ拾った。まわりがまだ塗れていない物は、最後の隣の面を塗り終えたときに塗る"""
         import numpy as np
-        from atelier.paint.stroke_marks import dilate
         y0, y1, x0, x1 = box
-        near = np.zeros_like(self._left)
-        near[y0:y1, x0:x1] = dilate(key[y0:y1, x0:x1] == g, 2) & strips[y0:y1, x0:x1] & self._left[y0:y1, x0:x1]
-        near &= key != g
-        # 筋のうち、向こう側の面ももう塗った所（塗った面と面の間に挟まれて線に見える所）だけ。向こう側がまだ塗っていない筋は、
-        # 向こう側の面を塗り終えたときか、筋の色の番に塗る（全部の筋をその場でなぞると、筋のかけらごとに筆を上げて移り、
-        # 570×700 の影で筆を上げて移る道のりが 4 倍になった）
-        painted = ~self._left & ~strips & (key >= 0) & (key != g)
-        near &= dilate(painted, 2)
-        if not near.any():
+        at = leaks["box"]
+        some = np.flatnonzero(leaks["wait"] & (at[:, 0] < y1 + 2) & (at[:, 1] > y0 - 2) & (at[:, 2] < x1 + 2) & (at[:, 3] > x0 - 2))
+        if not len(some):
             return
-        hues = np.unique(key[near])
-        while len(hues):
-            # 今の筆の位置に近い筋の色から
+        left = self._left.reshape(-1)
+        ready = []
+        for i in some.tolist():
+            ring = leaks["ring"][i]
+            if left[ring].sum() <= LEAK_OPEN * leaks["size"][i][1]:
+                ready.append(i)
+        while ready:
+            here = self._where()
+            # 同じ色の近いかけらを続けて塗る（色を替えるたびに筆を洗うので、少し遠くても同じ色を先に）
+            j = 0 if here is None else min(range(len(ready)), key=lambda k: math.dist(here, leaks["mid"][ready[k]])
+                                           + (0 if tuple(int(v) for v in seeds[int(leaks["key"][ready[k]])]) == self.color else self.radius))
+            i = ready.pop(j)
+            leaks["wait"][i] = False
+            g = int(leaks["key"][i])
+            a0, a1, b0, b1 = at[i].tolist()
+            piece = np.zeros((a1 - a0, b1 - b0), bool)
+            ys, xs = np.divmod(leaks["at"][i], key.shape[1])
+            piece[ys - a0, xs - b0] = True
+            piece &= self._left[a0:a1, b0:b1]
+            if not piece.any():
+                continue
+            color = tuple(int(v) for v in seeds[g])
+            if self.color != color or self._tip is None or math.dist(self._tip, leaks["mid"][i]) > 2 * self.radius:
+                yield from self._lift()
+            yield from self._cover(piece, (a0, b0), color)
+
+    def _cover(self, mask, origin, color, room=None, travel=None):
+        """mask（origin を左上とする四角。どれも同じ色 color のまだ塗っていない画素）を、残りの形の真ん中（尾根）に沿って、残りの幅に
+        合う太さの筆で塗り切る。かけらごとに塗り切ってから、今の筆の位置に近い次のかけらへ移る。
+        room（mask と同じ四角の、色の形の外までの距離）があれば、筆はその太さまで（塗り終えた同じ色の上には重なってよい）。
+        travel（この色の形。絵全体の大きさ）があれば、その中だけを通る近い移りは筆を上げずに運ぶ。
+        前は半径 3 画素の筆で残りの画素を 1 つずつ全部たどった。太い筆（768×1152 で半径 51）の残りは幅 10 画素を超える所も多く、
+        塗りの工程の筆の道のりの 6 割がこの 1 画素ずつの運びだった"""
+        import numpy as np
+        oy, ox = origin
+        self.stage, self.color = "gap", color
+        yield from self.flush()
+        from atelier.paint.stroke_marks import dilate, label
+        lab, n = label(dilate(mask, 1))
+        lab = np.where(mask, lab, 0)
+        boxes = []
+        if n:
+            ys, xs = np.nonzero(lab)
+            v = lab[ys, xs]
+            by = np.argsort(v, kind="stable")
+            cut = np.searchsorted(v[by], np.arange(1, n + 2))
+            for k in range(n):
+                part = by[cut[k]:cut[k + 1]]
+                yy, xx = ys[part], xs[part]
+                boxes.append((yy.min(), yy.max() + 1, xx.min(), xx.max() + 1))
+        near = np.array([(b[0] + oy, b[1] - 1 + oy, b[2] + ox, b[3] - 1 + ox) for b in boxes], float).reshape(-1, 4)
+        rest = list(range(n))
+        while rest:
             here = self._where()
             if here is None:
-                h = int(hues[0])
+                k = rest.pop(0)
             else:
-                def gap_to(c):
-                    ys, xs = np.nonzero(near & (key == c))
-                    return float(((xs - here[0]) ** 2 + (ys - here[1]) ** 2).min()) if len(ys) else float("inf")
-                h = int(min(hues, key=gap_to))
-            hues = hues[hues != h]
-            rest = near & (key == h) & self._left
-            if rest.any():
-                yield from self._lift()
-                self._fit = None
-                yield from self._sweep(rest, tuple(int(v) for v in seeds[h]), 1.0)
+                q = near[rest]
+                gap = np.hypot(np.maximum(np.maximum(q[:, 2] - here[0], here[0] - q[:, 3]), 0),
+                               np.maximum(np.maximum(q[:, 0] - here[1], here[1] - q[:, 1]), 0))
+                k = rest.pop(int(np.argmin(gap)))
+            a0, a1, b0, b1 = (int(v) for v in boxes[k])
+            m = lab[a0:a1, b0:b1] == k + 1
+            wide = None if room is None else room[a0:a1, b0:b1]
+            yield from self._cover_piece(m, (a0 + oy, b0 + ox), wide, travel)
+
+    def _cover_piece(self, m, origin, wide, travel):
+        import numpy as np
+        oy, ox = origin
+        h, w = m.shape
+        while True:
+            todo = m & self._left[oy:oy + h, ox:ox + w]
+            if not todo.any():
+                return
+            d = _inner_depth(todo, max(h, w))
+            p = np.pad(d, 1)
+            peak = todo.copy()
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    if dy or dx:
+                        peak &= d >= p[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+            # 筆の太さは残りの幅より少し太く（残りの脇は、塗り終えた同じ色）。色の形の外へは出さない
+            size = np.maximum(1.0, np.minimum(self.radius, d if wide is None else np.minimum(wide - .1, 1.5 * d)))
+            ys, xs = np.nonzero(peak)
+            s = size[ys, xs]
+            step = np.maximum(1, np.floor(s)).astype(np.int64)
+            cell = (ys // step) * (w + 1) + xs // step + step * (h + 2) * (w + 2)
+            pick = np.lexsort((-d[ys, xs], cell))
+            _, first = np.unique(cell[pick], return_index=True)
+            at = pick[first]
+            path = _walk_nearest(xs[at] + ox, ys[at] + oy, self._where())
+            if len(path) == 1:
+                # 1 か所で足りるかけらも、筆を置いて離すだけの点にせず、かけらの端から端へ短く引く
+                fy, fx = np.nonzero(todo)
+                off = np.stack([fx - fx.mean(), fy - fy.mean()], 1)
+                along = off @ np.linalg.eigh(off.T @ off)[1][:, 1]
+                ends = [(int(fx[k]) + ox, int(fy[k]) + oy) for k in (int(np.argmin(along)), int(np.argmax(along)))]
+                here = self._where()
+                if here is not None and math.dist(here, ends[1]) < math.dist(here, ends[0]):
+                    ends.reverse()
+                path = [ends[0], path[0], ends[1]]
+            last = None
+            for x, y in path:
+                r = float(math.floor(size[y - oy, x - ox] * 10) / 10)
+                if self._tip is None:
+                    last = (x, y)
+                else:
+                    last = self._tip if last is None else last
+                    gap = math.dist(last, (x, y))
+                    if gap > max(2 * r + 2, HOP_X * self.radius):
+                        if (travel is not None and gap <= 8 * self.radius and _inside_path(travel, last, (x, y))):
+                            yield from self.flush()
+                            yield from self._slide((x, y), 2 * max(1.5, r), r)
+                        else:
+                            yield from self.flush()
+                            self._raise_brush()
+                            yield None
+                        last = (x, y)
+                yield from self._press(last, (x, y), r, m, origin)
+                last = (x, y)
+            yield from self.flush()
+
+    def _press(self, start, end, r, allow, origin):
+        """残りの筆の 1 区切り。筆の丸の外の 1.5 画素まで押し付けて置き（中を埋める筆と同じ）、筆の太さほど進むごとに 1 コマ見せる"""
+        n = max(1, math.ceil(math.dist(start, end) / max(2.0, min(r, self.radius * .5))))
+        a = start
+        for q in range(1, n + 1):
+            b = end if q == n else (round(start[0] + (end[0] - start[0]) * q / n), round(start[1] + (end[1] - start[1]) * q / n))
+            if self._dab(a, b, r + 1.5, allow, origin):
+                self._held = (*b, r)
+            if self._tip is None or math.dist(self._tip, b) >= max(2.0, r):
+                if self._held is not None:
+                    yield from self.flush()
+                elif self._tip is not None:
+                    self._tip, self._glide = b, None
+                    yield (*b, r)
+            a = b
 
     def speck_radius(self):
         """残りのかけらをなぞる筆の半径。太い筆の 2 分の 1 で、1.5〜3 画素（私の推測）"""
@@ -923,7 +1078,7 @@ class ColorReplay:
         placed = False
         a = start
         for q in range(1, n + 1):
-            b = end if q == n else (start[0] + (end[0] - start[0]) * q / n, start[1] + (end[1] - start[1]) * q / n)
+            b = end if q == n else (round(start[0] + (end[0] - start[0]) * q / n), round(start[1] + (end[1] - start[1]) * q / n))
             if self._dab(a, b, size, mask, (0, 0)):
                 placed = True
                 if q < n:
@@ -958,12 +1113,15 @@ class ColorReplay:
         self.waiting = False
         if "error" in self._grouped:
             raise self._grouped["error"]
-        key, seeds, order, strips = self._grouped["value"]
+        key, seeds, order, _strips = self._grouped["value"]
         r = self.radius
         h, w = key.shape
         pending = list(order)
         eye_from = self._grouped.get("eye_from", len(seeds))
         sizes = np.bincount(key[key >= 0], minlength=len(seeds))
+        leaks = self._grouped.get("leaks") if self.near_group else None
+        if leaks is not None:
+            leaks = {**leaks, "wait": leaks["wait"].copy()}
         flat = key.ravel()
         by = np.argsort(flat, kind="stable")
         cuts = np.searchsorted(flat[by], np.arange(len(seeds) + 1))
@@ -996,6 +1154,13 @@ class ColorReplay:
             self._fit = (_inner_depth(solid, max(mine.shape)), (y0, x0))
             color = tuple(int(v) for v in seeds[g])
             todo = mine & self._left[y0:y1, x0:x1]
+            whole = None
+            if self.near_group:
+                whole = np.zeros_like(self._left)
+                whole[y0:y1, x0:x1] = mine
+                # 塗り漏れになる細い筋とかけらは、まわりを塗り終えたときに塗る（_close_leaks）。ここでは色の番の形だけを塗る
+                big = todo & ~leaks["mask"][y0:y1, x0:x1]
+                todo = big if big.any() else todo
             shapes = self._shapes(todo, r)
             while shapes:
                 here = self._where()
@@ -1003,6 +1168,15 @@ class ColorReplay:
                     here, (shapes[i][1][0] + x0, shapes[i][1][1] + y0)))
                 region, _ = shapes.pop(j)
                 rr, gap = r, False
+                if self.near_group:
+                    ry, rx = np.nonzero(region)
+                    a0, a1, b0, b1 = int(ry.min()), int(ry.max()) + 1, int(rx.min()), int(rx.max()) + 1
+                    yield from self._paint_shape(region, allow, (y0, x0), rr, color, False, region & todo & self._left[y0:y1, x0:x1])
+                    rest = (region & todo & self._left[y0:y1, x0:x1])[a0:a1, b0:b1]
+                    if rest.any():
+                        yield from self._cover(rest, (y0 + a0, x0 + b0), color, self._fit[0][a0:a1, b0:b1], whole)
+                    yield from self._close_leaks(key, seeds, leaks, (y0 + a0, y0 + a1, x0 + b0, x0 + b1))
+                    continue
                 while True:
                     todo = region & mine & self._left[y0:y1, x0:x1]
                     if not todo.any():
@@ -1035,8 +1209,6 @@ class ColorReplay:
                             yield from self._sweep(full, color)
                         break
                     rr, gap = (max(0, rr // 3) if rr > 1 else 0), True
-            if self.near_group:
-                yield from self._edge_strips(key, seeds, strips, (y0, y1, x0, x1), g)
         if self.sweep_left and self._left.any():
             # どの色の筆でも残った画素。最後の筆で 1 色ずつ埋め、最後のコマを採用した絵とそろえる（1 つの筆で別の色を置かない。#436）
             for g in order:
@@ -1123,74 +1295,6 @@ def _stroke_across(point, region, origin, rr):
     return [a, tuple(point), b]
 
 
-WALK_CELL = 8   # _walk_nearest の升の一辺（画素）
-
-
-def _walk_nearest(xs, ys, start):
-    """点の表を、start（無ければ最初の点）から、まだ通っていない一番近い点へ順にたどる並びにする。
-
-    距離が同じ点が並んだら、表の前の方の点を選ぶ（numpy の argmin と同じ）。前は 1 歩ごとに残りの点を全部測り直し
-    （点の数の 2 乗）、実寸（832×1216）の Plus の仕上げで、縁の画素を 1 つずつ並べた数万点の帯が 1 本に数十秒から
-    数分かかった。裏の塗りが表示に追いつかず、筆を上げたまま 17 分止まった。いまは点を升に分け、今の所の升から外へ
-    升の輪を広げて探し、見つけた点より近い点が残りの升に無いと分かった所で止める。選ぶ点と順は前と 1 点も変わらない"""
-    import numpy as np
-    px = np.asarray(xs, np.float64).reshape(-1)
-    py = np.asarray(ys, np.float64).reshape(-1)
-    n = len(px)
-    if not n:
-        return []
-    fx, fy = px.tolist(), py.tolist()
-    cx = np.floor(px / WALK_CELL).astype(np.int64).tolist()
-    cy = np.floor(py / WALK_CELL).astype(np.int64).tolist()
-    cells = {}
-    for i in range(n):
-        cells.setdefault((cx[i], cy[i]), []).append(i)   # 升の中は表の順（番号の小さい順）
-    left = np.ones(n, bool)
-    out = []
-    at = None if start is None else (float(start[0]), float(start[1]))
-    for done in range(n):
-        j = 0 if at is None else _nearest_left(at, cells, fx, fy, left, n - done, px, py)
-        left[j] = False
-        bucket = cells[(cx[j], cy[j])]
-        bucket.remove(j)
-        if not bucket:
-            del cells[(cx[j], cy[j])]
-        at = (fx[j], fy[j])
-        out.append((int(fx[j]), int(fy[j])))
-    return out
-
-
-def _nearest_left(at, cells, fx, fy, left, remaining, px, py):
-    """_walk_nearest の 1 歩。at から一番近い残りの点の番号（同じ距離なら番号の小さい点）"""
-    ax, ay = at
-    acx, acy = math.floor(ax / WALK_CELL), math.floor(ay / WALK_CELL)
-    best = best_d = None
-    scanned = r = 0
-    while True:
-        if r == 0:
-            ring = ((acx, acy),)
-        else:
-            ring = [(acx + d, acy - r) for d in range(-r, r + 1)] + [(acx + d, acy + r) for d in range(-r, r + 1)] \
-                + [(acx - r, acy + d) for d in range(1 - r, r)] + [(acx + r, acy + d) for d in range(1 - r, r)]
-        for key in ring:
-            for i in cells.get(key, ()):
-                dx, dy = fx[i] - ax, fy[i] - ay
-                d = dx * dx + dy * dy   # numpy の (pts - at) ** 2 の和と同じ丸め
-                if best_d is None or d < best_d or (d == best_d and i < best):
-                    best, best_d = i, d
-        # 輪 r までを見た。まだ見ていない升の点は、at から r 升分（r * WALK_CELL 画素）より離れている
-        if best_d is not None and best_d < (r * WALK_CELL) ** 2:
-            return best
-        scanned += len(ring)
-        if scanned > remaining + len(cells) + 64:
-            # 残りが遠くにしか無い（升の輪が空のまま広がる）。残りの点を全部測る方が速い（前と同じ測り方）
-            import numpy as np
-            idx = np.flatnonzero(left)
-            dist = (px[idx] - ax) ** 2 + (py[idx] - ay) ** 2
-            return int(idx[int(np.argmin(dist))])
-        r += 1
-
-
 class InkTraceReplay(_PathReplay):
     """Follow trace paths before covering any remaining accepted marks locally."""
 
@@ -1256,3 +1360,124 @@ class InkTraceReplay(_PathReplay):
             count+=1
             yield point
         # 描き終えたら、ここで終える。前は frames（45）コマに届くまで、絵も筆も変わらないコマを出し続けて次の工程を待たせた
+
+
+SPECK_PX = 40       # 小さいかけらとみる画素の数の上限（_join_specks。私の推測）
+SPECK_TOL = 48      # 小さいかけらを隣の面の筆で塗ってよい、面の芯の色との差の上限（各色 0〜255 の差の最大。私の推測）
+SPECK_DOT = 2       # この画素の数までの点は、色の差によらず隣の面の筆で塗る（筆の穂先より小さい。私の推測）
+HOP_X = 1.0         # 残りの筆が、近くの次のかけらへ上げずに移る距離の上限（太い筆の半径の何倍か。私の推測）
+SPECK_REACH = 3     # かけらと面の間の距離の上限（画素）
+DONE_SHARE = 0.05   # 太い筆の丸の中の、まだ塗っていない所がこの割合を下回る所へは、太い筆を運ばない（私の推測）
+LEAK_THIN = 6.0     # 塗り漏れになる細い筋: 画素の数が、幅の半分の 2 乗のこの倍以上（4×4 の点は 4、幅 3・長さ 20 の筋は 15。私の推測）
+LEAK_DEPTH = 3.0    # 塗り漏れになる細い筋の、幅の半分の上限（画素）
+LEAK_DOT = 8        # 筋でなくても塗り漏れとみるかけらの画素の数の上限
+LEAK_OPEN = 0.15    # かけらのまわり 2 画素のうち、まだ塗っていない所がこの割合までなら、まわりを塗り終えたとみる（私の推測）
+
+
+def _join_specks(goal, key, seeds):
+    """色のまとめ（key）で出た小さいかけら（SPECK_PX までの塊と、幅 2 画素までの筋）を、隣の面の番号にする。かけらになるのは、
+    面の芯の色から少しだけ離れた画素（模型の絵の粒）と、面と面の境のぼけの画素。どちらも隣の面の筆の縁に入る色で、
+    別の色の筆で 1〜4 画素ずつ塗ると、塗った面の中に前の絵の点が長く残り、点を打つ筆が何百本も続いた
+    （768×1152 の影の工程で、筆 1,446 本のうち 729 本が 4 画素まで）。
+    入れるのは、色の差が SPECK_TOL までの画素と、色がまわりの面どうしの間にある画素（境のぼけ）だけ。まわりのどの面からも
+    離れた色（面の中の濃い線・光の点）は、SPECK_DOT 画素までの点を除いて、別の色のまま残す"""
+    import numpy as np
+    from atelier.paint.stroke_marks import erode, label
+    h, w = key.shape
+    small = np.zeros(key.shape, bool)
+    dot = np.zeros(key.shape, bool)
+    for g in np.unique(key[key >= 0]).tolist():
+        ys, xs = np.nonzero(key == g)
+        sl = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+        m = key[sl] == g
+        lab, n = label(m)
+        size = np.bincount(lab.reshape(-1), minlength=n + 1)
+        deep = np.bincount(lab[erode(m, 1)], minlength=n + 1) > 0   # 3 画素角が入る所のある塊
+        tiny = (size <= SPECK_PX) | ~deep
+        few = size <= SPECK_DOT
+        tiny[0] = few[0] = False
+        small[sl] |= tiny[lab]
+        dot[sl] |= few[lab]
+    big = (key >= 0) & ~small
+    ys, xs = np.nonzero(small)
+    if not len(ys) or not big.any():
+        return key
+    # まわり SPECK_REACH 画素を近い順に見て、一番近い面の番号と、まわりの面の色の一番暗い値・明るい値を取る
+    table = np.asarray(seeds, np.int16)
+    face = np.where(big, key, -1)
+    to = np.full(len(ys), -1, np.int64)
+    lo = np.full((len(ys), 3), 999, np.int16)
+    hi = np.full((len(ys), 3), -999, np.int16)
+    side = range(-SPECK_REACH, SPECK_REACH + 1)
+    for dy, dx in sorted(((dy, dx) for dy in side for dx in side), key=lambda o: o[0] ** 2 + o[1] ** 2):
+        yy, xx = ys + dy, xs + dx
+        at = np.flatnonzero((yy >= 0) & (yy < h) & (xx >= 0) & (xx < w))
+        k = face[yy[at], xx[at]]
+        at, k = at[k >= 0], k[k >= 0]
+        new = to[at] < 0
+        to[at[new]] = k[new]
+        lo[at] = np.minimum(lo[at], table[k])
+        hi[at] = np.maximum(hi[at], table[k])
+    got = to >= 0
+    ys, xs, to, lo, hi = ys[got], xs[got], to[got], lo[got].astype(np.float32), hi[got].astype(np.float32)
+    px = goal[ys, xs].astype(np.float32)
+    ok = (np.abs(px - table[to]).max(axis=1) <= SPECK_TOL) | dot[ys, xs]
+    # 境のぼけ: まわりの一番暗い面と明るい面を結ぶ線の上の色か
+    span = hi - lo
+    use = span > 0
+    mid = (np.where(use, (px - lo) / np.maximum(span, 1), 0)).sum(axis=1) / np.maximum(1, use.sum(axis=1))
+    line = lo + span * np.clip(mid, 0, 1)[:, None]
+    ok |= use.any(axis=1) & (mid >= 0) & (mid <= 1) & (np.abs(px - line).max(axis=1) <= SPECK_TOL / 2)
+    out = key.copy()
+    out[ys[ok], xs[ok]] = to[ok]
+    return out
+
+
+def _leak_pieces(key, need):
+    """塗り残すと漏れに見える、別の色の細い筋と数画素のかけらの一覧。1 つごとに、色の番号・画素の番号・四角・真ん中・まわり 2 画素の
+    番号を持つ。まとまった点（ボタンや目の光）は物の細部なので入れない（色の番に塗る）"""
+    import numpy as np
+    from atelier.paint.stroke_marks import dilate, label
+    h, w = key.shape
+    out = {"mask": np.zeros(key.shape, bool), "key": [], "at": [], "ring": [], "mid": [], "size": []}
+    boxes = []
+    for g in np.unique(key[key >= 0]).tolist():
+        ys, xs = np.nonzero(key == g)
+        y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+        m = key[y0:y1, x0:x1] == g
+        lab, n = label(m)
+        size = np.bincount(lab.reshape(-1), minlength=n + 1)
+        deep = np.ones(n + 1)
+        np.maximum.at(deep, lab.reshape(-1), _inner_depth(m, math.ceil(LEAK_DEPTH) + 1).reshape(-1))
+        leak = (size <= LEAK_DOT) | ((deep <= LEAK_DEPTH) & (size >= LEAK_THIN * deep ** 2))
+        leak[0] = False
+        ys, xs = np.nonzero(leak[lab])
+        v = lab[ys, xs]
+        by = np.argsort(v, kind="stable")
+        ys, xs = ys[by] + y0, xs[by] + x0
+        cut = np.flatnonzero(np.diff(v[by])) + 1
+        for yy, xx in zip(np.split(ys, cut), np.split(xs, cut)) if len(ys) else ():
+            out["mask"][yy, xx] = True
+            a0, a1, b0, b1 = int(yy.min()), int(yy.max()) + 1, int(xx.min()), int(xx.max()) + 1
+            p0, q0 = max(0, a0 - 2), max(0, b0 - 2)
+            me = np.zeros((min(h, a1 + 2) - p0, min(w, b1 + 2) - q0), bool)
+            me[yy - p0, xx - q0] = True
+            ry, rx = np.nonzero(dilate(me, 2) & ~me)
+            keep = need[yy, xx]
+            yy, xx = yy[keep], xx[keep]
+            if not len(yy):
+                continue   # 変わらない画素だけのかけら。塗る物が無い
+            out["key"].append(g)
+            out["at"].append(yy * w + xx)
+            mid = int(np.argmin((yy - yy.mean()) ** 2 + (xx - xx.mean()) ** 2))
+            out["mid"].append((float(xx[mid]), float(yy[mid])))
+            out["ring"].append((ry + p0) * w + rx + q0)
+            boxes.append((a0, a1, b0, b1))
+    gone = out["mask"].reshape(-1)
+    for i, ring in enumerate(out["ring"]):
+        out["size"].append((len(out["at"][i]), len(ring)))
+        out["ring"][i] = ring[~gone[ring]]   # 隣の漏れどうしは待ち合わない
+    out["box"] = np.array(boxes, np.int64).reshape(-1, 4)
+    out["key"] = np.array(out["key"], np.int64)
+    out["wait"] = np.ones(len(boxes), bool)
+    return out

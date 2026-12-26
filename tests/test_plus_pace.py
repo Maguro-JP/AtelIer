@@ -231,7 +231,10 @@ class PlusPaceTest(unittest.TestCase):
             got[close] = (path, replay.current.tobytes())
         self.assertEqual(got[None][1], image.tobytes())
         self.assertEqual(got[0][1], got[None][1], "太い筆にして描き終わりの絵が変わった")
-        self.assertLess(got[None][0], 0.6 * got[0][0], f"筆の道のりが減っていない（{got[0][0]:.0f} → {got[None][0]:.0f}）")
+        # 前は「close_px = 0 の 0.6 倍より短い」で見た（13,510 → 7,959 画素）。残りを幅に合う太さの筆で塗る直し（B-790）で、
+        # close_px = 0 の側も 6,463 画素まで短くなり、比では測れなくなった。道のりそのものを、前の値より短い上限で見る
+        self.assertLess(got[None][0], 7000, f"筆の道のりが長い（close_px = 0 は {got[0][0]:.0f}、今は {got[None][0]:.0f}）")
+        self.assertLessEqual(got[None][0], got[0][0], "太い筆にして道のりが延びた")
 
     def test_one_frame_never_jumps_far_ahead_of_the_pace(self):
         """大きな区切り（1 区切りで 60 画素）の再生も、1 コマに進む道のりは速さ × 16 ミリ秒ほどに抑え、足りない分は筆を止めて待つ"""
