@@ -92,17 +92,17 @@ class ActivityPanel(QWidget):
         self.resume_head = QLabel("止めた絵")
         self.resume_name = QLabel("")
         self.resume_name.setTextFormat(Qt.PlainText)
-        self.resume_name.setMinimumWidth(40)
-        self.resume_name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.resume_pick = QComboBox()
         self.resume_pick.setObjectName("resumePick")
-        self.resume_pick.setToolTip("再開する絵を選びます。選んだだけでは始まりません")
         self.resume_pick.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.resume_pick.setMinimumWidth(48)   # 欄が狭いときは一覧を縮め、「再開」と「緊急停止」を欄の外へ押し出さない
         self.resume_pick.setMaximumWidth(460)
         self.resume_pick.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.resume_pick.setFocusPolicy(Qt.StrongFocus)
+        self.resume_pick.currentIndexChanged.connect(self._show_pick)
         self._choices = []
+        self._first_label = ""
+        self.picked_key = None   # 利用者が一覧で選んだ絵の記録の番号。名前と時刻は同じ絵が 2 つあり得るので、名前では覚えない
         for x in (self.resume_head, self.resume_name, self.resume_pick):
             x.hide()
         self.list = QListWidget()
@@ -206,6 +206,14 @@ class ActivityPanel(QWidget):
         lay = self.progress_view.layout()
         width = self.progress_view.width()
         self.resume_head.setVisible(bool(self._choices) and width >= 300)   # 狭い欄では見出しを外し、絵の名前と「再開」を残す
+        if len(self._choices) == 1:   # 1 件だけの長い名前は、途中で切らずに「…」で縮める（全部の名前は説明に出る）
+            name = self._choices[0][0]
+            fm = self.resume_name.fontMetrics()
+            head = 0 if self.resume_head.isHidden() else self.resume_head.sizeHint().width() + 6
+            room = max(40, min(460, width - self.resume_tool.sizeHint().width() - head - 30))
+            self.resume_name.setText(fm.elidedText(name, Qt.ElideRight, room))
+            self.resume_name.setFixedWidth(min(room, fm.horizontalAdvance(name) + 6))
+            self.resume_name.setToolTip(name)
         lay.activate()
         h = lay.heightForWidth(width) if lay.hasHeightForWidth() and width > 50 else lay.sizeHint().height()
         h = max(h, lay.minimumSize().height())
@@ -215,32 +223,42 @@ class ActivityPanel(QWidget):
 
     def offer_resume(self, label: str | None, on_resume=None, choices=()):
         """一時停止した件を「再開」のボタンで出す。label が None なら隠す。説明はボタンの中に書かずツールチップに出す。
-        choices（見出しと始め方の組）が 2 件以上あれば、左の一覧からどれを再開するかを選べる"""
+        choices（見出し、始め方、記録の番号の組）が 2 件以上あれば、左の一覧からどれを再開するかを選べる"""
         self._on_resume = on_resume
-        picked = self.resume_pick.currentText() if self.resume_pick.currentIndex() > 0 and not self.resume_pick.isHidden() else None
+        self._first_label = label or ""
         self._choices = list(choices) if label else []
         many = len(self._choices) > 1
+        self.resume_pick.blockSignals(True)
         self.resume_pick.clear()
-        for name, _start in self._choices:
+        for name, _start, _key in self._choices:
             self.resume_pick.addItem(name)
             self.resume_pick.setItemData(self.resume_pick.count() - 1, name, Qt.ToolTipRole)
-        if picked is not None:   # 出し直しても、利用者が選んだ絵のままにする
-            self.resume_pick.setCurrentIndex(max(0, self.resume_pick.findText(picked)))
-        one = self._choices[0][0] if self._choices else ""
-        self.resume_name.setText(one)
-        self.resume_name.setToolTip(one)
-        self.resume_name.setMaximumWidth(min(460, self.resume_name.fontMetrics().horizontalAdvance(one) + 6))   # 「再開」を名前のすぐ横に置く
+        # 出し直しても、利用者が選んだ絵のままにする。その絵が無くなっていれば先頭の絵にする
+        self.resume_pick.setCurrentIndex(next((i for i, c in enumerate(self._choices) if c[2] == self.picked_key), 0) if many else -1)
+        self.resume_pick.blockSignals(False)
         self.resume_pick.setVisible(many)
         self.resume_name.setVisible(bool(self._choices) and not many)
         self.resume_tool.setVisible(bool(label))
-        if label:
-            self.resume_tool.setToolTip(f"{label}\n押すと、保存した所から続きを始めます")
+        self._tell_pick()
         self._fit()
+
+    def _show_pick(self, at: int):
+        """利用者が一覧で絵を選んだ。始めずに、どの絵が始まるかを覚えて見せる"""
+        if 0 <= at < len(self._choices):
+            self.picked_key = self._choices[at][2]
+        self._tell_pick()
+
+    def _tell_pick(self):
+        """「再開」と一覧の説明に、押すと始まる絵の名前を全部出す（狭い欄では一覧の名前が途中で切れる）"""
+        at = self.resume_pick.currentIndex()
+        name = f"続きから: {self._choices[at][0]}" if 0 < at < len(self._choices) else self._first_label
+        self.resume_tool.setToolTip(f"{name}\n押すと、保存した所から続きを始めます")
+        self.resume_pick.setToolTip(f"{name}\n再開する絵を選びます。選んだだけでは始まりません")
 
     def _resume(self):
         """「再開」を押した。一覧で選んである絵を始める（選んでいなければ先頭の絵）"""
         at = self.resume_pick.currentIndex()
-        fn = self._choices[at][1] if len(self._choices) > 1 and 0 < at < len(self._choices) else self._on_resume
+        fn = self._choices[at][1] if 0 < at < len(self._choices) else self._on_resume
         self.offer_resume(None)
         if fn is not None:
             fn()

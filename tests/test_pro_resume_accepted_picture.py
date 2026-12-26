@@ -1159,12 +1159,31 @@ class ProResumeAcceptedPictureTest(Flow):
         self.addCleanup(view.close)
         panel.stop_tool.setText("■ 緊急停止")
         panel.stop_tool.show()
-        panel.offer_resume("続きから",None,[("雪の騎士 a　12/26",None),("雪の騎士 b　12/26",None)])
+        panel.offer_resume("続きから",None,[("雪の騎士 a　12/26",None,"a"),("雪の騎士 b　12/26",None,"b")])
         view.show()
         view.resize(165,view.height())
         QApplication.processEvents()
         head,row=(view.layout().itemAt(i).minimumSize().width() for i in (0,1))
         self.assertLessEqual(row,head)   # 狭い欄でも、この行のせいで緊急停止が欄の外へ出ない
+
+    def test_the_picked_picture_starts_even_when_names_are_the_same(self):
+        """B-756: 名前と時刻が同じ絵があっても、出し直したあとに選んだ絵が始まり、「再開」の説明にもその絵の名前が出る"""
+        from atelier.panels.activity_panel import ActivityPanel
+        panel,began=ActivityPanel(),[]
+        self.addCleanup(panel.progress_view.close)
+        rows=[(name,lambda k=k: began.append(k),k) for name,k in (("絵A",1),("同じ絵",2),("同じ絵",3))]
+        offer=lambda r: panel.offer_resume("続きから: "+r[0][0],r[0][1],r)
+        offer(rows)
+        panel.resume_pick.setCurrentIndex(2)
+        self.assertIn("続きから: 同じ絵",panel.resume_tool.toolTip())
+        offer(rows)
+        offer([rows[1],rows[2],rows[0]])
+        panel.resume_tool.click()
+        self.assertEqual(began,[3])
+        offer(rows[:2])   # 選んだ絵が無くなれば先頭に戻り、説明も先頭の絵になる
+        self.assertIn("続きから: 絵A",panel.resume_tool.toolTip())
+        panel.resume_tool.click()
+        self.assertEqual(began,[3,1])
 
     def test_resume_draws_from_the_kept_rough(self):
         """B-693: ラフ・参考画像を元にした回の続きは、残した元の絵と強さで描く。元の絵の控えが読めなければ、別の絵を描かずに知らせる"""

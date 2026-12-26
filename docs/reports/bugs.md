@@ -4356,4 +4356,7 @@
 - 様子: 止めた絵が 2 件以上あると「再開」の横に幅 12 画素ほどの矢印が出る。緊急停止のすぐ左、欄の × の真下で押し間違えやすく、開くまで何を再開するか見えない。一覧で選ぶとすぐ始まる
 - 直し: 左の自分の行に「止めた絵」の一覧（幅は最大 460 画素）と「再開」を並べる。選んだだけでは始まらず、「再開」で始まる。1 件だけのときは名前を出す。
   狭い欄（幅 165 画素まで）では一覧を縮め、「再開」と「緊急停止」を欄の外へ押し出さない
-- 試験: tests/test_pro_resume_accepted_picture.py の test_the_list_of_paused_pictures_is_wide_and_away_from_the_stop_button
+- 出す前の確かめで見つけて直した所: 名前と時刻が同じ絵が 2 つあると、出し直しのあとに選んだ絵と違う絵が始まった（名前でなく記録の番号で覚える）。
+  「再開」の説明に、選んだ絵でなく先頭の絵の名前が出た（選ぶたびに書き直す）
+- 試験: tests/test_pro_resume_accepted_picture.py の test_the_list_of_paused_pictures_is_wide_and_away_from_the_stop_button と
+  test_the_picked_picture_starts_even_when_names_are_the_same
