@@ -8,12 +8,72 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from atelier.ai import phases
 from atelier.files import pause_keep
 from tests.test_phase_tools import Clean, Rec
 from tests import pro_stop
 
 
+class BagInThickLines(Clean):
+    """線が太った線の絵でだけ、頼みの一部か判断できない物（bag）を読む検品。本物のタガーの読みの揺れと同じ形"""
+
+    @staticmethod
+    def request(image, prompt):
+        from atelier.ai import phase_tools as pt
+        jitter = pt.line_like(image) and pt.outline_strong(image)
+        return {"readable": True, "missing": [], "extra": ["bag"] if jitter else [], "read": [], "judged": False}
+
+
 class ProSeishoWeightTest(unittest.TestCase):
+    def test_reading_jitter_does_not_throw_away_thicker_lines(self):
+        """線を太らせただけの直しは、タガーが新しい物を読んでも捨てない。読まれた物は残った崩れのまま数える（B-750）"""
+        log = []
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+            result = pro_stop.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k",
+                                   checks=BagInThickLines, prefer_quality=True, say=log.append, pause_key="weight")
+        row = next(r for r in result["phases"] if r["phase"] == "清書")
+        steps = [s for s in result["plan"] if s["phase"] == phases.NAMES.index("清書") and s.get("item") == "線の強弱"]
+        self.assertTrue(any(s["kind"] == "mend" and s.get("changed") for s in steps), steps)   # 太らせた回を確かめている
+        self.assertFalse([s for s in steps if s.get("reverted")], [m for m in log if "壊れた" in m])
+        self.assertFalse([f for f in row.get("after") or [] if "線の強弱" in f], row)
+        counted = [str(f) for f in list(row.get("after") or []) + list(row.get("deferred") or [])]
+        self.assertTrue(any("頼んでいない: bag" in f for f in counted), row)   # 見つけた物は数えたまま
+
+    def test_only_thicker_lines_are_told_from_changed_shapes(self):
+        """線の太さだけが変わった絵と、物が増えた・指の間が埋まった・白い所が埋まった・線が消えた絵を分ける（B-750）"""
+        from PIL import Image, ImageDraw
+        from atelier.ai import phase_tools as pt
+
+        def hand(width=3, gap=9, eye=True, bag=False, mouth=True):
+            im = Image.new("RGB", (400, 600), "white")
+            d = ImageDraw.Draw(im)
+            for k in range(4):   # 並んだ指。指と指の間は gap 画素
+                x = 60 + k * (30 + gap)
+                d.rectangle((x, 60, x + 30, 260), outline="black", width=width)
+            d.ellipse((260, 60, 380, 200), outline="black", width=width)
+            if eye:
+                d.ellipse((300, 110, 312, 122), outline="black", width=3)   # 瞳の中の白い光
+            else:
+                d.ellipse((300, 110, 312, 122), fill="black")
+            if mouth:
+                d.line((300, 170, 340, 170), fill="black", width=2)
+            if bag:
+                d.rectangle((250, 350, 350, 450), outline="black", width=width)
+            return im
+
+        def grown(im, r):
+            from PIL import ImageFilter
+            return im.filter(ImageFilter.MinFilter(2 * r + 1))
+        base = hand()
+        self.assertTrue(pt.only_thicker(base, grown(base, 1)))
+        self.assertTrue(pt.only_thicker(base, base))
+        self.assertFalse(pt.only_thicker(base, hand(bag=True)))      # 物が増えた
+        self.assertFalse(pt.only_thicker(base, hand(eye=False)))     # 目の中の白がつぶれた
+        self.assertFalse(pt.only_thicker(base, hand(mouth=False)))   # 線が消えた
+        narrow = hand(gap=3)
+        self.assertFalse(pt.only_thicker(narrow, grown(narrow, 1)))  # 指の間が埋まった
+        self.assertFalse(pt.only_thicker(base, Image.new("RGB", (400, 600), "gray")))   # 線の絵でない
+
     def test_line_weight_is_fixed_inside_seisho(self):
         log = []
         with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
