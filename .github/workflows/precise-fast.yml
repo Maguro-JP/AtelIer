@@ -22,6 +22,9 @@ on:
         type: choice
         options: [draws, details]
         default: draws
+      strengths:
+        description: 細部の描き込みの強さ（details の組だけ。コンマ区切り）
+        default: "0.3"
   push:
     branches: ["claude/HOTFIX-precise-**"]
     paths:
@@ -135,6 +138,8 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q libegl1
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6
+      - name: 分野の部品（顔と手の枠を取る）
+        run: python scripts/extensions.py fetch
       - name: 1 枚を描き、細部を描き込む
         env:
           QT_QPA_PLATFORM: offscreen
@@ -146,6 +151,7 @@ jobs:
           BENCH_SIZE: ${{ matrix.size }}
           BENCH_SEED: ${{ inputs.seed || '7' }}
           BENCH_WAYS: details
+          BENCH_STRENGTHS: ${{ inputs.strengths || '0.3' }}
         run: python -u -m atelier.bench.phase_bench fast-out
       - uses: actions/upload-artifact@v4
         if: always()

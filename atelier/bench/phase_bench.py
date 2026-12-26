@@ -256,21 +256,30 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
 
 
 def run_details(out: Path, painter, prompt: str, seed: int, size) -> dict:
-    """細部の描き込み（囲みの中を、弱い強さで広げて描き直す）だけを測る。1 回描きの絵を 1 枚描き、強さごとの描き直しをそのまま残す。
-    検品と採る所の選び（detail_draw）は模型が要らないので、残した絵で何度でも測り直せる"""
-    from PIL import Image
+    """細部の描き込み（囲みの中を、弱い強さで広げて描き直す）だけを測る。1 回描きの絵を 1 枚描き、工程と同じ囲み（detail_draw.area。
+    顔と手は外す）で、強さごとの描き直しをそのまま残す。採る所の選びは模型が要らないので、残した絵で何度でも測り直せる"""
+    from atelier.ai import detail_draw, phases
+    from atelier.ai import phase_tools as pt
     d = out / "details"
     d.mkdir(parents=True, exist_ok=True)
     one = painter.paint(prompt, seed, size=size).convert("RGB")
     one.save(d / "one.png")
+    hold = []
+    if "no humans" not in prompt:
+        face = pt.face_box(phases.Checks.points(one).get("points") or {})
+        hands = phases.Checks.hands(one, prompt).get("hands") or []
+        hold = [tuple(h["box"]) for h in hands if h.get("box")] + ([tuple(face)] if face else [])
+    print("HOLD " + json.dumps(hold, default=float), flush=True)
+    mask = detail_draw.area(one, hold)
+    mask.save(d / "mask.png")
     rows = []
-    for strength in (float(x) for x in os.environ.get("BENCH_STRENGTHS", "0.3,0.45").split(",")):
+    for strength in (float(x) for x in os.environ.get("BENCH_STRENGTHS", "0.3").split(",")):
         t, steps = time.perf_counter(), []
-        got = painter.redraw(prompt, seed + 389, one, Image.new("L", one.size, 255), strength=strength, clean=True,
+        got = painter.redraw(prompt, seed + 811, one, mask, strength=strength, clean=True,
                              on_step=lambda i, n: steps.append((i, n)))
         got.convert("RGB").save(d / f"drawn-{strength}.png")
-        rows.append({"strength": strength, "steps": len(steps), "seconds": round(time.perf_counter() - t, 1)})
-        print("DETAIL " + json.dumps(rows[-1]), flush=True)
+        rows.append({"strength": strength, "steps": len(steps), "seconds": round(time.perf_counter() - t, 1), "hold": hold})
+        print("DETAIL " + json.dumps(rows[-1], default=float), flush=True)
     return {"way": "details", "prompt": prompt, "rows": rows}
 
 
@@ -461,8 +470,8 @@ def run(out: Path):
                # 体の検品（sanity）が使う人の枠と部位分け。取っていなかったので、precise-real の体の検品がいつも
                # 「人の数: Can't load image processor」で読めず、仕上げが「検品できませんでした」で落ちた（run 46198115578）
                lambda: qcparts.fetch(only=["person", "parts"]))
-    if set(ways) <= {"details"}:   # 細部の描き込みは、模型の絵だけを残す
-        fetches = ()
+    if set(ways) <= {"details"}:   # 細部の描き込みは、顔と手の枠を取る部品だけを取る
+        fetches = (fetches[0], fetches[2])
     elif set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを取る（ラフ画とアタリの骨組みと画素の検品が使う）
         fetches = fetches[:1]
     elif all(w_.startswith("handgen-") for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
