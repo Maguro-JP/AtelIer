@@ -3733,8 +3733,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         def fix(im, line=False):
             if name == "塗り残し":
                 return im if line else redpen_local.carry_fill(im, before, after, marked)
-            put = redpen_local.carry if line == (i < colors) else redpen_local.carry_source
-            return put(im, before, after, marked)
+            if line == (i < colors):
+                return redpen_local.carry(im, before, after, marked)
+            return redpen_local.carry_source(im, before, after, marked, sheet=(255, 255, 255) if line else None)
 
         def fix_source(im):
             return im if name == "塗り残し" else fix(im)

@@ -162,10 +162,51 @@ class RedPenStaysTest(unittest.TestCase):
         pen.paste(255, (22, 10, 42, 30))
         stroke = Image.new("RGB", (60, 40), "white")
         stroke.paste((20, 20, 20), (0, 19, 60, 21))
-        self.assertIs(redpen_local.carry_source(stroke, before, after, pen), stroke)
+        self.assertIs(redpen_local.carry_source(stroke, before, after, pen, sheet=(255, 255, 255)), stroke)
         speck = Image.new("RGB", (60, 40), "white")
         speck.paste((20, 20, 20), (30, 18, 34, 22))
-        self.assertEqual(redpen_local.carry_source(speck, before, after, pen).getcolors(), [(2400, (255, 255, 255))])
+        self.assertEqual(redpen_local.carry_source(speck, before, after, pen, sheet=(255, 255, 255)).getcolors(), [(2400, (255, 255, 255))])
+
+    def test_a_speck_beside_a_line_leaves_no_black_patch_in_the_lines(self):
+        """線のすぐ横のゴミの輪郭を清書から消すとき、隣の線の黒を流し込まず、線も消さない（B-839）"""
+        after = Image.new("RGB", (60, 40), (240, 200, 185))
+        before = after.copy()
+        ImageDraw.Draw(before).ellipse((26, 14, 34, 22), fill=(0, 0, 0))
+        lines = Image.new("RGB", (60, 40), "white")
+        lines.paste((20, 20, 20), (37, 0, 39, 40))
+        ring = lines.copy()
+        ImageDraw.Draw(ring).ellipse((26, 14, 34, 22), outline=(20, 20, 20))
+        pen = Image.new("L", (60, 40))
+        pen.paste(255, (20, 8, 42, 30))
+        out = redpen_local.carry_source(ring, before, after, pen, sheet=(255, 255, 255))
+        self.assertEqual(out.tobytes(), lines.tobytes())
+
+    def test_a_tiny_speck_drawn_thick_in_the_lines_leaves_the_source_too(self):
+        """元の絵の 5 画素の点は、線の絵では太った線になる。線の絵で消したら、元の絵からも消える（B-839）"""
+        after = Image.new("RGB", (60, 40), "white")
+        before = after.copy()
+        before.paste((20, 20, 20), (26, 19, 35, 21))
+        before.paste((20, 20, 20), (30, 16, 32, 24))
+        plain = Image.new("RGB", (60, 40), (140, 140, 140))
+        dusty = plain.copy()
+        dusty.paste((0, 0, 0), (30, 19, 33, 20))
+        dusty.paste((0, 0, 0), (31, 18, 32, 21))
+        pen = Image.new("L", (60, 40))
+        pen.paste(255, (20, 8, 42, 30))
+        self.assertEqual(redpen_local.carry_source(dusty, before, after, pen).tobytes(), plain.tobytes())
+
+    def test_a_dot_erased_beside_a_line_puts_no_black_in_the_source(self):
+        """線の絵で線に触れた点を消したとき、残った線の黒を、点の無い元の絵へ置かない（B-839）"""
+        before = Image.new("RGB", (60, 40), "white")
+        before.paste((20, 20, 20), (28, 0, 30, 40))
+        after = before.copy()
+        ImageDraw.Draw(before).ellipse((29, 16, 35, 22), fill=(20, 20, 20))
+        after.paste((60, 60, 60), (30, 17, 32, 21))   # 消した跡に、線の黒が流れ込んでいる
+        source = Image.new("RGB", (60, 40), (240, 235, 250))
+        source.paste((200, 40, 50), (29, 0, 60, 40))
+        pen = Image.new("L", (60, 40))
+        pen.paste(255, (20, 8, 42, 30))
+        self.assertIs(redpen_local.carry_source(source, before, after, pen), source)
 
     def test_the_fix_is_carried_into_the_source_with_its_own_light(self):
         """元の絵は右ほど暗い。直した所には元の絵の明るさの流れを足し、直す前の黒は残さず、囲みの外は変えない"""
