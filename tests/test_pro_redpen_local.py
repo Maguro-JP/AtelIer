@@ -181,6 +181,22 @@ class RedPenStaysTest(unittest.TestCase):
         out = redpen_local.carry_source(ring, before, after, pen, sheet=(255, 255, 255))
         self.assertEqual(out.tobytes(), lines.tobytes())
 
+    def test_a_line_right_beside_the_speck_keeps_its_soft_edge(self):
+        """縁のにじんだ線のすぐ横のゴミの輪郭を消しても、その線は 1 画素も細らない（B-839）"""
+        after = Image.new("RGB", (60, 40), (240, 200, 185))
+        before = after.copy()
+        ImageDraw.Draw(before).ellipse((26, 14, 34, 22), fill=(0, 0, 0))
+        ring = Image.new("RGB", (60, 40), "white")
+        ring.paste((20, 20, 20), (36, 0, 38, 40))
+        ring.paste((170, 170, 170), (35, 0, 36, 40))
+        line = np.asarray(ring)[:, 35:]
+        ImageDraw.Draw(ring).ellipse((26, 14, 34, 22), outline=(20, 20, 20))
+        pen = Image.new("L", (60, 40))
+        pen.paste(255, (20, 8, 42, 30))
+        out = np.asarray(redpen_local.carry_source(ring, before, after, pen, sheet=(255, 255, 255)))
+        np.testing.assert_array_equal(out[:, 35:], line)
+        self.assertTrue((out[:, 26:33] == 255).all())   # 輪郭は消えている
+
     def test_a_tiny_speck_drawn_thick_in_the_lines_leaves_the_source_too(self):
         """元の絵の 5 画素の点は、線の絵では太った線になる。線の絵で消したら、元の絵からも消える（B-839）"""
         after = Image.new("RGB", (60, 40), "white")
