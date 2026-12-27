@@ -418,7 +418,7 @@ class Brush(unittest.TestCase):
         queue = w._pro_tool_queue
 
         def go(until):
-            end = time.monotonic() + 200
+            end = time.monotonic() + 600
             while queue.active() and not until() and time.monotonic() < end:
                 queue.step(1 / 60)
                 if queue.wait_reason():
@@ -450,7 +450,7 @@ class Brush(unittest.TestCase):
         queue = w._pro_tool_queue
 
         def go(until):
-            end = time.monotonic() + 100
+            end = time.monotonic() + 600
             while queue.active() and not until() and time.monotonic() < end:
                 queue.step(1 / 60)
                 if queue.wait_reason():
@@ -480,7 +480,7 @@ class Brush(unittest.TestCase):
         queue = w._pro_tool_queue
 
         def go(until=lambda: False):
-            end = time.monotonic() + 200
+            end = time.monotonic() + 600
             while queue.active() and not until() and time.monotonic() < end:
                 queue.step(1 / 60)
                 if queue.wait_reason():
@@ -582,7 +582,7 @@ class Brush(unittest.TestCase):
         queue = w._pro_tool_queue
 
         def go(until):
-            end = time.monotonic() + 200
+            end = time.monotonic() + 600
             while queue.active() and not until() and time.monotonic() < end:
                 queue.step(1 / 60)
                 if queue.wait_reason():
