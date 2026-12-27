@@ -23,6 +23,7 @@ IRIS = (0.05, 0.19)   # 瞳の半径の範囲
 SHAPE = 2.2           # 瞳の画素の数の上限（中に入る一番大きい丸の倍）
 FINE = 260            # 瞳を探すときの、2 つの目の間の画素の数
 REACH = 0.36          # 目の物とみる、瞳から黒い所をたどった長さの上限
+THICK = 0.045         # まつ毛の太さの半分の上限。これより太い黒は髪か瞳
 TAPER = 0.08          # 髪や眉へ続く所で切ったときに、細く抜く長さ
 DOT_SHINE = 45.0      # 黒い目の中の光とみる明るさの下限
 DOT_DARK = 13.0       # 黒い目とみる明るさの上限（0〜100）
@@ -111,6 +112,8 @@ def _of_eye(ink, iris, view, gap):
     for i in np.flatnonzero(own):   # 髪の束の間に残った黒は、目の線ではない。目の線は、まわりが肌か白目
         one = marks == i
         own[i] = np.percentile(light[nd.binary_dilation(one, iterations=max(2, int(0.02 * gap))) & ~one], 40) > pale
+    hair = _beside(view, gap)
+    ink = ink & ~hair
     alone = own[marks] & ink
     start = iris if iris is not None else np.hypot(view["u"], view["v"]) < 0.12
     k = max(1, int(gap / FINE))
@@ -122,12 +125,31 @@ def _of_eye(ink, iris, view, gap):
     got = np.repeat(np.repeat(got, k, 0), k, 1)[:ink.shape[0], :ink.shape[1]] & ink | alone
     beyond = view["dark"] & ~got   # 切り落とした先の黒い所
     beyond &= nd.binary_dilation(got, iterations=2)
-    if not beyond.any():
+    if beyond.any():
+        away = nd.distance_transform_edt(~beyond) / (TAPER * gap)
+        deep = nd.distance_transform_edt(got | view["dark"])
+        core = nd.maximum_filter(deep * got, max(3, int(0.08 * gap)))
+        got &= deep >= core * (1 - away)
+    if not hair.any():
         return got
-    away = nd.distance_transform_edt(~beyond) / (TAPER * gap)
-    deep = nd.distance_transform_edt(got | view["dark"])
-    core = nd.maximum_filter(deep * got, max(3, int(0.08 * gap)))
-    return got & (deep >= core * (1 - away))
+    parts, n = nd.label(got)   # 髪のそばで、目からは離れた切れ端は、髪の縁の残り
+    index = np.arange(n + 1)
+    beside = nd.maximum(nd.binary_dilation(hair, iterations=max(2, int(0.02 * gap))), parts, index) > 0
+    return got & ~(beside & (nd.maximum(start, parts, index) == 0))[parts]
+
+
+def _beside(view, gap):
+    """目尻に触れている髪。まつ毛より太く、目のまわりの外まで広がる黒いかたまり。目尻からたどると、まつ毛の先に黒いこぶが付いた"""
+    from scipy import ndimage as nd
+    dark, r = np.pad(view["dark"], 1, mode="edge"), THICK * gap
+    marks, n = nd.label(nd.distance_transform_edt(dark) >= r)
+    if not n:
+        return np.zeros(view["dark"].shape, bool)
+    away = np.pad(np.hypot(view["u"] / EYE[0], view["v"] / EYE[1]), 1, mode="edge")
+    index = np.arange(n + 1)
+    hair = (nd.mean(away > 1, marks, index) > 0.3) & (nd.minimum(away, marks, index) > 0.45)
+    hair[0] = False
+    return (nd.distance_transform_edt(~hair[marks]) < r + 0.01 * gap)[1:-1, 1:-1]
 
 
 def _no_specks(ink, gap):

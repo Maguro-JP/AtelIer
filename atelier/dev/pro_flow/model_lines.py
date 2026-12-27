@@ -97,9 +97,9 @@ def _finished(paths, picture, read, face, person, body):
     """選んだ道に、ぼけた物の境を足し、まっすぐな物は 1 本に引き直し、切れた端を跡をたどってつなぐ。最後に、残った切れ端を外す"""
     from atelier.dev.pro_flow import figure_edge, line_borders, line_join, line_rule
     lab = line_borders.at_size_lab(picture)
-    paths = line_borders.with_borders(paths, picture, person, face)
-    if body is not None:
+    if body is not None:   # 物の境より先に足す。後にすると、足した台の縁に片端が触れただけで、台の上を通る線を輪郭の抜けとみる
         paths = figure_edge.with_rim(paths, body, lab, 4.0, skin_share(picture))
+    paths = line_borders.with_borders(paths, picture, person, face)
     paths = line_rule.rule(paths, lab, 4.0, body)
     paths = line_join.join(paths, line_join.traces(picture, read), 4.0, face)
     paths = no_crumbs(paths, 2.0, face)

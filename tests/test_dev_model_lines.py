@@ -265,6 +265,17 @@ class FinishedLines(unittest.TestCase):
         self.assertGreater(left, 1000)
         self.assertLess(abs(right - left), 0.35 * left)
 
+    def test_black_hair_touching_the_corner_of_an_eye_is_not_part_of_the_eye(self):
+        y, x = np.mgrid[:240, :400]
+        light = np.full((240, 400), 235.0)
+        for cx in (130, 270):
+            light[np.hypot(y - 120, x - cx) < 20] = 60
+            light[(np.abs(y - 100) < 4) & (np.abs(x - cx) < 40)] = 8
+        light[:, 308:] = 5   # 左目の目尻に触れる髪
+        shape = eye_shape.read(Image.fromarray(np.uint8(np.repeat(light[..., None], 3, 2))), 1, {"right_eye": (130, 120), "left_eye": (270, 120)})[0]
+        self.assertGreater(shape[96:104, 240:300].mean(), 0.7)
+        self.assertEqual(int(shape[:, 312:].sum()), 0)
+
     def test_the_rim_of_an_iris_is_one_line_without_the_colours_inside(self):
         from scipy import ndimage as nd
         y, x = np.mgrid[:480, :800]
