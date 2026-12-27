@@ -104,7 +104,8 @@ def carry_source(picture, before, after, selection):
 
     ground, paper = outside(reach, p), outside(change, b)
     # 直しが置いた色の差は、直した所の外では、直した所のいちばん近い画素の物を使う（線は元の絵の物と 1 画素ほどずれる）
-    gone, kept = (np.clip(ground + outside(~change, pic - paper), 0, 255) for pic in (a, b))
+    put = outside(~change, b - paper)
+    gone, kept = np.clip(ground + outside(~change, a - paper), 0, 255), np.clip(ground + put, 0, 255)
     like = reach & (np.abs(p - gone).sum(axis=2) < np.abs(p - kept).sum(axis=2))
     # まわりへ続いている物は、元の絵の髪や影や線で、消した物ではない。端まで届くか、同じ色のまま外へ続くかで見る
     lab, count = ndimage.label(like, structure=square)
@@ -120,11 +121,19 @@ def carry_source(picture, before, after, selection):
     area = np.zeros(change.shape, bool)
     for k in range(1, count + 1):
         blob = lab == k
-        if (near & change & blob).sum() >= SAME * (change & blob).sum():
-            area |= ndimage.binary_dilation(blob, structure=square, iterations=HALO)
-    area &= marked & (like | (np.abs(p - kept).max(axis=2) > FAR))
-    if not area.any():
+        if (near & change & blob).sum() < SAME * (change & blob).sum():
+            continue
+        # 消すのは、いちばんその物らしい画素と同じ色でつながる塊と、その 1 画素外のにじみだけ。色の境目の上にある物で、境目まで消さない
+        there = like & ndimage.binary_dilation(blob, structure=square)
+        core = np.unravel_index(np.where(there, np.abs(p - gone).sum(axis=2), np.iinfo(np.int64).max).argmin(), there.shape)
+        seed = np.zeros(there.shape, bool)
+        seed[core] = True
+        thing = ndimage.binary_propagation(seed, structure=square, mask=reach & (np.abs(p - p[core]).max(axis=2) <= FAR))
+        area |= ndimage.binary_dilation(ndimage.binary_fill_holes(thing), structure=square)
+    if not (area & marked).any():
         return picture
+    fixed = np.clip(outside(area, p) + put, 0, 255)
+    area &= marked
     out = p.copy()
-    out[area] = kept[area]
+    out[area] = fixed[area]
     return Image.fromarray(out.astype(np.uint8), "RGB")
