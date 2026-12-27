@@ -610,14 +610,18 @@ def _stage_target(kind: str, picture: Image.Image, below: Image.Image, prior: Im
     色のある分も。前の工程の絵からの変わり方で決めるので、下の見え方のずれを、離れた点や縁の筋にして拾わない"""
     from atelier.paint import undercoat
     if kind == "塗り":   # 線は細部が描く。塗りの筆で線が現れないようにする
-        return Image.fromarray(undercoat.without_lines(np.asarray(picture.convert("RGB"))))
+        from atelier.ai import light_steps
+        inked = np.asarray(below.convert("L")).min() < light_steps.INK_CORE
+        return Image.fromarray(undercoat.without_lines(np.asarray(picture.convert("RGB")), strands=inked))
     p = np.asarray(picture.convert("RGB"), np.float32)
     if kind not in ("細部", "影", "落ち影", "明暗", "ハイライト"):
         return Image.fromarray(p.astype(np.uint8))
     b = np.asarray(below.convert("RGB").resize(picture.size), np.float32)
     was = b if prior is None else np.asarray(prior.convert("RGB").resize(picture.size), np.float32)
     if kind == "細部" and prior is not None:
-        was = undercoat.without_lines(was.astype(np.uint8)).astype(np.float32)   # 塗りから除いた線も、細部の受け持ち
+        # 塗りから除いた線も、細部の受け持ち。塗りが髪の房も除いた絵（清書の線の無い絵）かは、今の見え方に近い方で決める
+        was = min((undercoat.without_lines(was.astype(np.uint8), strands=x).astype(np.float32) for x in (True, False)),
+                  key=lambda x: float(np.abs(x - b).mean()))
     # 受け持ちの所では、前の工程の筆のずれも一緒に合わせる（受け持ちの薄い縁ほど弱く。境に段を作らない）
     there = np.clip(np.abs(p - was).max(axis=2, keepdims=True) / STAGE_FULL, 0, 1)
     if kind in ("細部", "ハイライト"):

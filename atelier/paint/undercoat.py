@@ -40,6 +40,8 @@ LIGHT_SOFT = 6.0      # ハイライトの縁のなだらかさの上限（明�
 SHINE = 12.0          # 照りとみる、下塗りとの明るさの差（0〜255）
 SHINE_REACH = 6.0     # 照りのまわりで、ハイライトを消していく広さ（画素）
 SPARK, SPARK_SEEN = 24, 40.0   # ハイライトの点とみない、広さ（画素）と明るさの差の下限
+MARK_LUM, MARK_OVER = 188, 38   # 小さな照り（目の光、球の光の点）とみる、明るさの下限と、まわりより明るい幅（0〜255）
+MARK_LEAST, MARK_SHARE = 64, 0.0003   # 小さな照りの広さの上限（画素か、絵の広さの割合の大きい方。これより広い明るい所は物の面）
 W8 = np.array([0.299, 0.587, 0.114], np.float32)
 LAYERS = ("下塗り", "細部", "影", "明暗", "ハイライト")   # split の返す並び
 
@@ -84,15 +86,19 @@ def split(rgb, ink=None, stop=lambda: None):
     return {k: v.astype(np.uint8) for k, v in zip(LAYERS, out)}, faces
 
 
-def without_lines(rgb):
+def without_lines(rgb, strands=True):
     """塗りのレイヤーの手本。rgb（uint8）から、まわりより暗い細い線とそのにじみを除き、いちばん近い面の色で埋めた絵。
     線は細部が描く。塗りの筆が線を描くと、線の工程の物が塗りで現れて見える。埋めた所の中だけ、色の継ぎ目をならす
-    （画素ごとに近い色を選んだままにすると、線の跡が斑の筋になって残った）"""
+    （画素ごとに近い色を選んだままにすると、線の跡が斑の筋になって残った）。
+    strands でなければ、髪の細い房も線と一緒に除く（清書の線がまだ無い絵では、塗りに線を出さない方を取る）"""
     from scipy import ndimage
     rgb = np.asarray(rgb)
     lum = rgb.astype(np.float32) @ W8
     deep = ndimage.grey_closing(lum, 2 * max(2, round(max(lum.shape) / LINE_PER)) + 1) - lum
     line = ndimage.binary_dilation((deep > LINE_DEEP) & (lum < LINE_DARK), np.ones((3, 3))) & (deep > LINE_BLEED)
+    if strands and line.any():   # 髪の細い房は、線でなく面なので塗りに残す（抜くと、外の房が背景の色で埋まった。B-620）
+        from atelier.ai import flat_shapes
+        line &= ndimage.binary_dilation(flat_shapes.drawn_lines(rgb), np.ones((3, 3)), iterations=2)
     if not line.any() or line.all():
         return rgb
     # 紙との境の線は、紙でなく描いた物の側の色で埋める（紙の白で埋めると、物の外の縁に白い筋が残った）
@@ -191,10 +197,28 @@ def undercoat(rgb, ink, stop=lambda: None):
     """物ごとの固有色の、面の段をならした絵（float32 の RGB）と、面の数。ink は清書の線の画素（bool）"""
     from atelier.ai import flat_shapes
     flat, faces = flat_shapes.flat_shapes(rgb, ink)
+    mark = _marks(rgb)
+    if mark.any() and not mark.all():   # 照りの下は、まわりの面の色（照りはハイライトが描く。隠すと照りだけが消える）
+        from scipy import ndimage
+        near = ndimage.distance_transform_edt(mark, return_distances=False, return_indices=True)
+        flat = np.where(mark[..., None], flat[near[0], near[1]], flat)
     stop()
     even = _even(flat.astype(np.float32), _sharp(_lab(rgb)))
     stop()
     return np.clip(_like_edges(rgb, even, RIM, RIM_NOISE), 0, 255), int(faces.max())
+
+
+def _marks(rgb):
+    """小さな照りと、そのにじみ（bool）。まわりよりはっきり明るい、小さなまとまり"""
+    from scipy import ndimage
+    lum = rgb.astype(np.float32) @ W8
+    most = max(MARK_LEAST, MARK_SHARE * lum.size)
+    r = int(np.ceil(np.sqrt(most / np.pi)))
+    over = lum - ndimage.grey_opening(lum, size=(2 * r + 1, 2 * r + 1))
+    lab, n = ndimage.label((over >= MARK_OVER) & (lum >= MARK_LUM), np.ones((3, 3)))
+    small = np.bincount(lab.ravel(), minlength=n + 1) <= most
+    small[0] = False
+    return ndimage.binary_dilation(small[lab], np.ones((3, 3)), iterations=2) & (over > LINE_BLEED)
 
 
 def _lab(rgb):
