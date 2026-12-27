@@ -174,7 +174,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 self.blank_for_new_drawing(self.canvas.size_px())
             self._pro_reset()
             self._pro_watch()
-            job.sheets_kept = True
+            # 終わりに 1 枚目へ戻すのは、枚ごとに紙を替えた回だけ。元の絵の上に重ねた回で戻すと、元の絵がキャンバスから消える
+            job.sheets_kept = self.mode.currentIndex() == 0 and self.settings.get("result_place") != "別ファイル"
             if getattr(job, "phase_document_epoch", None) is not None:
                 job.phase_document_epoch = self.canvas.document_epoch
         if getattr(self, "_sheet_at", None) != getattr(job, "at", 0):
