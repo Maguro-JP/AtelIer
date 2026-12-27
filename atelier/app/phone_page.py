@@ -63,6 +63,11 @@ button:disabled { opacity:.5; }
 #now { width:100%; margin-top:8px; border-radius:8px; display:block; }
 #now[hidden] { display:none; }   /* display:block が hidden に勝ち、描いていないときも壊れた絵の印が出ていた */
 #nowCap { font-size:12px; color:var(--sub); margin-top:4px; }
+#nowPreview { cursor:zoom-in; touch-action:pan-y; }
+#nowViewer { position:fixed; inset:0; z-index:30; display:flex; align-items:center; justify-content:center; overflow:hidden; background:rgba(0,0,0,.96); touch-action:none; }
+#nowViewer[hidden] { display:none; }
+#nowViewer img { max-width:100%; max-height:100%; object-fit:contain; transform-origin:center center; user-select:none; -webkit-user-drag:none; }
+#nowViewerClose { position:absolute; z-index:1; top:max(12px,env(safe-area-inset-top)); right:12px; width:auto; margin:0; padding:10px 14px; font-size:14px; background:#292929; color:#fff; }
 #grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; }
 #grid a { display:block; aspect-ratio:1; border-radius:8px; overflow:hidden; background:var(--line); }
 #grid img { width:100%; height:100%; object-fit:cover; display:block; }
@@ -121,7 +126,8 @@ button:disabled { opacity:.5; }
 <div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div><div id="bar" hidden><div id="barFill"></div></div><div id="eta"></div><div id="updated"></div>
 <div id="current" hidden>今の頼み: <span id="currentText"></span></div>
 <div id="queueBox" hidden><h3>待ちの頼み（終わると順に描きます）</h3><ol id="queue"></ol></div>
-<img id="now" alt="今描いている絵" hidden><div id="nowCap" hidden>今描いている絵（描きかけ）</div></div>
+<div id="nowPreview"><img id="now" alt="今描いている絵" hidden><div id="nowCap" hidden>今描いている絵（描きかけ・タップで全画面）</div></div></div>
+<div id="nowViewer" hidden role="dialog" aria-modal="true" aria-label="描画中キャンバス"><button id="nowViewerClose" type="button">閉じる</button><img id="nowViewerImage" alt="描画中キャンバス"></div>
 <div class="card" id="histCard" hidden><h2>前に頼んだ言葉（押すと書く欄に入ります）</h2><ul id="hist"></ul></div>
 <div class="card"><h2>出来た絵（押すと大きく見られます）</h2><div id="grid"></div><div id="empty">まだありません</div></div>
 <div id="viewer" hidden>
@@ -324,6 +330,7 @@ function loadNow(rev, force) {
       nowFresh = true;
       img.hidden = !busy;
       nowImg.replaceWith(img); nowImg = img;   // 読み終えた絵と入れ替える（読みかけの絵や壊れた絵の印を出さない）
+      if (!nowViewer.hidden && nowViewRevision === nowRev) nowViewerImage.src = img.src;
       nowRev = want.split("#")[0];
       document.getElementById("nowCap").hidden = !busy;
     }
@@ -440,6 +447,59 @@ function show(s, force) {
       if (!viewer.hidden && cur) showCur(true);   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない。外れたら知らせる）
     }
 }
+// ---- 描画中キャンバスの全画面表示・ピンチ拡大 ----
+const nowPreview = document.getElementById("nowPreview");
+const nowViewer = document.getElementById("nowViewer");
+const nowViewerImage = document.getElementById("nowViewerImage");
+let nowViewScale = 1, nowViewX = 0, nowViewY = 0, nowViewPointers = new Map(), nowPinchDistance = 0, nowViewRevision = "";
+function applyNowView() { nowViewerImage.style.transform = "translate(" + nowViewX + "px," + nowViewY + "px) scale(" + nowViewScale + ")"; }
+function saveNowView() {
+  try { localStorage.setItem("atelier-remote-now-view", JSON.stringify({revision:nowViewRevision,scale:nowViewScale,x:nowViewX,y:nowViewY})); } catch (e) {}
+}
+function restoreNowView(revision) {
+  nowViewRevision = revision || "";
+  nowViewScale = 1; nowViewX = 0; nowViewY = 0;
+  try {
+    const saved = JSON.parse(localStorage.getItem("atelier-remote-now-view") || "null");
+    if (saved && saved.revision === nowViewRevision) { nowViewScale = Math.max(1,Math.min(5,Number(saved.scale)||1)); nowViewX = Number(saved.x)||0; nowViewY = Number(saved.y)||0; }
+  } catch (e) {}
+  applyNowView();
+}
+function openNowViewer() {
+  if (!nowImg.src || nowImg.hidden) return;
+  nowViewerImage.src = nowImg.currentSrc || nowImg.src;
+  restoreNowView(nowRev);
+  nowViewer.hidden = false;
+}
+function closeNowViewer() { nowViewer.hidden = true; nowViewPointers.clear(); nowPinchDistance = 0; saveNowView(); }
+nowPreview.addEventListener("click", openNowViewer);
+document.getElementById("nowViewerClose").onclick = closeNowViewer;
+nowViewer.addEventListener("click", (e) => { if (e.target === nowViewer) closeNowViewer(); });
+nowViewer.addEventListener("pointerdown", (e) => {
+  e.preventDefault(); nowViewer.setPointerCapture(e.pointerId);
+  nowViewPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if (nowViewPointers.size === 2) { const a=[...nowViewPointers.values()]; nowPinchDistance=Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y); }
+});
+nowViewer.addEventListener("pointermove", (e) => {
+  if (!nowViewPointers.has(e.pointerId)) return;
+  const prev=nowViewPointers.get(e.pointerId); nowViewPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if (nowViewPointers.size === 2 && nowPinchDistance > 0) {
+    const a=[...nowViewPointers.values()], d=Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y);
+    nowViewScale=Math.max(1,Math.min(5,nowViewScale*d/nowPinchDistance)); nowPinchDistance=d;
+  } else if (nowViewPointers.size === 1 && nowViewScale > 1) {
+    nowViewX += e.clientX-prev.x; nowViewY += e.clientY-prev.y;
+  }
+  applyNowView(); saveNowView();
+});
+function endNowViewPointer(e) {
+  const pinch=nowViewPointers.size===2; nowViewPointers.delete(e.pointerId);
+  if (pinch) nowPinchDistance=0;
+  if (!nowViewPointers.size) saveNowView();
+}
+nowViewer.addEventListener("pointerup",endNowViewPointer);
+nowViewer.addEventListener("pointercancel",endNowViewPointer);
+nowViewer.addEventListener("wheel",(e)=>{e.preventDefault();nowViewScale=Math.max(1,Math.min(5,nowViewScale*(e.deltaY<0?1.1:.9)));applyNowView();saveNowView();},{passive:false});
+document.addEventListener("keydown",(e)=>{if(e.key==="Escape"&&!nowViewer.hidden)closeNowViewer();});
 // ---- 設定メニュー内の手動更新 ----
 const refreshBtn = document.getElementById("refresh");
 async function refreshNow() {
