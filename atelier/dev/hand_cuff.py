@@ -252,9 +252,15 @@ def measure(big, mine, arm, cloth):
     bare = np.zeros(mine.shape, bool)
     bare[at] = ndimage.binary_opening(earth & ~own, iterations=1)
     beside = np.zeros(mine.shape, bool)
-    hem = line & (ndimage.distance_transform_edt(~cloth) < 4)      # 袖口の縁の線は残す
+    # 袖口の縁の線は残す。布からの離れごとに見て、半分より多くが線の所までが縁の線で、その先の線は、布から出る古い手の輪郭
+    gap, edge_width, side = np.ceil(ndimage.distance_transform_edt(~cloth)), 0, ndimage.binary_dilation(own, iterations=3) & (d <= 1) & ((c < sides[0]) | (c > sides[1]))
+    for k in range(1, 5):
+        ring = side & (gap == k)
+        if ring.any() and line[ring].mean() > 0.5:
+            edge_width = k
+    hem = line & (gap <= edge_width)
     out = own & ~cloth & ~hem & (d <= 1) & ((c < sides[0]) | (c > sides[1]))
-    beside[at] = ndimage.binary_dilation(ndimage.binary_opening(out, iterations=1), iterations=6) & ~cloth & ~hem & (d <= 1)      # 手の外側の縁の線まで
+    beside[at] = ndimage.binary_dilation(ndimage.binary_opening(out, iterations=1), iterations=8) & ~cloth & ~hem & (d <= 1)      # 手の外側の縁の線まで
     return Cuff(down.astype(np.float32), across.astype(np.float32), float(sides[0]), float(sides[1]), thick, whole, shades, bare, alike, beside)
 
 
