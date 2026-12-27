@@ -297,7 +297,7 @@ def rough_of(base, big, hand: Hand, hands: list[Hand], points: dict, labels):
 
     def grown(m):
         return np.asarray(Image.fromarray(m).resize(big.size, Image.Resampling.NEAREST))
-    cloth = None if labels is None else grown(~np.isin(np.asarray(labels), (0, 14, 15)))
+    cloth = None if labels is None else grown(np.where(np.isin(np.asarray(labels), (0, 14, 15)), 0, np.asarray(labels)).astype(np.uint8))
     return hand_rough.lay(big, grown(mine), arm[0], length * big.width / base.width, arm[1], cloth, grown(hand_shape._left_out(base, mine, bar, hand_shape.ROOM * own)))
 
 

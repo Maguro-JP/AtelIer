@@ -119,6 +119,7 @@ def drawn(made, rough: Rough):
     import numpy as np
     from PIL import Image
     from scipy import ndimage
+    from skimage.color import rgb2lab
     a, back = np.asarray(made.convert("RGB")).copy(), np.asarray(rough.back)
     reach = max(2, round(0.06 * rough.length))
     ys, xs = np.nonzero(rough.grid() > 0)
@@ -147,6 +148,20 @@ def drawn(made, rough: Rough):
         x = np.rint(x + (g - x) * (np.clip(0.5 - soft, 0, 1) * ndimage.binary_dilation(own, iterations=2))[..., None] * way)
         own &= soft > 0
     a[at] = np.uint8(np.clip(x, 0, 255))
+    # 手の外に描かれた物（小石、飾りの切れ端）は、頼んでいないので地に戻す
+    skin = rgb2lab(np.uint8(np.clip(x, 0, 255)))
+    tone = np.median(skin[own & rough.whole[at]], 0) if (own & rough.whole[at]).any() else np.zeros(3)
+    flesh = ndimage.binary_opening(own & (skin[..., 1] > tone[1] - 7) & (skin[..., 2] > tone[2] - 7) & (light > under - 60), iterations=2)
+    kept = ndimage.binary_fill_holes(ndimage.binary_dilation(flesh, iterations=max(2, round(0.035 * rough.length))))
+    away = np.abs(x - g).max(2)
+    parts, n = ndimage.label(room & ~kept & (away > 8) & ((along > 0.3) | ((along > 0.1) & ~rough.whole[at])))
+    # 長く続く物は、後ろの建具の線など、描く模型が地をつないだ物なので残す
+    long = [i + 1 for i, v in enumerate(ndimage.find_objects(parts)) if max(v[0].stop - v[0].start, v[1].stop - v[1].start) > 0.7 * rough.length]
+    loud = np.setdiff1d(np.unique(parts[away > 30]), [0, *long])
+    stray = ndimage.binary_dilation(np.isin(parts, loud), iterations=2) & room & ~kept
+    x = np.rint(x + (g - x) * ndimage.gaussian_filter(stray.astype(np.float32), 0.7)[..., None] * ~kept[..., None])
+    a[at] = np.uint8(np.clip(x, 0, 255))
+    own &= kept
     hand = np.zeros(room.shape, bool)
     seen, _n = ndimage.label(ndimage.binary_opening(ndimage.binary_fill_holes(own), iterations=2))
     if seen.any():
@@ -267,14 +282,44 @@ def ground(image, hole, avoid, reach: float):
     return out
 
 
+def join(image, whole, line, arm, along, across_of, pen: float):
+    """手首の幅と向きを、元の絵の腕から下描きの手へなだらかにつないだ (手, 線)。つなぎ目が段になると、描く模型がそこに飾りや物を描く"""
+    import numpy as np
+    from scipy import ndimage
+    def ends(mask, at):
+        v = across_of[mask & (np.abs(along - at) < 0.03)]
+        return (np.percentile(v, 1), np.percentile(v, 99)) if v.size > 5 else None
+    top, low = ends(arm, 0.14), ends(whole > 0.5, 0.55)
+    if top is None or low is None:
+        return whole, line
+    # 肌の画素は輪郭の線の内側で止まるので、元の腕の線の真ん中まで広げる
+    light = np.asarray(image.convert("L"), np.float32)
+    row, reach = np.abs(along - 0.14) < 0.03, max(3, round(2.5 * pen))
+
+    def out(edge, side):
+        far = (across_of - edge) * side
+        steps = [light[row & (far >= d) & (far < d + 1)] for d in range(reach)]
+        steps = [v.mean() if v.size else 255.0 for v in steps]
+        return edge + side * (int(np.argmin(steps)) + 0.5 + pen / 2)
+    top = out(top[0], -1), out(top[1], 1)
+    t = np.clip((along - 0.12) / 0.45, 0, 1)
+    ease = t * t * (3 - 2 * t)
+    left, right = (top[i] + (low[i] - top[i]) * ease for i in (0, 1))
+    zone = (along >= 0.05) & (along < 0.55)
+    inside = np.clip(np.minimum(across_of - left, right - across_of) + 0.5, 0, 1)
+    whole = np.where(zone, np.where(along < 0.4, inside, np.maximum(inside, whole)), whole)
+    rim = (whole > 0.5) & (ndimage.distance_transform_edt(whole > 0.5) <= pen)
+    return whole, np.where(zone, np.where(rim, 1.0, np.where(along < 0.45, 0.0, line * (ndimage.distance_transform_edt(whole > 0.5) <= pen))), line)
+
+
 def lay(big, mine, arm, length: float, thumb: int, cloth, tail=None):
     """広げた絵の古い手を周りの地で埋め、下描きの手を置いた物。
-    mine は古い手、arm は肘から手首への向き、thumb は親指の側、cloth は服の画素（触らない。読めなければ None）、tail は手から外れた指の切れ端。置けなければ None"""
+    mine は古い手、arm は肘から手首への向き、thumb は親指の側、cloth は服の種類ごとの番号（0 は服でない所。読めなければ None）、tail は手から外れた指の切れ端。置けなければ None"""
     import numpy as np
     from PIL import Image
     from scipy import ndimage
-    cloth = np.zeros_like(mine) if cloth is None else cloth
-    start, half, skin = cuff(big, mine, arm, length, cloth)
+    kinds = np.zeros(mine.shape, np.uint8) if cloth is None else np.asarray(cloth)
+    start, half, skin = cuff(big, mine, arm, length, kinds > 0)
     if start is None:
         return None
     way = np.asarray(arm, float) + (0, 0.35)      # 力を抜いた手は、腕の向きより少し下へ垂れる
@@ -284,6 +329,11 @@ def lay(big, mine, arm, length: float, thumb: int, cloth, tail=None):
     light, dim, dark = colors(big, mine)
     yy, xx = np.mgrid[0:mine.shape[0], 0:mine.shape[1]]
     along = ((xx - start[0]) * arm[0] + (yy - start[1]) * arm[1]) / length
+    # 触らない服は、手の出ている袖だけ。手の後ろのスカートなどは、手が覆ってよい
+    across = np.abs((xx - start[0]) * arm[1] - (yy - start[1]) * arm[0]) / length
+    here = kinds[(along > -0.5) & (along < 0) & (across < 0.3)]
+    cloth = np.isin(kinds, [v for v in np.unique(here) if v and (here == v).mean() > 0.2])
+    whole, line = join(big, whole, line, mine | skin, along, across_of=(xx - start[0]) * -arm[1] + (yy - start[1]) * arm[0], pen=max(1.0, LINE * length))
     hand = mine | skin if tail is None else mine | skin | tail
     # 袖と肌の間の線は、手の線として消す（残すと、袖口から古い手の輪郭が伸びて見える）
     near = ndimage.binary_dilation(hand, iterations=max(1, round(0.07 * length)))
