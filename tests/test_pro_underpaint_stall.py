@@ -1,59 +1,66 @@
-"""下塗りの確かめが、同じ崩れを同じ直し方で直せないまま終わりなく塗り直さないこと（下塗りの無限ループ）と、
-直せない下塗りのまま保留で止まらず、直し方の段を上げて直しきってから影・明暗へ進むこと（#451、0.1.384 の改悪の直し）。
+"""下塗りの計算が崩した絵を、塗り直しの繰り返しにせず、線だけの絵へも戻さず、元の絵の色で 1 回塗り重ねて影へ進むこと。
 
-偽の模型の下塗りは、何度塗っても同じ絵で、同じ崩れ（頼んだ物が消える）を出す。塗り分けの直し方を使い切って
-同じ絵と同じ崩れが出たら、崩れの所に元絵の色を置く段へ上がる。崩れが消えたら、清書までを残したまま影へ進むことを見る"""
-import json
+前は下塗りの塗り方を替えて 3 回塗り直し、崩れの所だけを直す段をさらに上がった。塗り直すたびに線だけの絵へ戻り、
+本物の回では下塗りを 4 回塗って 3 時間 16 分を使った（B-830）。偽の下塗りは絵の全体を赤く塗りつぶす。毎回 1 画素だけ違う形と、
+検品が最後まで同じ崩れを読み続ける形でも、同じ直しを繰り返さず、崩れを隠さずに描き終わることを見る"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-
-from tests import fast_mode  # noqa: E402
-fast_mode.use()   # 描く様子は高速モード（16 倍）で流す。見るのは筆の動き・レイヤー・出来た絵で、速さではない
 from unittest.mock import patch
 
 from PIL import Image
 
-from atelier.ai import scene_strokes, underpaint_mend
+from atelier.ai import scene_strokes
 from atelier.files import pause_keep
-from tests.test_phase_tools import Clean, Rec
 from tests import pro_stop
+from tests.test_phase_tools import Clean, Rec
+
+RED = (221, 35, 41)
 
 
 class ProUnderpaintStallTest(unittest.TestCase):
-    def test_same_flaw_same_method_climbs_and_finishes_underpaint_before_shadow(self):
-        red = (221, 35, 41)
-        options, log = [], []
+    def run_with(self, always_bad=False, wobble=False):
+        fills, log, base = [], [], []
 
         class ShapeCheck(Clean):
             @staticmethod
             def request(image, prompt):
-                missing = ["apple"] if image.getpixel((18, 36)) == red else []
-                return {"readable": True, "missing": missing, "extra": [], "read": {}}
+                base.append(image) if not base else None
+                bad = image.convert("RGB").getpixel((18, 36)) == RED or (always_bad and bool(fills) and image is not base[0])
+                return {"readable": True, "missing": ["apple"] if bad else [], "extra": [], "read": {}}
 
-        def fill(_reference, size, *, stop, parts=None, figure=False, **kw):
-            options.append((bool(kw.get("protect_edges")), kw.get("ink_guide") is not None))
-            if len(options) > 20:
+        def fill(_reference, size, **_kw):
+            fills.append(1)
+            if len(fills) > 5:
                 raise AssertionError("下塗りの描き直しが終わりません")
-            return Image.new("RGB", size, red), 1   # 何度塗っても同じ崩れた絵
+            out = Image.new("RGB", size, RED)
+            if wobble:
+                out.putpixel((len(fills), size[1] - 1), (len(fills) * 7, 0, 0))
+            return out, 1
 
         with TemporaryDirectory() as d, patch.object(scene_strokes, "flat_color", side_effect=fill), \
                 patch.object(pause_keep, "ROOT", Path(d) / "paused"):
-            keep = Path(d) / "k"
-            result = pro_stop.draw(Rec(), "red apple", 7, (64, 96), keep,
-                                   checks=ShapeCheck, prefer_quality=True, say=log.append, pause_key="stall")
-            # 塗り分け 3 つ（面に分ける・縁を守る・線でも分ける）を 1 回ずつ。同じ塗り分けは同じ絵しか出さないので、崩れの所を直す段へ上げる
-            self.assertEqual(options, [(False, False), (True, False), (True, True)], log[-20:])
-            self.assertTrue(any(underpaint_mend.SAY["元の色を置く"] in m for m in log), log[-20:])
-            self.assertFalse(any("保留" in m for m in log), [m for m in log if "保留" in m])
-            report = json.loads((keep / "progress.json").read_text(encoding="utf-8"))
-            self.assertNotEqual(report["state"], "paused")
-            steps = [m for m in log if m.startswith("工程 ")]
-            self.assertTrue(any("「影／描く」" in m for m in steps), steps[-10:])
-            self.assertTrue(any(s["name"].startswith("影／") and s["status"] == "done" for s in result["plan"]), log[-20:])
-            self.assertTrue(list(keep.glob("layer-*-清書.png")))   # 清書までの線は残したまま
-            # 下塗りの崩れを後ろの工程へ持ち越さない
-            self.assertFalse([f for fl in (result.get("left") or []) for f in [fl] if "下塗り" in str(f)], result.get("left"))
+            got = pro_stop.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k", checks=ShapeCheck,
+                                prefer_quality=True, say=log.append, pause_key="stall")
+            layer = Image.open(sorted((Path(d) / "k").glob("layer-*-下塗り.png"))[-1]).convert("RGB").copy()
+            inks = list((Path(d) / "k").glob("layer-*-清書.png"))
+        self.assertEqual(len(fills), 1, "下塗りを塗り直した")
+        self.assertFalse([m for m in log if "保留" in m or "清書に戻します" in m or "へ戻り、" in m])
+        self.assertTrue(any(s["name"].startswith("影／") and s["status"] == "done" for s in got["plan"]), log[-10:])
+        self.assertTrue(inks)   # 清書の線のレイヤーは残したまま
+        return got, layer
+
+    def test_a_ruined_underpaint_is_painted_over_once(self):
+        for wobble in (False, True):
+            with self.subTest(wobble=wobble):
+                got, layer = self.run_with(wobble=wobble)
+                self.assertNotEqual(layer.getpixel((18, 36)), RED)
+                self.assertFalse([f for f in got["left"] if "apple" in str(f)], got["left"])
+
+    def test_a_reading_that_never_clears_ends_and_is_reported(self):
+        got, _layer = self.run_with(always_bad=True)
+        self.assertEqual(sum("apple" in str(f) for f in got["left"]), 1, got["left"])
+        self.assertFalse(got["complete"])
 
 
 if __name__ == "__main__":

@@ -153,7 +153,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             # 見張りが捨てた工程の出力の代わりに、工程の入り口の絵が届いた。描いた所は消さず、レイヤーも外さず、入り口の絵の色へも
             # 塗り戻さない。塗り戻すと、そのあと届く直した絵をもう一度塗るので、塗って消す動きに見えた（B-512、B-532）。
             # src には筆が塗った絵を残し、次に届く絵との違う所だけを上から塗る（下塗りは _tool_prepare の mend、影から後は _tool_over）
-            # 下塗りは、見張りの読み違いと分かって採り直すことがある（phases の misread）ので、順番待ちから外さない
+            # 元の絵がある回の塗り以降は、描く側が捨てずに塗り重ねるので、ここへは来ない。下塗りは次の工程の土台なので、順番待ちから外さない
             if kind != "塗り":
                 self._tool_drop_rejected(kind)
                 self._pro_left = {**(getattr(self, "_pro_left", None) or {}), kind: img.copy()}

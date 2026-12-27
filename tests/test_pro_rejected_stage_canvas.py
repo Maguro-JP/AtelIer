@@ -5,7 +5,7 @@
 （832×1216 の hires-bench で、手本は赤いマフラーなのにキャンバスは茶色）。明るさの膜では下の色を手本の色に戻せない。
 
 確かめること:
-- phases は前の絵に「戻した」の印（back）を付けて窓に渡す
+- 元の絵がある回の塗り以降は、phases は前の絵を渡さず、塗り重ねて直した絵を渡す（B-830）
 - 窓は back の絵を受けても、描いた所を消さず、レイヤーも外さない（B-512）。入り口の絵の色へも塗り戻さず、次に届いた絵と違う所だけを
   上から塗る（B-532。3 通りの確かめは tests/test_pro_back_keeps_paint.py）
 - 印が無くても（前の版の描く側）、工程を描き終えたあとのキャンバスと手本の確かめ（canvas_confirm）が違う塊を見つけ、
@@ -125,9 +125,9 @@ class RejectedStageWindowTest(_Window):
         self.assertLessEqual(self.scarf_gap(target), CLOSE)
 
 
-class RejectedStageTagTest(unittest.TestCase):
-    def test_rejected_stage_picture_carries_back_tag(self):
-        """phases が見張りで捨てた工程の代わりに窓へ渡す前の絵には、back の印が付く"""
+class RuinedStageIsNotShownAsInkTest(unittest.TestCase):
+    def test_a_ruined_underpaint_is_never_answered_with_the_ink_picture(self):
+        """元の絵がある回の塗り以降は、崩れた工程の代わりに前の絵（線だけの絵）を窓へ渡さない。塗り重ねて直した絵を同じ工程の絵として渡す（B-830）"""
         from atelier.ai import phase_dirt, phase_tools as pt, scene_strokes
         from atelier.files import pause_keep
         from tests.test_phase_tools import Clean, Rec
@@ -155,15 +155,12 @@ class RejectedStageTagTest(unittest.TestCase):
             got = pro_stop.draw(Rec(), "red apple, cel shading", 7, (64, 96), Path(d) / "stage",
                                 checks=Checks, prefer_quality=True, pause_key="rejected-back-tag",
                                 on_preview=lambda im: shown.append((dict(im.info.get(phases.PHASE_TAG) or {}), im.copy())))
-            rejected = [r for r in got["history"] if r["phase"] == "下塗り" and "shape_back" in r]
-            self.assertTrue(rejected)
-            backs = [(tag, im) for tag, im in shown if tag.get("back")]
-            self.assertTrue(backs, [t for t, _ in shown])
-            for tag, im in backs:
-                self.assertEqual(tag["layer"], "塗り")
-                self.assertFalse(corrupted(im))   # 渡したのは捨てた出力ではなく、工程の入り口の絵
-            # 捨てた出力でない絵には印を付けない
-            self.assertTrue(all(not t.get("back") for t, im in shown if corrupted(im)))
+            self.assertFalse([r for r in got["history"] if "shape_back" in r])
+            self.assertFalse([t for t, _ in shown if t.get("back")])
+            under = [im for t, im in shown if t.get("layer") == "塗り"]
+            self.assertTrue(under, [t for t, _ in shown])
+            self.assertFalse(corrupted(under[-1]))
+            self.assertFalse(pt.line_like(under[-1]))
 
 
 if __name__ == "__main__":

@@ -427,9 +427,7 @@ class ResumeButtonTest(KeepDir):
             # Pro の線画・清書・色は道具が人の速さで描く。この試験が見るのは途中保存からの再開なので、道具の速さだけを上げる
             # （人の速さのままでは 64x96 でも再開の回に 640 秒かかり、試験の待ちの 120 秒を超えて落ちていた）
             w._tool_queue().rate = 50.0
-            # 種を決める。種を毎回引くと、種によっては最後の検品がアタリのレイヤーに崩れ（体から離れている物）を見つけ、
-            # アタリのレイヤーだけを描き直す（#456）回と、描き直さない回が入れ替わり、アタリを引く回数が実行ごとに変わった。
-            # 種 2 はその描き直しが起きる種で、描き直しのアタリも同じラフ画に引くかまで確かめられる
+            # 種を決める。毎回同じ絵で、アタリを引く回数を比べる
             w.ai_panel.seed_lock.setChecked(True)
             w.ai_panel.seed.setValue(2)
             C = base_checks(lambda _im: dict(CLEAN_HAND))
@@ -461,9 +459,9 @@ class ResumeButtonTest(KeepDir):
 
             self.assertEqual(studio.way, current_way)
             self.assertEqual([r["phase"] for r in studio.last_phases or []], phases.NAMES)
-            # 再開後も同じラフ画にアタリを引く。最後の検品からのアタリの描き直し（#456）も、途中保存のラフ画に引く。
-            # 種 2 で止めずに描くと、アタリは工程の 1 回と描き直しの 1 回の 2 回引く。再開はそれと同じ回数で、止めた 1 回を足して 3 回になる
-            self.assertEqual(roughs, [thumb, thumb, thumb])
+            # 再開後も、途中保存と同じラフ画にアタリを引く。引くのは、止めた 1 回と再開した工程の 1 回だけ。塗り終えた絵の形の崩れでは
+            # 線の工程へ戻らないので、最後の検品のあとにアタリを引き直さない（B-830）
+            self.assertEqual(roughs, [thumb, thumb])
             self.assertEqual(pausekeep.listing(), [])
         finally:
             w.settings.set("draw_way", original[0])
