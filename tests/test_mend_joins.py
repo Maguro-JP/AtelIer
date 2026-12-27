@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-from atelier.ai import edge_joins, mend_joins  # noqa: E402
+from atelier.ai import edge_joins, line_steps, mend_joins  # noqa: E402
 
 SIZE = (600, 460)
 
@@ -115,6 +115,36 @@ class Connect(unittest.TestCase):
         self.assertGreater(len(asked), 1, "切れた直しを、そのまま採った")
         self.assertLess(asked[1], asked[0] / 2)
         self.assertEqual(len(got["spots"]) == 0, got["left"] == 0)
+
+
+class LineSteps(unittest.TestCase):
+    """囲みの分からない段差を、線の絵 1 枚から見つけてつなぐ（線画と清書の工程の検品）"""
+
+    def test_a_shifted_line_is_found_and_becomes_one_line(self):
+        for dy in (3, 4, 5):
+            with self.subTest(dy=dy):
+                im = room(200, 200 + dy)
+                self.assertEqual(len(line_steps.find(im)), 1)
+                out, n = line_steps.mend(im)
+                self.assertEqual((n, line_steps.find(out)), (1, []))
+                ys = [np.mean(rows(out, x)) for x in range(230, 372, 2)]
+                self.assertLess(np.abs(np.diff(ys)).max(), 1.1)
+                a, b = np.asarray(out), np.asarray(im)
+                self.assertTrue((a[250:] == b[250:]).all() and (a[:, :240] == b[:, :240]).all())
+
+    def test_right_lines_are_left_alone(self):
+        im = Image.new("RGB", SIZE, "white")
+        d = ImageDraw.Draw(im)
+        d.line([60, 20, 60, 440], fill="black", width=4)
+        d.ellipse([200, 60, 420, 280], outline="black", width=4)       # 曲がった線
+        for k in range(8):                                             # 段を替えて並ぶ斜線
+            d.line([100 + 14 * k, 330, 90 + 14 * k, 352], fill="black", width=2)
+            d.line([94 + 14 * k, 354, 84 + 14 * k, 376], fill="black", width=2)
+        d.line([440, 100, 520, 100], fill="black", width=3)            # 手前の柱の両側で食い違う、後ろの線
+        d.line([520, 40, 520, 160], fill="black", width=4)
+        d.line([520, 104, 590, 104], fill="black", width=3)
+        self.assertEqual(line_steps.find(im), [])
+        self.assertIs(line_steps.mend(im)[0], im)
 
 
 class RedPen(unittest.TestCase):
@@ -221,6 +251,32 @@ class ProRedPen(unittest.TestCase):
         a = np.asarray(got["image"].convert("L"), int)[150:220]
         middle = [float(np.average(np.arange(len(a)), weights=np.clip(a[:, x].max() - 40 - a[:, x], 0, None) + 1e-9)) + 150 for x in range(4, 316, 4)]
         self.assertLess(max(middle) - min(middle), 4, [round(m) for m in middle])
+
+    def test_a_step_in_the_line_art_is_mended_before_the_paint(self):
+        """元の絵にある 4 画素の段差を、線画と清書の検品が見つけ、線の絵の中でつなぐ"""
+        from atelier.ai import phases
+        from tests import pro_stop
+        from tests.test_phase_tools import Clean, Rec
+        broken, said, lines = Image.new("RGB", self.SIZE, (236, 214, 190)), [], {}
+        floor = ImageDraw.Draw(broken)
+        floor.rectangle([0, 240, 160, 448], fill=(120, 80, 60))
+        floor.rectangle([161, 244, 320, 448], fill=(120, 80, 60))
+
+        class Draws(Rec):
+            def paint(self, *a, **kw):
+                super().paint(*a, **kw)
+                return broken.copy()
+
+        def seen(im):
+            if phases.PHASE_TAG in im.info:
+                lines[im.info[phases.PHASE_TAG]["phase"]] = im.convert("RGB").copy()
+        with TemporaryDirectory() as d:
+            pro_stop.draw(Draws(), "red apple on a shelf", 7, self.SIZE, Path(d) / "k", say=said.append,
+                          checks=Clean, prefer_quality=True, on_preview=seen)
+        self.assertTrue(any("線に段差がある" in m for m in said), said[-5:])
+        for name in ("線画", "清書"):
+            near = [m for m, _way, _side in line_steps.find(lines[name]) if abs(m[0] - 160) < 20]
+            self.assertEqual(near, [], name)
 
 
 if __name__ == "__main__":

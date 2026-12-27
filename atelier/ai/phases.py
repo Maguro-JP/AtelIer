@@ -352,7 +352,7 @@ LATE_FROM = 4   # 線画の番号（目的 0、構図ラフ 1、アタリ 2、�
 LINE_SHAPE_ITEMS = tuple(it for it in _items.SHAPE_ITEMS if it not in ("位置ずれ", "画角"))
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost", "join_lines",
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost", "join_lines", "level_lines",
             "flip_face", "region_reference")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
@@ -1335,7 +1335,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import phase_dirt as pd
     from atelier.ai import phase_items as items
     from atelier.ai import atari_guides as ag
-    from atelier.ai import edge_joins
+    from atelier.ai import edge_joins, line_steps
     from atelier.ai.phase_plan import Plan, step
     from atelier.files import pause_keep as pausekeep
     from atelier.ai import thinker
@@ -4190,6 +4190,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"線が途中でずれている（途切れが {m['max_gap']}）")
             if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST and not m.get("strong"):
                 flaws.append("線の強弱が無い（外の輪郭が細く薄い）")
+        if prefer_quality and pt.line_like(img):
+            # 前の工程や前の直しが残した段差。輪郭の途切れ（上の 2 つ）は絵全体の割合なので、一か所の食い違いが埋もれる。
+            # つなげると確かめた物だけを崩れに数え、つなげない物は数だけを残す
+            m["steps"] = line_steps.mend(img)[1]
+            m["steps_left"] = len(line_steps.find(img)) - m["steps"]
+            if m["steps"]:
+                flaws.append(f"線に段差がある（{m['steps']} か所）")
         d = pt.dust(img, base=dust_origin(i))   # 出どころの規則: ラフ（清書から後は線画）にあった印はゴミに数えない（清書の消し方と物差しをそろえる）
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
@@ -4612,7 +4619,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # Pro の線画で見つけた途切れとゴミは、清書で直す・確かめる物として知らせる（線画では直さない）
         covers[LATE_FROM] = [it for it in covers[LATE_FROM] if it not in ("線の途切れ", "ゴミ")]
         # 形・数は線画で確かめて直しきる（m_lines は体の検品 m_atari で形・数を測っている）。清書は形を直さない
-        covers[LATE_FROM] = list(dict.fromkeys([*covers[LATE_FROM], *LINE_SHAPE_ITEMS]))
+        covers[LATE_FROM] = list(dict.fromkeys([*covers[LATE_FROM], *LINE_SHAPE_ITEMS, "線の段差"]))
+        covers[LATE_FROM + 1] = [*covers[LATE_FROM + 1], "線の段差"]
     assert len(measurer) == n and len(covers) == n
     PARTS = ("手", "足", "顔")
     if prefer_quality and not only_draw and not line_art:
@@ -5278,6 +5286,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "posterize"})]
         if item == "線の強弱":
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "thicken"})]
+        if item == "線の段差":
+            # 食い違った線の両側を真ん中へ寄せる（純粋な操作）。数えるのは、つなげると分かっている段差だけなので 1 段で済む
+            return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "level_lines"})]
         if item == "線の途切れ" and prefer_quality and k == 0 and names[i] in ("線画", "清書", "線の仕上げ"):
             # 外の輪郭の線の無い所にだけ線を引いて閉じる（純粋な操作）。前は Pro に直す手が無く、清書で残った途切れが
             # 最後の検品で崩れとして出続け、仕上げ（清書のレイヤーに触らない）の直しが足され続けた。
@@ -7857,6 +7868,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                      "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す",
                                      "restore_perspective": "遠近の線を戻す", "hand_ghost": "指の間の薄い描き跡を除く",
                                      "join_lines": "途切れた線をつなぐ",
+                                     "level_lines": "段差の出来た線をつなぐ",
                                      "flip_face": "顔の左右を直す",
                                      "region_reference": "線画の形へ戻す" if how.get("ref") == "line" else "元の絵の色で塗り重ねる"}[op]
                         tried_key = None
@@ -7942,6 +7954,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 太らせるのは外の輪郭の線だけなので、輪郭の短い絵（廊下の柱）では、絵全体の平均の差は小さい。
                                 # 同じ検品の物差しで強弱が付いた直しは、差が小さくても採る（B-543）
                                 changed = pt.outline_strong(tried) and not pt.outline_strong(cur)
+                        elif op == "level_lines":
+                            say("途中で横へずれた線の両側を寄せて、1 本の線につないでいます: " + "、".join(s.get("flaws", [])[:3]))
+                            tried, _hit = line_steps.mend(cur)
+                            dd = diff(cur, tried)
+                            dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体から見つけて直す操作なので、外も中も全体の差
+                            changed = _hit > 0
                         elif op == "join_lines":
                             say("外の輪郭の線の無い所にだけ線を引いて、途切れをつないでいます: " + "、".join(s.get("flaws", [])[:3]))
                             tried, _hit = pt.join_lines(cur, allowed=join_allowed(i, cur))
