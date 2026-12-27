@@ -3717,6 +3717,61 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         st["mended_shape"] = kept if op in COLOR_TOOLS else kept | moved
         st["mended"] = moved if old is None or old.shape != moved.shape else (old | moved)   # 新しい配列（dict(st) の控えを書き換えない）
 
+    def note_pen(before, after, marked, i, name):
+        """赤ペンの直しを、この先の工程が元にする絵の全部にも入れる（redpen_local.carry。B-839）。塗り以降の計算は絵の全体を元の絵へ寄せ、
+        やり直しは工程の入り口の控えから始まり、線の見張りは清書のレイヤーと比べるので、今の絵だけを直すと、直す前の物が戻る。
+        直した所を計算から外すだけにしないのは、影と明暗がそこだけ乗らず、平らな跡が残るため。
+        検品が見つけた崩れの自動の直しは、前のまま（note_mend だけ）。
+        i は直した工程。白い紙の線の絵と色の付いた絵は地の色が違うので、直した絵と違う種類の絵には carry_source で入れる
+        （線の絵の白を色の絵へ、肌や服の色を線の絵へ置かない）。
+        name は直した崩れ。塗り残しは、元の絵には色があるのに今の絵だけが紙の色の所（coverage_mask）なので、元の絵と線の絵には入れない。
+        塗りのレイヤーと控えには、同じ塗り残しのある画素だけに入れる（carry_fill）"""
+        from atelier.ai import redpen_local
+        note_mend(before, after)
+        colors = NAMES.index("下塗り")
+
+        def fix(im, line=False):
+            if name == "塗り残し":
+                return im if line else redpen_local.carry_fill(im, before, after, marked)
+            if line == (i < colors):
+                return redpen_local.carry(im, before, after, marked)
+            return redpen_local.carry_source(im, before, after, marked, sheet=(255, 255, 255) if line else None)
+
+        def fix_source(im):
+            return im if name == "塗り残し" else fix(im)
+
+        def fix_state(state, at, picture=True):
+            base = state.get("base")
+            if base and base.get("image") is not None:
+                state["base"] = {**base, "image": fix_source(base["image"])}
+            if state.get("pro_foundation"):
+                state["pro_foundation"] = (state["pro_foundation"][0], fix_source(state["pro_foundation"][1]))
+            if state.get("base_raw") is not None:
+                state["base_raw"] = fix_source(state["base_raw"])
+            for key in ("detail_entry", *(("image",) if picture else ())):
+                if state.get(key) is not None:   # 下塗りの入り口の絵までは線の絵
+                    state[key] = fix(state[key], line=at <= colors and key == "image")
+            if state.get("layers"):   # 新しい dict にする: 直す前の控えと同じ dict を指すことがある
+                state["layers"] = {k: fix(im, line=k != "下塗り") if k in ("線画", "清書", "下塗り") else im
+                                   for k, im in state["layers"].items()}
+            if state.get("splits"):   # 分けたレイヤー（落ち影・トーン）の下に見せる、足す前の絵
+                state["splits"] = {k: (m, fix(im)) for k, (m, im) in state["splits"].items()}
+
+        fix_state(st, i, picture=False)
+        for at, held in (*entry.items(), *([(len(NAMES), round_best["st"])] if round_best else [])):   # round_best は描き終えた回の絵
+            fix_state(held, at)
+        for k, (res, held) in list(mend_before.items()):
+            held = dict(held)
+            fix_state(held, k[0])
+            mend_before[k] = (res, held)
+        for lay in ("線画", "清書", "下塗り"):   # 作業の置き場のレイヤーのファイルも、直したレイヤーにそろえる
+            for path in keep.glob(f"layer-*-{lay}.png") if st["layers"].get(lay) is not None else ():
+                st["layers"][lay].save(path)
+        gone = redpen_local.moved(before, after)
+        for lost in (memo.get("guard_lost") or {}).values():   # 出口の見張りが残すと覚えた線から、消した物を外す
+            if lost.shape == gone.shape:
+                lost &= ~gone
+
     def detail_keep(img):
         """仕上げの手本合わせが手本に戻さない画素。直しで変えた所（note_mend）と、線を強調する画風では清書の線
         （線の見張り line_guard が守る線。手本に寄せると清書の線が手本の線の位置へ消え、見張りが仕上げを捨てて工程が終わらなかった）"""
@@ -7669,7 +7724,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         if name:
                             st["image"] = admit(cur, fixed, "赤ペンの範囲内の直し")
                         if name and st["image"] is not cur:
-                            note_mend(cur, st["image"])   # 赤ペンで変えた所を、後の工程の塗り重ねと手本合わせが元の絵の色へ戻さない
+                            note_pen(cur, st["image"], marked, i, name)   # 赤ペンで直した所を、後の工程が直す前の形や色へ戻さない
                             s["status"]="done"
                             s["changed"]=True
                             fixes += 1
@@ -7678,7 +7733,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 if atari_lines_after_mend(st["image"], mask=marked) is None:
                                     say("赤ペンで直した下描きを、アタリの色鉛筆の線に移せませんでした。アタリのレイヤーは前の線のままです")
                             else:
-                                show_phase(st["image"],i)
+                                # 工程の絵の記録も直した絵にする。記録が直す前のままだと、仕上げで直してから止めた回に、直す前の絵が渡った
+                                s["image"] = row["image"] = save_img(st["image"], i, f"{names[i]}-赤ペンの直し")
                             say(f"赤ペンで囲った中の「{name}」だけを直しました")
                         else:
                             s["status"]="unchanged"
@@ -8185,14 +8241,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         if name:
                             st["image"] = admit(current, corrected, "最終検品・赤ペンの範囲内の直し")
                         if name and st["image"] is not current:
-                            note_mend(current, st["image"])
+                            note_pen(current, st["image"], marked, i, name)
                         if not name or st["image"] is current:
                             say("囲った中で道具による修正を確認できませんでした。元の絵を残します")
                             asked=ask_record
                             break
                         st["final_local_only"]=True
                         fixes+=1
-                        show_phase(st["image"],i)
+                        s["image"] = row["image"] = save_img(st["image"], i, f"{names[i]}-赤ペンの直し")
                         say(f"赤ペンで囲った中の「{name}」だけを直しました。完成できるか検品し直します")
                         s["status"]="done"
                         plan.advance()
