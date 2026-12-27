@@ -412,6 +412,104 @@ class Brush(unittest.TestCase):
         self.assertEqual(list(run.unfinished()), ["下塗り"])
         w.stop()
 
+    def start(self, steps):
+        """steps を窓の筆で描き始める。返りは (窓, 工程の窓, Run, until が真になるまで進める関数)"""
+        from PySide6.QtWidgets import QApplication
+        from atelier.dev.pro_flow import brush
+        from atelier.dev.pro_flow.stages_window import StagesWindow
+        from tests.test_brushtools import window
+        QApplication.instance() or QApplication([])
+        w = window()
+        w.closing_checked = True
+        self.addCleanup(w.close)
+        w.PRO_TOOL_THREADED = False
+        told = StagesWindow(w)
+        run = brush.draw(w, steps, told._drawn)
+        queue = w._pro_tool_queue
+
+        def go(until=lambda: False):
+            end = time.monotonic() + 200
+            while queue.active() and not until() and time.monotonic() < end:
+                queue.step(1 / 60)
+                if queue.wait_reason():
+                    time.sleep(0.002)
+        return w, told, run, go
+
+    def test_a_line_stage_stops_when_locked_and_go_on_draws_the_rest(self):
+        """線の道具も、レイヤーをロックされたら止まり、描ききれなかった工程として知らせる。続きは、引いていない線だけを同じ太さで引き、
+        清書のあとで隠した下描きはまた隠す"""
+        from atelier.dev.pro_flow import brush, stages
+        steps = stages.build(picture().resize((80, 96)), person=False)
+        w, told, run, go = self.start(steps)
+        queue = w._pro_tool_queue
+        go(lambda: queue.current == "アタリ" and queue.player.strokes_done >= 3 and queue.player.phase == "travel")
+        run.live["アタリ"].locked = True
+        held = run._pixels(run.live["アタリ"]).copy()
+        go(lambda: queue.current != "アタリ")
+        self.assertTrue((run._pixels(run.live["アタリ"]) == held).all())
+        go()
+        self.assertIn("描き終わりました", told.state.text())
+        self.assertIn("描ききれなかった工程: アタリ", told.state.text())
+        self.assertFalse(run.live["アタリ"].visible)
+        others = {k: run._pixels(x).copy() for k, x in run.live.items() if k != "アタリ"}
+        brush.go_on(w)   # ロックしたまま続きを押しても、また断られるだけで、引いていない線を忘れない
+        go()
+        self.assertEqual(list(run.unfinished()), ["アタリ"])
+        run.live["アタリ"].locked = False
+        self.assertIs(brush.go_on(w), run)
+        go()
+        self.assertEqual(run.unfinished(), {})
+        self.assertFalse(run.can_go_on())
+        self.assertIn("最後まで描きました", told.state.text())
+        self.assertFalse(run.live["アタリ"].visible)
+        for kind, before in others.items():
+            self.assertTrue((run._pixels(run.live[kind]) == before).all(), kind)
+        have = run._pixels(run.live["アタリ"]).astype(int)
+        self.assertGreater((have[..., 3] > 0).sum(), 1.2 * (held[..., 3] > 0).sum())
+        _w, _told, whole, go = self.start([s for s in steps if s.name == "アタリ"])   # 止めずに引いた線と同じになる（かすれた線で埋めない）
+        go()
+        self.assertLess(np.abs(whole._pixels(whole.live["アタリ"]).astype(int) - have).max(), 12)
+
+    def test_a_refused_color_stage_is_recorded_and_go_on_fills_it(self):
+        """色の工程の途中でロックするか隠すと、残りは最後まで描き、「止めました」とは言わない。待つ側はその工程の終わりで放す。
+        続きは描ききれなかった工程を描き、上に描いた物を消さずに、元の絵へ合わせる"""
+        from atelier.dev.pro_flow import brush, stages
+        goal = picture().resize((80, 96))
+        steps = stages.build(goal, person=False)[5:]
+        names = [s.name for s in steps]
+        for name, how in (("影", "locked"), ("影", "hidden"), ("下塗り", "locked")):
+            with self.subTest(name=name, how=how):
+                w, told, run, go = self.start(steps)
+                queue, waits = w._pro_tool_queue, list(run.waiting)
+                self.assertEqual(len(waits), len(steps))
+                kind = next(s.layer for s in steps if s.name == name)
+                go(lambda: queue.current == name and queue.player.job._laid > 20)
+                layer = run.live[kind]
+                layer.locked, layer.visible = how == "locked", how != "hidden"
+                at = names.index(name)
+                go(lambda: queue.current in names[at + 1:])
+                self.assertTrue(waits[at].is_set())
+                self.assertFalse(waits[-1].is_set())
+                go()
+                self.assertFalse(run.stopped())
+                self.assertIn("描き終わりました", told.state.text())
+                self.assertEqual(list(run.unfinished()), [name])
+                before = {k: run._pixels(x)[..., 3].copy() for k, x in run.live.items()}
+                layer.locked, layer.visible = False, True
+                w.canvas.rebuild()
+                self.assertIs(brush.go_on(w), run)
+                go()
+                self.assertEqual(run.unfinished(), {})
+                self.assertFalse(run.can_go_on())
+                self.assertIn("最後まで描きました", told.state.text())
+                for k, alpha in before.items():
+                    self.assertTrue((run._pixels(run.live[k])[..., 3] >= alpha).all(), k)
+                if how == "locked":
+                    self.assertGreater((run._pixels(layer)[..., 3] > 0).sum(), 1.5 * (before[kind] > 0).sum())
+                d = np.abs(np.asarray(run._look(), int) - np.asarray(goal)).max(2)
+                self.assertLess(d.mean(), 3)
+                self.assertEqual(int((d > brush.FAR).sum()), 0)
+
     def test_window_paints_to_the_end_and_can_stop_go_on_and_undo(self):
         """窓の筆が構図ラフから仕上げまで描き、止めた所から続けられ、元に戻す 1 回で前の絵に戻る"""
         from PySide6.QtWidgets import QApplication

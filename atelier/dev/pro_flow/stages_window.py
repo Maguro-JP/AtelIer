@@ -94,7 +94,8 @@ class StagesWindow(QDialog):
                               "描いている間はこの窓を閉じてもかまいません。止めるときは本体の「止める」を押します。元に戻す 1 回で前の絵に戻ります")
         self.paint.clicked.connect(self.draw)
         self.more = QPushButton("続きを描く")
-        self.more.setToolTip("止めた工程から続けて描きます。描いた所は消しません")
+        self.more.setToolTip("止めた工程と、描ききれなかった工程を描きます。描いた所は消しません。"
+                             "ロックしたり隠したりしたレイヤーは、先に外すか出してください")
         self.more.clicked.connect(self.go_on)
         self.whole = QPushButton("全体を見る")
         self.whole.setToolTip("拡大をやめて、絵の全体を窓に合わせます")
@@ -232,7 +233,7 @@ class StagesWindow(QDialog):
         self._buttons()
 
     def go_on(self):
-        """止めた工程から続ける"""
+        """止めた工程と、描ききれなかった工程を描く"""
         from atelier.dev.pro_flow import brush
         if brush.go_on(self.parent()) is None:
             self.state.setText("続きを描けません。描いたレイヤーがキャンバスに無いか、本体で絵を描いている途中です")
@@ -245,7 +246,8 @@ class StagesWindow(QDialog):
         if stopped:
             text = "描くのを止めました。描いた所まではキャンバスに残っています"
         else:
-            end = run.report[-1].get("spots") if run.report else None   # 終わりの工程の行き先が、元の絵そのもの
+            # 終わりの工程の行き先が、元の絵そのもの（続きで下描きだけを描いたときは、終わりの工程が記録の最後に無い）
+            end = next((r.get("spots") for r in run.report if r["name"] == run.stages[-1].name), None)
             text = "最後まで描きました" + (f"。元の絵と色の違う所が {len(end)} か所残っています" if end else "")
         short = run.unfinished()
         if short:
