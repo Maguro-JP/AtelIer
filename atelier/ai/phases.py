@@ -1664,8 +1664,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             takes = inner is not None and "tags" in inspect.signature(inner).parameters
         except (TypeError, ValueError):
             takes = False
+        img = without_tone(img)
         got = checks.hands(img, st["prompt"], tags=tags) if takes and tags is not None else checks.hands(img, st["prompt"])
         return through_base(img, got)
+
+    def tone_dots(img):
+        """頼みの網点のうち、今の絵に残っている点の画素（真偽の配列）。無ければ None。あとの筆や直しで変わった点は、
+        網点を入れる前の絵より、入れた絵に近いときだけ点と数える"""
+        toned, split = st.get("toned"), (st.get("splits") or {}).get("仕上げ")
+        if toned is None or split is None or img is None or not (img.size == toned.size == split[1].size):
+            return None
+        import numpy
+        now, dots, under = (numpy.asarray(im.convert("RGB"), numpy.int16) for im in (img, toned, split[1]))
+        left = split[0] & (numpy.abs(now - dots).max(axis=2) < numpy.abs(now - under).max(axis=2))
+        return left if left.any() else None
+
+    def without_tone(img):
+        """手・足・顔と絵の面の崩れを読むための、頼みの網点の点を除いた絵。点の乗った手は、指が欠けた・手の色が違うと読まれ、
+        手の囲みの網点だけが元の絵の色で四角く塗りつぶされた。点の並びは崩れた文字とも読まれ、背景の色で埋められた（B-842）。網点が無ければ img そのもの"""
+        got = memo.get("without_tone")
+        if got is not None and got[0] is img and got[1] is st.get("toned"):
+            return got[2]
+        dots = tone_dots(img)
+        if dots is None:
+            return img
+        import numpy
+        plain = numpy.array(img.convert("RGB"))
+        plain[dots] = numpy.asarray(st["splits"]["仕上げ"][1].convert("RGB"))[dots]
+        out = Image.fromarray(plain, "RGB")
+        memo["without_tone"] = (img, st.get("toned"), out)
+        return out
 
     def over_base():
         """塗り以降（下塗りから仕上げ）で、比べる元の絵がある Pro の回か。この間は、前の工程の絵や線だけの絵へ戻さず、手・足・顔・体を
@@ -1840,6 +1868,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         絵の全体から崩れた所を拾う"""
         from atelier.ai import base_paint
         ref, (hold, ink) = shade_reference(), kept_pixels(img, mended, before)
+        dots = tone_dots(img) if area is None else None   # 囲みや絵の全体を塗るときは、頼みの網点を消さない（B-842）
+        if dots is not None:
+            # 点の下の絵も同じ所を塗り直す。壊れたまま持つと、点を除いて読むたびに、直した手が壊れて見える
+            moved, under = st["splits"]["仕上げ"]
+            st["splits"] = {**st["splits"], "仕上げ": (moved, base_paint.repaint(under, ref, boxes, hold, ink, fine=True)[0])}
+            memo.pop("without_tone", None)
+            hold = dots if hold is None else hold | dots
         i = plan.current()["phase"] if not plan.done() else n - 1
         out, px = base_paint.repaint(img, ref, boxes, hold, ink, area, fine=names[i] in ("明暗", "ハイライト", "仕上げ"), within=within)
         if px and names[i] == "下塗り":
@@ -3615,12 +3650,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         覚え、窓はトーンを仕上げとは別の「トーン」のレイヤーに置く（show_phase。#406）。返すのは (絵, 入れたか)"""
         out, toned = tone_onto(img, st["prompt"], st.get("light") or {}, pt.face_box(st.get("points") or {}))
         st["splits"] = {k: v for k, v in (st.get("splits") or {}).items() if k != "仕上げ"}   # 前の回のトーンを使い回さない
+        st.pop("toned", None)
         if toned:
             say("頼みの網点を、影の側に道具で入れています")
             if prefer_quality:
                 import numpy
                 moved = (numpy.asarray(out.convert("RGB")) != numpy.asarray(img.convert("RGB"))).any(axis=2)
                 st["splits"] = {**(st.get("splits") or {}), "仕上げ": (moved, img)}
+                st["toned"] = out
         return out, toned
 
     def detail_pass(img, seed):
@@ -4315,6 +4352,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         flaws, regions, numbers, unread, unmeasured = [], [], {}, {}, {}
         if pt.line_like(img):
             return flaws, regions, numbers, unread, unmeasured
+        img = without_tone(img)
         if not pf.wants_text(st["prompt"]):
             tx = pf.stray_text(img)
             if tx.get("readable") and tx["boxes"]:

@@ -9,6 +9,7 @@
 - 明暗から後で塗り重ねた所に、色の段（縞）を残さない（B-835）
 - 仕上げの計算（手本合わせ、画風の筆）が形を潰しても、検品が読めたかに関わらず、潰した所だけ元の絵の形に戻る。良い筆は残す（B-837）
 - 色をならす道具が広く変えた絵でも、潰れた所は全部戻る。赤ペンなどの直しを守るために塗り重ねない所は、残った崩れに出す（B-841）
+- 頼まれた網点の点が乗った手を崩れと読んで、手の囲みの網点だけを消さない（B-842）
 - 元の絵で見つかっていた手が見つからなくなっても、直ったことにして残った崩れから消さない（B-837）
 - 前の版（0.2.24）で止めた途中保存に残る、手本の画素へ戻す直しと模型の描き直しを、線画を貼らず模型も呼ばずに続ける（B-838）
 - 元の絵にもある崩れは、隠さずに残った崩れとして 1 回だけ数え、直しの回を足さずに描き終わる
@@ -337,6 +338,69 @@ class ProPaintOverTest(unittest.TestCase):
         end = got["image"].convert("RGB")
         self.assertFalse((np.asarray(end.crop(gone)) == RED).all(axis=2).any())
         self.assertTrue((np.asarray(end.crop(good)) == (250, 240, 200)).all())   # 離れた所の筆は 1 画素も変えない
+
+    def test_the_asked_tone_stays_on_a_hand(self):
+        """点の乗った手を検品が崩れと読んでも、手は点を除いて読み直し、頼まれた網点を手の囲みだけ消さない"""
+        dot = (40, 40, 40)
+
+        def has_dots(image):
+            return (np.asarray(image.convert("RGB").crop(BOX)) == dot).all(axis=2).any()
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                return dict(HAND) if has_dots(image) else dict(CLEAN_HAND)
+
+        def tone(img, *_a):
+            out = np.array(img.convert("RGB"))
+            out[::4, ::4] = dot
+            return Image.fromarray(out, "RGB"), True
+
+        with patch.object(phases, "tone_onto", side_effect=tone):
+            got, painter, said, _pics, _layer = run(Checks, "1girl, waving, halftone")
+        self.assert_painted_over(painter, said)
+        end = np.asarray(got["image"].convert("RGB"))[::4, ::4]
+        self.assertEqual(int((end != dot).any(axis=2).sum()), 0, "頼まれた網点が消えた")
+        self.assertFalse([f for f in got["left"] if "指" in str(f)], got["left"])
+
+    def test_the_asked_tone_hides_no_repair_and_is_not_read_as_letters(self):
+        """網点を入れる前に壊れていた手は、点を残して塗り重ねて直り、直した後は崩れと数えない。点の並びを崩れた文字と読んで埋めない"""
+        from atelier.qc import picture_flaws
+        dot, base, match = (40, 40, 40), {}, reference_restore.toward_reference
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                good = {**HAND, "bad": [], "hands": [{"box": list(BOX), "bad": [], "seen": True}]}
+                if pt.line_like(image):
+                    return good
+                now = np.asarray(image.convert("RGB").crop(BOX), int)
+                off = np.abs(now - base.setdefault("hand", now)).max(axis=2) > 20
+                return dict(HAND) if off.sum() >= 3 else good
+
+        def tone(img, *_a):
+            out = np.array(img.convert("RGB"))
+            out[::4, ::4] = dot
+            return Image.fromarray(out, "RGB"), True
+
+        def scratch(ref, img, **kw):   # 線 1 本だけの崩れ。計算の見張りは拾わず、手の検品だけが拾う
+            out, n = match(ref, img, **kw)
+            out = np.array(out.convert("RGB"))
+            out[12, 12:28] = RED
+            return Image.fromarray(out), max(n, 1)
+
+        def letters(image):
+            dots = (np.asarray(image.convert("RGB"))[::4, ::4] == dot).all(axis=2).any()
+            return {"readable": True, "boxes": [[4, 40, 60, 90]] if dots else []}
+
+        with patch.object(phases, "tone_onto", side_effect=tone), patch.object(picture_flaws, "stray_text", side_effect=letters), \
+                patch.object(reference_restore, "toward_reference", side_effect=scratch):
+            got, painter, _said, _pics, _layer = run(Checks, "1girl, waving, halftone")
+        self.assertEqual(painter.late, [])
+        end = np.asarray(got["image"].convert("RGB"))
+        self.assertEqual(int((end[::4, ::4] != dot).any(axis=2).sum()), 0, "頼まれた網点が消えた")
+        self.assertFalse((end == RED).all(axis=2).any(), "壊れた線が残った")
+        self.assertFalse([f for f in got["left"] if "指" in str(f) or "文字" in str(f)], got["left"])
 
     def test_a_flawed_hand_that_can_no_longer_be_found_is_not_counted_as_fixed(self):
         spot = (BOX[0] + 3, BOX[1] + 3, BOX[0] + 5, BOX[1] + 5)
