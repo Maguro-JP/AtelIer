@@ -19,11 +19,14 @@ class Behind:
         self.thread = None
         self.image = self.error = None
         self.seconds = 0.0
+        self.on_step = None   # 計算の歩を知らせる先（呼び側があとから付けてよい）
 
-    def _step(self, *_a):
+    def _step(self, *at):
         from atelier.ai.engine import Stopped
-        if self.cancelled.is_set() or getattr(self.painter, "stop", False) is True or getattr(self.painter, "stop_and_keep", False) is True:
+        if self.cancelled.is_set() or getattr(self.painter, "stop", False) is True:
             raise Stopped("止めました")
+        if self.on_step is not None and at:
+            self.on_step(*at)
 
     def start(self, call):
         """call(on_step) を別の糸で始める。前の計算が残っていれば、終わるのを待ってから始める"""
@@ -49,6 +52,17 @@ class Behind:
         self.thread.join(wait)
         return not self.thread.is_alive()
 
+    def result(self):
+        """計算の答え。例外で終わっていれば、その例外を呼び側の糸で上げる"""
+        if self.error is not None:
+            raise self.error
+        return self.image
+
+    def drop(self):
+        """始めた計算を捨てる。次の計算は、また始められる"""
+        self.close()
+        self.cancelled.clear()
+
     def close(self):
         """計算をやめさせ、糸が終わるのを待つ。待たずに返すと、次の描画が同じ模型を同時に使う"""
         self.cancelled.set()
@@ -63,11 +77,13 @@ def joined(draw):
 
     @functools.wraps(draw)
     def run(painter, *args, **kw):
-        behind = Behind(painter)
+        behind, aside = Behind(painter), Behind(painter)
+        behind.aside = aside   # 工程の中の描き直しを動かす糸。高画質の計算とは別に始めて、別に待つ
         try:
             return draw(painter, *args, behind=behind, **kw)
         finally:
             behind.close()
+            aside.close()
     return run
 
 
