@@ -145,6 +145,9 @@ def carry_source(picture, before, after, selection, sheet=None):
         if (blob & edge).any() or (ndimage.binary_propagation(blob, structure=square, mask=alike) & rim).any():
             like &= ~blob
             on |= blob
+    if sheet is not None:   # すぐ横を通る線も残す。消す物の 1 画素外のにじみは、その線の縁に掛かる
+        strokes, _ = ndimage.label(p.min(axis=2) < 200, structure=square)
+        on |= np.isin(strokes, np.unique(strokes[~wide])[1:]) & ~like
     near = ndimage.binary_dilation(like, structure=square)
     # 小さい点は、線の絵では太った線になる。直した塊にほぼ収まる点は、線の太りの分（1 画素）だけ余分に広げて比べる
     dots, many = ndimage.label(like, structure=square)

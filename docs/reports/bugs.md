@@ -4463,8 +4463,8 @@
 - 塗り残しの数: 344×504 の人物の絵に塗り残しを 4 か所置き、下塗りで直して最後まで流すと、元の絵と 40 を超えて違う画素は 375 から 0 になった。清書のレイヤーも、赤ペンの直しを持ち越さなかった版と同じ。影で直した回の最後の絵も、その版と 40 を超えて違う画素は 0（埋めきれなかった所は残る）
 - 塗り残しと下塗りのレイヤー: 影で塗り残しを直すと、塗り残しの無い下塗りのレイヤーにも、すぐ隣の紙の白と線の黒が写っていた（元の絵や清書だけを外しても残った）。塗り残しは、同じ塗り残しのある画素だけに入れる（redpen_local.carry_fill）。同じ人物の絵で、下塗りのレイヤーの、赤ペンの直しを持ち越さなかった版と 40 を超えて違う画素は、326 から 15 になった（道具が埋めた画素の中だけ）
 - 線の横の点と小さい点: 線の近くの物を塗りの工程で消すと、隣の線の黒が流れ込んで、線画・清書のレイヤーに黒い塊が出来た。線のレイヤーには紙の色だけを置き、続く線は残す。5 画素の点は線の絵で 21〜27 画素に太るので、別の物と読んで下塗りで戻った。直した塊に収まる点は、太りの分だけ広げて比べる。線に触れた点を消した回は、残った線の黒を直した色と読んで、点の無い元の絵へ置いた。紙に戻した画素だけを見る
-- その数: 清書に点の輪郭を足して消す 300 か所で、増えた黒は 126 画素から 0（点に重なった線が消えた画素は 19 から 53）。線の絵だけにある点を消す 300 か所で、元の絵が変わったのは 1 か所 39 画素から 1 か所 11 画素。元の絵の 5 画素の点は、8 回とも消える
-- 残り: 塗った絵でゴミを消したとき、清書のレイヤーでゴミの輪郭がほかの線につながっていると、レイヤーにはその輪郭が残る（最後の絵には出ない）。本物の模型の絵では確かめていない。「構図から描き直す」を選ぶと、元の絵から新しく描くので、赤ペンの直しは引き継がない
+- その数: 清書に点の輪郭を足して消す 300 か所で、増えた黒は 126 画素から 0（近くの線が消えた画素は 19 から 11）。線の絵だけにある点を消す 300 か所で、元の絵が変わったのは 1 か所 39 画素から 1 か所 11 画素。元の絵の 5 画素の点は、8 回とも消える
+- 残り: 塗った絵でゴミを消したとき、清書のレイヤーにゴミの輪郭が残る所がある（最後の絵には出ない）。線の工程で消した大きめの点（半径 2〜5 の 8 か所を広めに消した回）は、元の絵ではまわりの陰の色とつながって「続く物」と読まれ、4 か所が下塗りで戻る。0.2.26 と同じ。本物の模型の絵では確かめていない。「構図から描き直す」を選ぶと、元の絵から新しく描くので、赤ペンの直しは引き継がない
 - 試験: tests/test_pro_redpen_local.py の test_a_mark_removed_while_painting_never_comes_back、test_the_fix_is_carried_into_the_source_with_its_own_light、test_filling_an_unpainted_spot_keeps_the_source、test_a_mark_removed_from_the_lines_leaves_no_paper_in_the_paint、test_a_line_fix_reaches_the_source_only_where_the_source_has_the_mark、test_a_paint_fix_leaves_the_lines_as_lines、test_a_half_filled_gap_leaves_no_scrap_in_the_end、test_a_gap_made_while_shading_leaves_no_scrap_in_the_flat_paint、test_a_speck_beside_a_line_leaves_no_black_patch_in_the_lines、test_a_tiny_speck_drawn_thick_in_the_lines_leaves_the_source_too、test_a_dot_erased_beside_a_line_puts_no_black_in_the_source
 
 ## B-840 黒い毛の上の赤い肩ひもが、下塗りの筆で黒く塗られる

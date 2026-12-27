@@ -173,7 +173,7 @@ class RedPenStaysTest(unittest.TestCase):
         before = after.copy()
         ImageDraw.Draw(before).ellipse((26, 14, 34, 22), fill=(0, 0, 0))
         lines = Image.new("RGB", (60, 40), "white")
-        lines.paste((20, 20, 20), (37, 0, 39, 40))
+        lines.paste((20, 20, 20), (36, 0, 38, 40))
         ring = lines.copy()
         ImageDraw.Draw(ring).ellipse((26, 14, 34, 22), outline=(20, 20, 20))
         pen = Image.new("L", (60, 40))
@@ -207,6 +207,10 @@ class RedPenStaysTest(unittest.TestCase):
         pen = Image.new("L", (60, 40))
         pen.paste(255, (20, 8, 42, 30))
         self.assertIs(redpen_local.carry_source(source, before, after, pen), source)
+        plain = Image.new("RGB", (60, 40), (240, 235, 250))   # 元の絵にも同じ点があれば、線に触れていても、その点は消える
+        dusty = plain.copy()
+        ImageDraw.Draw(dusty).ellipse((29, 16, 35, 22), fill=(0, 0, 0))
+        self.assertEqual(redpen_local.carry_source(dusty, before, after, pen).tobytes(), plain.tobytes())
 
     def test_the_fix_is_carried_into_the_source_with_its_own_light(self):
         """元の絵は右ほど暗い。直した所には元の絵の明るさの流れを足し、直す前の黒は残さず、囲みの外は変えない"""
