@@ -4,8 +4,8 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from atelier.dev.pro_flow import (eye_shape, figure_edge, line_borders, line_eyes, line_paths, line_pens, line_rule, model_lines,
-                                  pencil_tone, read_lines, shade_lines)
+from atelier.dev.pro_flow import (eye_shape, figure_edge, line_borders, line_eyes, line_paths, line_pens, line_rule, line_sort,
+                                  model_lines, pencil_tone, read_lines, shade_lines)
 
 
 def ring(size=480, radius=160, gap=False):
@@ -199,6 +199,59 @@ class FinishedLines(unittest.TestCase):
         self.assertEqual(len(got), 2)
         self.assertLess(got[0][0][:, 1].max(), 500)
         self.assertGreater(got[0][0][:, 1].max(), 440)
+
+    def test_a_brow_wholly_under_the_hair_is_not_lost(self):
+        picture = np.full((200, 200, 3), (250, 225, 205), np.uint8)
+        picture[:80, 100:] = (120, 90, 70)
+        points = {"right_eye": (70, 100), "left_eye": (130, 100)}
+        got = line_eyes.calm_eyes([path((290, 220), (290, 340)), path((290, 470), (290, 580))], Image.fromarray(picture), points, 4)
+        self.assertGreater(max(p[:, 1].max() for p, _b in got), 560)
+
+    def test_an_outlined_ornament_in_the_hair_stays_and_the_shine_goes(self):
+        from scipy import ndimage as nd
+        y, x = np.mgrid[:200, :200]
+        a = np.full((200, 200, 3), (120.0, 115, 125))
+        a[130:] = (240, 215, 200)
+        rings = []
+        for cx, wall in ((75, False), (125, True)):
+            far = np.hypot(y - 85, x - cx)
+            a[far < 9] = (225, 222, 230)
+            if wall:   # 髪飾りには、髪より暗い縁取りがある
+                a[(far >= 8) & (far < 12)] = (45, 40, 50)
+            turn = np.linspace(0, 2 * np.pi, 240)
+            rings.append((np.stack([85 + 9.5 * np.sin(turn), cx + 9.5 * np.cos(turn)], 1) * 4 + 1.5, np.ones((240, 2))))
+        picture = Image.fromarray(np.uint8(nd.gaussian_filter(a, (0.6, 0.6, 0)))).resize((800, 800), 3)
+        got = line_sort.no_shine(rings, picture, (np.array([640.0, 400.0]), 0.42 * 4 * 70), 2.0)
+        self.assertEqual({round(p[:, 1].mean() / 4 / 25) for p, _b in got}, {5})
+        rim = np.zeros((200, 200), bool)
+        rim[:, 86:] = True   # つやに見えても、人物の外の輪郭に乗る線は残す
+        rim[:, :74] = False
+        self.assertGreater(len(line_sort.no_shine(rings[:1], picture, (np.array([640.0, 400.0]), 0.42 * 4 * 70), 2.0, rim)), 0)
+
+    def test_a_finger_before_a_pillar_is_not_cut_by_the_pillar(self):
+        lab = np.full((200, 300, 3), (80, 0, 0), np.float32)
+        lab[:146, 150:] = (45, 5, 5)   # 指の後ろまで続く柱
+        pillar, finger = path((20, 598), (560, 598)), path((430, 636), (640, 580))
+        got = line_rule.rule([pillar, finger], lab)
+        self.assertTrue(any(np.ptp(p[:, 1]) > 50 and len(p) == len(finger[0]) for p, _b in got))
+        self.assertLess(max(p[:, 0].max() for p, _b in got if np.ptp(p[:, 1]) < 6), 590)
+
+    def test_an_edge_between_skin_and_skin_is_not_an_outline(self):
+        body = np.zeros((200, 200), bool)
+        body[:, :100] = True   # 手のひらの途中で、人物を分け損ねた
+        lab = np.where(body[..., None], (85, 12, 14), (80, 16, 16)).astype(np.float32)
+        ends = [path((8, 380), (24, 420)), path((776, 380), (790, 420))]
+        self.assertGreater(len(figure_edge.with_rim(ends, body, lab)), 2)
+        self.assertEqual(len(figure_edge.with_rim(ends, body, lab, 4.0, np.ones((200, 200), np.float32))), 2)
+
+    def test_a_folded_edge_near_the_frame_is_drawn_on_both_sides(self):
+        y, x = np.mgrid[:200, :400]
+        a = np.full((200, 400, 3), (150, 170, 200), np.uint8)
+        a[((y - 175) / 20) ** 2 + ((x - 200) / 170) ** 2 < 1] = (215, 235, 250)   # 絵の下の縁のきわまである台
+        got = line_borders.with_borders([], Image.fromarray(a).resize((1600, 800), 3))
+        every = np.concatenate([p for p, _b in got]) / 4
+        self.assertGreater(np.ptp(every[every[:, 0] < 170][:, 1]), 200)
+        self.assertGreater(np.ptp(every[every[:, 0] > 182][:, 1]), 200)
 
     def test_two_eyes_alike_are_filled_alike(self):
         y, x = np.mgrid[:240, :400]

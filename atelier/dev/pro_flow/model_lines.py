@@ -89,7 +89,7 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0, fa
     paths = on_picture(paths, lab, 2.0, face)
     if face is not None:
         paths = _whole_mouth(paths, bare, face)
-        paths = no_shine(paths, picture, face, 2.0)
+        paths = no_shine(paths, picture, face, 2.0, body)
     return _finished(paths, picture, read, face, person, body)
 
 
@@ -99,7 +99,7 @@ def _finished(paths, picture, read, face, person, body):
     lab = line_borders.at_size_lab(picture)
     paths = line_borders.with_borders(paths, picture, person, face)
     if body is not None:
-        paths = figure_edge.with_rim(paths, body, lab, 4.0)
+        paths = figure_edge.with_rim(paths, body, lab, 4.0, skin_share(picture))
     paths = line_rule.rule(paths, lab, 4.0, body)
     paths = line_join.join(paths, line_join.traces(picture, read), 4.0, face)
     paths = no_crumbs(paths, 2.0, face)

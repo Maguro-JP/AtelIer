@@ -14,6 +14,7 @@ from atelier.dev.pro_flow.line_pens import INK
 DIP = 1.0             # 肌の上の線とみる、両脇より暗い度合い（明るさ、Lab）
 SPOT = 0.13           # 小さな鼻の点とみて残す、短い線の長さ（顔の中とみる半径の倍）
 BOLD = 8.0            # 髪の上でも、はっきり描かれた眉とみる、両脇より暗い度合い（明るさ、Lab）
+VEILED = 0.1          # 眉とみる線の長さの下限（2 つの目の間の倍）
 TINY = 0.11           # 目の中の切れ端とみる長さ（2 つの目の間の倍）
 BROW = (0.17, 0.62)   # 眉のある高さ（目を結ぶ線から上へ、2 つの目の間の倍）
 
@@ -142,7 +143,8 @@ def _glow(q, lab, skin, middle, radius):
 
     def seen(a, r):
         return nd.map_coordinates(a, (q + r * side).T, order=1, mode="nearest")
-    if np.mean(np.minimum(seen(skin, 3), seen(skin, -3)) > 0.5) < 0.6:
+    ring = np.hypot(*(q[0] - q[-1])) < 0.15 * size   # 唇の光のように、小さく閉じた輪は、脇が肌でなくても光の縁
+    if not ring and np.mean(np.minimum(seen(skin, 3), seen(skin, -3)) > 0.5) < 0.6:
         return False
     core = np.min([seen(lab[..., 0], r) for r in (-0.8, 0, 0.8)], axis=0)
     return float(np.median(np.minimum(seen(lab[..., 0], 3), seen(lab[..., 0], -3)) - core)) < DIP
@@ -167,11 +169,13 @@ def calm_eyes(paths, picture, points, scale):
     up = up if up[0] < 0 else -up
     middle = (eyes[0] + eyes[1]) / 2
     lab = nd.gaussian_filter(rgb2lab(np.asarray(picture.convert("RGB"))), (0.7, 0.7, 0))
-    skin = like_face(lab, *(middle - 0.35 * gap * up), 0.15 * gap).astype(np.float32)
-    kept = []
+    skin = like_face(lab, *(middle - 0.35 * gap * up), 0.15 * gap)
+    shine = (lab[..., 0] > np.median(lab[..., 0][skin]) + 6 if skin.any() else skin).astype(np.float32)   # 鼻筋の光は肌より明るい
+    skin = skin.astype(np.float32)
+    kept, bare, hidden = [], [0.0, 0.0], [[], []]
     for p, band in paths:
         q = (p + 0.5) / scale - 0.5
-        if _glow(q, lab, skin, middle - 0.5 * gap * up, 0.62 * gap):
+        if _glow(q, lab, np.maximum(skin, shine), middle - 0.5 * gap * up, 0.62 * gap):
             continue
         size = length_of(q)
         if gap > 40 and size < TINY * gap and any((np.hypot((q - e) @ along / EYE[0], (q - e) @ up / EYE[1]) < 0.9 * gap).all() for e in eyes):
@@ -187,8 +191,15 @@ def calm_eyes(paths, picture, points, scale):
             bold = np.minimum(light[1], light[2]) - light[0] > BOLD
             over = there & (np.abs(head @ along) > 0.75) & (np.maximum(one, two) < 0.35) & ~bold
             over = nd.binary_opening(over, np.ones(max(3, int(0.05 * gap * scale)), bool))
+            flat = (high > EYE[1]) & there & (np.abs(head @ along) > 0.75)   # 二重の線は数えない
+            which = int(((q - middle) @ along).mean() > 0)
+            bare[which] += float((flat & ~over).sum()) / scale
             if over.any():
                 kept += [(p[s:e], band[s:e]) for s, e in spans(~over) if length_of(q[s:e]) > 0.06 * gap]
+                hidden[which] += [(p[s:e], band[s:e]) for s, e in spans(over) if length_of(q[s:e]) > VEILED * gap]
                 continue
         kept.append((p, band))
+    for seen, under in zip(bare, hidden):   # 全部が髪の下に透ける眉は、切ると眉の無い顔になるので、髪の上に引く
+        if seen < 2.5 * VEILED * gap:
+            kept += under
     return kept

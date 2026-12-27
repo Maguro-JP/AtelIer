@@ -75,15 +75,21 @@ def rule(paths, lab, unit=4.0, body=None):
     kept = []
     ruled = _meeting(ruled)
     tips = np.array([m + d * t for m, d, lo, hi in ruled for t in (lo, hi)])
-    bands = [[] for _r in ruled]
+    bands, tail = [[] for _r in ruled], {}
     for (p, band), (q, _b) in zip(paths, whole):
         head = headings(q) if len(q) > 2 else np.zeros_like(q)
         on = np.zeros(len(q), bool)
         for k, (m, d, lo, hi) in enumerate(ruled):
-            t = (q - m) @ d
-            by = (np.abs((q - m) @ np.array([-d[1], d[0]])) < 1.25 * BESIDE) & (t > lo - 3) & (t < hi + 3) & (np.abs(head @ d) > 0.94)
+            t, off = (q - m) @ d, (q - m) @ np.array([-d[1], d[0]])
+            by = (np.abs(off) < 1.25 * BESIDE) & (t > lo - 3) & (t < hi + 3) & (np.abs(head @ d) > 0.94)
             by = steady(by, 2) if len(by) > 2 else by
-            if by.any() and np.median(np.abs((q - m) @ np.array([-d[1], d[0]]))[by]) > OFF and length_of(q) - by.sum() / len(q) * length_of(q) > 3 * MEET:
+            for s, e in spans(by):   # 直線を斜めに横切る別の線（柱の前の指など）は、直線の切れ端ではない
+                if abs(off[e - 1] - off[s]) > 1.5 * BESIDE:
+                    by[s:e] = False
+                    cross = t[s + int(np.abs(off[s:e]).argmin())]   # 手前の物の縁なので、直線の端はその手前で止める
+                    if off[s] * off[e - 1] < 0 and min(cross - lo, hi - cross) < 3 * MEET < hi - lo:
+                        tail[k] = (lo, cross) if hi - cross < cross - lo else (cross, hi)
+            if by.any() and np.median(np.abs(off)[by]) > OFF and length_of(q) - by.sum() / len(q) * length_of(q) > 3 * MEET:
                 continue   # すぐ脇を通って、その先まで続く別の線。切ると段になる
             on |= by
             if by.any():
@@ -96,7 +102,8 @@ def rule(paths, lab, unit=4.0, body=None):
             size = length_of(q[s:e])
             if size > 5 and not (size < 2 * MEET and all(np.hypot(*(tips - v).T).min() < MEET for v in (q[s], q[e - 1]))):   # 引き直した角に残る、丸い角の切れ端
                 kept.append((p[a:b], band[a:b]))
-    for (m, d, lo, hi), band in zip(ruled, bands):
+    for k, ((m, d, lo, hi), band) in enumerate(zip(ruled, bands)):
+        lo, hi = tail.get(k, (lo, hi))
         line = m + d * np.arange(lo, hi + 0.01, 0.25)[:, None]
         usual = np.median(np.concatenate(band), 0) if band else np.array([0.6, 5.0])
         kept.append(((line + 0.5) * unit - 0.5, np.tile(np.maximum(usual, (0.5, 4.0)), (len(line), 1))))
