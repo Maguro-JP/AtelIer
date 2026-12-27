@@ -415,7 +415,7 @@ function show(s, force) {
       ["CPUアーキテクチャ", info.architecture], ["Python", info.python]
     ].filter(([,v]) => v !== null && v !== undefined && String(v).length);
     document.getElementById("pcSystemInfo").textContent = infoRows.length
-      ? infoRows.map(([k,v]) => k + ": " + v).join("\\n")
+      ? infoRows.map(([k,v]) => k + ": " + v).join("\n")
       : "取得できるシステム情報がありません";
     showControls(s);
     document.getElementById("title").textContent = s.title || (busy ? "描いています" : "待っています");
