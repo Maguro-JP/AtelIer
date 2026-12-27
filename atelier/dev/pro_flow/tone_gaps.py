@@ -23,14 +23,18 @@ REACH_LEAST = 10.0  # 同じ上限の、小さい絵での値（画素）
 BACK = 14           # 線の端の向きと太さを読む、端から戻る長さ（画素）
 FACE = 32.0         # 向かい合う端の向きの、つなぐ道からの外れの上限（度）
 SIDE_REACH = 0.6    # 突き当たりを探す長さ（REACH に対する割合）
-BLUNT = 0.72        # 端のすぐ手前の濃さが、奥の濃さのこの割合以上なら、細らずに終わった端とみる
-PLAIN = (9.0, 16.0) # 面が漏れなくても切れとみる、隙間の長さ（画素）と向きの外れ（度）の上限
+OVERLAP = 6         # つなぐ線を、残っている線に重ねる長さの上限（画素。長く重ねると、そこだけ太く濃く見える）
+FORK = 4            # 芯の枝とみる長さ（画素）
+BLUNT = 0.8         # 端のすぐ手前の濃さが、奥の濃さのこの割合以上なら、細らずに終わった端とみる
+FAINT = 40          # 切れの間に、これより濃い線が続いていれば、薄いだけでつながった線とみる（0〜255。直さず、面だけを分ける）
+PLAIN = (9.0, 24.0) # 面が漏れなくても切れとみる、隙間の長さ（画素）と向きの外れ（度）の上限
 PLAIN_LONG = 14     # 同じく、両側の線の長さの下限（点線・縫い目をつながない）
 SIDE_LEAST = 24     # 分かれた面とみる広さの下限（画素）
 SIDE_TOUCH = 120    # 同じく、突き当たりの切れで（小さな隙間を閉じるだけの線は足さない）
 STEP = 1.5          # 段差とみる、横のずれの下限（画素）
-STEP_MOST = 7.0     # 同じく上限（これより離れた線は、並んで走る別の線）
-STEP_TURN = 16.0    # 段差の両側の線の向きの差の上限（度）
+STEP_MOST = 5.5     # 同じく上限（これより離れた線は、並んで走る別の線）
+STEP_TURN = 28.0    # 段差の両側の線の向きの差の上限（度）
+STEP_JUMP = (0.55, 1.25)   # 段差とみる、1 画素進む間の線の中心の跳び（ずれに対する割合と、画素）。手で引いた波は、もっとゆるく動く
 EASE = 8            # 段差をならす、段の両側の長さ（画素）
 
 
@@ -47,6 +51,36 @@ class Gap:
     leaked: bool = False     # 面が漏れていたか
 
 
+NEXT = ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+
+def _around(core):
+    from scipy import ndimage
+    return ndimage.convolve(core.astype(np.uint8), np.ones((3, 3), np.uint8), mode="constant") * core - core
+
+
+def _without_forks(core):
+    """太い線の四角い端では、芯が 2 つの角へ枝分かれする。その短い枝を外し、端を線の真ん中に 1 つだけ残す"""
+    from skimage.morphology import skeletonize
+    core = core.copy()
+    h, w = core.shape
+    around = _around(core)
+    for y, x in zip(*np.nonzero(core & (around == 1))):
+        way = [(int(y), int(x))]
+        while len(way) <= FORK:
+            y, x = way[-1]
+            near = [(y + dy, x + dx) for dy, dx in NEXT if 0 <= y + dy < h and 0 <= x + dx < w and core[y + dy, x + dx]
+                    and (y + dy, x + dx) not in way]
+            if not near:
+                break   # 枝ではなく、離れた短い線
+            if len(near) > 1 or around[near[0]] > 2:
+                for at in way:
+                    core[at] = False
+                break
+            way.append(near[0])
+    return skeletonize(core)
+
+
 class _Lines:
     """清書の線の濃さから読んだ、線の芯・端・道"""
 
@@ -56,16 +90,17 @@ class _Lines:
         self.alpha = np.asarray(alpha, np.uint8)
         self.ink = self.alpha >= INK
         self.h, self.w = self.ink.shape
-        self.core = skeletonize(self.ink)
-        self.around = ndimage.convolve(self.core.astype(np.uint8), np.ones((3, 3), np.uint8), mode="constant") - self.core
+        self.core = _without_forks(skeletonize(self.ink))
+        self.around = _around(self.core)
         self.mass = ndimage.uniform_filter(self.alpha.astype(np.float32) / 255.0, 5, mode="constant") * 25.0
+        self.tip = ndimage.uniform_filter(self.alpha.astype(np.float32) / 255.0, 3, mode="constant") * 9.0
         self.ends = [e for e in (self._end(int(y), int(x)) for y, x in zip(*np.nonzero(self.core & (self.around == 1)))) if e is not None]
 
     def walk(self, y, x, most):
         """端 (y, x) から芯をたどった道 [(x, y)]。枝分かれか most まで"""
         out, seen = [(x, y)], {(y, x)}
         while len(out) < most:
-            near = [(y + dy, x + dx) for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
+            near = [(y + dy, x + dx) for dy, dx in NEXT
                     if 0 <= y + dy < self.h and 0 <= x + dx < self.w and self.core[y + dy, x + dx] and (y + dy, x + dx) not in seen]
             if not near or (len(near) > 1 and len(out) > 2 and self.around[y, x] > 2):
                 break
@@ -84,9 +119,10 @@ class _Lines:
         toward /= max(np.hypot(*toward), 1e-6)
         mass = self.mass[some[:, 1].astype(int), some[:, 0].astype(int)]
         deep = float(np.median(mass[len(mass) // 2:]))
+        tip = self.tip[some[:, 1].astype(int), some[:, 0].astype(int)]
         solid = np.flatnonzero(mass >= 0.85 * deep)
-        return {"at": way[0], "toward": toward, "way": way, "blunt": float(mass[min(3, len(mass) - 1)]) >= BLUNT * deep,
-                "firm": int(max(3, solid[0] if len(solid) else 3)), "width": self.width(some[len(some) // 3:], toward)}
+        return {"at": way[0], "toward": toward, "way": way, "blunt": float(tip[1:3].max()) >= BLUNT * float(np.median(tip[len(tip) // 2:])),
+                "firm": int(np.clip(solid[0] if len(solid) else 3, 3, OVERLAP)), "width": self.width(some[len(some) // 3:], toward)}
 
     def width(self, points, toward):
         """道の点での線の太さ（画素）。5 画素四方の濃さの和を、中を通る線の長さで割る"""
@@ -107,11 +143,21 @@ def find(rgba) -> list:
             if all(np.hypot(g["at"][0] - s["at"][0], g["at"][1] - s["at"][1]) > EASE for s in taken)]
     some = _one_each(some)
     _leaks(lines, some)
-    out = steps + [g for g in some if g["leaked"] or g["plain"]]
+    out = steps + [g for g in some if (g["leaked"] or g["plain"]) and not _goes_on(lines, g)]
     for g in out:
         g["color"] = _color(rgba, g["path"])
     return _in_turn([Gap(g["kind"], tuple(float(v) for v in g["at"]), float(g["size"]), g["path"], g["width"], g["color"],
                          g.get("erase", []), bool(g.get("leaked"))) for g in out])
+
+
+def _goes_on(lines, g):
+    """切れとみた所に、薄い線が続いているか"""
+    from scipy import ndimage
+    s = np.linspace(-0.25, 0.25, 5) * g["size"]   # 両端の線のにじみに掛からない、真ん中の半分だけを見る
+    u = np.asarray(g["cross"])
+    at = np.asarray(g["at"]) + s[:, None, None] * u + np.array([-1.5, 0, 1.5])[None, :, None] * np.array([-u[1], u[0]])
+    a = ndimage.map_coordinates(lines.alpha.astype(np.float32), [at[..., 1], at[..., 0]], order=1)
+    return bool(a.max(1).min() >= FAINT)
 
 
 def _angle(a, b):
@@ -282,7 +328,7 @@ def _chains(lines):
         done.add(i)
         out, seen, y, x = [(x, y)], {(y, x)}, int(y), int(x)
         while True:
-            step = next(((y + dy, x + dx) for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
+            step = next(((y + dy, x + dx) for dy, dx in NEXT
                          if 0 <= y + dy < lines.h and 0 <= x + dx < lines.w and lab[y + dy, x + dx] == i and (y + dy, x + dx) not in seen), None)
             if step is None:
                 break
@@ -310,7 +356,9 @@ def _joined_steps(lines):
         tb /= np.maximum(np.hypot(*tb.T), 1e-6)[:, None]
         u = ta + tb
         u /= np.maximum(np.hypot(*u.T), 1e-6)[:, None]
-        v = b2 - a1
+        # 両側の線を段の所まで延ばしたときの、横のずれ
+        reach = np.hypot(*(b1 - a2).T)[:, None] / 2
+        v = (b1 - reach * tb) - (a2 + reach * ta)
         side = np.abs(v[:, 0] * u[:, 1] - v[:, 1] * u[:, 0])
         # 段なら、ずれのほとんどが真ん中の短い間に入る（ゆるい S の字の線は、長い間でずれる）
         m = c[np.minimum(i + 5, len(p) - 1)] - c[i - 5]
@@ -318,11 +366,13 @@ def _joined_steps(lines):
         inner = p[np.minimum(i + 2, len(p) - 1)] - p[i - 2]
         jump = np.abs(inner[:, 0] * u[:, 1] - inner[:, 1] * u[:, 0])
         turn = np.degrees(np.arccos(np.clip((ta * tb).sum(1), -1, 1)))
-        good = (side >= STEP + 0.4) & (side <= STEP_MOST) & (turn <= STEP_TURN) & (jump >= 0.8 * side) & (mid >= 0.8 * side)
+        good = (side >= STEP + 0.2) & (side <= STEP_MOST) & (turn <= STEP_TURN) & (jump >= 0.6 * side) & (mid >= 0.6 * side)
         while good.any():
             k = int(np.argmax(np.where(good, jump - 0.05 * turn, -1)))
             at = i[k]
             good &= np.abs(i - at) > BACK
+            if not _jumps(lines, p[at], u[k], float(side[k])):
+                continue
             lo, hi = max(0, at - EASE - 2), min(len(p) - 1, at + EASE + 2)
             width = min(lines.width(p[lo:at - 1], u[k]), lines.width(p[at + 2:hi + 1], u[k]))
             g = _step(lines, p[lo], ta[k], p[hi], tb[k], p[at], width)
@@ -331,13 +381,41 @@ def _joined_steps(lines):
     return out
 
 
+def _jumps(lines, at, u, side):
+    """線の真ん中が、1 画素進む間に跳んでいるか。芯の道は太さの分だけ段をならして見せるので、線の画素そのもので見る"""
+    from scipy import ndimage
+    n = np.array([-u[1], u[0]])
+    s, v = np.arange(-5.0, 5.5), np.arange(-7.0, 7.5, 0.5)
+    pts = at[:, None, None] + u[:, None, None] * s[None, :, None] + n[:, None, None] * v[None, None, :]
+    a = ndimage.map_coordinates(lines.alpha.astype(np.float32), [pts[1], pts[0]], order=1)
+    centers, last = [], 0.0
+    for row in a:   # 隣の線を混ぜないよう、前の位置から続く 1 本だけを見る
+        on = row >= INK * 0.6
+        lab, k = ndimage.label(on)
+        if not k:
+            centers.append(np.nan)
+            continue
+        mids = ndimage.center_of_mass(row, lab, np.arange(1, k + 1))
+        mids = np.array([m[0] for m in mids]) * 0.5 + v[0]
+        last = float(mids[np.argmin(np.abs(mids - last))])
+        centers.append(last)
+    jump = np.abs(np.diff(centers))
+    return bool(np.nanmax(jump) >= max(STEP_JUMP[0] * side, STEP_JUMP[1])) if np.isfinite(jump).any() else False
+
+
 def _color(rgba, path):
-    """道のまわりの線の色"""
-    x0, y0 = np.maximum(np.floor(path.min(0) - 6).astype(int), 0)
-    x1, y1 = np.ceil(path.max(0) + 7).astype(int)
-    some = rgba[y0:y1, x0:x1].reshape(-1, 4)
-    some = some[some[:, 3] >= 200]
-    return tuple(int(v) for v in np.median(some[:, :3], axis=0)) if len(some) else (24, 22, 26)
+    """道が通る線の、紙の上での見た目の色。薄い線につなぐ所だけが濃く見えないように、線の濃さも合わせる"""
+    h, w = rgba.shape[:2]
+    some = []
+    for x, y in np.round(path).astype(int):
+        near = rgba[max(0, y - 1):min(h, y + 2), max(0, x - 1):min(w, x + 2)].reshape(-1, 4)
+        if len(near):
+            some.append(near[near[:, 3].argmax()])
+    some = np.array([v for v in some if v[3] >= INK], np.float64).reshape(-1, 4)
+    if not len(some):
+        return 24, 22, 26
+    r, g, b, a = np.median(some, axis=0)
+    return tuple(int(round(v * a / 255 + 255 - a)) for v in (r, g, b))
 
 
 def _in_turn(gaps):

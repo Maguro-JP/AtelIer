@@ -19,6 +19,7 @@ LAYER = "線の下のトーン"   # 工程のレイヤーの鍵。画面のレ�
                            # 置く物で、同じ鍵にすると順位の表（pro_layers.rank）が塗りをトーンの下に差し込む
 MEDIUM = "tone"
 MONO = 12          # 色みの幅（0〜255）がこれより小さい絵は、白黒の漫画とみる（私の推測）
+SAME = 1 / 400     # 線の画素の違いがこの割合までなら、絵を作るときに求めた面と濃さを使う（私の推測）
 NEAR = 3           # 直す所のまわりの、後に回すトーンを決める近さ（画素）
 
 
@@ -35,12 +36,23 @@ def is_mono(picture) -> bool:
     return bool(np.percentile(np.ptp(a, axis=2), 99) < MONO)
 
 
-def plan(picture, rgba):
-    """塗り終わりの絵と清書のレイヤー（RGBA）から、(直す所, 濃さ, 種類)"""
+def plan(picture, rgba, made=None):
+    """塗り終わりの絵と清書のレイヤー（RGBA）から、(直す所, 濃さ, 種類, 線の画素)。
+    made は前に求めた (線の画素, 濃さ, 種類)。線がほぼ同じなら、面と濃さを求め直さずに使う（描き始めを待たせない）"""
     from atelier.dev.pro_flow import tone_gaps, tone_shade
     gaps = tone_gaps.find(rgba)
-    dense, kind = tone_shade.shade(picture, tone_gaps.with_mends(np.asarray(rgba)[..., 3], gaps))
-    return gaps, dense, kind
+    ink = tone_gaps.with_mends(np.asarray(rgba)[..., 3], gaps)
+    if made is not None and made[0].shape == ink.shape and _alike(made[0], ink):
+        return gaps, made[1], made[2], ink
+    return gaps, *tone_shade.shade(picture, ink), ink
+
+
+def _alike(a, b) -> bool:
+    """2 枚の線の画素が、縁の 1 画素の違いを除いて同じか"""
+    from scipy import ndimage
+    near = np.ones((3, 3), bool)
+    lost = (a & ~ndimage.binary_dilation(b, near)) | (b & ~ndimage.binary_dilation(a, near))
+    return int(lost.sum()) <= SAME * max(1, int(a.sum()))
 
 
 def make(picture, clean):
@@ -48,13 +60,13 @@ def make(picture, clean):
     from atelier.dev.pro_flow import stages
     from atelier.paint import tone_layer
     t = time.perf_counter()
-    _gaps, dense, _kind = plan(picture, np.asarray(clean.image))
+    _gaps, dense, kind, ink = plan(picture, np.asarray(clean.image))
     image = Image.fromarray(tone_layer.screen(dense), "RGBA")
     seen = Image.new("RGBA", image.size, "white")
     seen.alpha_composite(image)
     seen.alpha_composite(clean.image)
     stage = stages.Stage(NAME, LAYER, MEDIUM, image, seen.convert("RGB"), [], time.perf_counter() - t)
-    stage.picture = picture
+    stage.picture, stage.made = picture, (ink, dense, kind)
     return stage
 
 
@@ -104,7 +116,7 @@ def prepare(run, stage):
     run.tone = state = {"undone": undone, "gaps": [], "target": None, "dense": None, "kind": None, "mended": []}
 
     def work():
-        gaps, dense, kind = plan(picture, lines)
+        gaps, dense, kind, _ink = plan(picture, lines, stage.made)
         target = tone_layer.screen(dense)
         state.update(gaps=gaps, dense=dense, kind=kind, target=target, found=len(gaps))
         return target, np.where(_waiting(gaps, kind), 0, kind), dense

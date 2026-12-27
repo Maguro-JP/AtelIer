@@ -18,6 +18,9 @@ SPREAD = 0.5       # 絵の明るさの幅を、紙の白から黒までへ広�
 SMALL = 1 / 2500   # これより狭いまとまりは、周りの段に入れる（絵の広さの割合）
 TINY = 40          # 線で囲まれた、これより狭い面には貼らない（画素。点が 1 つも入らない）
 WHOLE = 0.85       # 面のこの割合が同じ段なら、面の全部をその段にする
+THIN = 6.0         # 線からこれより離れた画素の無い所は、細い面とみる（画素）
+BUNDLE = 4.0       # 細い面の並びの明るさをならす広さ（画素）
+BUNDLE_AREA = 90   # 細い面の並びとみる広さの下限（画素）
 SOFT = 1.6         # 段の境の明るさの傾き（1 画素あたり。0〜255）がこれより緩ければ、縁の無い所とみる
 FADE_AREA = 1 / 60 # グラデーションのトーンにする広さの下限（絵の広さの割合）
 FADE_MOST = 0.62   # グラデーションの一番濃い所（ベタにしない）
@@ -49,8 +52,28 @@ def _clear_of_lines(light, ink, faces, by=2):
     if wall.all() or not wall.any():
         return light
     near = tuple(ndimage.distance_transform_edt(wall, return_distances=False, return_indices=True))
-    light = np.where(faces[near] == faces, light[near], light)
-    return _under_lines(light, ink, 0)
+    clear = np.where(faces[near] == faces, light[near], light)
+    # 細い面の並ぶ所（髪の束、布の細かなひだ）では、線が暗い所を覆い、線の間には光だけが残る。
+    # そこだけは線の下の色も合わせて、束のまとまりとしての明るさを読む
+    thin = _thin(ink)
+    if thin.any():
+        both = (thin | ink).astype(np.float32)
+        soft = ndimage.gaussian_filter(light * both, BUNDLE) / np.maximum(ndimage.gaussian_filter(both, BUNDLE), 1e-3)
+        clear = np.where(thin, soft, clear)
+    return _under_lines(clear, ink, 0)
+
+
+def _thin(ink):
+    """線と線の間の、狭い所のまとまり（bool）。束の線は先が開いて広い面とつながるので、面ごとではなく所ごとに見る"""
+    from scipy import ndimage
+    inner = ndimage.distance_transform_edt(~ink) > THIN
+    if not inner.any():
+        return ~ink
+    narrow = (ndimage.distance_transform_edt(~inner) > THIN + 1) & ~ink
+    lab, n = ndimage.label(narrow, np.ones((3, 3)))
+    some = np.bincount(lab.ravel(), minlength=n + 1) >= BUNDLE_AREA   # 広い面の角にできる小さな残りは数えない
+    some[0] = False
+    return some[lab]
 
 
 def shade(picture, ink) -> tuple:
@@ -69,7 +92,7 @@ def shade(picture, ink) -> tuple:
     level = np.digitize(even, CUTS[::-1])          # 0 が一番暗い
     level = len(CUTS) - level                      # 0 が紙の白、4 がベタ
     level = _tidy(level, faces, n, even, max(TINY, SMALL * h * w), label)
-    fade = _fading(level, faces, light, h * w, label)
+    fade = _fading(level, np.where(_thin(ink), 0, faces), light, h * w, label)   # ならした細い所の境は、縁の無い境に数えない
     dense = np.asarray(DENSE, np.float32)[level]
     kind = level.astype(np.int32)
     for k, where in enumerate(fade):
