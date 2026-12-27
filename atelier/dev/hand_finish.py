@@ -6,7 +6,7 @@ from __future__ import annotations
 
 PALE = 2.5       # 周りの肌より a* がこれより低く、明るい所は、縁の白い筋とみる
 TIP = 0.6        # 肌の真ん中の色より赤い所を、弱める割合
-INK = 0.62       # 縁の線を、肌の色から元の手の線の色へ寄せる割合
+INK = 0.8        # 縁の線を、肌の色から元の手の線の色へ寄せる割合
 
 
 def _skin(lab, inner):
@@ -66,6 +66,9 @@ def tidy(made, big, now, was, points):
     draw = np.clip((valley - 1.5) / 7, 0, 1) * np.exp(-(depth / (2.2 * s)) ** 2) * np.clip(near / 0.1, 0, 1) * mine
     draw *= out[..., 0] > line[..., 0]      # もう濃い線は触らない
     out = out + (line - out) * draw[..., None]
+    # 元の手の線より赤い線は、明るさを変えずに、色みだけを元の線へ寄せる
+    red = np.clip((out[..., 1] - ink[1] - 4) / 10, 0, 1) * np.clip((low[..., 0] - out[..., 0] - 10) / 15, 0, 1) * np.clip(near / 0.1, 0, 1) * np.clip(depth / s + 3, 0, 1) * mine
+    out[..., 1:] += (ink[1:] - out[..., 1:]) * 0.8 * red[..., None]
     move = np.broadcast_to(want - mean, out.shape).copy()
     move[..., 1] -= TIP * np.maximum(low[..., 1] - mean[1] - 1, 0)
     out = out + move * (np.clip(depth / (2 * s) + 0.5, 0, 1) * np.clip(near / 0.3, 0, 1) * mine)[..., None]

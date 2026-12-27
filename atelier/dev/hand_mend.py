@@ -109,7 +109,7 @@ def area(base, hand: Hand, size, labels=None, things=()):
     return np.clip(np.asarray(m.resize(size, Image.Resampling.BICUBIC)), 0, 1), np.asarray(mine.resize(size, Image.Resampling.NEAREST))
 
 
-PALM_KEEP = 0.5   # 指だけが崩れた手の、手のひらに掛ける強さの割合。同じ強さで描くと、親指の付け根の線と陰が消えて平らになった（私の推測）
+PALM_KEEP = 0.3   # 指だけが崩れた手の、手のひらに掛ける強さの割合。同じ強さで描くと、親指の付け根の線と陰が消えて平らになった（私の推測）
 
 
 def spare_palm(grid, points, k: float):
@@ -187,6 +187,19 @@ MELTED_WHY = "指が地の色に溶けている"      # 手のひらは読めて
 FINGERS = ("index", "middle", "ring", "pinky")
 
 
+MISSING_WHY = "指が 1 本足りない"
+STRAIGHT = 0.95   # 開いた手とみる、指の付け根から先までの直線と、関節をたどった長さの比（握った手と物を持つ手は、曲げた指でこれより低い）
+SPREAD = 1.3      # 人差し指の先から小指の先まで。付け根どうしの幅に対する割合
+
+
+def _open(points) -> bool:
+    """5 本の指をまっすぐ伸ばして広げた手か。隠れた指が無いので、数えた本数をそのまま信じてよい"""
+    import numpy as np
+    p = np.asarray(points, float)[:, :2]
+    far = lambda a, b: float(np.linalg.norm(p[a] - p[b]))
+    return all(far(i, i + 3) >= STRAIGHT * sum(far(j, j + 1) for j in range(i, i + 3)) for i in (1, 5, 9, 13, 17)) and far(8, 20) >= SPREAD * far(5, 17)
+
+
 def _colors(hand: Hand) -> list[float]:
     cover = hand.measure.get("cover") or {}
     return [float(cover.get(f, 1.0)) for f in FINGERS]
@@ -200,6 +213,10 @@ def broken(hand: Hand) -> str:
     fingers, colors = hand.measure.get("fingers") or {}, _colors(hand)
     if fingers.get("count") == 4 or hand.score is None or not hand.painted:
         return ""
+    rows = sorted(fingers.get("rows") or [])
+    # 見た目の点は、指の揃った手と同じくらい高く付く（9.2）。点では落とさない
+    if fingers.get("count") == 3 and len(rows) >= 3 and rows[0] == rows[-1] == 3 and hand.points is not None and _open(hand.points):
+        return MISSING_WHY
     melted = sum(c < MELTED for c in colors)
     # 検品が何も言わない手と、比率や色のわずかな外れだけの手は、点が低くても触らない（正しい握った手は、数えられず点も低い）
     unread = any(b.startswith("読めない") for b in hand.bad)
@@ -209,7 +226,6 @@ def broken(hand: Hand) -> str:
     # 検品が「手の形が読めない」と言う手は、握った手や物を持つ手の指摘（数えられない）とは別で、指がくっついた塊が多い
     if hand.score < SHAPELESS_POOR and any(b.startswith("手の形が読めない") for b in hand.bad):
         return "手の形が読めない"
-    rows = sorted(fingers.get("rows") or [])
     if len(rows) >= 3 and rows[0] >= 3 and rows[2] >= 4 and melted >= 2 and min(colors) < GONE and hand.score < SPREAD_POOR:
         return MELTED_WHY
     return ""
@@ -252,6 +268,9 @@ def better(before: Hand, after: Hand | None, tear: float = 0.0) -> str:
     count = (after.measure.get("fingers") or {}).get("count")
     if count is not None and count > 4:
         return f"指が多い（{count} 本）"
+    short = broken(before) == MISSING_WHY
+    if short and count != 4:
+        return f"指が 4 本と数えられない（{count}）"
     if tear > TORN:
         return f"囲みの縁で手か袖が切れている（{tear}）"
     # 曲げて数えられない手の点は、正しくても低い。指を曲げた手と読め、指摘が 1 つも無ければ、点の代わりにそれを使う
@@ -259,7 +278,7 @@ def better(before: Hand, after: Hand | None, tear: float = 0.0) -> str:
         return "" if before.score is None or after.score >= before.score - 0.5 else f"元の手より見た目の点が低い（{before.score} から {after.score}）"
     if after.score is None or after.score < SOUND:
         return f"見た目の点が足りない（{after.score}）"
-    if before.score is not None and after.score < before.score - 0.5:
+    if before.score is not None and after.score < before.score - 0.5 and not short:      # 指の足りない手の点は、比べる相手にならない
         return f"元の手より見た目の点が低い（{before.score} から {after.score}）"
     if min(_colors(after)) < MELTED:
         return "指の色が欠けている"
@@ -387,7 +406,7 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
     描き直しは、元の手より良いと言えるときだけ使う。言えなければ元の手のまま残し、残った崩れとして返す"""
     import math
     import time
-    from atelier.dev import hand_rough
+    from atelier.dev import hand_fan, hand_rough
     k, rows, began, hands = big.width / base.width, [], time.monotonic(), look(base)
     labels = points = None
     for number, hand in enumerate(hands):
@@ -398,22 +417,26 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
             continue
         if labels is None:
             labels, points = labels_of(base), body_of(base)
-        things, words, rough = held(base, hand), words_for(hand), None
+        things, words, rough, begin = held(base, hand), words_for(hand), None, None
         if words == "lowered" and not things:
             rough = rough_of(base, big, hand, hands, points, labels)
         if rough:
             grid, mine = rough.grid(), rough.whole
         else:
             grid, mine = area(base, hand, big.size, labels, things)
-            if why == MELTED_WHY:
+            if why in (MELTED_WHY, MISSING_WHY):
                 grid = spare_palm(grid, hand.points, k)
+            put = hand_fan.start(big, [[v * k for v in p[:2]] for p in hand.points], mine) if why == MISSING_WHY else None
+            if put:
+                begin, mine, fresh = put
+                grid = hand_fan.grid(grid, fresh, k * math.dist(hand.points[9][:2], hand.points[0][:2]))
         now = same(look(big), hand.grown(k)) or hand
         for strength, more in ROUGH_TRIES if rough else TRIES:
             if row["tries"] and time.monotonic() - began > limit:
                 break
-            raw, made = paint(big, grid, mine, strength, asked(words, prompt), seed + more, draw, rough and rough.image)
+            raw, made = paint(big, grid, mine, strength, asked(words, prompt), seed + more, draw, rough.image if rough else begin)
             palm = k * math.dist(hand.points[9][:2], hand.points[0][:2])
-            tear = 0.0 if rough else torn(raw, big, grid, palm)
+            tear = 0.0 if rough else torn(raw, begin or big, grid, palm)
             after, shape = same(look(made), hand.grown(k)), None
             made, rim = finish(made, big, hand, after, rough, labels, k)
             if rough:

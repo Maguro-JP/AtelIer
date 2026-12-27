@@ -39,7 +39,7 @@ class Rough:
         """描き直す所の濃さ（0〜1）。古い手と下描きの手と、線の太さ分の周り"""
         import numpy as np
         from scipy import ndimage
-        area = (ndimage.distance_transform_edt(~(self.old | self.whole)) <= 0.16 * self.length) & (self.sleeve < 0.5)
+        area = (ndimage.distance_transform_edt(~(self.old | self.whole)) <= 0.18 * self.length) & (self.sleeve < 0.5)
         return np.clip(ndimage.distance_transform_edt(area) / (0.12 * self.length), 0, 1).astype(np.float32)
 
 
@@ -446,7 +446,7 @@ def lay(big, mine, arm, length: float, thumb: int, cloth, tail=None):
     # 袖と肌の間の線は、手の線として消す（残すと、袖口から古い手の輪郭が伸びて見える）
     near = ndimage.binary_dilation(hand, iterations=max(1, round(0.07 * length)))
     sleeve = (cloth & ~near & (along < 0.6)) | (along < edge)      # 袖口と、そこから出る肌の初めは、元の絵のまま
-    old = ndimage.binary_dilation(hand, iterations=max(2, round(0.1 * length))) & ~sleeve
+    old = ndimage.binary_dilation(hand, iterations=max(3, round(0.13 * length))) & ~sleeve
     a = ground(big, old, sleeve | hand, length)
     back = np.uint8(np.clip(np.rint(a), 0, 255))
     a = np.where((whole > 0.5)[..., None] & (along < 0.3)[..., None], np.asarray(big.convert("RGB"), np.float32), a)      # 手首は、元の肌から下描きへなだらかに移す

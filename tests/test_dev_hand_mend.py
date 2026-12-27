@@ -6,7 +6,7 @@ import numpy as np
 from scipy import ndimage
 from PIL import Image, ImageDraw
 
-from atelier.dev import clean_enlarge, hand_mend as hm, hand_rough, hand_shape
+from atelier.dev import clean_enlarge, hand_fan, hand_mend as hm, hand_rough, hand_shape
 
 GOOD = {"cover": {f: 0.97 for f in hm.FINGERS}, "fingers": {"count": 4, "rows": [4, 4, 4, 4, 4], "reason": ""}}
 FIST = {"cover": {f: 0.95 for f in hm.FINGERS}, "fingers": {"count": None, "rows": [0, 1, 1, 0, 0], "reason": "指が 0 本にしか見えない"}}
@@ -24,6 +24,15 @@ def hand(measure, bad, score, box=(60, 60, 140, 140)):
     return hm.Hand(list(box), p, measure, bad, score)
 
 
+def open_hand():
+    p = np.zeros((21, 2))
+    p[0] = (100, 165)
+    for i, (x, y, turn, long) in enumerate(((82, 140, -50, 44), (84, 112, -16, 50), (95, 108, -5, 55), (106, 109, 5, 52), (116, 114, 20, 42))):
+        for j in range(4):
+            p[1 + 4 * i + j] = (x + np.sin(np.radians(turn)) * long * j / 3, y - np.cos(np.radians(turn)) * long * j / 3)
+    return p
+
+
 class Picking(unittest.TestCase):
     def test_only_broken_hands_are_picked(self):
         """正しい手を選ばない。点の低い握った手も、検品が指摘していなければ触らない"""
@@ -38,6 +47,18 @@ class Picking(unittest.TestCase):
         lump = {"cover": {}, "fingers": {"count": None, "rows": [], "reason": "曲げた指がある"}}
         self.assertTrue(hm.broken(hand(lump, ["手の形が読めない（指がくっついたか、ぼやけている）"], 1.6)))
         self.assertEqual(hm.broken(hand(lump, [], 0.6)), "")                 # 検品が何も言わない、握った手
+
+    def test_open_hand_with_three_fingers_is_picked_even_with_a_high_score(self):
+        """指を全部伸ばして開いた手だけは、数えた本数を信じる。物を持って曲げた手は、3 本に見えても正しい"""
+        three = {"cover": {f: 1.0 for f in hm.FINGERS}, "fingers": {"count": 3, "rows": [3] * 5, "reason": ""}}
+        fan = open_hand()
+        was = hm.Hand([40, 40, 160, 160], fan, three, [], 9.2)
+        self.assertEqual(hm.broken(was), hm.MISSING_WHY)
+        bent = fan.copy()
+        bent[8] = bent[5] + (4, 8)
+        self.assertEqual(hm.broken(hm.Hand([40, 40, 160, 160], bent, three, [], 9.2)), "")
+        self.assertEqual(hm.better(was, hm.Hand(was.box, fan, GOOD, [], 6.0)), "")      # 前の点は、比べる相手にしない
+        self.assertTrue(hm.better(was, hm.Hand(was.box, fan, FIST, [], 6.0)))           # 4 本と数えられなければ使わない
 
     def test_hand_read_in_two_ways_is_not_called_broken(self):
         a, b, c = hand(BLOB, UNCOUNTED, -1.0), hand(BLOB, UNCOUNTED, -2.0, (50, 50, 160, 160)), hand(BLOB, UNCOUNTED, -1.0)
@@ -188,6 +209,28 @@ class Lowered(unittest.TestCase):
         got = hm.spare_palm(np.ones((200, 200), np.float32), one.points, 1.0)
         self.assertLess(got[118, 98], 0.65)
         self.assertGreater(got[80, 100], 0.95)
+
+    def test_missing_finger_is_sketched_between_the_ones_that_stay(self):
+        """人差し指と小指はそのまま、間の 1 本を 2 本に置き直す。手の外は変えない"""
+        p, skin = open_hand(), (245, 215, 200)
+        im = Image.new("RGB", (200, 200), (110, 90, 100))
+        pen = ImageDraw.Draw(im)
+        pen.polygon([tuple(p[i]) for i in (0, 1, 5, 17)], fill=skin, outline=skin, width=12)
+        middle = (p[9] + p[13]) / 2, (p[12] + p[16]) / 2
+        for a, b in ((p[1], p[4]), (p[5], p[8]), (p[17], p[20]), middle):
+            pen.line((*a, *b), fill=skin, width=9)
+        mine = np.asarray(im)[..., 0] > 200
+        done, new, fresh = hand_fan.start(im, p, mine)
+        a, was = np.asarray(done), np.asarray(im)
+
+        def fingers(image, share):
+            line = p[5] + (p[8] - p[5]) * share, p[17] + (p[20] - p[17]) * share
+            x = np.linspace(line[0] - (12, 0), line[1] + (12, 0), 200)
+            top = [image[int(v[1] - 14 * np.sin(np.pi * i / 199)), int(v[0]), 0] > 200 for i, v in enumerate(x)]
+            return ndimage.label(top)[1]
+        self.assertEqual((fingers(was, 0.7), fingers(a, 0.7)), (3, 4))
+        self.assertTrue((a[~ndimage.binary_dilation(fresh, iterations=6)] == was[~ndimage.binary_dilation(fresh, iterations=6)]).all())
+        self.assertTrue(new[tuple(np.rint(p[7][::-1]).astype(int))])
 
     def test_raised_arm_gets_no_rough(self):
         im, broken, points, labels = self.setting()
