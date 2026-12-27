@@ -72,6 +72,50 @@ def _run(ok, gap: int = 4):
     return best[1], best[1] + best[0]
 
 
+UNLIKE = 6.0     # 同じ明るさの所で比べた色みの違いがこれより大きければ、手とは別の布とみる（私の推測）
+
+
+def cloth_in(big, mine, way):
+    """手の画素に混ざった、袖口の布の画素。部位分けは肌色の編み地を肌と読むことがあり、そのまま直すと袖口が消えた。
+    袖の側にあり、線で手と仕切られ、同じ明るさの所の色みが手と違う塊だけを布とみる。肌は陰ほど赤くなるので、明るさをそろえずに比べると布と見分けられない"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage.color import rgb2lab
+    out = np.zeros(mine.shape, bool)
+    ys, xs = np.nonzero(mine)
+    if len(ys) < 100:
+        return out
+    cut = (slice(max(0, ys.min() - 9), ys.max() + 10), slice(max(0, xs.min() - 9), xs.max() + 10))
+    lab, own = rgb2lab(np.asarray(big.convert("RGB"))[cut]), mine[cut]
+    light = ndimage.gaussian_filter(lab[..., 0], 0.6)
+    line = ndimage.grey_closing(light, size=(9, 9)) - light > 5
+    part, n = ndimage.label(own & ~ndimage.binary_dilation(line))
+    size = np.bincount(part.ravel(), minlength=n + 1)
+    size[0] = 0
+    if n < 2:
+        return out
+    yy, xx = np.mgrid[0:own.shape[0], 0:own.shape[1]]
+    along = xx * way[0] + yy * way[1]
+    big_ones = [k for k in range(1, n + 1) if size[k] > 0.12 * size.max()]
+    hand = max(big_ones, key=lambda k: along[part == k].mean())      # 一番先の大きい塊が手
+    step = (lab[..., 0] // 5).astype(int)
+
+    def apart(k):
+        """同じ明るさどうしで比べた、手との色みの違い。同じ明るさの所がほとんど無ければ 0（分からない）"""
+        got = []
+        for v in np.unique(step[part == k]):
+            mine_, theirs = lab[(part == k) & (step == v), 1:], lab[(part == hand) & (step == v), 1:]
+            if len(mine_) > 15 and len(theirs) > 15:
+                got.append((len(mine_), float(np.linalg.norm(np.median(mine_, 0) - np.median(theirs, 0)))))
+        total = sum(g[0] for g in got)
+        return sum(g[0] * g[1] for g in got) / total if total > 0.3 * size[k] else 0.0
+    odd = [k for k in big_ones if k != hand and apart(k) > UNLIKE]
+    if odd:
+        _d, (iy, ix) = ndimage.distance_transform_edt(~np.isin(part, big_ones), return_indices=True)
+        out[cut] = own & (np.isin(part[iy, ix], odd) | line & (ndimage.distance_transform_edt(~np.isin(part, odd)) < 4.5))      # 袖口の縁の線は、袖の物
+    return out
+
+
 def measure(big, mine, arm, cloth):
     """袖口の形（Cuff）。測れなければ None。mine は手の画素、arm は肘から手首への向き、cloth は服の画素（部位分け）"""
     import numpy as np

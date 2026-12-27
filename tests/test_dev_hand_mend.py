@@ -243,6 +243,28 @@ class Lowered(unittest.TestCase):
         self.assertLess(abs(float(cuff.down[131, 150])), 4)
         self.assertGreater(cuff.right - cuff.left, 48)
 
+    def test_knit_that_the_reader_takes_for_skin_is_not_the_hand(self):
+        """部位分けが肌と読んだ肌色の編み地も、手と一緒に消さない。同じ色の手首のしわの上は、手のまま"""
+        im, mine, way = self.setting()[0], np.zeros((400, 300), bool), np.array([0.0, 1.0])
+        d = ImageDraw.Draw(im)
+        d.rectangle((122, 131, 178, 175), fill=(222, 180, 172))      # 編み地と同じ明るさの、手の陰
+        for knit in ((213, 184, 150), (222, 180, 172)):
+            d.rectangle((112, 92, 188, 126), fill=knit)
+            d.rectangle((112, 127, 188, 129), fill=(110, 60, 55))
+            mine[93:230, 122:179] = True
+            got = hand_cuff.cloth_in(im, mine, way)
+            self.assertEqual((bool(got[95:125, 126:175].all()), bool(got[132:].any())), (knit[2] == 150, False))
+
+    def test_wrist_narrower_than_the_sleeve_is_reported(self):
+        """細く測った袖口は崩れ。横へ曲がった古い手が袖口の外にあっただけなら、崩れではない"""
+        cuff = self.outlined().cuff
+        whole = self.outlined().whole & (cuff.across > cuff.left + 12)
+        thin = dataclasses.replace(cuff, left=cuff.left + 12)
+        self.assertGreaterEqual(hand_inspect.bare(self.outlined().image, whole, thin), hm.BARE)
+        aside = (cuff.down > 0) & (cuff.down < 30) & (cuff.across < cuff.left) & (cuff.across > cuff.left - 30)
+        bent = dataclasses.replace(cuff, skin=cuff.skin | aside, earth=(cuff.down < 0) & (cuff.across < cuff.left))
+        self.assertLess(hand_inspect.bare(self.outlined().image, self.outlined().whole, bent), hm.BARE)
+
     def test_line_behind_the_old_hand_goes_on(self):
         """手の後ろの戸の線は、手を消しても続く"""
         got = self.outlined()

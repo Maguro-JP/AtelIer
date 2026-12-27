@@ -100,7 +100,11 @@ def bare(image, whole, cuff) -> int:
     skin = _flesh(_lab(np.asarray(image.convert("RGB"))[cut]), ndimage.binary_erosion(hand, iterations=3))
     # 肌に近い色の布の袖口では、残った肌と布を見分けられないので、数えない
     above = (not cuff.alike) & skin & (down > -7) & (down < -1) & (off < -2)
-    outside = cuff.skin[cut] & (down > 0) & (down < 5) & (off > 2)
+    # すぐ上が地の列は、横へ曲がった手の甲で、袖口から出た腕ではない
+    col = np.rint(cuff.across[cut] - cuff.across[cut].min()).astype(int)
+    over = (down > -7) & (down < -2)
+    share = np.bincount(col[over], cuff.earth[cut][over], col.max() + 1) / np.maximum(np.bincount(col[over], minlength=col.max() + 1), 1)
+    outside = cuff.skin[cut] & (down > 0) & (down < 5) & (off > 2) & (share[col] < 0.3)
     empty = (down > 1.5) & (down < 4) & (off < -2) & ~hand
     return int(above.sum() + outside.sum() + empty.sum())
 

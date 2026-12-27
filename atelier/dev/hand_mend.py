@@ -410,7 +410,7 @@ def rough_of(base, big, hand: Hand, hands: list[Hand], points: dict, labels):
     import math
     import numpy as np
     from PIL import Image
-    from atelier.dev import hand_rough, hand_shape
+    from atelier.dev import hand_cuff, hand_rough, hand_shape
     arm = arm_of(points, hand)
     if arm is None or arm[0][1] < 0.3:      # 下ろしていない腕
         return None
@@ -424,7 +424,11 @@ def rough_of(base, big, hand: Hand, hands: list[Hand], points: dict, labels):
     def grown(m):
         return np.asarray(Image.fromarray(m).resize(big.size, Image.Resampling.NEAREST))
     cloth = None if labels is None else grown(~np.isin(np.asarray(labels), (0, 14, 15)))
-    return hand_rough.lay(big, grown(mine), arm[0], length * big.width / base.width, arm[1], cloth, grown(hand_shape._left_out(base, mine, bar, hand_shape.ROOM * own)))
+    whole = grown(mine)
+    if cloth is not None:
+        knit = hand_cuff.cloth_in(big, whole, arm[0])
+        whole, cloth = whole & ~knit, cloth | knit
+    return hand_rough.lay(big, whole, arm[0], length * big.width / base.width, arm[1], cloth, grown(hand_shape._left_out(base, mine, bar, hand_shape.ROOM * own)))
 
 
 def unseen(points: dict, hands: list[Hand]) -> list[str]:
