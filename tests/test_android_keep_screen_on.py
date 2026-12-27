@@ -46,8 +46,10 @@ class KeepScreenOnTest(unittest.TestCase):
         setup = body(self.src, "private void showSetup(")
         page = body(self.src, "private void showPage(")
         settings = body(self.src, "private void showRemoteSettings(")
-        self.assertIn("keepOnSwitch()", setup)
+        self.assertIn("showRemoteSettings()", setup)
         self.assertIn("showRemoteSettings()", page)
+        self.assertNotIn("keepOnSwitch()", setup)
+        self.assertNotIn("keepOnSwitch()", page)
         self.assertIn("keepOnSwitch()", settings)
         self.assertIn("接続先 URL を変更", settings)
 
