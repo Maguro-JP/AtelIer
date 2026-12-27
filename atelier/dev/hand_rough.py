@@ -29,6 +29,11 @@ class Rough:
     put: object           # 手の座標を絵へ移す関数
     length: float
 
+    def joints(self):
+        """手の関節 21 点（並びは hand_shape と同じ）"""
+        import numpy as np
+        return self.put(np.array([(0.0, 0.0), *THUMB[0], *(q for points, _w in FINGERS for q in points)]))
+
     def grid(self):
         """描き直す所の濃さ（0〜1）。古い手と下描きの手と、線の太さ分の周り"""
         import numpy as np

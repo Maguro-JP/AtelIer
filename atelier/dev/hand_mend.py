@@ -17,6 +17,7 @@ class Hand:
     measure: dict = field(default_factory=dict)
     bad: list = field(default_factory=list)
     score: float | None = None
+    painted: bool = True      # 色が付いているか。途中の線画の手は、正しくても指が地に溶けて読まれる
 
     def grown(self, k: float) -> list:
         return [v * k for v in self.box]
@@ -37,8 +38,15 @@ def look(image) -> list[Hand]:
         if not mine:
             continue
         near = min(mine, key=lambda p: abs(p[:, 0].mean() - (x0 + x1) / 2) + abs(p[:, 1].mean() - (y0 + y1) / 2))
-        out.append(Hand([x0, y0, x1, y1], near, h["measure"], list(h["bad"]), looks(image, h["box"])))
+        out.append(Hand([x0, y0, x1, y1], near, h["measure"], list(h["bad"]), looks(image, h["box"]), painted(image, h["box"])))
     return sorted(out, key=lambda h: h.box[0])
+
+
+def painted(image, box) -> bool:
+    """手に色が付いているか。線だけの絵と白黒の絵は、紙と線の色しか無い"""
+    import numpy as np
+    a = np.asarray(image.convert("RGB").crop(tuple(int(v) for v in box)), np.float32)
+    return bool(np.percentile(a.max(2) - a.min(2), 75) > 12)
 
 
 _READER: dict = {}
@@ -171,7 +179,7 @@ def broken(hand: Hand) -> str:
     検品の指摘だけでは選ばない。握った手や物を持つ手は、正しくても指が隠れて指摘が出る。見た目の点だけでも選ばない。
     指が 4 本と数えられた手は触らない"""
     fingers, colors = hand.measure.get("fingers") or {}, _colors(hand)
-    if fingers.get("count") == 4 or hand.score is None:
+    if fingers.get("count") == 4 or hand.score is None or not hand.painted:
         return ""
     melted = sum(c < MELTED for c in colors)
     # 検品が何も言わない手と、比率や色のわずかな外れだけの手は、点が低くても触らない（正しい握った手は、数えられず点も低い）
@@ -317,6 +325,23 @@ def paint(big, grid, mine, strength: float, words: str, seed: int, draw, start=N
     return raw, only_hand(raw, big, grid * strength, mine)
 
 
+def finish(made, big, hand: Hand, after: Hand | None, rough, labels, k: float):
+    """描き直した手の色と縁の線を、元の手に合わせた絵。手と読めなければ、そのまま"""
+    import numpy as np
+    from PIL import Image
+    from atelier.dev import hand_finish, hand_shape
+    if labels is not None:
+        labels = np.asarray(Image.fromarray(np.asarray(labels)).resize(big.size, Image.Resampling.NEAREST))
+    old = np.array(hand.points, float)
+    old[:, :2] *= k
+    was = hand_shape.hand(big, old, labels)[0]
+    if rough:
+        return hand_finish.tidy(made, big, rough.whole, was, rough.joints())
+    if after is None:
+        return made
+    return hand_finish.tidy(made, big, hand_shape.hand(made, after.points, labels)[0], was, after.points)
+
+
 def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 5400.0):
     """崩れた手だけを描き直した大きい絵と、手ごとの記録。draw(言葉, 種, 絵, 囲み) は描いた絵を返す。
 
@@ -348,6 +373,7 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
             raw, made = paint(big, grid, mine, strength, asked(words, prompt), seed + more, draw, rough and rough.image)
             tear = torn(raw, big, grid, k * math.dist(hand.points[9][:2], hand.points[0][:2]))
             after, shape = same(look(made), hand.grown(k)), None
+            made = finish(made, big, hand, after, rough, labels, k)
             if rough:
                 shape = hand_rough.follows(made, rough.put, rough.length, rough.whole)
                 no = better_rough(now, after, shape, tear)
