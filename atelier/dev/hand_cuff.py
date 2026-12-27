@@ -18,6 +18,7 @@ class Cuff:
     skin: object        # 古い手と、袖口までの腕の肌の画素
     shades: object      # 袖口から何画素下かごとの、肌の色（陰）
     earth: object = None      # 確かに地の色の画素（手と袖のまわりだけ）
+    alike: bool = False       # 袖口の布が肌に近い色か
 
     def along(self, length: float):
         return self.down / length
@@ -95,6 +96,11 @@ def measure(big, mine, arm, cloth):
     first = np.percentile(a[own], 0.5)
     thick = 2 * float(np.percentile(inside[own & (a < first + 0.45 * reach)], 98))
     like = _flesh(lab, deep) | deep
+    # 肌に近い色の編み地の袖口は、色では手と見分けられない。そのときだけ、部位分けが服と言う所を肌とみない
+    # （白い袖口では、部位分けの縁の方が数画素ずれるので、色で決め、奥だけを除く）
+    sleeve = cloth & (ndimage.distance_transform_edt(~own) < 0.4 * thick)
+    alike = bool(sleeve.any() and like[sleeve].mean() > 0.4)
+    like &= ndimage.distance_transform_edt(cloth) < (1.5 if alike else 0.15 * thick)
     sure = ~cloth & ~own & (ndimage.distance_transform_edt(~cloth) > 0.4 * thick) & (ndimage.distance_transform_edt(~own) > 0.2 * thick)
     earth = np.linalg.norm(lab - _ground(lab, sure, thick), axis=2) < 9 if sure.sum() > 200 else np.zeros(own.shape, bool)
     line = ndimage.grey_closing(ndimage.gaussian_filter(lab[..., 0], 0.6), size=(9, 9)) - ndimage.gaussian_filter(lab[..., 0], 0.6) > 9
@@ -191,7 +197,7 @@ def measure(big, mine, arm, cloth):
     whole[at] = skin
     bare = np.zeros(mine.shape, bool)
     bare[at] = ndimage.binary_opening(earth & ~own, iterations=1)
-    return Cuff(down.astype(np.float32), across.astype(np.float32), float(sides[0]), float(sides[1]), thick, whole, shades, bare)
+    return Cuff(down.astype(np.float32), across.astype(np.float32), float(sides[0]), float(sides[1]), thick, whole, shades, bare, alike)
 
 
 def _hem(light, d, c, places):

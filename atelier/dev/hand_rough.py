@@ -101,7 +101,10 @@ def colors(image, mine):
     if (light - dark) @ (0.3, 0.59, 0.11) < 60:      # 線の無い塊では、線の色が肌と同じになる。指の間が見えるだけ暗くする
         dark = light * (0.6, 0.5, 0.5)
     # 影は、明るい所より少しだけ暗くする。崩れた手の影は濃すぎる物がある
-    return light, light + np.clip(shade - light, -45, -12), dark
+    drop = np.clip(shade - light, -45, -12)
+    if drop[0] < 0.75 * drop[1:].mean():      # 地や線と混ざった色を影と読むと、灰色の指先になる。肌の影は、赤みを残して暗くする
+        drop = drop.mean() * np.array([0.6, 1.15, 1.25], np.float32)
+    return light, light + drop, dark
 
 
 LONG = 1.25, 1.6      # 手首から中指の付け根までの長さの、腕の太さに対する割合の範囲。もう片方の手が大きく描かれていても、細い腕に大きな手を付けない（私の推測）

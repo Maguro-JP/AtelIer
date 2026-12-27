@@ -98,7 +98,8 @@ def bare(image, whole, cuff) -> int:
     down, hand = cuff.down[cut], whole[cut]
     off = np.abs(cuff.across[cut] - (cuff.left + cuff.right) / 2) - (cuff.right - cuff.left) / 2      # 手首の外が +
     skin = _flesh(_lab(np.asarray(image.convert("RGB"))[cut]), ndimage.binary_erosion(hand, iterations=3))
-    above = skin & (down > -7) & (down < -1) & (off < -2)
+    # 肌に近い色の布の袖口では、残った肌と布を見分けられないので、数えない
+    above = (not cuff.alike) & skin & (down > -7) & (down < -1) & (off < -2)
     outside = cuff.skin[cut] & (down > 0) & (down < 5) & (off > 2)
     empty = (down > 1.5) & (down < 4) & (off < -2) & ~hand
     return int(above.sum() + outside.sum() + empty.sum())

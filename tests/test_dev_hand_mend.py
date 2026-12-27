@@ -7,7 +7,7 @@ import numpy as np
 from scipy import ndimage
 from PIL import Image, ImageDraw, ImageFilter
 
-from atelier.dev import clean_enlarge, hand_fan, hand_inspect, hand_mend as hm, hand_rough, hand_shape
+from atelier.dev import clean_enlarge, hand_cuff, hand_fan, hand_inspect, hand_mend as hm, hand_rough, hand_shape
 
 GOOD = {"cover": {f: 0.97 for f in hm.FINGERS}, "fingers": {"count": 4, "rows": [4, 4, 4, 4, 4], "reason": ""}}
 FIST = {"cover": {f: 0.95 for f in hm.FINGERS}, "fingers": {"count": None, "rows": [0, 1, 1, 0, 0], "reason": "指が 0 本にしか見えない"}}
@@ -214,6 +214,27 @@ class Lowered(unittest.TestCase):
         self.assertTrue(any("途切れ" in v for v in hm.flaws_of(Image.fromarray(cut), got, False)))
         big = hand_inspect.flaws(got.image, got.whole, got.old, 2.2 * got.cuff.thick, got.ink, got.cuff.down > 2, got.cuff.thick)
         self.assertTrue(any("大きさ" in v for v in big))
+
+    def test_lump_that_no_reader_calls_a_hand_is_found_by_its_skin(self):
+        im, broken, points, labels = self.setting()
+        labels[130:231, 122:179] = 14
+        with mock.patch.object(hm, "looks", lambda *_a: -2.0):
+            self.assertEqual(hm.lost(im, points, [broken], labels), [])      # 手と読めている側は、そのままにする
+            [got] = hm.lost(im, points, [], labels)
+            self.assertEqual((hm.broken(got), hm.words_for(got)), (hm.LOST_WHY, "lowered"))
+            self.assertEqual(hm.lost(im, points, [], np.where(labels == 14, 0, labels)), [])      # 肌の見えない、隠れた手
+        with mock.patch.object(hm, "looks", lambda *_a: 4.0):
+            self.assertEqual(hm.lost(im, points, [], labels), [])
+
+    def test_skin_colored_knit_is_measured_as_a_sleeve(self):
+        im, broken, points, labels = self.setting()
+        ImageDraw.Draw(im).rectangle((110, 90, 190, 130), fill=(236, 200, 178))
+        mine = np.zeros((400, 300), bool)
+        mine[131:230, 122:179] = True
+        cuff = hand_cuff.measure(im, mine, np.array([0.0, 1.0]), labels > 0)
+        self.assertTrue(cuff.alike)
+        self.assertLess(abs(float(cuff.down[131, 150])), 4)
+        self.assertGreater(cuff.right - cuff.left, 48)
 
     def test_line_behind_the_old_hand_goes_on(self):
         """手の後ろの戸の線は、手を消しても続く"""

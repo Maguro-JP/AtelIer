@@ -210,6 +210,8 @@ def broken(hand: Hand) -> str:
 
     検品の指摘だけでは選ばない。握った手や物を持つ手は、正しくても指が隠れて指摘が出る。見た目の点だけでも選ばない。
     指が 4 本と数えられた手は触らない"""
+    if LOST_WHY in hand.bad:
+        return LOST_WHY
     fingers, colors = hand.measure.get("fingers") or {}, _colors(hand)
     if fingers.get("count") == 4 or hand.score is None or not hand.painted:
         return ""
@@ -382,6 +384,8 @@ def rough_of(base, big, hand: Hand, hands: list[Hand], points: dict, labels):
     length = 0.95 * float(np.clip(others[0], 0.8 * own, 1.4 * own)) if others else own
     mine, bar = hand_shape.hand(base, hand.points, labels)
     mine = hand_shape.filled(base, mine, bar, own)
+    if "skin" in hand.measure:      # 仮の関節から読んだ形は、手首が欠けて袖口の幅を測れないので、袖の先の肌をまるごと手とみる
+        mine, bar = mine | hand.measure["skin"], bar & ~hand.measure["skin"]
 
     def grown(m):
         return np.asarray(Image.fromarray(m).resize(big.size, Image.Resampling.NEAREST))
@@ -400,6 +404,57 @@ def unseen(points: dict, hands: list[Hand]) -> list[str]:
         reach = 0.7 * math.dist(wrist[:2], elbow[:2])
         if not any(math.dist(wrist[:2], h.points[0][:2]) < max(reach, h.box[2] - h.box[0]) for h in hands):
             out.append(side)
+    return out
+
+
+LOST_WHY = "肌は見えるのに、手と読めない"
+
+
+def lost(base, points: dict, hands: list[Hand], labels) -> list[Hand]:
+    """袖の先に肌が見えているのに、手の検品が 1 つも手と読まなかった手。指がくっついた塊は、検品の枠に入らず、崩れたまま残っていた。
+    体や物に隠れた手には、袖の先の肌が無いので入らない。関節は肌の塊から決めた仮の点で、正しい形を描く手がかりにだけ使う"""
+    import math
+    import numpy as np
+    from scipy import ndimage
+    from atelier.dev import hand_shape
+    if labels is None:
+        return []
+    out, yx = [], np.mgrid[0:base.height, 0:base.width]
+    known = [math.dist(h.points[9][:2], h.points[0][:2]) for h in hands]
+    for side in unseen(points, hands):
+        wrist, elbow = (np.asarray(points[f"{side}_{v}"][:2], float) for v in ("wrist", "elbow"))
+        long = float(np.linalg.norm(wrist - elbow))
+        if not long:
+            continue
+        ahead = ((yx[1] - wrist[0]) * (wrist - elbow)[0] + (yx[0] - wrist[1]) * (wrist - elbow)[1]) / long
+        near = (np.hypot(yx[1] - wrist[0], yx[0] - wrist[1]) < long) & (ahead > -0.25 * long)
+        part, _n = ndimage.label(np.isin(np.asarray(labels), (14, 15)) & near)
+        size = np.bincount(part.ravel())
+        size[0] = 0
+        if size.max() < (0.15 * long) ** 2:
+            continue
+        ys, xs = np.nonzero(part == size.argmax())
+        spot = np.stack([xs, ys], 1).astype(float)
+        middle = spot.mean(0)
+        way = middle - wrist if np.linalg.norm(middle - wrist) > 0.1 * long else wrist - elbow
+        way /= np.linalg.norm(way)
+        along = (spot - middle) @ way
+        first, last = np.percentile(along, (4, 96))
+        root, reach = middle + way * first, float(last - first)
+        aside = np.array([-way[1], way[0]]) * np.percentile(np.abs((spot - middle) @ (-way[1], way[0])), 60)
+        p = np.zeros((21, 3))
+        p[:, 2] = 1
+        p[0, :2] = root
+        for f, chain in enumerate(hand_shape.FINGERS):
+            for j, i in enumerate(chain):
+                p[i, :2] = root + way * reach * (0.5 + 0.12 * j if f else 0.25 + 0.1 * j) + aside * (f - 2) * 0.4
+        # 手の長さは、読めた方の手から決める。塊の長さは当てにならない
+        if known:
+            p[9, :2] = root + way * min(known[0], 0.8 * reach)
+        box = [float(v) for v in (*spot.min(0) - 0.15 * reach, *spot.max(0) + 0.15 * reach)]
+        score = looks(base, box)
+        if score is not None and score < POOR and painted(base, box):
+            out.append(Hand(box, p, {"skin": ndimage.binary_fill_holes(part == size.argmax())}, [LOST_WHY], score))
     return out
 
 
@@ -467,6 +522,11 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
     from atelier.dev import hand_fan
     k, rows, began, hands = big.width / base.width, [], time.monotonic(), look(base)
     labels = points = None
+    if hands:      # 手が 1 つも読めない絵は、人のいない絵かもしれないので、探さない
+        points = body_of(base)
+        if unseen(points, hands):
+            labels = labels_of(base)
+            hands = hands + lost(base, points, hands, labels)
     for number, hand in enumerate(hands):
         why = (broken(hand) or doubtful(hand)) if steady(hand, hands) else ""
         row = {"hand": number, **hand.told(), "why": why, "tries": [], "fixed": False, "unread": ""}
@@ -480,7 +540,7 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
                 row["unread"] = "見た目の点が測れず、正しいか確かめられない"
             continue
         if labels is None:
-            labels, points = labels_of(base), body_of(base)
+            labels = labels_of(base)
         things = held(base, hand)
         over = "" if why in (MELTED_WHY, MISSING_WHY) and not things else covered(base, hand, hands, labels, things)
         if over:

@@ -102,7 +102,10 @@ def whole(kit, base, big, prompt, seed, out: Path) -> int:
     except Exception:   # noqa: BLE001  瞳が読めなくても、直した手は残す
         traceback.print_exc()
         marks["eyes"] = "読めない"
-    missing = hand_mend.unseen(hand_mend.body_of(base), hand_mend.look(base)) if marks["hands"] else []
+    missing = []
+    if marks["hands"]:
+        seen, points = hand_mend.look(base), hand_mend.body_of(base)
+        missing = hand_mend.unseen(points, seen + hand_mend.lost(base, points, seen, hand_mend.labels_of(base)))
     done.save(out / "mended.png")
     Image.fromarray(changed).save(out / "mask.png")
     moved = (np.asarray(done.convert("RGB")) != np.asarray(big.convert("RGB"))).any(2)
