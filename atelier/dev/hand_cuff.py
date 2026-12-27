@@ -19,6 +19,7 @@ class Cuff:
     shades: object      # 袖口から何画素下かごとの、肌の色（陰）
     earth: object = None      # 確かに地の色の画素（手と袖のまわりだけ）
     alike: bool = False       # 袖口の布が肌に近い色か
+    aside: object = None      # 横へ曲がった古い手が、袖口の縁の延長より袖の側へ出ている所。袖ではないので消す
 
     def along(self, length: float):
         return self.down / length
@@ -132,6 +133,14 @@ def measure(big, mine, arm, cloth):
     deep = ndimage.binary_erosion(own, iterations=3)
     if deep.sum() < 50:
         return None
+    flesh = _flesh(lab, deep)
+    over = own & cloth & ~flesh      # 手の形の読みが袖口の布まで入った所。色と部位分けの両方が布と言う所だけを外す
+    if 40 < over.sum() < 0.4 * own.sum():
+        own = ndimage.binary_opening(own & ~ndimage.binary_opening(over, iterations=1), iterations=1)
+        deep = ndimage.binary_erosion(own, iterations=3)
+        if deep.sum() < 50:
+            return None
+        flesh = _flesh(lab, deep)
     yy, xx = np.mgrid[0:big.height, 0:big.width]
     way = np.asarray(arm, float)
     along, across = xx * way[0] + yy * way[1], -xx * way[1] + yy * way[0]
@@ -139,7 +148,7 @@ def measure(big, mine, arm, cloth):
     inside = ndimage.distance_transform_edt(own)
     first = np.percentile(a[own], 0.5)
     thick = 2 * float(np.percentile(inside[own & (a < first + 0.45 * reach)], 98))
-    like = _flesh(lab, deep) | deep
+    like = flesh | deep
     # 肌に近い色の編み地の袖口は、色では手と見分けられない。そのときだけ、部位分けが服と言う所を肌とみない
     # （白い袖口では、部位分けの縁の方が数画素ずれるので、色で決め、奥だけを除く）
     sleeve = cloth & (ndimage.distance_transform_edt(~own) < 0.4 * thick)
@@ -147,6 +156,7 @@ def measure(big, mine, arm, cloth):
     like &= ndimage.distance_transform_edt(cloth) < (1.5 if alike else 0.15 * thick)
     sure = ~cloth & ~own & (ndimage.distance_transform_edt(~cloth) > 0.4 * thick) & (ndimage.distance_transform_edt(~own) > 0.2 * thick)
     earth = np.linalg.norm(lab - _ground(lab, sure, thick), axis=2) < 9 if sure.sum() > 200 else np.zeros(own.shape, bool)
+    earth &= ndimage.distance_transform_edt(cloth) < 3      # 服の内側は、地と似た色（光の当たった白い袖口）でも地ではない
     line = ndimage.grey_closing(ndimage.gaussian_filter(lab[..., 0], 0.6), size=(9, 9)) - ndimage.gaussian_filter(lab[..., 0], 0.6) > 9
     # 手の画素から袖の向きへ 1 列ずつたどる。陰の肌は手に入れ、その先が袖に着く列だけを、袖口の縁とみる（地に着く列は、手の輪郭）
     places = np.arange(np.floor(c[own].min()), np.ceil(c[own].max()) + 1)
@@ -198,7 +208,7 @@ def measure(big, mine, arm, cloth):
     curve = np.polyfit(t[trust], y[trust], 2) if np.ptp(t[trust]) > 0.3 else best[1]
     near = np.zeros(len(places), bool)
     above = y - np.polyval(curve, t)
-    near[use] = (above > -3) & (above < 0.2 * thick)      # 輪郭のすぐ内側は陰が濃く、少し下で止まる
+    near[use] = (above > -7) & (above < 0.2 * thick)      # 輪郭のすぐ内側は陰が濃く、少し下で止まる。袖口の角は、曲線より袖の側へ上がる（ずれは _hem が直す）
     lo, hi = _run(near)
     s = (across - middle) / half
     held = np.clip(s, (places[lo] - middle) / half, (places[hi] - middle) / half)
@@ -241,7 +251,11 @@ def measure(big, mine, arm, cloth):
     whole[at] = skin
     bare = np.zeros(mine.shape, bool)
     bare[at] = ndimage.binary_opening(earth & ~own, iterations=1)
-    return Cuff(down.astype(np.float32), across.astype(np.float32), float(sides[0]), float(sides[1]), thick, whole, shades, bare, alike)
+    beside = np.zeros(mine.shape, bool)
+    hem = line & (ndimage.distance_transform_edt(~cloth) < 4)      # 袖口の縁の線は残す
+    out = own & ~cloth & ~hem & (d <= 1) & ((c < sides[0]) | (c > sides[1]))
+    beside[at] = ndimage.binary_dilation(ndimage.binary_opening(out, iterations=1), iterations=6) & ~cloth & ~hem & (d <= 1)      # 手の外側の縁の線まで
+    return Cuff(down.astype(np.float32), across.astype(np.float32), float(sides[0]), float(sides[1]), thick, whole, shades, bare, alike, beside)
 
 
 def _hem(light, d, c, places):

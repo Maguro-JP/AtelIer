@@ -265,6 +265,18 @@ class Lowered(unittest.TestCase):
         bent = dataclasses.replace(cuff, skin=cuff.skin | aside, earth=(cuff.down < 0) & (cuff.across < cuff.left))
         self.assertLess(hand_inspect.bare(self.outlined().image, self.outlined().whole, bent), hm.BARE)
 
+    def test_old_hand_bent_beside_the_sleeve_is_erased(self):
+        """袖口の角から横へ曲がって出た古い手は、袖口の縁の延長より上も消す。袖は変えない"""
+        im, broken, points, labels = self.setting()
+        d = ImageDraw.Draw(im)
+        d.polygon([(178, 131), (191, 100), (215, 118), (222, 160), (178, 190)], fill=(245, 215, 200))
+        broken.measure, labels = {"skin": (np.asarray(im) == (245, 215, 200)).all(2)}, labels.copy()
+        big = im.resize((450, 600), Image.Resampling.BICUBIC)
+        got = hm.rough_of(im, big, broken, [broken], points, labels)
+        a, b = np.asarray(big).astype(int), np.asarray(got.image).astype(int)
+        self.assertLess(np.abs(b[165:185, 296:325] - (150, 170, 175)).max(), 12)
+        self.assertTrue((a[:185, 170:280] == b[:185, 170:280]).all())
+
     def test_line_behind_the_old_hand_goes_on(self):
         """手の後ろの戸の線は、手を消しても続く"""
         got = self.outlined()

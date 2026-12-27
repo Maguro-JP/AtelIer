@@ -135,13 +135,15 @@ def lay(big, mine, arm, length: float, thumb: int, cloth, tail=None):
     if (put(np.array([1.0, 0.0])) - put(np.zeros(2))) @ _side(arm) < 0:
         ends.reverse()
     light, dim, dark = colors(big, mine)
-    done = Rough(None, None, None, 1 - np.clip(cuff.down, 0, 1), put, length, big, None, cuff, ink, None, (light, dim, ink.color if ink.lined else light * (0.72, 0.6, 0.6)))
+    done = Rough(None, None, None, np.where(cuff.aside, 0, 1 - np.clip(cuff.down, 0, 1)), put, length, big, None, cuff, ink, None, (light, dim, ink.color if ink.lined else light * (0.72, 0.6, 0.6)))
     done.form = hand_form.draw(big.size, put, length, done.pen(), ends, arm)
     free = done.sleeve < 1      # 袖口の縁の線から上は、元の絵のまま
-    old = mine | cuff.skin if tail is None else mine | cuff.skin | tail
+    old = mine | cuff.skin | cuff.aside
+    if tail is not None:
+        old = old | tail
     # 袖口のまわりは地ではない。地の続きを読むのに使わない
     middle = (cuff.left + cuff.right) / 2
-    sleeve = (cuff.down < 3) & (np.abs(cuff.across - middle) < (cuff.right - cuff.left) / 2 + 0.6 * cuff.thick) & ~cuff.earth
+    sleeve = (cuff.down < 3) & (np.abs(cuff.across - middle) < (cuff.right - cuff.left) / 2 + 0.6 * cuff.thick) & ~cuff.earth & ~cuff.aside
     # 袖口のすぐ下で古い手から続いていた線（手首の縁や腕輪）は、手だけを消すと、短い切れ端になって縁に残る
     off = np.abs(cuff.across - middle) - (cuff.right - cuff.left) / 2
     stub = (cuff.down > 0.5) & (cuff.down < 0.3 * cuff.thick) & (off > 0) & (off < 0.4 * cuff.thick) & ~cuff.earth & ~ndimage.binary_erosion(cloth, iterations=2)
