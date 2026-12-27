@@ -1,13 +1,15 @@
 """瞳を線で描く。瞳の外の縁、瞳孔、光を、元の絵の縁に沿ったなめらかな線にする。画面も模型も使わない。
 
 瞳の中を黒か白かの 2 つに分けて塗ると、柔らかい濃淡の途中を境が通り、少しの違いで波や塊や切れ端になった。
-人の線画と同じに、黒く塗るのはまぶたの線とまつ毛だけにし、瞳の中の濃淡は塗りの工程に任せる。
+人の線画と同じに、黒く塗るのはまぶたの線とまつ毛と、全体がまぶたの線と同じくらい黒い瞳（`is_black`）だけにし、
+それより明るい瞳の中の濃淡は塗りの工程に任せる。黒い瞳まで線だけで引くと、中が空の輪になり、どこも見ていない目になった。
 縁は、明るさの境で形を切り出さず、真ん中から見て、色が一番急に変わる所を 1 周たどって決める（`ring`）。切り出した形の縁は、
 ぼけた所や光の所で段やこぶになり、瞳孔は上の影とつながって読めなかった。1 周のうち縁の見えない所は、前後の縁からなめらかにつなぐ。
 値はどれも私の推測。長さの割合は 2 つの目の間の倍。
 """
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -17,24 +19,27 @@ SIDE = 0.012          # 縁の両脇の色を比べる、縁からの離れ
 RIM = (0.75, 1.2)     # 瞳の縁を探す、おおよその形の半径に対する範囲
 AWAY = 0.15           # 瞳の縁が、おおよその形から離れることへの引き（色の差の割合）
 HOLD = 0.35           # 縁をたどるときの、隣の点との段への引き（同じ）
-CALM = {"rim": (2e2, 0.02), "pupil": (2e3, 0.03), "under": (5e2, 0.05), "shine": (1e3, 0.05), "dot": (1e3, 0.05)}   # 縁のならしの強さと、この幅（半径の倍）より外れた点を縁とみない
+CALM = {"rim": (2e2, 0.02), "pupil": (1e4, 0.05), "shine": (1e3, 0.05), "dot": (1e3, 0.05)}   # 縁のならしの強さと、この幅（半径の倍）より外れた点を縁とみない
 SHELL_IN = (0.55, 24.0)   # 獣の目の黒い縁取りの内側を探す範囲（半径の倍）と、縁取りの暗さの上限
 LID = (0.025, 0.07)   # 瞳の上にかかるまぶたの線の太さの範囲
 SURE = 0.3            # まぶたの線の一番濃い所とみる、まわりの明るい所までの割合
 NEAR_LID = 0.1        # まぶたの線の太さを測る、瞳の脇の幅
 ROUND = 0.2           # 獣の目の縁取りとみる黒が、縁に沿って続く割合の下限
 SHELL = 0.022         # 瞳の縁の線とみる幅。元の絵で黒く描かれた縁を、塗りと線の二重にしない
-PUPIL = (0.15, 0.8)   # 瞳孔の縁を探す範囲（真ん中から瞳の縁までの倍）
-OFF = 0.35            # 瞳孔の真ん中が、瞳の真ん中からずれてよい幅（ここから下の割合は、瞳の半径の倍）
+PUPIL = (0.15, 0.85)  # 瞳孔の縁を探す範囲（真ん中から瞳の縁までの倍）
+SIDE_IN = 0.035       # 瞳孔の縁の両脇の色を比べる、縁からの離れ（ここから下の割合は、瞳の半径の倍）
+OFF = 0.3             # 瞳孔の真ん中が、瞳の真ん中からずれてよい幅
 BIG = (0.35, 0.45)    # 大きい瞳孔への足しと、足しが一番大きくなる半径。中の色むらではなく外の縁を採る
+DEEP = 0.6            # 瞳孔の中が、瞳の一番暗い所より明るいことへの引き
+BEHIND, TUCKED = 0.5, 0.3   # 光の後ろを通る縁の良さ。光は瞳孔の縁にかかることが多い
 SEEN = (0.35, 6.0)    # 瞳孔の縁がはっきりしているとみる明るさの差（瞳の明暗の幅の倍、下限）
-ALONE = (0.35, 16.0, 0.3)   # 瞳孔が独りで見えているとみる、左右の脇で縁の見える割合の下限。人物は、小さい瞳ほど色むらを縁と読みやすいので、
-                      # 2 つ目を瞳の半径（4 倍の絵の画素）で割って足す。影の落ちにくい獣は 3 つ目
-SOLID = 0.965         # 瞳孔とみる、凸な形に対する割合の下限
-TRIES, EVEN = 10, 0.5   # 目ごとに残す瞳孔の読みの数と、両目の大きさの違いへの引き
-UNDER = (0.2, 0.98, 0.84)   # 影とつながった瞳孔の下の縁を探す範囲と、瞳の縁とみて引かない所
-ROUNDED = (0.66, 0.15)   # 瞳孔の下の縁とみる、縁の見える割合と、幅に対する丸みの下限
-CLEAR_RIM = 0.2       # 瞳孔の縁とみない、瞳の縁からの近さ
+TINY = 10.0           # 小さい瞳で、足しが一番大きくなる瞳孔の半径の下限（4 倍の絵の画素）。これより小さい瞳孔は、にじみと見分けられない
+SHOWN = 0.2           # 縁の見える割合への足し。見えない所ばかりの大きい形を採らない
+SOLID = 0.97          # 瞳孔とみる、凸な形に対する割合の下限
+CLEAR = 0.5           # 瞳孔を引く、縁の見える割合の下限（両目とも）。半分も見えない縁は、上の影の境と見分けられない
+TRIES, EVEN, ASIDE = 24, 1.0, 0.5   # 目ごとに残す瞳孔の読みの数と、両目の大きさ、位置の違いへの引き
+BLACK_EYE = 0.46      # 全体が黒い瞳とみる、まぶたの線と同じくらい黒い所の割合（両目の平均）
+GLOWS, GLOW, RIND = 4, 0.35, 0.012   # 黒い瞳に残す明るい所の数の上限と、一番明るい所に対する明るさの下限、縁に残す黒の幅
 SHINES = 2            # 1 つの瞳に描く光の数の上限
 SHINE = (22.0, 66.0, (0.003, 0.16), 0.82, 0.85, 0.1)   # 光とみる、瞳のふつうの明るさとの差、明るさ、瞳に対する広さ、凸な形に対する割合の下限、鮮やかさ（瞳の倍）の上限、縁からの深さの下限
 GREY = 20.0           # 鮮やかさがこれより低ければ、瞳の色によらず光とみる
@@ -268,125 +273,123 @@ def trim(view, ink, iris, gap):
     return kept, seeds, (whole, rim, middle + base[:, None] * RAYS, line, low)
 
 
-def shines(lab, whole, core, gap):
-    """瞳の中の光 [(道, 形)]。明るい頂から、瞳のふつうの明るさまでの半分に落ちる所を縁にする。瞳の下の明るい側は、色が鮮やかか、広がりすぎる"""
+def shines(lab, whole, core, gap, black=False):
+    """瞳の中の光 [(道, 形)]。明るい頂から、瞳のふつうの明るさまでの半分に落ちる所を縁にする。瞳の下の明るい側は、色が鮮やかか、広がりすぎる。
+    black なら、黒い瞳の中の、黒くない所の全部（光と、下の明るい側）"""
     from scipy import ndimage as nd
     from skimage.morphology import convex_hull_image
     if core.sum() < 30:
         return []
     more, least, (small, large), solid, tint, deep = SHINE
     light, vivid = nd.gaussian_filter(lab[..., 0], 0.004 * gap), np.hypot(lab[..., 1], lab[..., 2])
-    usual, tint = float(np.median(light[core])), max(GREY, tint * float(np.median(vivid[core])))
+    usual, tint = float(np.percentile(light[core], 30 if black else 50)), max(GREY, tint * float(np.median(vivid[core])))
+    most, more, least = (GLOWS, GLOW * (float(np.percentile(light[core], 98)) - usual), 0) if black else (SHINES, more, least)
     area, depth = float(whole.sum()), nd.distance_transform_edt(whole)
     left, out = core.copy(), []
     for _again in range(8):
         peak = np.unravel_index(np.where(left, light, -1).argmax(), light.shape)
         top = float(light[peak])
-        if not left.any() or len(out) == SHINES or top < max(least, usual + more):
+        if not left.any() or len(out) == most or top < max(least, usual + more):
             break
-        marks, _n = nd.label(whole & (light > (top + usual) / 2))
+        marks, _n = nd.label((core if black else whole) & (light > (top + usual) / 2))
         one = nd.binary_fill_holes(marks == marks[peak])
         left &= ~nd.binary_dilation(one, iterations=max(1, int(0.01 * gap)))
-        if (small * area < one.sum() < large * area and one.sum() > solid * convex_hull_image(one).sum() and np.median(vivid[one]) < tint
-                and depth[one].max() > deep * math.sqrt(area / math.pi)):
+        if small * area < one.sum() and (black or one.sum() < large * area and one.sum() > solid * convex_hull_image(one).sum() and np.median(vivid[one]) < tint
+                                         and depth[one].max() > deep * math.sqrt(area / math.pi)):
             middle = np.argwhere(one).mean(0)
             r = radii(one, middle)
             out.append((middle + calmed(r, np.ones(TURN), "shine", float(np.median(r)))[:, None] * RAYS, one))
     return out
 
 
-def _area(q):
-    return 0.5 * abs(float((q[:, 1] * np.roll(q[:, 0], -1) - np.roll(q[:, 1], -1) * q[:, 0]).sum()))
+def is_black(view, kept, eye):
+    """瞳のうち、まぶたの線と同じくらい黒い所の割合"""
+    whole, _q, _rough, _line, low = eye
+    free = whole & ~kept & (np.arange(len(whole))[:, None] >= low)
+    return float((view["rel"][free] < SURE).mean()) if free.any() else 0.0
 
 
-def pupils(light, eye, hidden, lit, down, beast):
-    """瞳孔の縁の ([(良さ, 半径, 独りで見えているか, 閉じた道)], 上の影とつながっているときの下の縁の (道, 引かない点))。読めなければ None。
-    光のかかった所は、まわりの色が続くとみる。down は顔の下への向き (y, x)"""
+def pupils(light, eye, hidden, lit):
+    """瞳孔の縁の読み [(良さ, 半径, ずれ, 縁の見える割合, 閉じた道)]。半径とずれは、瞳の半径の倍。
+    まぶたの線と光に隠れた所と、上の影とつながった所は、見えている縁からなめらかに続ける"""
     from scipy import ndimage as nd
     from scipy.spatial import ConvexHull
     whole = eye[0]
     seen = whole & ~hidden & ~lit
     if seen.sum() < 50:
-        return None
+        return []
     middle, size = np.argwhere(whole).mean(0), math.sqrt(whole.sum() / math.pi)
     low, high = np.percentile(light[seen], (5, 90))
-    usual, side = max(SEEN[0] * (high - low), SEEN[1]), max(1.0, 0.035 * size)
-    face, across = RAYS @ down, RAYS @ np.array([-down[1], down[0]])
+    large = max(BIG[1], TINY / size)
+    usual, side = max(SEEN[0] * (high - low), SEEN[1]), max(1.0, SIDE_IN * size)
 
-    if lit.any():   # 光の下にあった色を、すぐ外の色で埋める。残すと、光の縁を瞳孔の縁と読む
-        light = light[tuple(nd.distance_transform_edt(lit, return_distances=False, return_indices=True))]
+    plain = nd.distance_transform_edt(seen) > 2 * side   # 瞳の縁と光のにじみは、瞳孔の縁に数えない
+    dim = light.copy()   # 光は瞳孔の上に乗っているとみて、まわりで一番暗い色で埋める。残すと、瞳孔が光の下で切れて 8 の字になった
+    marks, n = nd.label(lit)
+    for i in range(1, n + 1):
+        ring_of = nd.binary_dilation(marks == i, iterations=2) & ~lit
+        dim[marks == i] = np.percentile(light[ring_of], 10)
+    light = nd.gaussian_filter(dim, 0.02 * size)
 
     def free(at, _f):
-        return np.where(_at(hidden, at, 0) > 0.5, 0, np.nan)
-
-    def under(at, f):
-        return np.where(face[:, None] < 0.05, 0, np.where(f > UNDER[2], 0.25, free(at, f)))
-    tries = []
-    for off in np.stack(np.meshgrid(*[np.linspace(-OFF, OFF, 5)] * 2), -1).reshape(-1, 2):
+        return np.where(_at(lit, at, 0) > 0.5, BEHIND, np.where(_at(hidden, at, 0) > 0.5, TUCKED, np.nan))
+    out = []
+    for off in np.stack(np.meshgrid(*[np.linspace(-OFF, OFF, 7)] * 2), -1).reshape(-1, 2):
         c = middle + off * size
         if _at(whole, c[None])[0] < 0.5:
             continue
-        r, sharp, gain = ring(light, c, radii(whole, c), PUPIL, side, 1, free, usual=usual)
-        spots = c + np.linspace(0, 0.6, 6)[:, None, None] * r[:, None] * RAYS
-        dark = float(np.median(_at(light, spots)))
-        good = gain.mean() + BIG[0] * min(float(np.median(r)) / (BIG[1] * size), 1) - 0.2 * max(0.0, dark - low) / max(high - low, 1.0)
-        tries.append((good, c, r, sharp, gain))
-    depth = nd.distance_transform_edt(whole)
-    out, need = [], ALONE[2] if beast else ALONE[0] + ALONE[1] / size
-    for good, c, r, sharp, gain in sorted(tries, key=lambda t: -t[0])[:TRIES]:
-        q = c + calmed(r, gain, "pupil", size)[:, None] * RAYS
-        use, solid = _at(lit, c + r[:, None] * RAYS, 0) < 0.5, _area(q) / ConvexHull(q).volume
-        clear = (sharp > 0.4 * usual) & (beast | (_at(depth, c + r[:, None] * RAYS) > CLEAR_RIM * size))   # 瞳の縁のすぐ内側は、瞳の縁のぼけ
-        sides = [float(clear[use & (way * across > 0.7)].mean()) if (use & (way * across > 0.7)).any() else 1.0 for way in (1, -1)]
-        out.append((good, float(np.median(r)), solid > SOLID and min(sides) > need, q))
-    spots = np.argwhere(whole & ~hidden) - middle
-    column = spots[np.abs(spots @ np.array([-down[1], down[0]])) < 0.15 * size] @ down
-    c = middle + down * ((float(np.percentile(column, 3)) if len(column) else -size) + 0.08 * size)   # まぶたの線のすぐ下の真ん中から、下だけを見る
-    base = radii(whole, c)
-    r, sharp, gain = ring(light, c, base, UNDER[:2], side, 1, under, usual=usual)
-    q = c + calmed(r, np.maximum(gain, 0.05) * (face > 0.05), "under", size)[:, None] * RAYS
-    off = (face <= 0.05) | (_at(whole, q) < 0.5) | (_at(hidden, q, 0) > 0.5) | (_at(depth, q) < CLEAR_RIM * size)
-    on = np.flatnonzero(~off)
-    if len(on) < 5 or np.mean(sharp[on] > 0.4 * usual) < ROUNDED[0]:
-        return out, None
-    x, v = (q - c)[on] @ np.array([-down[1], down[0]]), (q - c)[on] @ down
-    order, middling = np.argsort(x), np.abs(x - x.mean()) < 0.2 * np.ptp(x)
-    ends = v[order][[0, 1, 2, -3, -2, -1]].mean()
-    return out, (q, off) if np.median(v[middling]) - ends > ROUNDED[1] * np.ptp(x) else None   # まっすぐな境は、まぶたの影
+        r, _sharp, gain = ring(light, c, radii(whole, c), PUPIL, side, 1, free, usual=usual)
+        at = c + r[:, None] * RAYS
+        spots = c + np.linspace(0, 0.8, 7)[:, None, None] * r[:, None] * RAYS
+        dark = _at(light, spots)[(_at(lit, spots, 0) < 0.5) & (_at(hidden, spots, 0) < 0.5)]
+        open_ = _at(lit, at, 0) < 0.5
+        if len(dark) < 20 or open_.mean() < 0.3:
+            continue
+        calm = calmed(r, np.maximum(gain, 0), "pupil", size)[:, None]
+        q = c + calm * RAYS   # 縁が見えるかは、引く線の上で測る。まっすぐな影の境をたどった輪は、丸くすると境から外れる
+        out_, in_ = q + 2 * side * RAYS, q - 2 * side * RAYS
+        clear = (_at(light, out_) - _at(light, in_) > 0.5 * usual) & (_at(plain, out_) > 0.5) & (_at(plain, in_) > 0.5)
+        wide, share = math.sqrt(_area(q) / math.pi) / size, float(clear[open_].mean())
+        good = gain.mean() + SHOWN * share + BIG[0] * min(wide, large) / BIG[1] - DEEP * max(0.0, float(np.percentile(dark, 60)) - low) / max(high - low, 1.0) - 6 * max(0.0, SOLID - _area(q) / ConvexHull(q).volume)
+        out.append((good, wide, off, share, q))
+    return sorted(out, key=lambda t: -t[0])[:TRIES]
 
 
-def lines(view, ink, eye, gap, beast=False):
-    """瞳の外の縁と光を引く道 [(道, 太さ)] と、瞳孔の読み ([(良さ, 半径, 独りで見えているか, 閉じた縁の道)], 下の縁の道)。
-    ink は黒く塗ると決めた所、eye は `trim` の瞳の読み"""
+def _area(q):
+    return 0.5 * abs(float((q[:, 1] * np.roll(q[:, 0], -1) - np.roll(q[:, 1], -1) * q[:, 0]).sum()))
+
+
+def lines(view, ink, eye, gap, black=False):
+    """(瞳の縁と光を引く道 [(道, 太さ)], 瞳孔の読み（`pupils` の、道を引く形にした物）, 黒く塗る瞳の形)。
+    ink は黒く塗ると決めた所、eye は `trim` の瞳の読み、black は瞳の全体が黒いか"""
     from scipy import ndimage as nd
     whole, q, rough, line, low = eye
     rows = np.arange(whole.shape[0])[:, None]
     wide, thin = (float(np.clip(share * gap, *most)) for share, most in PENS)
     hidden = ink | (rows < low)   # まぶたの線より上に、瞳は無い
+    inside = whole & ~ink & (rows >= line)
+    if black:
+        body = whole & (rows >= line)
+        pale = np.zeros(whole.shape, bool)
+        for p, _one in shines(view["lab"], whole, inside & (nd.distance_transform_edt(whole) > RIND * gap), gap, True):
+            pale |= inside_of(p, whole.shape)
+        return [], [], body & ~(pale & (nd.distance_transform_edt(whole) > RIND * gap))
     lit, ways = np.zeros(whole.shape, bool), []
-    for p, one in shines(view["lab"], whole, whole & ~ink & (rows >= line), gap):
+    for p, one in shines(view["lab"], whole, inside, gap):
         ways += [(s, thin) for s in shown(p, ink, gap, least=0.02)]
         lit |= one
     drawn = nd.distance_transform_edt(~(hidden | lit)) < APART * gap
     ways += [(p, wide) for p in shown(q, drawn, gap, also=_at(drawn, rough) > 0.5, onto=ink | lit)]   # 縁にかかった光の所は、光の線が縁を兼ねる
-    slope = np.array([np.diff(view["v"], axis=0).mean(), np.diff(view["v"], axis=1).mean()])
-    got = pupils(view["lab"][..., 0], eye, hidden, nd.binary_dilation(lit, iterations=max(1, int(SIDE * gap))), slope / np.hypot(*slope), beast)
-    if got is None:
-        return ways, ([], [])
-    tries, under = got
     taken = hidden | (nd.distance_transform_edt(whole) < APART * gap) | lit
-    near = taken | (nd.distance_transform_edt(whole) < CLEAR_RIM * math.sqrt(whole.sum() / math.pi))
-    return ways, ([(*read, [(s, thin) for s in shown(p, taken, gap)]) for *read, p in tries],
-                  [(s, thin) for s in shown(under[0], near, gap, also=under[1], onto=~whole | hidden)] if under else [])
+    reads = pupils(view["lab"][..., 0], eye, hidden, nd.binary_dilation(lit, iterations=max(1, int(SIDE * gap))))
+    return ways, [(*read, [(s, wide) for s in shown(p, taken, gap)]) for *read, p in reads], np.zeros(whole.shape, bool)
 
 
-def pupil_ways(reads, beast=False):
-    """目ごとの瞳孔の読み（`lines`）から、引く道を目ごとに。どの目でも独りで見えていれば、両目の大きさがそろう組の閉じた線に、
-    そうでなければ、上の影とつながった瞳孔の丸い下の縁が、どの目でも見えているときだけそれを引く。
-    どちらでもなければ引かず、瞳の縁と光に任せる。片方ずつ決めると、左右で違う目に見えた"""
-    alone = [[t for t in tries if t[2]] for tries, _under in reads]
-    if not all(a and (beast or a[0] is tries[0]) for a, (tries, _under) in zip(alone, reads)):   # 一番はっきりした読みが影とつながっていれば、ほかの読みは色むら
-        return [under if all(u for _tries, u in reads) else [] for _tries, under in reads]
-    first = max(alone, key=lambda a: a[0][0] if a else 0) if alone else []
-    best = max(first, key=lambda t: t[0] + sum(max(o[0] - EVEN * abs(math.log(o[1] / t[1])) for o in a) for a in alone if a is not first), default=None)
-    return [(best if a is first else max(a, key=lambda o: o[0] - EVEN * abs(math.log(o[1] / best[1]))))[3] for a in alone]
+def pupil_ways(reads):
+    """目ごとの瞳孔の読みから、引く道を目ごとに。両目の大きさと位置がそろう組を選び、縁が見えていなければどちらにも引かない。
+    片方ずつ決めると、左右で違う目に見えた"""
+    if not reads or not all(reads):
+        return [[] for _read in reads]
+    best = max(itertools.product(*reads), key=lambda some: sum(t[0] for t in some) - sum(
+        EVEN * abs(math.log(a[1] / b[1])) + ASIDE * float(np.hypot(*(a[2] - b[2]))) for a, b in itertools.combinations(some, 2)))
+    return [t[4] if min(o[3] for o in best) > CLEAR else [] for t in best]

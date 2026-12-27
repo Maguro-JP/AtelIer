@@ -411,6 +411,39 @@ class FinishedLines(unittest.TestCase):
         sides = [q[:, 1].mean() < 200 for q, _w in rings]
         self.assertEqual((sides.count(True), sides.count(False)), (1, 1))   # 片目だけに瞳孔を引かない
 
+    def test_an_iris_as_black_as_the_lid_is_filled_and_keeps_its_light(self):
+        y, x = np.mgrid[:480, :800]
+        for tone in (14, 110):   # まぶたの線と同じくらい黒い瞳と、灰色の瞳
+            light = np.full((480, 800), 235.0)
+            for cx in (260, 540):
+                light[np.hypot(y - 240, x - cx) < 44] = tone
+                light[np.hypot(y - 226, x - cx + 12) < 9] = 250
+                light[(np.abs(y - 196) < 9) & (np.abs(x - cx) < 70)] = 8
+            picture = Image.fromarray(np.uint8(np.repeat(light[..., None], 3, 2)))
+            shape = eye_shape.read(picture, 4, {"right_eye": (65, 60), "left_eye": (135, 60)})[0]
+            for cx in (260, 540):
+                self.assertEqual(bool(shape[240:270, cx - 15:cx + 15].mean() > 0.9), tone == 14)
+                self.assertFalse(shape[223:229, cx - 15:cx - 9].any())   # 光は白く残す
+
+    def test_a_blot_beyond_a_thin_neck_is_not_a_lash(self):
+        y, x = np.mgrid[:100, :200]
+        lid = (np.abs(y - 50) < 9 - (x - 60) / 14) & (x > 60) & (x < 150)   # 目尻へ細くなるまつ毛
+        blot = np.hypot(y - 50, x - 165) < 16
+        got = eye_shape._tapered(lid | blot, lid & (x < 90))
+        self.assertGreater(got[lid & (x < 140)].mean(), 0.95)
+        self.assertEqual(int(got[:, 155:].sum()), 0)
+
+    def test_the_edge_of_a_body_goes_on_past_a_brighter_light_beside_it(self):
+        from scipy import ndimage as nd
+        y, x = np.mgrid[:300, :300]
+        a = np.where((np.hypot(y - 300, x - 0) < 220)[..., None], (70.0, 60, 40), (150, 165, 90))
+        a[(np.hypot(y - 128, x - 172) < 24) & (np.hypot(y - 300, x) > 224)] = (255, 255, 200)   # 縁のすぐ外の、ぼけた光の玉
+        picture = Image.fromarray(np.uint8(nd.gaussian_filter(a, (2.5, 2.5, 0))))
+        got = [p / 4 for p, _b in line_borders.with_borders([], picture.resize((1200, 1200), 3))]
+        along = [q[np.abs(np.hypot(q[:, 0] - 300, q[:, 1]) - 220) < 6] for q in got]
+        turn = np.concatenate([np.arctan2(300 - q[:, 0], q[:, 1]) for q in along])
+        self.assertLess(np.diff(np.sort(turn)).max() * 220, 10)   # 輪郭のどこにも大きな抜けが無い
+
     def test_black_hair_touching_the_corner_of_an_eye_is_not_part_of_the_eye(self):
         y, x = np.mgrid[:240, :400]
         light = np.full((240, 400), 235.0)

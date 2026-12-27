@@ -32,6 +32,7 @@ FINE = 260            # 瞳を探すときの、2 つの目の間の画素の数
 BEAST = 0.17          # 体の点の無い絵で、瞳の半径から目のまわりの広さを決める割合（2 つの目の間の倍）
 FUR = 18.0            # 毛のある目の、縁取りとみる明るさの上限
 HAIR = (0.65, 0.04)   # つながった黒を髪とみて切る所。目までの道のりの、目のまわりの外までの道のりに対する倍と、それを 1 増やす、まぶたの線の上への高さ
+SWELL = 2.5           # 首の先でまた太くなったとみる、首の太さに対する倍
 SPECK = 7.0           # 飛び地とみる大きさの下限（4 倍の絵の画素）
 EVEN = 0.004          # 黒く塗る形の縁をならす幅
 LID_ROOM = 0.1        # 瞳のまわりで、まぶたの線とまつ毛があるとみる幅
@@ -62,21 +63,32 @@ def read(big, z, points):
         views[0]["floor"] = views[1]["floor"] = (views[0]["floor"] + views[1]["floor"]) / 2
     for v in views:
         v["ink"] = _black(v, gap)
-    return (shape, *_drawn([_paint(shape, v, iris, gap) for v, iris in zip(views, _irises(views, gap))]))
+    return (shape, *_paint(shape, [(v, iris, gap) for v, iris in zip(views, _irises(views, gap))]))
 
 
-def _drawn(eyes, beast=False):
-    """目ごとの (左上, 瞳の形, 縁と光の道, 瞳孔の読み) から、瞳の形の列と、引く道の列"""
-    from atelier.dev.pro_flow import eye_lines
-    eyes = [e for e in eyes if e[1] is not None]
-    pupils = eye_lines.pupil_ways([pupil for *_other, pupil in eyes], beast)
-    return ([(at, iris) for at, iris, *_rest in eyes],
-            [(q + at, wide) for (at, _iris, ways, _pupil), more in zip(eyes, pupils) for q, wide in ways + more])
-
-
-def _paint(shape, view, iris, gap, least=None):
-    """1 つの目の黒く塗る所を shape へ足し、(左上, 瞳の形, 縁と光の道, 瞳孔の読み) を返す。
+def _paint(shape, eyes, least=None):
+    """目 [(見た所, 瞳の形, 2 つの目の間)] の黒く塗る所を shape へ足し、瞳の形の列と、引く道の列を返す。
     least を渡すと、その明るさより暗い所だけを黒とみる（毛の縞を縁取りに数えないため）"""
+    from atelier.dev.pro_flow import eye_lines
+    inked = [(v, *_ink(v, iris, gap, least), gap) for v, iris, gap in eyes]
+    share = [eye_lines.is_black(v, ink, eye) for v, ink, eye, _gap in inked if eye]
+    black = bool(share) and float(np.mean(share)) > eye_lines.BLACK_EYE   # 片方ずつ決めると、左右で違う描き方になる
+    blobs, rings, reads = [], [], []
+    for v, ink, eye, gap in inked:
+        y0, x0 = v["at"]
+        here = shape[y0:y0 + ink.shape[0], x0:x0 + ink.shape[1]]
+        here |= ink
+        if eye:
+            ways, pupil, body = eye_lines.lines(v, ink, eye, gap, black)
+            here |= body
+            blobs.append(((y0, x0), eye[0]))
+            rings.append(ways)
+            reads.append(pupil)
+    return blobs, [(q + at, wide) for (at, _iris), ways, more in zip(blobs, rings, eye_lines.pupil_ways(reads)) for q, wide in ways + more]
+
+
+def _ink(view, iris, gap, least):
+    """1 つの目の、黒く塗るまつ毛とまぶたの線（真偽の配列）と、瞳の読み（`eye_lines.trim`。読めなければ None）"""
     from scipy import ndimage as nd
     from atelier.dev.pro_flow import eye_lines
     ink, seeds, eye = view["dark"], np.hypot(view["u"], view["v"]) < 0.12, None
@@ -93,11 +105,7 @@ def _paint(shape, view, iris, gap, least=None):
         cols = np.flatnonzero(eye[-1])
         high = np.maximum(np.interp(np.arange(ink.shape[1]), cols, eye[-2][cols])[None] - np.arange(len(ink))[:, None], 0) / gap
     ink = _of_eye(ink, seeds, HAIR[0] + high / HAIR[1], view, gap, least is None)
-    ink = _no_specks(nd.gaussian_filter(ink.astype(np.float32), EVEN * gap) > 0.5, gap)
-    ways, pupil = eye_lines.lines(view, ink, eye, gap, least is not None) if eye else ([], ([], []))
-    y0, x0 = view["at"]
-    shape[y0:y0 + ink.shape[0], x0:x0 + ink.shape[1]] |= ink
-    return (y0, x0), eye[0] if eye else None, ways, pupil
+    return _no_specks(nd.gaussian_filter(ink.astype(np.float32), EVEN * gap) > 0.5, gap), eye
 
 
 def read_beasts(big, z):
@@ -115,8 +123,9 @@ def read_beasts(big, z):
         inside = (rows + y - y0 >= 0) & (rows + y - y0 < whole.shape[0]) & (cols + x - x0 >= 0) & (cols + x - x0 < whole.shape[1])
         whole[rows[inside] + y - y0, cols[inside] + x - x0] = True
         v["ink"] = _black(v, gap)
-        eyes.append(_paint(shape, v, whole, gap, FUR))
-    return (shape if eyes else black_dots(big, z), *_drawn(eyes, True))
+        eyes.append((v, whole, gap))
+    blobs, rings = _paint(shape, eyes, FUR)
+    return shape if eyes else black_dots(big, z), blobs, rings
 
 
 def _view(big, middle, along, down, gap):
@@ -184,9 +193,27 @@ def _of_eye(dark, seeds, pull, view, gap, lone=True):
         return MCP_Geometric(np.where(coarse, 1.0, -1.0)).find_costs(at)[0] if len(at) else np.full(coarse.shape, np.inf)
     from_eye = far(seeds[::k, ::k])
     got = np.isfinite(from_eye) & (from_eye < REACH * gap / k) & (pull[::k, ::k] * from_eye <= far(~view["inside"][::k, ::k]))
+    if lone:
+        got = _tapered(got, seeds[::k, ::k])
     marks, _n = nd.label(got, np.ones((3, 3)))
     got &= np.isin(marks, np.unique(marks[seeds[::k, ::k] & got]))   # 切り離したあとの離れ島を残さない
     return np.repeat(np.repeat(got, k, 0), k, 1)[:dark.shape[0], :dark.shape[1]] & dark | alone
+
+
+def _tapered(shape, seeds):
+    """まつ毛は先へ行くほど細くなる。細い首の先でまた太くなる黒は、目尻に触れた髪や影なので、首から先を外す"""
+    from scipy import ndimage as nd
+    deep = nd.distance_transform_edt(shape)
+    for neck in np.arange(1.0, deep.max() / SWELL, 0.5):
+        marks, n = nd.label(deep > neck)
+        most = nd.maximum(deep, marks, np.arange(n + 1))
+        most[np.unique(marks[seeds])] = 0
+        lump = most[marks] > SWELL * neck
+        if lump.any():
+            near = nd.distance_transform_edt(~lump) - neck < nd.distance_transform_edt(~((marks > 0) & ~lump))
+            shape = shape & ~(near & (nd.distance_transform_edt(~lump) < 2 * neck + 2))
+            deep = np.where(shape, deep, 0)
+    return shape
 
 
 def _no_specks(ink, gap):
@@ -380,7 +407,7 @@ def black_dots(big, z):
     sure, loose = [], []
     for dark in DOT_DARK:   # 濃い茶の目は、黒い目の境では読めない
         for d in _dots(light, dark) + _dots(nd.grey_dilation(light, 3), dark):   # 細い明るい縁だけで、まわりの黒と分かれる目もある
-            if d["round"] >= 0.72 and d["shine"] >= 4 and d["alone"] >= 0.65 and d["whole"] >= 0.4 and not any(_same(d, e) for e in sure):
+            if d["round"] >= 0.72 and d["shine"] >= 4 and d["alone"] >= 0.7 and d["whole"] >= 0.4 and not any(_same(d, e) for e in sure):
                 sure.append(d)
         loose += [d for d in _dots(light, dark, True) if d["glint"] and d["round"] >= 0.45 and d["alone"] >= 0.7 and d["whole"] >= 0.4]
     tiny = [d for d in loose if d["dark"] == DOT_DARK[0] and 3.2 * d["r"] ** 2 < 0.0008 * light.size]

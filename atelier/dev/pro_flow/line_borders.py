@@ -14,6 +14,7 @@ STEP_SOFT = 2.0       # 物の境を測るときのぼかし（元の絵の画�
 STEP_SEEN = (0.9, 2.0)   # 物の境とみる色の段の傾き（Lab／画素）。濃い方がどこかにあり、薄い方まで続く所
 FOLD = 0.25           # 折り返している道とみる、弦からのふくらみ（長さの倍）
 SHARP, FULL_STEP = 28.0, 35.0   # 物の縁とみる、すぐ脇の色の違いと、ぼやけた縁の両脇の色の違い（Lab）
+BEATEN = 44.0         # 物の縁の途中の抜けを、つないでよい長さ（元の絵の画素）
 STEP_CLEAR = 4.5      # もう線のある所とみる距離（元の絵の画素）
 
 
@@ -138,13 +139,18 @@ def with_borders(paths, picture, person=False, face=None):
     wide = broad_plain(lab).astype(np.float32) if person else np.ones((h, w), np.float32)   # 人物の無い絵は、物が大きく映るので見分けない
     skin = skin_share(picture) if person else np.zeros((h, w), np.float32)
     have = cKDTree((np.concatenate([p for p, _b in paths]) + 0.5) / 4 - 0.5) if paths else None
-    added, fine = [], line_support.softened(lab)   # 人物の外の輪郭は `figure_edge.with_rim` が引く
+    added, outer, fine = [], [], line_support.softened(lab)   # 人物の外の輪郭は `figure_edge.with_rim` が引く
     for q in _step_lines(lab):
         clear = (q > 2).all(1) & (q < (h - 3, w - 3)).all(1)
         if have is not None:
             clear &= have.query(q)[0] > STEP_CLEAR
-        added += [part for s, e in spans(steady(clear, 2)) for part in _unfold(q[s:e])
-                  if length_of(part) > 28 and (_is_border(part, soft, wide, skin) or not person and _is_outline(part, fine))]
+        for part in (part for s, e in spans(steady(clear, 2)) for part in _unfold(q[s:e]) if length_of(part) > 28):
+            if not person and _is_outline(part, fine):
+                outer.append(part)
+            elif _is_border(part, soft, wide, skin):
+                added.append(part)
+    # 物の縁は、すぐ外のもっと急な縁（ぼけた光の玉など）に負けて途中が抜けるので、同じ色の変わり方が続く所をつなぐ
+    added += bridge(outer, np.zeros((h, w), np.float32), BEATEN, 0.0, check=line_support.same_line(fine, 1))
     if not added:
         return paths
     usual = np.median(np.concatenate([b for _p, b in paths]), 0) if paths else np.array([0.6, 5.0])
