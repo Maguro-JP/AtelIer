@@ -386,6 +386,24 @@ class PhoneMixin:
     def _phone_extra(self) -> dict:
         """スマホに見せる窓の様子。描き方の一覧と今の描き方、頼んだ言葉の履歴、元に戻す・やり直すができるか、進みの割合"""
         out: dict = {"ways": self._phone_ways()}
+        # 接続先は PC。取得できた実測値だけを返し、取得不能な項目は省略する（推定値で埋めない）。
+        import os
+        import platform
+        import sys
+        info = {
+            "os": f"{platform.system()} {platform.release()}".strip(),
+            "architecture": platform.machine() or None,
+            "cpu": platform.processor() or None,
+            "cpu_count": os.cpu_count(),
+            "python": platform.python_version(),
+        }
+        try:
+            import psutil
+            mem = psutil.virtual_memory()
+            info["memory"] = f"{mem.available / (1024 ** 3):.1f} / {mem.total / (1024 ** 3):.1f} GB 空き / 合計"
+        except Exception:  # noqa: BLE001 - optional telemetry must not break Remote
+            info["memory"] = None
+        out["system_info"] = info
         pick = getattr(self, "way_pick", None)
         out["way"] = str(pick.currentData()) if pick is not None else ""
         # PC の書く欄の下のボタンと同じ並び（描くワードに登録した言葉、直近の言葉の順）
