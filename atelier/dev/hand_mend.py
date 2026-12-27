@@ -231,6 +231,39 @@ def broken(hand: Hand) -> str:
     return ""
 
 
+DOUBT_WHY = "正しい手と確かめられない"
+COVERED = 0.12    # 手のまわりのうち、髪と顔の割合。これより多い手は、髪に触れているとみる（私の推測）
+
+
+def doubtful(hand: Hand) -> str:
+    """崩れとは言い切れないが、正しいとも確かめられない手なら、その理由。元の絵にあることは、正しい証しにしない。
+    検品の指摘があって、見た目の点が、描き直した手に求める点（SOUND）に届かない手（印付きの手では、正しい 166 のうち 2、崩れた 116 のうち 9）"""
+    fingers = hand.measure.get("fingers") or {}
+    if broken(hand) or fingers.get("count") == 4 or hand.score is None or not hand.painted or not hand.bad or hand.score >= SOUND:
+        return ""
+    return "" if any(b.startswith("読めない") for b in hand.bad) else DOUBT_WHY
+
+
+def covered(base, hand: Hand, hands: list[Hand], labels, things=()) -> str:
+    """指が何かに隠れているなら、その物。隠れた指は、正しくても数えられず見た目の点も低いので、崩れと決めない"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.dev import hand_shape
+    if things:
+        return "持っている物"
+    x0, y0, x1, y1 = hand.box
+    for h in hands:      # 重ねた手。枠の重なりだけでは、並んだ手も入るので、関節の点で見る
+        if h is not hand and sum(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in h.points) >= 5 and steady(hand, [hand, h]):
+            return "もう片方の手"
+    if labels is None:
+        return ""
+    mine = hand_shape.hand(base, hand.points, labels)[0]
+    palm = float(np.linalg.norm(np.asarray(hand.points[9][:2], float) - np.asarray(hand.points[0][:2], float)))
+    ring = ndimage.distance_transform_edt(~mine) <= 0.25 * palm
+    ring &= ~mine
+    return "髪か顔" if ring.any() and np.isin(np.asarray(labels)[ring], (2, 11)).mean() > COVERED else ""
+
+
 def steady(hand: Hand, hands: list[Hand]) -> bool:
     """1 つの手を 1 通りに読めているか。離れて見た囲みと寄って見た囲みで別々に読まれた手は、関節も点も当てにならないので、崩れと決めない"""
     import math
@@ -291,24 +324,31 @@ def words_for(hand: Hand) -> str:
     return "open" if p[[8, 12, 16], 1].mean() < p[0, 1] - 0.3 * abs(p[9] - p[0]).max() else "lowered"
 
 
-# 下ろした手は、曲げた指を見た目の点と指の数えで測れない。下描きの形に沿って描けたかを直に見る
-COVER = 0.85      # 下描きの手の中が、肌の色である割合の下限（私の推測）
-RIM = 0.4         # 手の縁に残った明るい縁取りの割合の上限（戻せた手は 0.21〜0.25、残った手は 0.6）
+COVER = 0.85      # 描いた手の形の中が、肌の色である割合の下限（私の推測）
+
+BARE = 12         # 袖口に残った肌か隙間の画素の数の下限（つながった袖口は 7 まで、ずれた袖口は 20 から）
 
 
-def better_rough(before: Hand, after: Hand | None, shape: dict, tear: float = 0.0, rim: float = 0.0) -> str:
-    """下描きの上から描いた手を使ってよければ空の文字。だめなら理由"""
+def flaws_of(image, done, fan: bool) -> list[str]:
+    """計算で描いた手（hand_rough.Rough か hand_fan.Fan）の、出来上がりの絵に残っている崩れ。無ければ空。
+    曲げた手は、見た目の点と指の数えでは測れないので、形の分かっている所を直に見る"""
+    import numpy as np
+    from atelier.dev import hand_inspect, hand_rough
+    if fan:
+        p = done.points
+        out = hand_inspect.flaws(image, done.whole, done.old, float(np.linalg.norm(p[9] - p[0])), done.ink, done.changed)
+        count = hand_inspect.across(image, p, done.whole)
+        return out + ([] if count == 4 else [f"指が 4 本に見えない（{count} 本）"])
+    out = hand_inspect.flaws(image, done.whole, done.old, done.length, done.ink, done.cuff.down > 2, done.cuff.thick)
+    skin = hand_inspect.bare(image, done.whole, done.cuff)
+    if skin >= BARE:
+        out.append(f"袖口に古い肌か隙間が残った（{skin} 画素）")
+    shape = hand_rough.follows(image, done.put, done.length, done.whole)
     if shape["cover"] < COVER:
-        return f"下描きの手の形に肌が足りない（{shape['cover']}）"
+        out.append(f"手の形に肌が足りない（{shape['cover']}）")
     if sum(n == 3 for n in shape["gaps"]) < 2 or shape["lines"] > 4:
-        return f"指が 4 本に分かれていない（{shape['gaps']}、線 {shape['lines']}）"
-    if tear > TORN:
-        return f"囲みの縁で手か袖が切れている（{tear}）"
-    if rim > RIM:
-        return f"手の縁に、切り絵のような明るい縁取りが残った（{rim}）"
-    if after and None not in (after.score, before.score) and after.score < before.score - 0.5:
-        return f"元の手より見た目の点が低い（{before.score} から {after.score}）"
-    return ""
+        out.append(f"指が 4 本に分かれていない（{shape['gaps']}、線 {shape['lines']}）")
+    return out
 
 
 def arm_of(points: dict, hand: Hand):
@@ -330,7 +370,7 @@ def arm_of(points: dict, hand: Hand):
 
 
 def rough_of(base, big, hand: Hand, hands: list[Hand], points: dict, labels):
-    """下ろした手の下描きを置いた物（hand_rough.Rough）。置けなければ None。大きさは、もう片方の手に合わせる（崩れた手の長さは当てにならない）"""
+    """下ろした手を正しい形で描いた物（hand_rough.Rough）。置けなければ None。大きさは、もう片方の手に合わせる（崩れた手の長さは当てにならない）"""
     import math
     import numpy as np
     from PIL import Image
@@ -341,10 +381,11 @@ def rough_of(base, big, hand: Hand, hands: list[Hand], points: dict, labels):
     own, *others = (math.dist(h.points[9][:2], h.points[0][:2]) for h in [hand] + [h for h in hands if h is not hand and not broken(h)])
     length = 0.95 * float(np.clip(others[0], 0.8 * own, 1.4 * own)) if others else own
     mine, bar = hand_shape.hand(base, hand.points, labels)
+    mine = hand_shape.filled(base, mine, bar, own)
 
     def grown(m):
         return np.asarray(Image.fromarray(m).resize(big.size, Image.Resampling.NEAREST))
-    cloth = None if labels is None else grown(np.where(np.isin(np.asarray(labels), (0, 14, 15)), 0, np.asarray(labels)).astype(np.uint8))
+    cloth = None if labels is None else grown(~np.isin(np.asarray(labels), (0, 14, 15)))
     return hand_rough.lay(big, grown(mine), arm[0], length * big.width / base.width, arm[1], cloth, grown(hand_shape._left_out(base, mine, bar, hand_shape.ROOM * own)))
 
 
@@ -362,92 +403,112 @@ def unseen(points: dict, hands: list[Hand]) -> list[str]:
     return out
 
 
-def left(rows: list[dict], missing=()) -> list[str]:
+SIDES = {"left": "左", "right": "右"}
+
+
+def left(rows: list[dict]) -> list[str]:
     """直せずに残った崩れ。人が見て決められるように、手の番号と理由で返す"""
-    side = {"left": "左", "right": "右"}
-    return [f"{r['hand']} 番の手: {r['why']}" for r in rows if r["why"] and not r["fixed"]] + [f"{side[v]}腕の先に、手と読める形が見つからない" for v in missing]
+    return [f"{r['hand']} 番の手: {r['why']}" + "".join(f"。{v}" for v in r.get("flaws", ())) for r in rows if r["why"] and not r["fixed"]]
 
 
-# 1 つの手に試す順。良いと言えた所で止める。強さ・種の足し
+def unread(rows: list[dict], missing=()) -> list[str]:
+    """正しいとも崩れとも確かめられなかった所。隠れた手は崩れではないが、正しい手とも数えない"""
+    return [f"{r['hand']} 番の手: {r['unread']}" for r in rows if r.get("unread")] + [f"{SIDES[v]}腕の先に、手と読める形が見つからない（隠れているかもしれない）" for v in missing]
+
+
+# 計算で描けない手（物に触れない、手首の曲がった手など）を、模型で描き直すときに試す順。良いと言えた所で止める。強さ・種の足し
 # 0.75 より上は、元の手の向きと大きさを離れて崩れやすかった
 TRIES = ((0.6, 0), (0.6, 1), (0.5, 2), (0.75, 3))
-ROUGH_TRIES = ((0.6, 0), (0.6, 1), (0.65, 2), (0.45, 3))      # 下描きの上から描くとき。陰影のある絵は、0.5 では平らな下描きのまま縁に明るい縁取りが付いた。平らな塗りの絵は、弱い方が形を保つ
 
 
-def paint(big, grid, mine, strength: float, words: str, seed: int, draw, start=None):
-    """囲みの中を 1 回描いた絵と、手の変わった所だけを載せた絵。start は土台（無ければ広げた絵）"""
+def paint(big, grid, mine, strength: float, words: str, seed: int, draw):
+    """囲みの中を 1 回描いた絵と、手の変わった所だけを載せた絵"""
     from atelier.dev import base_quality as bq
-    big = start or big      # 下描きのときは、古い手を消した絵を元にする。古い手の跡まで手とみなすと、そこの地の色のずれが残った
     raw = bq.inside(draw(words, seed, big, grid * strength), big, grid * strength)
     return raw, only_hand(raw, big, grid * strength, mine)
 
 
-def finish(made, big, hand: Hand, after: Hand | None, rough, labels, k: float):
-    """描き直した手の色と縁の線を、元の手に合わせた絵と、輪郭の外に残った明るい縁取りの割合。手と読めなければ、そのまま"""
+def finish(made, big, hand: Hand, after: Hand | None, labels, k: float):
+    """模型が描き直した手の色と縁の線を、元の手に合わせた絵。手と読めなければ、そのまま"""
     import numpy as np
     from PIL import Image
-    from atelier.dev import hand_finish, hand_rough, hand_shape
+    from atelier.dev import hand_finish, hand_shape
+    if after is None:
+        return made
     if labels is not None:
         labels = np.asarray(Image.fromarray(np.asarray(labels)).resize(big.size, Image.Resampling.NEAREST))
     old = np.array(hand.points, float)
     old[:, :2] *= k
-    was = hand_shape.hand(big, old, labels)[0]
-    if rough:
-        now, made, rim = hand_rough.drawn(made, rough)
-        return hand_finish.tidy(made, big, now, was, rough.joints()), rim
-    if after is None:
-        return made, 0.0
-    return hand_finish.tidy(made, big, hand_shape.hand(made, after.points, labels)[0], was, after.points), 0.0
+    return hand_finish.tidy(made, big, hand_shape.hand(made, after.points, labels)[0], hand_shape.hand(big, old, labels)[0], after.points)
+
+
+def formed(base, big, hand: Hand, hands: list[Hand], points: dict, labels):
+    """正しい形を計算で描いた手（hand_rough.Rough か hand_fan.Fan）。形の決められない向きの手なら None"""
+    import numpy as np
+    from PIL import Image
+    from atelier.dev import hand_fan, hand_shape
+    if words_for(hand) == "lowered":
+        return rough_of(base, big, hand, hands, points, labels)
+    if broken(hand) not in (MELTED_WHY, MISSING_WHY):      # 開いた手と読めた物だけ。曲げた手に扇の指を付けない
+        return None
+    mine, bar = (np.asarray(Image.fromarray(m).resize(big.size, Image.Resampling.NEAREST)) for m in hand_shape.hand(base, hand.points, labels))
+    p = np.array(hand.points, float)[:, :2] * big.width / base.width
+    return hand_fan.start(big, p, mine, bar)
 
 
 def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 5400.0):
     """崩れた手だけを描き直した大きい絵と、手ごとの記録。draw(言葉, 種, 絵, 囲み) は描いた絵を返す。
+    note(番号, 回, 描いた絵, 記録, 変えた所) は、途中の絵を残す口。
 
-    描き直しは、元の手より良いと言えるときだけ使う。言えなければ元の手のまま残し、残った崩れとして返す"""
+    下ろした手と開いた手は、正しい形を計算で描く。ほかの向きの手だけを、模型で描き直す。
+    どちらも、検品（hand_inspect・better）に通った絵だけを使い、通らなければ残った崩れとして返す"""
     import math
     import time
-    from atelier.dev import hand_fan, hand_rough
+    from atelier.dev import hand_fan
     k, rows, began, hands = big.width / base.width, [], time.monotonic(), look(base)
     labels = points = None
     for number, hand in enumerate(hands):
-        why = broken(hand) if steady(hand, hands) else ""
-        row = {"hand": number, **hand.told(), "why": why, "tries": [], "fixed": False}
+        why = (broken(hand) or doubtful(hand)) if steady(hand, hands) else ""
+        row = {"hand": number, **hand.told(), "why": why, "tries": [], "fixed": False, "unread": ""}
         rows.append(row)
         if not why:
+            if not steady(hand, hands):
+                row["unread"] = "2 通りに読まれて、正しいか確かめられない"
+            elif any(b.startswith("読めない") for b in hand.bad):
+                row["unread"] = "手と読めず、正しいか確かめられない"
+            elif hand.bad and hand.score is None:
+                row["unread"] = "見た目の点が測れず、正しいか確かめられない"
             continue
         if labels is None:
             labels, points = labels_of(base), body_of(base)
-        things, words, rough, begin = held(base, hand), words_for(hand), None, None
-        if words == "lowered" and not things:
-            rough = rough_of(base, big, hand, hands, points, labels)
-        if rough:
-            grid, mine = rough.grid(), rough.whole
-        else:
-            grid, mine = area(base, hand, big.size, labels, things)
-            if why in (MELTED_WHY, MISSING_WHY):
-                grid = spare_palm(grid, hand.points, k)
-            put = hand_fan.start(big, [[v * k for v in p[:2]] for p in hand.points], mine) if why == MISSING_WHY else None
-            if put:
-                begin, mine, fresh = put
-                grid = hand_fan.grid(grid, fresh, k * math.dist(hand.points[9][:2], hand.points[0][:2]))
-        now = same(look(big), hand.grown(k)) or hand
-        for strength, more in ROUGH_TRIES if rough else TRIES:
-            if row["tries"] and time.monotonic() - began > limit:
+        things = held(base, hand)
+        over = "" if why in (MELTED_WHY, MISSING_WHY) and not things else covered(base, hand, hands, labels, things)
+        if over:
+            row.update(why="", unread=f"{over}に重なって指が隠れ、正しいか確かめられない")
+            continue
+        shape = formed(base, big, hand, hands, points, labels)
+        if shape:
+            row["flaws"] = flaws_of(shape.image, shape, isinstance(shape, hand_fan.Fan))
+            changed = shape.changed if isinstance(shape, hand_fan.Fan) else shape.changed()
+            row["tries"].append({"way": "形", "no": "。".join(row["flaws"])})
+            note(number, len(row["tries"]), shape.image, row, changed)
+            if not row["flaws"]:
+                big, row["fixed"] = shape.image, True
+                continue
+        grid, mine = area(base, hand, big.size, labels, things)
+        if why in (MELTED_WHY, MISSING_WHY):
+            grid = spare_palm(grid, hand.points, k)
+        now, words = same(look(big), hand.grown(k)) or hand, words_for(hand)
+        for strength, more in TRIES:
+            if time.monotonic() - began > limit:
                 break
-            raw, made = paint(big, grid, mine, strength, asked(words, prompt), seed + more, draw, rough.image if rough else begin)
-            palm = k * math.dist(hand.points[9][:2], hand.points[0][:2])
-            tear = 0.0 if rough else torn(raw, begin or big, grid, palm)
-            after, shape = same(look(made), hand.grown(k)), None
-            made, rim = finish(made, big, hand, after, rough, labels, k)
-            if rough:
-                tear = torn(made, rough.image, grid, palm)      # 手の外は地に戻してあるので、縁で食い違うのは手が囲みで切れた所
-                shape = hand_rough.follows(made, rough.put, rough.length, rough.whole)
-                no = better_rough(now, after, shape, tear, rim)
-            else:
-                no = better(now, after, tear)
-            row["tries"].append({"strength": strength, "seed": seed + more, "words": words, "rough": bool(rough), "no": no, "torn": tear, "rim": rim,
-                                 "shape": shape, "after": after and after.told()})
-            note(number, len(row["tries"]), made, row, raw, rough)
+            raw, made = paint(big, grid, mine, strength, asked(words, prompt), seed + more, draw)
+            tear = torn(raw, big, grid, k * math.dist(hand.points[9][:2], hand.points[0][:2]))
+            after = same(look(made), hand.grown(k))
+            made = finish(made, big, hand, after, labels, k)
+            no = better(now, after, tear)
+            row["tries"].append({"way": "模型", "strength": strength, "seed": seed + more, "words": words, "no": no, "torn": tear, "after": after and after.told()})
+            note(number, len(row["tries"]), made, row, grid > 0)
             if not no:
                 big, row["fixed"] = made, True
                 break
@@ -459,5 +520,5 @@ def body_of(base) -> dict:
     from atelier.ai import phases
     try:
         return phases.Checks.points(base).get("points") or {}
-    except Exception:   # noqa: BLE001  体が読めなくても、手の描き直しは続ける（下描きだけ使わない）
+    except Exception:   # noqa: BLE001  体が読めなくても、手の描き直しは続ける（下ろした手の形だけ使わない）
         return {}

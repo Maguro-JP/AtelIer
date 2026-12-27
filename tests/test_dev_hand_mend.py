@@ -1,4 +1,5 @@
 """AtelIer Dev の、広げた絵の上で崩れた手だけを直す形（atelier/dev/hand_mend.py・hand_shape.py・hand_rough.py・clean_enlarge.py）"""
+import functools
 import unittest
 from unittest import mock
 
@@ -6,7 +7,7 @@ import numpy as np
 from scipy import ndimage
 from PIL import Image, ImageDraw, ImageFilter
 
-from atelier.dev import clean_enlarge, hand_fan, hand_mend as hm, hand_rough, hand_shape
+from atelier.dev import clean_enlarge, hand_fan, hand_inspect, hand_mend as hm, hand_rough, hand_shape
 
 GOOD = {"cover": {f: 0.97 for f in hm.FINGERS}, "fingers": {"count": 4, "rows": [4, 4, 4, 4, 4], "reason": ""}}
 FIST = {"cover": {f: 0.95 for f in hm.FINGERS}, "fingers": {"count": None, "rows": [0, 1, 1, 0, 0], "reason": "指が 0 本にしか見えない"}}
@@ -59,6 +60,22 @@ class Picking(unittest.TestCase):
         self.assertEqual(hm.broken(hm.Hand([40, 40, 160, 160], bent, three, [], 9.2)), "")
         self.assertEqual(hm.better(was, hm.Hand(was.box, fan, GOOD, [], 6.0)), "")      # 前の点は、比べる相手にしない
         self.assertTrue(hm.better(was, hm.Hand(was.box, fan, FIST, [], 6.0)))           # 4 本と数えられなければ使わない
+
+    def test_hidden_fingers_are_not_called_broken_and_doubt_is_not_called_sound(self):
+        """髪に触れる手・重ねた手・物を持つ手は、指が隠れるだけ。隠れていない怪しい手は、直す側で見る"""
+        im = Image.new("RGB", (200, 200), (120, 130, 150))
+        ImageDraw.Draw(im).rounded_rectangle((65, 70, 132, 140), 12, fill=(245, 215, 200))
+        one, labels = hand(BLOB, UNCOUNTED, -1.0), np.zeros((200, 200), np.uint8)
+        self.assertEqual(hm.covered(im, one, [one], labels), "")
+        labels[:, 134:] = 2
+        self.assertEqual(hm.covered(im, one, [one], labels), "髪か顔")
+        self.assertEqual(hm.covered(im, one, [one], None, [(0, 0, 9, 9)]), "持っている物")
+        other = hand(GOOD, [], 6.0, (90, 60, 170, 140))
+        other.points = other.points + (35, 0)
+        self.assertEqual(hm.covered(im, one, [one, other], None), "もう片方の手")
+        self.assertTrue(hm.doubtful(hand(FIST, UNCOUNTED, 2.0)))
+        self.assertEqual(hm.doubtful(hand(FIST, [], 0.5)), "")          # 指摘の無い、曲げた手
+        self.assertEqual(hm.doubtful(hand(FIST, UNCOUNTED, 6.0)), "")
 
     def test_hand_read_in_two_ways_is_not_called_broken(self):
         a, b, c = hand(BLOB, UNCOUNTED, -1.0), hand(BLOB, UNCOUNTED, -2.0, (50, 50, 160, 160)), hand(BLOB, UNCOUNTED, -1.0)
@@ -148,10 +165,25 @@ class Lowered(unittest.TestCase):
         p = np.full((21, 2), 150.0)
         p[:, 1] = np.linspace(140, 220, 21)
         p[0], p[9] = (150, 140), (150, 185)
+        for i, x in ((1, 166), (5, 164), (13, 142), (17, 134)):      # 手のひらの幅
+            p[i:i + 4, 0] = x
         labels = np.zeros((400, 300), np.uint8)
         labels[:130, 110:191] = 4
         points = {"left_wrist": (150, 140), "left_elbow": (150, 20), "left_shoulder": (110, 0), "right_shoulder": (0, 0)}
         return im, hm.Hand([115, 120, 185, 235], p, BLOB, UNCOUNTED, -1.0), points, labels
+
+    @staticmethod
+    @functools.cache
+    def outlined():
+        """縁を線で描いた手の後ろに、戸の線がある絵を直した物。地を作るのに時間がかかるので、1 度だけ描く"""
+        im, broken, points, labels = Lowered().setting()
+        a = np.asarray(im).copy()
+        skin, ground = (a == (245, 215, 200)).all(2), (a == (150, 170, 175)).all(2)
+        a[skin & ~ndimage.binary_erosion(skin, iterations=2)] = (110, 60, 55)
+        ground[:188] = ground[192:] = False
+        a[ground] = (100, 115, 120)
+        im = Image.fromarray(a)
+        return hm.rough_of(im, im.resize((450, 600), Image.Resampling.BICUBIC), broken, [broken], points, labels)
 
     def test_rough_hand_has_four_fingers_and_leaves_the_sleeve(self):
         im, broken, points, labels = self.setting()
@@ -159,50 +191,36 @@ class Lowered(unittest.TestCase):
         got = hm.rough_of(im, big, broken, [broken], points, labels)
         shape = hand_rough.follows(got.image, got.put, got.length, got.whole)
         self.assertEqual((shape["gaps"], shape["lines"]), ([3, 3, 3], 3))
-        self.assertEqual(hm.better_rough(broken, None, shape), "")
-        self.assertTrue(hm.better_rough(broken, None, hand_rough.follows(big, got.put, got.length, got.whole)))      # 元の塊は、手の形と読まない
+        self.assertEqual(hm.flaws_of(got.image, got, False), [])
+        self.assertTrue(hm.flaws_of(big, got, False))      # 元の塊は、手の形と読まない
         a, b = np.asarray(big), np.asarray(got.image)
         self.assertTrue((a[:185] == b[:185]).all())                         # 袖は変えない
-        self.assertEqual(float(got.grid()[:185].max()), 0.0)
+        self.assertTrue((a == b)[~got.changed()].all())                     # 描き変えた所の外は 1 画素も変えない
 
-    def test_bright_rim_outside_the_outline_goes_back_to_the_ground(self):
-        """暗い地の上の手に、輪郭の外の白い縁取りが付いた絵。縁取りだけを地に戻し、手の面と袖は残す"""
-        im, broken, points, labels = self.setting()
-        dark = Image.fromarray(np.where((np.asarray(im) == (150, 170, 175)).all(2)[..., None], np.uint8([70, 80, 90]), np.asarray(im)))
-        got = hm.rough_of(dark, dark.resize((450, 600), Image.Resampling.BICUBIC), broken, [broken], points, labels)
-        free = got.grid() > 0
-        far = ndimage.distance_transform_edt(~got.whole)
-        rim = free & (far > 0) & (far <= 2.5)
-        a = np.asarray(got.image).copy()
-        a[rim] = 250
-        whole, done, left = hand_rough.drawn(Image.fromarray(a), got)
-        low = rim & (np.mgrid[0:600, 0:450][0] > 260)
-        self.assertGreater(np.asarray(done).mean(2)[low].size, 100)
-        self.assertLess(np.asarray(done).mean(2)[low].mean(), 130)
-        self.assertLess(left, hm.RIM)
-        inner = ndimage.binary_erosion(got.whole, iterations=6)
-        self.assertLess(np.abs(np.asarray(done).astype(int) - a)[inner].mean(), 1.0)
-        self.assertGreater(whole[inner].mean(), 0.95)
+    def test_what_is_left_behind_is_reported(self):
+        """消した所の切れ端、途切れた手首の線、腕に合わない大きさは、手の形が正しくても通さない"""
+        got = self.outlined()
+        self.assertTrue(got.ink.lined)
+        self.assertEqual(hm.flaws_of(got.image, got, False), [])
+        free = ndimage.distance_transform_edt(got.old & ~got.whole)
+        y, x = np.unravel_index(free.argmax(), free.shape)
+        spot = got.image.copy()
+        ImageDraw.Draw(spot).ellipse((x - 2, y - 2, x + 2, y + 2), fill=(245, 215, 200))
+        self.assertIn("切れ端", hm.flaws_of(spot, got, False)[0])
+        cut = np.asarray(got.image).copy()
+        yy = np.mgrid[0:600, 0:450][0]
+        gap = (np.abs(got.form.depth) < 4) & (yy > 225) & (yy < 250)      # 手首の両側の線を、肌の色で消す
+        cut[gap] = (245, 215, 200)
+        self.assertTrue(any("途切れ" in v for v in hm.flaws_of(Image.fromarray(cut), got, False)))
+        big = hand_inspect.flaws(got.image, got.whole, got.old, 2.2 * got.cuff.thick, got.ink, got.cuff.down > 2, got.cuff.thick)
+        self.assertTrue(any("大きさ" in v for v in big))
 
-    def test_line_behind_the_old_hand_goes_on_and_shifted_ground_is_not_used(self):
-        """手の後ろの戸の線は、手を消しても続く。模型が塗り替えた地の色は、手の跡の形に残さない"""
-        im, broken, points, labels = self.setting()
-        a = np.asarray(im).copy()
-        ground = (a == (150, 170, 175)).all(2)
-        line = np.zeros(ground.shape, bool)
-        line[188:192] = True
-        a[ground & line] = (100, 115, 120)
-        im = Image.fromarray(a)
-        got = hm.rough_of(im, im.resize((450, 600), Image.Resampling.BICUBIC), broken, [broken], points, labels)
+    def test_line_behind_the_old_hand_goes_on(self):
+        """手の後ろの戸の線は、手を消しても続く"""
+        got = self.outlined()
         back = np.asarray(got.back).astype(int)
         self.assertLess(back[285, 190:260].mean(), back[315, 190:260].mean() - 30)
         self.assertLess(np.abs(back[315, 190:260] - (150, 170, 175)).max(), 6)
-        off = np.asarray(got.image).astype(int)
-        around = (got.grid() > 0) & ~got.whole
-        off[around] += (14, -8, -16)
-        _whole, done, _left = hand_rough.drawn(Image.fromarray(np.uint8(np.clip(off, 0, 255))), got)
-        away = around & (ndimage.distance_transform_edt(~got.whole) > 5)
-        self.assertLess(np.abs(np.asarray(done).astype(int) - np.asarray(got.back))[away].max(), 3)
 
     def test_palm_is_drawn_more_lightly_than_the_fingers(self):
         one = hand(TORN, UNCOUNTED, 4.5)
@@ -220,8 +238,8 @@ class Lowered(unittest.TestCase):
         for a, b in ((p[1], p[4]), (p[5], p[8]), (p[17], p[20]), middle):
             pen.line((*a, *b), fill=skin, width=9)
         mine = np.asarray(im)[..., 0] > 200
-        done, new, fresh = hand_fan.start(im, p, mine)
-        a, was = np.asarray(done), np.asarray(im)
+        fan = hand_fan.start(im, p, mine)
+        a, was = np.asarray(fan.image), np.asarray(im)
 
         def fingers(image, share):
             line = p[5] + (p[8] - p[5]) * share, p[17] + (p[20] - p[17]) * share
@@ -229,8 +247,9 @@ class Lowered(unittest.TestCase):
             top = [image[int(v[1] - 14 * np.sin(np.pi * i / 199)), int(v[0]), 0] > 200 for i, v in enumerate(x)]
             return ndimage.label(top)[1]
         self.assertEqual((fingers(was, 0.7), fingers(a, 0.7)), (3, 4))
-        self.assertTrue((a[~ndimage.binary_dilation(fresh, iterations=6)] == was[~ndimage.binary_dilation(fresh, iterations=6)]).all())
-        self.assertTrue(new[tuple(np.rint(p[7][::-1]).astype(int))])
+        self.assertTrue((a == was)[~fan.changed].all())
+        self.assertTrue((a == was)[:, :66].all() and (a == was)[150:].all())      # 親指と手首は、元の画素のまま
+        self.assertEqual(hm.flaws_of(fan.image, fan, True), [])
 
     def test_gap_between_fingers_is_not_drawn_as_a_line_when_the_hand_has_no_outline(self):
         """線で縁を描かない絵の、指の細い隙間は地の色のまま。線で描く絵では、薄い線を濃くする"""
@@ -259,8 +278,9 @@ class Lowered(unittest.TestCase):
         _im, broken, points, _labels = self.setting()
         self.assertEqual(hm.unseen(points, [broken]), [])
         self.assertEqual(hm.unseen(points, []), ["left"])
-        self.assertEqual(hm.left([{"hand": 0, "why": "形が崩れている", "fixed": True}, {"hand": 1, "why": "手の形が読めない", "fixed": False}], ["left"]),
-                         ["1 番の手: 手の形が読めない", "左腕の先に、手と読める形が見つからない"])
+        rows = [{"hand": 0, "why": "形が崩れている", "fixed": True}, {"hand": 1, "why": "手の形が読めない", "fixed": False}, {"hand": 2, "why": "", "fixed": False, "unread": "隠れている"}]
+        self.assertEqual(hm.left(rows), ["1 番の手: 手の形が読めない"])
+        self.assertEqual([v[:4] for v in hm.unread(rows, ["left"])], ["2 番の", "左腕の先"])      # 隠れた手は、崩れとも正しい手とも数えない
 
 
 class Enlarging(unittest.TestCase):

@@ -3,7 +3,7 @@
   python -m atelier.dev.mend_bench 出力の置き場
   環境変数: BENCH_SUBJECT・BENCH_SEED・BENCH_SIZE・BENCH_STEPS は base_bench と同じ。
             BENCH_BASE（前の回が描いた元の絵。あれば描き直さない）、
-            BENCH_TRIES（手の番号:強さ:種の足し:言葉 を ; でつなぐ。言葉が rough なら下描きの上から描く。あれば、直す手を選ばずにその描き直しだけをする。
+            BENCH_TRIES（手の番号:強さ:種の足し:言葉 を ; でつなぐ。あれば、直す手を選ばずにその描き直しだけをする。
             無ければ、直す手を選び、良くなった手だけを使って最後まで通す）
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pathlib import Path
 def tries(kit, base, big, prompt, seed, asked: str, out: Path) -> int:
     """頼まれた描き直しを 1 つずつ描いて残す。強さや言葉の効き方を見るための物で、良い物を選ぶ形ではない"""
     from PIL import Image
-    from atelier.dev import base_bench, hand_mend, hand_rough
+    from atelier.dev import base_bench, hand_mend
     hands, points = hand_mend.look(base), hand_mend.body_of(base)
     print("HANDS", json.dumps([h.told() for h in hands], ensure_ascii=False), flush=True)
     print("POINTS", json.dumps({a: [round(float(v), 1) for v in p[:2]] for a, p in points.items() if p is not None}), hand_mend.unseen(points, hands), flush=True)
@@ -28,21 +28,13 @@ def tries(kit, base, big, prompt, seed, asked: str, out: Path) -> int:
     for one in asked.split(";"):
         try:
             number, strength, more, words = one.strip().split(":")
-            hand, name, rough = hands[int(number)], one.strip().replace(":", "_"), None
-            if words == "rough":
-                rough = hand_mend.rough_of(base, big, hand, hands, points, labels)
-                if rough is None:
-                    raise ValueError("下描きを置けません")
-                rough.image.save(out / f"rough-{number}.png")
-                grid, mine, words = rough.grid(), rough.whole, "lowered"
-            else:
-                grid, mine = hand_mend.area(base, hand, big.size, labels)
+            hand, name = hands[int(number)], one.strip().replace(":", "_")
+            grid, mine = hand_mend.area(base, hand, big.size, labels)
             with base_bench.Peak() as took:
-                raw, made = hand_mend.paint(big, grid, mine, float(strength), hand_mend.asked(words, prompt), seed + int(more), kit.large, rough and rough.image)
+                raw, made = hand_mend.paint(big, grid, mine, float(strength), hand_mend.asked(words, prompt), seed + int(more), kit.large)
             raw.save(out / f"raw-{name}.png")
             made.save(out / f"try-{name}.png")
-            rows.append({"name": name, "seconds": took.seconds, "peak_gb": round(took.top, 2), "after": [h.told() for h in hand_mend.look(made)],
-                         "shape": rough and hand_rough.follows(made, rough.put, rough.length, rough.whole)})
+            rows.append({"name": name, "seconds": took.seconds, "peak_gb": round(took.top, 2), "after": [h.told() for h in hand_mend.look(made)]})
             print("TRY", json.dumps(rows[-1], ensure_ascii=False), flush=True)
         except Exception:   # noqa: BLE001  1 つが落ちても、残りを描く
             traceback.print_exc()
@@ -69,33 +61,53 @@ def eyes(base, big):
     return done, {"diff": got["diff"], "after": after["diff"], "evened": changed}
 
 
+def iris_area(base, big, got):
+    """瞳の色をそろえるときに、変えてよい所（両目の瞳の楕円）。そろえていなければ空"""
+    import numpy as np
+    from atelier.ai import phases
+    from atelier.dev import iris_shape
+    out = np.zeros((big.height, big.width), bool)
+    if got and got["evened"]:
+        points, k = phases.Checks.points(base)["points"], big.width / base.width
+        for iris in iris_shape.irises(big, *([float(v) * k for v in points[s][:2]] for s in ("left_eye", "right_eye"))):
+            weight, (x0, y0, x1, y1) = iris_shape.cover(big, iris)
+            out[y0:y1, x0:x1] |= weight > 0
+    return out
+
+
 def whole(kit, base, big, prompt, seed, out: Path) -> int:
     """最後まで通す形。崩れた手だけを描き直し、瞳の色をそろえる。直さなかった所は 1 画素も変えない"""
+    import numpy as np
+    from PIL import Image
     from atelier.dev import base_bench, hand_mend
-    marks = {}
+    marks, changed = {}, np.zeros((big.height, big.width), bool)
 
-    def note(number, turn, made, row, raw, rough):
+    def note(number, turn, made, row, where):
         made.save(out / f"hand{number}-try{turn}.png")
-        raw.save(out / f"hand{number}-raw{turn}.png")
-        if rough:
-            rough.image.save(out / f"hand{number}-rough.png")
+        Image.fromarray(where).save(out / f"hand{number}-mask{turn}.png")
+        if not row["tries"][-1]["no"]:      # 使った描き直しの囲みだけを、変えてよい所に足す
+            changed[where] = True
         print("TRY", json.dumps(row["tries"][-1], ensure_ascii=False, default=float), flush=True)
 
     if "no humans" in prompt:      # 猫の足を手と、模様を目と読むので、人のいない頼みでは見ない
         big.save(out / "mended.png")
-        (out / "mend.json").write_text(json.dumps({"hands": [], "eyes": None, "left": []}), encoding="utf-8")
+        (out / "mend.json").write_text(json.dumps({"hands": [], "eyes": None, "left": [], "unread": []}), encoding="utf-8")
         return 0
     with base_bench.Peak() as took:
         done, marks["hands"] = hand_mend.mend(base, big, prompt, seed, kit.large, note)
     try:
+        mended = done
         done, marks["eyes"] = eyes(base, done)
+        changed |= iris_area(base, mended, marks["eyes"])
     except Exception:   # noqa: BLE001  瞳が読めなくても、直した手は残す
         traceback.print_exc()
         marks["eyes"] = "読めない"
-    if marks["hands"]:
-        marks["unseen"] = hand_mend.unseen(hand_mend.body_of(base), hand_mend.look(base))
+    missing = hand_mend.unseen(hand_mend.body_of(base), hand_mend.look(base)) if marks["hands"] else []
     done.save(out / "mended.png")
-    marks.update(seconds=took.seconds, peak_gb=round(took.top, 2), left=hand_mend.left(marks["hands"], marks.get("unseen", ())))
+    Image.fromarray(changed).save(out / "mask.png")
+    moved = (np.asarray(done.convert("RGB")) != np.asarray(big.convert("RGB"))).any(2)
+    marks.update(changed=int(moved.sum()), outside=int((moved & ~changed).sum()), unread=hand_mend.unread(marks["hands"], missing))
+    marks.update(seconds=took.seconds, peak_gb=round(took.top, 2), left=hand_mend.left(marks["hands"]))
     (out / "mend.json").write_text(json.dumps(marks, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
     print("MEND", json.dumps(marks, ensure_ascii=False, default=float), flush=True)
     return 0

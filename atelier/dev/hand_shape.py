@@ -67,6 +67,31 @@ def hand(image, points, labels=None):
     return out, bar
 
 
+def filled(image, mine, bar, palm: float):
+    """手の画素 mine に、そこから切れ目なく続く同じ肌の色を足した物。指の区別が無い塊では、骨から遠い所が手と読まれず、描き直した手の横に塊が残った。
+    足す所が元より広いなら、続いているのは手ではなく脚や体なので、足さない"""
+    import numpy as np
+    from scipy import ndimage
+    if not mine.any():
+        return mine
+    away = ndimage.distance_transform_edt(~mine)
+    ys, xs = np.nonzero(away <= 1.2 * palm)
+    cut = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    lab, own = _lab(np.asarray(image.convert("RGB"))[cut]), mine[cut]
+    skin = np.median(lab[own], 0)
+    like = (np.linalg.norm((lab - skin) * (0.7, 1, 1), axis=2) < 9) & ~bar[cut] | own
+    part, _n = ndimage.label(ndimage.binary_opening(like, iterations=1) | own)
+    held = np.unique(part[own])
+    more = np.isin(part, held[held > 0])
+    rim = more & (away[cut] > 1.1 * palm)
+    # 縁の細い差は足さない。輪郭の線や袖口の陰まで手に入れると、袖口の測りがずれた
+    if more.sum() > 2.5 * own.sum() or rim.any() or (more & (away[cut] > 0.12 * palm)).sum() < 0.1 * own.sum():
+        return mine
+    out = mine.copy()
+    out[cut] |= ndimage.binary_fill_holes(ndimage.binary_dilation(more) & ~bar[cut] | own)
+    return out
+
+
 def _left_out(image, whole, bar, reach: float):
     """手から外れて読まれた指の切れ端。手のすぐ外で、周りの地の色より手の色に近い、手よりずっと小さい塊。
     囲みの外に残ると、描き直した手の隣に、古い指の先だけが浮く"""
