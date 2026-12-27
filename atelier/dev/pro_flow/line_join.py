@@ -1,7 +1,8 @@
 """途中で切れた線の端を、絵に残る跡（暗い筋か、両脇の色の違い）をたどって、次の線までつなぐ。
 
 まっすぐ・なめらかな曲線で結ぶ `line_paths.bridge` は、間が曲がっていると外れるか、つなげない。
-ここでは、端から先の跡の濃い所を通る一番近い道を探す。跡の無い所は通らないので、絵に無い線は足さない。
+ここでは、端から先の跡の濃い所を通る一番近い道を探す。跡が濃いだけでは、木目や毛並みを渡るので、見つけた道が手前の
+線と同じ見え方で続くとき（`line_support`）だけつなぐ。
 値はどれも私の推測。長さは、断りが無ければ元の絵の画素。
 """
 from __future__ import annotations
@@ -19,7 +20,6 @@ BEND = 0.45          # 端の向きと、たどり始めの向きの揃い方の
 TURNED = 0.55        # たどる道の、端の向きとの揃い方の下限（cos）
 NEAR = 1.0           # これより近い線へは、折れていてもつなぐ
 WANDER = 1.5         # 道の長さは、両端の間のこの倍まで
-FAINT = (0.6, 0.55)  # つながない道の、跡の濃さの平均の上限と、なめらかな曲線からの揺れの下限（元の絵の 2 倍の画素）
 
 
 def traces(picture, read=None):
@@ -41,9 +41,10 @@ def traces(picture, read=None):
     return np.clip(out, 0, 1)
 
 
-def join(paths, trace, unit=4.0, face=None):
+def join(paths, trace, unit=4.0, face=None, check=None):
     """paths [(点 (y, x), 濃さと太さ)] の宙に浮いた端を、跡をたどって次の線へつなぐ。unit は道の座標の倍率。
-    face は鼻と口のある所。離して描いてある鼻と口は、つながない"""
+    face は鼻と口のある所。離して描いてある鼻と口は、つながない。
+    check(線, つなぐ点) は、元の絵で同じ線がそこまで続いているか（`line_support.same_line`）"""
     from scipy.spatial import cKDTree
     from skimage.graph import MCP_Geometric
     paths = [(p, b) for p, b in paths if len(p) > 1]
@@ -77,7 +78,7 @@ def join(paths, trace, unit=4.0, face=None):
             if face is not None and np.hypot(*(p[-end] - face[0])) < 1.1 * face[1]:
                 continue
             got = _seek(tip, way_out(p * k, end, 10.0), i, trace, board, r, MCP_Geometric)
-            if got is not None:
+            if got is not None and (check is None or check(p if end else p[::-1], got[1][1:] / k)):
                 found.append((got[0], i, end, got[1]))
     out = [p for p, _b in paths]
     more = {}
@@ -139,11 +140,6 @@ def _seek(tip, way, own, trace, board, r, search):
         return None
     if seen.mean() < TRACE[0] or np.percentile(seen, 20) < TRACE[1]:
         return None
-    if len(run) > 6 and seen.mean() < FAINT[0]:   # 薄い跡でふらつく道は、続きではなく、色むらを渡っている
-        even = resample(run, 1.0)
-        u = np.linspace(-1, 1, len(even))
-        if np.sqrt(sum(np.mean((even[:, c] - np.polyval(np.polyfit(u, even[:, c], 2), u)) ** 2) for c in (0, 1))) > FAINT[1]:
-            return None
     run += (y0, x0)
     run[0] = tip
     calm = resample(run, 6.0)

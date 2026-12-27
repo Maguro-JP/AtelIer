@@ -12,7 +12,8 @@ import math
 
 import numpy as np
 
-from atelier.dev.pro_flow.line_borders import skin_share
+from atelier.dev.pro_flow import line_support
+from atelier.dev.pro_flow.line_borders import at_size_lab, skin_share
 from atelier.dev.pro_flow.line_paths import (SHORT, bridge, chains, crests, headings, is_mouth, length_of, no_rungs, no_spurs,
                                              pair_up, reach_out, resample, ruled, smooth, steady, straight_ends, tallest)
 from atelier.dev.pro_flow.line_sort import no_crumbs, no_dashes, no_scraps, no_shades, no_shine, on_picture, thinned
@@ -56,11 +57,12 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0, fa
     from skimage.color import rgb2lab
     lab = rgb2lab(np.asarray(picture.convert("RGB"))).astype(np.float32)
     deep, ny, nx = furrows(100 - lab[..., 0])
+    check = line_support.same_line(line_support.softened(at_size_lab(picture)), 4)
     small = nd.gaussian_filter(deep[::4, ::4] ** 2, 20, mode="nearest")   # まわりの筋の深さ。暗い絵の浅い筋も拾う
     drawn = deep[::4, ::4][gate[::4, ::4] > 0.6]
     usual = float(np.percentile(drawn, 60)) if drawn.size else FULL[1]   # この絵の線の、ふつうの深さ
     if read is not None and usual < PLAIN:
-        paths = on_picture(_from_map(read, strong, weak, calm, face), lab, 2.0, face)
+        paths = on_picture(_from_map(read, strong, weak, calm, face, check), lab, 2.0, face)
         return _finished(paths, picture, read, face, person, body)
     full = np.clip(2.6 * np.sqrt(np.repeat(np.repeat(small, 4, 0), 4, 1)[:deep.shape[0], :deep.shape[1]]),
                    np.clip(usual, *FULL), FULL[1])
@@ -84,7 +86,7 @@ def trace_furrows(picture, gate, read=None, strong=0.38, weak=0.13, calm=5.0, fa
         more = rest > np.maximum(deep, weak)
         deep[more], ny[more], nx[more] = rest[more], my[more], mx[more]
         on, dy, dx = crests(deep, ny, nx, weak)
-    paths = no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0, face), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)), face,
+    paths = no_shades(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0, face, check), lab, 2.0, float(np.clip(usual / FULL[1], 0.3, 1)), face,
                        skin_share(picture) if person else None)
     paths = on_picture(paths, lab, 2.0, face)
     if face is not None:
@@ -101,7 +103,7 @@ def _finished(paths, picture, read, face, person, body):
         paths = figure_edge.with_rim(paths, body, lab, 4.0, skin_share(picture))
     paths = line_borders.with_borders(paths, picture, person, face)
     paths = line_rule.rule(paths, lab, 4.0, body)
-    paths = line_join.join(paths, line_join.traces(picture, read), 4.0, face)
+    paths = line_join.join(paths, line_join.traces(picture, read), 4.0, face, line_support.same_line(line_support.softened(lab), 4))
     paths = no_crumbs(paths, 2.0, face)
     return no_dashes(paths, 4 * min(lab.shape[:2]), face, 2.0)
 
@@ -136,7 +138,7 @@ def _no_frame(deep, ny, nx):
         deep[part][np.abs(across[part]) > 0.95] = 0
 
 
-def _from_map(read, strong, weak, calm, face=None):
+def _from_map(read, strong, weak, calm, face=None, check=None):
     """線を描いていない絵（明暗だけで塗った室内や風景）の道。物の縁に暗い筋が無いので、模型の線の図の尾根をそのままなぞる。
     暗い筋を拾うと、縁ではなく影の溝が線になり、燭台と階段の形が崩れた"""
     from scipy import ndimage as nd
@@ -149,11 +151,11 @@ def _from_map(read, strong, weak, calm, face=None):
     deep[:, :6] = deep[:, -6:] = 0
     _no_frame(deep, ny, nx)
     on, dy, dx = crests(deep, ny, nx, weak)
-    return thinned(no_scraps(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0, face), 2.0, face), 2.0)
+    return thinned(no_scraps(_follow(deep, dy, dx, on, deep, deep, strong, weak, calm, 2.0, face, check), 2.0, face), 2.0)
 
 
-def _follow(power, dy, dx, on, level, dark, strong, weak, calm, unit, face=None):
-    """尾根の画素をつなぎ、切れ目と屑を直し、ならした道にする"""
+def _follow(power, dy, dx, on, level, dark, strong, weak, calm, unit, face=None, check=None):
+    """尾根の画素をつなぎ、切れ目と屑を直し、ならした道にする。check は、切れ目の間に元の絵の同じ線が続いているか"""
     from scipy import ndimage as nd
     from skimage.morphology import skeletonize
     keep = on & (power > weak)
@@ -175,7 +177,7 @@ def _follow(power, dy, dx, on, level, dark, strong, weak, calm, unit, face=None)
     mouth = [q for q in lines if len(q) > 1 and is_mouth(q, face)]
     lines = [q for q in lines if not (len(q) > 1 and is_mouth(q, face))]   # 鼻と口は、頬に垂れた髪の筋とはつながない
     for gap, seen in ((GAP * unit, GAP_SEEN * weak), (0.5 * GAP * unit, 0.0)):
-        lines, mouth = bridge(lines, level, gap, seen), bridge(mouth, level, gap, seen)
+        lines, mouth = bridge(lines, level, gap, seen, check=check), bridge(mouth, level, gap, seen)
     flat = [abs(q[-1] - q[0])[1] > abs(q[-1] - q[0])[0] for q in mouth]   # 両端だけが濃い、閉じた口は、薄い真ん中をつなぐ。立った線は鼻筋なのでつながない
     lines += [q for q, m in zip(mouth, flat) if not m]
     if any(flat):

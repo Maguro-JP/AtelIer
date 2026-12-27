@@ -126,8 +126,9 @@ def _joined(lines, ends, pairs):
     return out
 
 
-def bridge(lines, dark, gap, seen, short=False):
-    """切れた線の端どうしを、向きが合い、間に図の濃さが残る所だけ、なめらかな曲線でつなぐ。short は、線の長さより広い間もつなぐ"""
+def bridge(lines, dark, gap, seen, short=False, check=None):
+    """切れた線の端どうしを、向きが合い、間に図の濃さが残る所だけ、なめらかな曲線でつなぐ。short は、線の長さより広い間もつなぐ。
+    check(手前の線, 間の点, 向こうの線) が偽なら、元の絵で同じ線が続いていないので、つながない"""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
     ends = [(i, e) for i in range(len(lines)) for e in (0, 1)]
@@ -160,6 +161,8 @@ def bridge(lines, dark, gap, seen, short=False):
             if np.any(~np.isin(board[k[:, 0], k[:, 1]], (0, i + 1, j + 1))):
                 continue
         if far > 5 and np.percentile(nd.map_coordinates(dark, run.T, order=1, mode="nearest"), 25) < seen:
+            continue
+        if check is not None and not check(lines[i] if ends[a][1] else lines[i][::-1], run, lines[j][::-1] if ends[b][1] else lines[j]):
             continue
         pairs.append((far * (1 + ta + tb), a, b, run))
     return _joined(lines, ends, [(a, b, run) for _c, a, b, run in sorted(pairs, key=lambda p: p[:3]) if ends[a][0] != ends[b][0]])
@@ -264,8 +267,9 @@ def _board(lines, shape):
     return board
 
 
-def reach_out(lines, shape, far):
-    """線の端のすぐ先に別の線があれば、そこまで伸ばして突き当てる。先に何も無い端はそのまま抜く"""
+def reach_out(lines, shape, far, check=None):
+    """線の端のすぐ先に別の線があれば、そこまで伸ばして突き当てる。先に何も無い端はそのまま抜く。
+    check(線, 伸ばす点) が偽なら伸ばさない"""
     from scipy import ndimage as nd
     board = nd.grey_dilation(_board(lines, shape), 3)
     out = []
@@ -280,6 +284,8 @@ def reach_out(lines, shape, far):
             hit = np.flatnonzero((board[k[:, 0], k[:, 1]] != 0) & (board[k[:, 0], k[:, 1]] != i + 1))
             if len(hit) and hit[0] > 2:
                 more = run[2:hit[0] + 2]
+                if check is not None and not check(q if end else q[::-1], more):
+                    continue
                 q = np.concatenate([q, more]) if end else np.concatenate([more[::-1], q])
         out.append(q)
     return out

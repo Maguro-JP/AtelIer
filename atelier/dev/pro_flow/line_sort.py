@@ -10,6 +10,7 @@ from atelier.dev.pro_flow.line_borders import at_size, at_size_lab, hue_turn, li
 from atelier.dev.pro_flow.line_paths import SHORT, bow_of, headings, is_mouth, length_of, spans, steady
 
 SHADE_DEEP, SHADE_ALIKE, SHADE_STEP, SHADE_FREE = 3.0, 8.0, 25.0, 60.0   # 影の境とみる、筋の浅さ（明るさ）、両脇の色みの差、明るさの差、道の途中でも切る長さ
+FLAT, SPREAD = 1.0, 1.5   # 鼻と口の所で、影の境とみる谷の浅さ（明るさ）と、暗い側が続いているとみる広がり（鼻と口の所の半径の倍）
 BETWEEN, DOUBLE = 10.0, 5.6   # 2 本の線に挟まれたとみる距離と、二重線とみる距離
 CLOSE = 9.0           # 込み合った所で、弱い方を間引く隣との距離
 EDGE = (20.0, 32.0)   # 物の縁とみる、両脇の色みの差と明るさの差
@@ -126,13 +127,30 @@ def on_picture(paths, lab, unit, face=None):
     return kept
 
 
+def _spreads(p, light, a, b, side, unit, face):
+    """鼻と口の所の段 p の暗い側が、そこを越えて広がっているか。落ちた影や頬の陰は顔の外の方まで続き、開いた口の中は閉じている。
+    a と b は両脇の明るさ、side は横の向き"""
+    from scipy import ndimage as nd
+    (y, x), r = face
+    y0, x0 = max(0, int(y - SPREAD * r)), max(0, int(x - SPREAD * r))
+    part = nd.gaussian_filter(light[y0:int(y + SPREAD * r) + 1, x0:int(x + SPREAD * r) + 1], unit)
+    marks, _n = nd.label(part < (np.median(a) + np.median(b)) / 2)
+    at = (p + np.where(a < b, 1, -1)[:, None] * 4 * unit * side - (y0, x0)).round().astype(int).clip(0, np.array(part.shape) - 1)
+    here = marks[tuple(at.T)]
+    if not here.any():
+        return False
+    rows, cols = np.nonzero(marks == np.bincount(here[here > 0]).argmax())
+    return np.hypot(rows + y0 - y, cols + x0 - x).max() > 0.93 * SPREAD * r
+
+
 def no_shades(paths, lab, unit, deep=1.0, face=None, skin=None):
     """描かれた線ではない道（影と光の境、照りの縁、隣の線の写り）を、点ごとに見て切り落とす。
     描かれた線は両脇のどちらより暗い。そうでない（浅い）所のうち、次の物を線にしない。
     - 両脇が同じ色みで明るさの差も小さく、端が抜けているか、道の全部がそう見える所（服と髪の影の境）
     - 並んだ 2 本の線の間に挟まれた所（指の照りの縁）と、深い線のすぐ脇を並んで走る所（二重線）
     柱や床のまっすぐな長い線は残す。deep はこの絵の線のふつうの深さ（はっきり描かれた絵を 1 とする）。
-    skin は肌の割合（元の絵の大きさ）。両脇とも肌の段は、色みが少し変わっていても影の境とみる"""
+    skin は肌の割合（元の絵の大きさ）。両脇とも肌の段は、色みが少し変わっていても影の境とみる。
+    鼻と口は薄く描いてあるので、谷が無く、暗い側が顔に広がる段だけを影の境とみる"""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
     paths = [(p, band) for p, band in paths if len(p) > 3]
@@ -174,8 +192,9 @@ def no_shades(paths, lab, unit, deep=1.0, face=None, skin=None):
     for i, (p, band) in enumerate(paths):
         k = slice(at[i], at[i + 1])
         size = length_of(p)
-        if is_mouth(p, face):   # 薄く描いてあるので、影と見分けない
-            kept.append((p, band))
+        if is_mouth(p, face):   # 薄く描いてあるので、浅さだけでは影と見分けない
+            if np.median(valley[k]) > FLAT or not _spreads(p, soft[0], a[0][k], b[0][k], side[k], unit, face):
+                kept.append((p, band))
             continue
         if size > SHADE_FREE * unit and np.hypot(*(p[-1] - p[0])) > 0.995 * size and not extra[k].mean() > 0.6:
             kept.append((p, band))

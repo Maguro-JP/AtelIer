@@ -14,13 +14,15 @@ import numpy as np
 EYE = (0.36, 0.29)    # 目のまわりとみる楕円の半径（横、縦）
 AROUND = 0.09         # 黒かどうかを比べる、まわりの広さ
 HALF, STAND = 0.5, 10.0   # まわりの明るい所までの半分より暗く、明るさの差がこれより大きい所を黒とする
+VIVID = (0.5, 20.0)   # 黒から離れているとみる、色の鮮やかさの重さと、数えない鮮やかさ。暗い赤の下まつ毛と瞳は、墨で塗る黒ではない
 BLACK = 0.13          # まわりによらず黒とみる暗さ（一番暗い所から肌までの割合）
 BOTH = 12.0           # 両目で同じ境を使ってよい、まわりの肌の明るさの違い（片目だけが影の中にある絵では分ける）
 APART = (9, 12, 15, 18, 22, 27, 33)   # 瞳とみる、肌と白目からの色の離れ（この中から、縁がはっきりし、両目の大きさがそろう物を選ぶ）
-SHINE = ((0.05, 0.02, 0.0), (0.16, 0.05, 0.3))   # 瞳の中の光とみる、穴の半分の幅の上限、縁に食い込んだ光を埋める幅、その良さの引き。
-                      # 大きい方は白目まで埋めることもあるので、もう片方の目と大きさがそろうときに採る
+SHINE = ((0.025, 0.004, 0.0), (0.05, 0.02, 0.0), (0.16, 0.05, 0.3))   # 瞳の中の光とみる、穴の半分の幅の上限、縁に食い込んだ光を埋める幅、その良さの引き。
+                      # 小さい方は、白目を瞳に入れない。大きい方は白目まで埋めることもあるので、もう片方の目と大きさがそろうときに採る
+LOWER = ((1.15, 1.9, 2.2), (1.7, 2.9, 3.0))   # 中に入る丸の下へ足す、角ばった瞳や長い瞳の残りの広さ（横、縦。丸の半径の倍）と、瞳の画素の数の上限（丸の倍）
+WHITE = (0.7, 18.0, 0.12)   # 白目の色とみる、まわりに対する明るさの下限と、鮮やかさの上限。瞳の形に入ってよい割合
 IRIS = (0.05, 0.19)   # 瞳の半径の範囲
-SHAPE = 2.2           # 瞳の画素の数の上限（中に入る一番大きい丸の倍）
 FINE = 260            # 瞳を探すときの、2 つの目の間の画素の数
 REACH = 0.36          # 目の物とみる、瞳から黒い所をたどった長さの上限
 THICK = 0.045         # まつ毛の太さの半分の上限。これより太い黒は髪か瞳
@@ -55,7 +57,7 @@ def read(big, z, points):
     picked = _irises(views, gap)
     blobs, rings = [], []
     for v, iris in zip(views, picked):
-        ink = _of_eye(v["ink"], iris, v, gap)
+        ink = _of_eye(v["ink"] if iris is None else _black(v, gap, iris), iris, v, gap)
         ink = _no_specks(nd.gaussian_filter(ink.astype(np.float32), 0.004 * gap) > 0.5, gap)
         y0, x0 = v["at"]
         shape[y0:y0 + ink.shape[0], x0:x0 + ink.shape[1]] |= ink
@@ -87,14 +89,18 @@ def _view(big, middle, along, down, gap):
             "floor": float(np.percentile(lab[..., 0][inside], 2))}
 
 
-def _black(view, gap):
+def _black(view, gap, iris=None):
     """まつ毛・まぶたの線・瞳の濃い所。人が目を墨で描くときのように、どこでも暗ければ黒ではなく、まわりの明るい所と比べて暗い所を黒とする。
+    鮮やかな色は、暗くても黒とみない（赤い下まつ毛）。瞳の中だけは、青や紫の濃い所も黒とみる。
     絵の全体で 1 つの境にすると、まつ毛と濃い瞳が 1 つの塊になり、薄いまぶたの線と下まつ毛が消えた"""
     from scipy import ndimage as nd
     light, floor = view["lab"][..., 0], view["floor"]
+    vivid = VIVID[0] * np.maximum(np.hypot(view["lab"][..., 1], view["lab"][..., 2]) - VIVID[1], 0)
+    light = light + (vivid if iris is None else np.where(iris, 0, vivid))
     k = max(1, int(gap / 100))
     near = nd.percentile_filter(light[::k, ::k], 80, size=2 * int(AROUND * gap / k) + 1, mode="nearest")
     near = nd.zoom(nd.gaussian_filter(near, 0.5 * AROUND * gap / k), [a / b for a, b in zip(light.shape, near.shape)], order=1)
+    view["rel"] = (light - floor) / np.maximum(near - floor, 1e-6)
     view["dark"] = (light < floor + HALF * (near - floor)) & (near - light > STAND) | (light < floor + BLACK * max(float(view["skin"][0]) - floor, 1.0))
     return view["dark"] & view["inside"]
 
@@ -211,6 +217,7 @@ def _iris_shapes(view, gap):
         return nd.zoom(a.astype(np.float32), k, order=1) if k < 1 else a.astype(np.float32)
     lab = np.stack([small(view["lab"][..., c]) for c in range(3)], -1)
     ink, inside, steep, u, v = (small(view[n]) for n in ("ink", "inside", "steep", "u", "v"))
+    white = (small(view["rel"]) > WHITE[0]) & (np.hypot(lab[..., 1], lab[..., 2]) < WHITE[1])
     ink, inside = ink > 0.5, inside > 0.5
     apart = _apart(lab, view["skin"])
     under = _under_lid(ink, g)
@@ -218,7 +225,8 @@ def _iris_shapes(view, gap):
     pad = max(2, int(0.06 * g))
     rows, cols = np.ogrid[:ink.shape[0], :ink.shape[1]]
     clear = nd.distance_transform_edt(~ink)
-    for least, (light, notch, less) in ((a, b) for a in APART for b in SHINE):
+    ways = [(*b, LOWER[0]) for b in SHINE] + [(*SHINE[1], LOWER[1])]
+    for least, (light, notch, less, lower) in ((a, b) for a in APART for b in ways):
         full = np.pad(((apart > least) & inside | ink) & under, pad)
         full = nd.distance_transform_edt(nd.distance_transform_edt(~full) < max(1.0, notch * g)) >= max(1.0, notch * g)   # 丸い筆で閉じる
         full = full[pad:-pad, pad:-pad]
@@ -237,16 +245,19 @@ def _iris_shapes(view, gap):
             some = middles & (deep >= level)
             if some.any():
                 blob |= nd.distance_transform_edt(~some) < level
-        low = full & (v > v[at]) & (np.abs(u - u[at]) < 1.15 * r / g) & (v - v[at] < 1.9 * r / g)   # 上は、まぶたの線で丸く切れる。下は、角ばった瞳や長い瞳の残りを足す
+        low = full & (v > v[at]) & (np.abs(u - u[at]) < lower[0] * r / g) & (v - v[at] < lower[1] * r / g)   # 上は、まぶたの線で丸く切れる。下は、角ばった瞳や長い瞳の残りを足す
         low = nd.distance_transform_edt(nd.distance_transform_edt(np.pad(blob | low, 1))[1:-1, 1:-1] <= 0.45 * r) <= 0.45 * r
         got, _n = nd.label(blob | low)
         blob = got == got[at]
-        if blob.sum() > SHAPE * math.pi * r * r:
+        if blob.sum() > lower[2] * math.pi * r * r:
             continue
         wide, tall = np.ptp(u[blob]), np.ptp(v[blob])
         if wide > 1.9 * tall:
             continue
         less = less + 4 * max(0.0, wide / max(tall, 1e-6) - 1.2) + 8 * max(0.0, 0.92 - blob.sum() / max(convex_hull_image(blob).sum(), 1))
+        less += 4 * max(0.0, float(white[blob].mean()) - WHITE[2])   # 白目ごとの目の全体
+        past = nd.binary_dilation(blob, iterations=max(1, int(0.035 * g))) & ~blob & (v > v[at])
+        less += 3 * float((ink | (apart > least))[past].mean()) if past.any() else 0.0   # 瞳の途中で切れた形と、下まつ毛まで入った形。外は白目か肌のはず
         rim = blob ^ nd.binary_erosion(blob)
         free = rim & (clear > 0.02 * g)
         rim = free if free.sum() > 10 else rim

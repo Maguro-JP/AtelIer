@@ -97,16 +97,19 @@ def figure(picture, points, labels=None):
 def with_rim(paths, body, lab, unit=4.0, skin=None):
     """人物の外の輪郭のうち、線の抜けている所に線を足す。背景と明るさの近い髪の縁は、筋も網の図も薄く、途中で切れていた。
     paths は [(点 (y, x), 濃さと太さ)]（元の絵の unit 倍）、body は人物の画素、lab は元の絵の色。色の変わらない縁には足さない。
-    skin は肌の割合。両脇とも肌の縁は、手のひらの途中などで人物を分け損ねた所なので、足さない"""
+    skin は肌の割合。両脇とも肌の縁は、手のひらの途中などで人物を分け損ねた所なので、足さない。
+    ぼんやりとしか変わらない縁も、布の丸みの陰を人物の縁と分け損ねた所なので、足さない"""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
     from skimage.measure import find_contours
+    from atelier.dev.pro_flow import line_support
     from atelier.dev.pro_flow.line_paths import headings, length_of, resample, spans, steady
     h, w = body.shape
     steep = np.sqrt(sum(nd.gaussian_gradient_magnitude(lab[..., c], 1.2) ** 2 for c in range(3)))
     have = cKDTree((np.concatenate([p for p, _b in paths]) + 0.5) / unit - 0.5) if paths else None
     usual = np.median(np.concatenate([b for _p, b in paths]), 0) if paths else np.array([0.8, 5.0])
     out = list(paths)
+    soft = line_support.softened(lab)
     slip = np.arange(-SNAP, SNAP + 0.1, 0.5)
     for q in find_contours(nd.gaussian_filter(body.astype(np.float32), 1.5), 0.5):
         if len(q) < 60:
@@ -129,7 +132,7 @@ def with_rim(paths, body, lab, unit=4.0, skin=None):
         for s, e in spans(steady(clear, 2)):
             shut = [v == 0 or v == len(q) or far[max(0, v - 3):v + 3].min() < COVERED[0] + 1 for v in (s, e)]   # 端が、今ある線に届いているか
             size = length_of(q[s:e])
-            if size > 18 and all(shut) and far[s:e].max() > COVERED[1]:
+            if size > 18 and all(shut) and far[s:e].max() > COVERED[1] and np.median(line_support.crisp(q[s:e], soft)) > line_support.CRISP:
                 piece = q[s:e].copy()
                 for end in (0, -1):   # 今ある線の上へ端を寄せ、段にならないようにつなぐ
                     d, j = have.query(piece[end]) if have is not None else (99.0, 0)

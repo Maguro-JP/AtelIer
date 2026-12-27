@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from atelier.dev.pro_flow import (eye_shape, figure_edge, line_borders, line_eyes, line_paths, line_pens, line_rule, line_sort,
+from atelier.dev.pro_flow import (eye_shape, figure_edge, line_borders, line_eyes, line_paths, line_pens, line_rule, line_sort, line_support,
                                   model_lines, pencil_tone, read_lines, shade_lines)
 
 
@@ -243,6 +243,56 @@ class FinishedLines(unittest.TestCase):
         ends = [path((8, 380), (24, 420)), path((776, 380), (790, 420))]
         self.assertGreater(len(figure_edge.with_rim(ends, body, lab)), 2)
         self.assertEqual(len(figure_edge.with_rim(ends, body, lab, 4.0, np.ones((200, 200), np.float32))), 2)
+
+    def test_a_soft_shade_of_cloth_is_not_an_outline(self):
+        from scipy import ndimage as nd
+        body = np.zeros((200, 200), bool)
+        body[:, :100] = True   # 服の丸みの陰を、人物の縁と分け損ねた
+        lab = np.where(body[..., None], (75, 2, 2), (45, 2, 2)).astype(np.float32)
+        ends = [path((8, 380), (24, 420)), path((776, 380), (790, 420))]
+        self.assertGreater(len(figure_edge.with_rim(ends, body, lab)), 2)
+        soft = nd.gaussian_filter(lab, (0, 4, 0))
+        self.assertEqual(len(figure_edge.with_rim(ends, body, soft)), 2)
+
+    def test_a_gap_is_joined_only_where_the_same_line_goes_on(self):
+        lab = np.full((100, 200, 3), (80.0, 0, 0))
+        lab[49:51, 20:180] = (30, 0, 0)   # 左から右まで続く線
+        a, b = path((198, 80), (198, 360))[0], path((198, 440), (198, 720))[0]
+        dark = np.full((400, 800), 0.5, np.float32)   # 跡の濃さは、どこでも同じ
+        def joined(lab):
+            check = line_support.same_line(line_support.softened(lab), 4)
+            return len(line_paths.bridge([a, b], dark, 120, 0.2, check=check))
+        self.assertEqual(joined(lab), 1)
+        lab[49:51, 94:108] = (80, 0, 0)   # 間に何も描かれていない
+        self.assertEqual(joined(lab), 2)
+
+    def test_the_edge_of_a_shadow_over_the_nose_goes_and_an_open_mouth_stays(self):
+        y, x = np.mgrid[:800, :800] / 4
+        face, frame = (np.array([400.0, 400.0]), 120.0), path((20, 20), (20, 780))   # frame は、顔から離れた別の線
+        shade = np.full((800, 800, 3), (80, 14, 16), np.float32)
+        shade[y > x * 0.3 + 72] = (68, 16, 18)   # 顔を斜めに横切って落ちた影
+        shade[18:23] = black = (20, 0, 0)
+        line = path((390, 340), (406, 394))
+        self.assertEqual(len(line_sort.no_shades([line, frame], shade, 4, face=face)), 1)
+        mouth = np.full((800, 800, 3), (80, 14, 16), np.float32)
+        mouth[((y - 108) / 9) ** 2 + ((x - 100) / 14) ** 2 < 1] = (62, 26, 18)   # 開いた口の中
+        mouth[18:23] = black
+        turn = np.linspace(-2.4, -0.7, 60)
+        lip = path(*np.stack([4 * (108 + 9 * np.sin(turn)), 4 * (100 + 14 * np.cos(turn))], 1))
+        self.assertEqual(len(line_sort.no_shades([lip, frame], mouth, 4, face=face)), 2)
+
+    def test_red_lower_lashes_are_not_filled_with_black_and_a_deep_violet_iris_is(self):
+        from scipy import ndimage as nd
+        y, x = np.mgrid[:480, :800]
+        a = np.full((480, 800, 3), (240.0, 215, 200))
+        for cx in (260, 540):
+            a[np.hypot(y - 240, x - cx) < 44] = (40, 15, 80)
+            a[(np.abs(y - 196) < 9) & (np.abs(x - cx) < 70)] = 12
+            a[(np.abs(y - 300) < 7) & (np.abs(x - cx) < 60)] = (150, 15, 25)   # 赤い下まつ毛
+        picture = Image.fromarray(np.uint8(nd.gaussian_filter(a, (2, 2, 0))))
+        dark = eye_shape.read(picture, 4, {"right_eye": (65, 60), "left_eye": (135, 60)})[0]
+        self.assertEqual(int(dark[290:312].sum()), 0)
+        self.assertGreater(dark[230:250, 250:270].mean(), 0.9)
 
     def test_a_folded_edge_near_the_frame_is_drawn_on_both_sides(self):
         y, x = np.mgrid[:200, :400]

@@ -116,6 +116,7 @@ def with_borders(paths, picture, person=False, face=None):
     筋と図だけで引くと、窓の上の辺や袖の外の輪郭が丸ごと抜けた。もう線のある所には足さない。picture は 4 倍に広げた絵"""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
+    from atelier.dev.pro_flow import line_support
     lab = at_size_lab(picture)
     h, w = lab.shape[:2]
     if min(h, w) < 48:
@@ -138,7 +139,8 @@ def with_borders(paths, picture, person=False, face=None):
     points, bands = (np.concatenate([x[k] for x in (*paths, *every)]) for k in (0, 1))
     blank = np.zeros((h * 4, w * 4), np.float32)
     mouth = [is_mouth(p, face) for p, _b in paths]
-    lines = reach_out(bridge([p for p, _b in (*[q for q, m in zip(paths, mouth) if not m], *every)], blank, 28.0, 0.0), blank.shape, 28.0)
+    check = line_support.same_line(line_support.softened(lab), 4)
+    lines = reach_out(bridge([p for p, _b in (*[q for q, m in zip(paths, mouth) if not m], *every)], blank, 28.0, 0.0, check=check), blank.shape, 28.0, check)
     near = cKDTree(points)
     out = [q for q, m in zip(paths, mouth) if m]   # 鼻と口は、足した線とつながない
     for q in lines:
