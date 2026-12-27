@@ -3436,7 +3436,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return ref if ref is not None else (st.get("pro_foundation") or (None, None))[1]
 
     def shade_from_reference(img, kind, skip=()):
-        """手本の明るさの形から kind（影・明暗・ハイライト）を描く。返すのは (絵, 変えた画素の数)。
+        """手本の絵を分けた kind（細部・影・明暗・ハイライト）を描く。返すのは (絵, 変えた画素の数)。
         アタリで消した物の囲みには、手本の色を写さない（下塗りと同じく、消した物を塗り戻さない）"""
         from numpy import asarray
         from atelier.ai import base_paint, light_steps
@@ -3468,9 +3468,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ref_at = ref.convert("RGB").resize(img.size) if ref.size != img.size else ref.convert("RGB")
         out_try = out
         out, why, _numbers = pd.admit_toward(img, out, ref_at, skip=skip, memo=dirt_memo)
-        later = ("影", "明暗", "ハイライト")[("影", "明暗", "ハイライト").index(kind) + 1:]
+        order = ("細部", "影", "明暗", "ハイライト")
+        later = order[order.index(kind) + 1:]
         if why and later:
-            # 影・明暗・ハイライトは 3 つで手本の明るさになる。途中の 1 つだけを掛けた絵には、まだ寄せていない所との境が斑点や
+            # 細部・影・明暗・ハイライトは、全部で手本の絵になる。途中の 1 つだけを掛けた絵には、まだ寄せていない所との境が斑点や
             # 二重の輪郭に見えることがあり、風景（空と草のグラデーション）では影と明暗を門が見送って、平らな塗りのまま描き終えた
             # （B-419。256×320 の風景で、描き終わりの手本と 24 より違う画素 14,617）。残りの工程まで掛けた絵が門を通るなら採る
             rest = out_try
@@ -3800,7 +3801,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.paint import stroke_render
 
             raw = (st.get("base") or {}).get("image")
-            strokes = []
+            strokes, entry_img, thin = [], img, 0
+            if shade_reference() is not None:
+                # 線・毛束・折り目のような細い形を、ここで描き切る（前は仕上げが絵の全体を元の絵に寄せて、はじめて出ていた）
+                img, thin = shade_from_reference(img, "細部", skip=LINE_SKIP)
             labels = pt.parts(raw) if raw is not None else None
             if raw is not None:
                 allowed = None if scene_tools else figure_ink.detail_area(labels)
@@ -3827,10 +3831,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # Retry with fewer strokes before committing any of them.
                 strokes = strokes[:len(strokes) // 2]
             drawn = out is not img
-            st["detail_entry"] = img   # 汚れの見張りの基準は、この工程の入り口の絵
+            st["detail_entry"] = entry_img   # 汚れの見張りの基準は、この工程の入り口の絵
             return {"image": out, "shown": out, "strokes": strokes if drawn else [],
-                    "numbers": {"detail_strokes": len(strokes) if drawn else 0}, "gate": False,
-                    "idle": None if drawn else "形に沿って描き足せる細部が見つかりませんでした"}
+                    "numbers": {"detail_strokes": len(strokes) if drawn else 0, "pixels": thin}, "gate": False,
+                    "idle": None if drawn or thin else "形に沿って描き足せる細部が見つかりませんでした"}
         out, why = detail_pass(img, st["seed"] + v * 1000)
         drawn = out is not None
         if not drawn:

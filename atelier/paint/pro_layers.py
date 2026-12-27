@@ -35,6 +35,9 @@ KINDS = tuple(k for p in _design.PHASES for k in (p.layer, SPLITS.get(p.layer)) 
 FINAL = _design.PHASES[-1].layer   # 最後の色の工程（仕上げ）のレイヤー。KINDS の最後は分けたトーン
 LINE_KINDS = tuple(p.layer for p in _design.LINES)   # 線の工程のレイヤー（構図ラフ〜清書）。設計の表の線の工程の数で決める
 COLOR_KINDS = KINDS[len(LINE_KINDS):]   # 筆で塗るレイヤー。下の見え方と違う所だけを持つ
+# 色の工程の塗り方（coats.COATS）: 覆う絵の具・黒と白の膜・色のある薄い膜・仕上げの膜
+WAYS = {"塗り": "cover", "影": "light", "落ち影": "light", "明暗": "light", FINAL: "glaze"}
+WAYS.update({k: "film" for k in COLOR_KINDS if k not in WAYS})
 SHADE_KINDS = ("影", "落ち影", "明暗", "ハイライト")   # 塗りのあとに、それぞれ別のレイヤーに描く工程
 PENCIL_KINDS = tuple(p.layer for p in _design.LINES if p.medium == "pencil")   # 鉛筆の線のレイヤー（構図ラフ・描き込みラフ。色を持たせない）。アタリは色鉛筆なので色を残す
 SKETCH_KINDS = tuple(_design.layer_of(name) for name in _design.SKETCHES)   # 清書から後に残さない下描きのレイヤー（構図ラフ・アタリ・描き込みラフ）
@@ -473,9 +476,12 @@ def light_layer(picture: Image.Image, below: Image.Image) -> Image.Image:
 
 
 def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_picture: Image.Image | None = None,
-                 by_edges: bool = True) -> Image.Image:
+                 by_edges: bool = True, prior: Image.Image | None = None) -> Image.Image:
     """kind のレイヤーに描く手本（重ねたときにこう見えてほしい絵）。picture はその工程の絵、below はこのレイヤーの下の見え方、
     fill_picture は塗りの工程の絵（明暗で、塗りの工程の絵のハイライトを分けるのに使う）。どれも同じ大きさ。
+    by_edges なら、工程の絵はもう受け持ちだけに分けてある（paint/undercoat.py）。塗り・仕上げは工程の絵そのもの、ほかは、前の工程の絵
+    prior（無ければ below）から変わった分を below に重ねた物。前の工程の筆の小さなずれを、影や光の形と取り違えない
+    by_edges でなければ（分けていない絵を、筆を使わずに分けて置く道）:
     - 塗り: 物ごとの固有色だけの絵（light_steps.base_split の flat）。塗りの工程の絵の陰影とハイライトは入れない
     - 細部: 工程の絵が塗りの工程の絵（fill_picture）と違う所だけ工程の絵、ほかは下の見え方のまま（描き足した所だけを持つ）
     - 影: 工程の絵のうち、下の見え方より暗い所だけ（粒をならした明るさで比べる。明るい所は下の見え方のまま。影のレイヤーに光を描かない）
@@ -484,6 +490,8 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
     - ハイライト: 工程の絵のうち、下の見え方より明るい所だけ（暗い所は下の見え方のまま）
     - 仕上げ・ほか: 工程の絵そのもの（上に重ねて、見え方を工程の絵に合わせる）"""
     from atelier.ai import light_steps
+    if by_edges:
+        return _stage_target(kind, picture, below, fill_picture if prior is None and kind == "細部" else prior)
     if kind == "塗り":
         # 固有色は、粒を 3×3 の中央値でならした絵から求める。模型の絵の粒のまま求めると、陰のある暗い面（茶色の髪の影の側）の
         # 粒が細い暗い画素（線）とみなされて元の色のまま残り、塗りの手本が水玉のような点の集まりになった（256×384 の試しの絵）
@@ -592,6 +600,44 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
     out = p.copy()
     out[high] = b[high]
     return Image.fromarray(out)
+
+
+STAGE_FULL = 2.0   # _stage_target: 工程の絵の変わり方がこれ以上（0〜255）なら、その工程の受け持ちとして、前の筆のずれも残らず合わせる
+
+
+def _stage_target(kind: str, picture: Image.Image, below: Image.Image, prior: Image.Image | None) -> Image.Image:
+    """分けてある工程の絵から、kind のレイヤーに描く手本。影・明暗は明るさだけの膜（色みは変えない。#449）、細部とハイライトは
+    色のある分も。前の工程の絵からの変わり方で決めるので、下の見え方のずれを、離れた点や縁の筋にして拾わない"""
+    from atelier.paint import undercoat
+    if kind == "塗り":   # 線は細部が描く。塗りの筆で線が現れないようにする
+        return Image.fromarray(undercoat.without_lines(np.asarray(picture.convert("RGB"))))
+    p = np.asarray(picture.convert("RGB"), np.float32)
+    if kind not in ("細部", "影", "落ち影", "明暗", "ハイライト"):
+        return Image.fromarray(p.astype(np.uint8))
+    b = np.asarray(below.convert("RGB").resize(picture.size), np.float32)
+    was = b if prior is None else np.asarray(prior.convert("RGB").resize(picture.size), np.float32)
+    if kind == "細部" and prior is not None:
+        was = undercoat.without_lines(was.astype(np.uint8)).astype(np.float32)   # 塗りから除いた線も、細部の受け持ち
+    # 受け持ちの所では、前の工程の筆のずれも一緒に合わせる（受け持ちの薄い縁ほど弱く。境に段を作らない）
+    there = np.clip(np.abs(p - was).max(axis=2, keepdims=True) / STAGE_FULL, 0, 1)
+    if kind in ("細部", "ハイライト"):
+        got = b + p - was + (was - b) * there
+    else:
+        w8 = np.array([0.299, 0.587, 0.114], np.float32)
+        now, to, have = was @ w8, p @ w8, b @ w8
+        want = np.where(to < now, have * to / np.maximum(now, 1), have + (255 - have) * (to - now) / np.maximum(255 - now, 1))
+        want = np.where((p == was).all(axis=2), have, np.where(to < now, np.minimum(want, have), np.maximum(want, have)))
+        if kind in ("影", "落ち影"):   # 影のレイヤーは暗くするだけ（光はほかの工程が描く）
+            want = np.minimum(want, have)
+        dark, light = want / np.maximum(have, 1), (want - have) / np.maximum(255 - have, 1)
+        got = np.where((want < have)[..., None], b * dark[..., None], b + (255 - b) * light[..., None])
+    return Image.fromarray(np.clip(np.round(got), 0, 255).astype(np.uint8))
+
+
+def prior_of(kind: str, pictures: dict):
+    """工程の絵の表 pictures（レイヤーの種類 → 絵）のうち、kind のすぐ前の色の工程の絵。無ければ None"""
+    before = COLOR_KINDS[:COLOR_KINDS.index(kind)] if kind in COLOR_KINDS else ()
+    return next((pictures[k] for k in reversed(before) if pictures.get(k) is not None), None)
 
 
 GRAIN_MOST = 12   # layer_target の塗り: 模型の絵の粒とみる、3×3 の中央値との差の上限（0〜255。私の推測）

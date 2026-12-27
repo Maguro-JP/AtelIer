@@ -125,6 +125,11 @@
 | （AtelIer で足した） | `paint/hand_ink.py`（Pro のアタリのレイヤーと、描く前からあったレイヤーに、利用者が描き足した画素の覚え。筆が置いた絵か描き始めの絵を控え、筆の外で変わった画素を利用者の物とする。描き足した分だけの絵も取り出す） |
 | （AtelIer で足した） | `paint/mask_ops.py`（キャンバスのレイヤーマスクの操作。足す・消す・一時的に無効にする・適用する・マスクに描くかの切り替えと、筆が変える絵（絵かマスク）の選び） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
+| （AtelIer で足した） | `paint/coats.py`（Pro の色の工程の絵を、面を塗り切る並べたストロークと、薄い絵の具の長いストロークの並びにする計算。口の形は `dev/pro_flow/coats.py` から移し、中身は通り道を先に決める形に作り直した） |
+| （AtelIer で足した） | `paint/carry.py`（coats のストロークを、画面でたどる筆の運びにする計算） |
+| （AtelIer で足した） | `paint/brushwork.py`（1 本のストロークの筆圧・跡・形の向きと、足りない色のまとまりの真ん中をたどる計算。coats が使う） |
+| （AtelIer で足した） | `paint/undercoat.py`（完成した絵 1 枚を、重ねるとその絵になる下塗り・細部・影・明暗・ハイライトに分ける計算。`dev/pro_flow/stages.py` の _colors から移した） |
+| （AtelIer で足した） | `paint/patch_job.py`（coats と carry の筆を画面でたどる頼み） |
 | （AtelIer で足した） | `paint/stroke_render.py`（ストロークの並びを、窓なしで筆の部品で 1 本ずつ順に描く。Pro モードのラフ画とアタリ） |
 | `colorpanel.py` | `panels/color_panel.py` |
 | `layerpanel.py` | `panels/layer_panel.py` |
