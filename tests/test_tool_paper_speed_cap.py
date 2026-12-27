@@ -76,12 +76,12 @@ class PaperSpeedCap(unittest.TestCase):
                 self.assertEqual(ops, strokes, "受け取った操作を全部描いていない")
 
     def test_lines_follow_the_stage_and_round_table(self):
-        """Pro の速さの表（tool_motion.PRO_ROUNDS）の回数を受けた線の工程は、紙に付けて進む速さの上限と下限が、どちらも
-        人の手の LINE_SPEED × tool_motion.line_ratio 倍（表の値そのまま。初回 2 倍、直しの 1 回目 4 倍、直しの n 回目 8 倍。
+        """Pro の速さの表（tool_motion.PRO_FIRST と round_ratio）の回数を受けた線の工程は、紙に付けて進む速さの上限と下限が、どちらも
+        人の手の LINE_SPEED × tool_motion.line_ratio 倍（表の値そのまま。初回 2 倍、直しは 1 回ごとに 2 倍ずつ。
         2026-12-20 の利用者の指定で線の工程も例外にしない）になる。速めても 1 コマに進む道のりは決めた速さを超えない（跳ばない）"""
         from atelier.paint import tool_motion
         from atelier.paint.tool_player import ToolPlayer
-        for kind, rounds, ratio in (("線画", 0, 2.0), ("線画", 1, 4.0), ("線画", 2, 8.0)):
+        for kind, rounds, ratio in (("線画", 0, 2.0), ("線画", 1, 4.0), ("線画", 2, 8.0), ("線画", 3, 16.0)):
             self.assertEqual(tool_motion.line_ratio(kind, rounds), ratio)
             cap = ToolPlayer.LINE_SPEED * ratio
             with self.subTest(kind=kind, rounds=rounds):
@@ -112,7 +112,7 @@ class PaperSpeedCap(unittest.TestCase):
 
     def test_fast_mode_raises_every_stage_and_off_returns_to_the_table(self):
         """設定のデバッグの「高速モード」（tool_motion.FAST）がオンなら、Pro・Plus のどの工程と直しも FAST_SPEED（16 倍）で描き、
-        線の工程も 1 コマに進む道のりが人の手の 16 倍まで上がる（それを超えて跳ばない）。オフなら Pro 2・4・8、Plus 4・6・8 の表に戻る"""
+        線の工程も 1 コマに進む道のりが人の手の 16 倍まで上がる（それを超えて跳ばない）。オフなら、初回が Pro 2 倍・Plus 4 倍で、直しは 1 回ごとに 2 倍ずつ速くなる"""
         import numpy as np
         from PIL import Image
         from atelier.paint import tool_motion
@@ -131,9 +131,9 @@ class PaperSpeedCap(unittest.TestCase):
             tool_motion.FAST = True
             for kind in ("構図ラフ", "線画", "塗り", "仕上げ"):
                 for rounds in (0, 1, 2, 5):
-                    self.assertEqual(tool_motion.stage_speed(kind, rounds), 16.0)
-                    self.assertEqual(tool_motion.stage_speed(kind, rounds, plus=True), 16.0)
-                    self.assertEqual(tool_motion.line_ratio(kind, rounds), 16.0)
+                    self.assertEqual(tool_motion.stage_speed(kind, rounds), max(16.0, 2.0 * 2 ** rounds))
+                    self.assertEqual(tool_motion.stage_speed(kind, rounds, plus=True), max(16.0, 4.0 * 2 ** rounds))
+                    self.assertEqual(tool_motion.line_ratio(kind, rounds), max(16.0, 2.0 * 2 ** rounds))
             self.assertAlmostEqual(brush(tool_motion.stage_speed("塗り", 0)), 16.0)
             self.assertAlmostEqual(brush(None), 16.0, msg="窓が速さを入れない頼みが高速モードで速くならない")
             per_frame, pace, strokes, ops, human = play("pen", 40, 768, 1152, pace_x=16.0, line_x=tool_motion.line_ratio("線画", 0))
@@ -145,8 +145,8 @@ class PaperSpeedCap(unittest.TestCase):
             self.assertEqual(ops, strokes, "高速モードで受け取った操作を全部描いていない")
         finally:
             tool_motion.FAST = False
-        self.assertEqual([tool_motion.stage_speed("塗り", r) for r in (0, 1, 2, 3)], [2.0, 4.0, 8.0, 8.0])
-        self.assertEqual([tool_motion.stage_speed("塗り", r, plus=True) for r in (0, 1, 2, 3)], [4.0, 6.0, 8.0, 8.0])
+        self.assertEqual([tool_motion.stage_speed("塗り", r) for r in range(6)], [2.0, 4.0, 8.0, 16.0, 32.0, 64.0])
+        self.assertEqual([tool_motion.stage_speed("塗り", r, plus=True) for r in range(5)], [4.0, 8.0, 16.0, 32.0, 64.0])
         self.assertEqual([tool_motion.line_ratio("線画", r) for r in (0, 1, 2)], [2.0, 4.0, 8.0])
         self.assertAlmostEqual(brush(tool_motion.stage_speed("塗り", 1)), 4.0)
         self.assertAlmostEqual(brush(None), tool_motion.PRO_SPEED)

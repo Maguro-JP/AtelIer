@@ -166,6 +166,7 @@ def _loss(r: _Regions) -> np.ndarray:
 
 def _shine(r: _Regions) -> np.ndarray:
     """暗い大きな面（黒い髪）の中の、細い光の筋。色味が近く、縁の半分ほどが暗い面に接する物だけ。
+    光なら、色味の差より明るさの差が大きい。明るさがほとんど同じで色だけが違う物（黒い毛の上の赤い肩ひも）は、別の物として残す（B-840）。
     清書の線で仕切られた物は光の筋ではない。前は、陰の中の瓶の首・棚の縁・鎧の板が、隣の暗い面の色になって消えた"""
     i, j = r.pair[:, 0], r.pair[:, 1]
     around = r.around()
@@ -173,7 +174,7 @@ def _shine(r: _Regions) -> np.ndarray:
     hue = np.hypot(d[:, 1], d[:, 2])
     out = np.full(len(i), np.inf)
     for a, b, up in ((i, j, d[:, 0]), (j, i, -d[:, 0])):
-        ok = ((2 * r.area[a] < SHINE_WIDTH * max(r.seg.shape) * around[a]) & (up > 0) & (up < SHINE_LIGHT) & (hue < SHINE_HUE)
+        ok = ((2 * r.area[a] < SHINE_WIDTH * max(r.seg.shape) * around[a]) & (up > hue) & (up < SHINE_LIGHT) & (hue < SHINE_HUE)
               & (r.length >= SHINE_HELD * around[a]) & (r.mean(b)[:, 0] < DARK_L) & (r.area[b] > DARK_SHARE * r.seg.size)
               & (r.drawn < SHINE_DRAWN * r.length))
         out = np.where(ok, np.minimum(out, hue + up), out)

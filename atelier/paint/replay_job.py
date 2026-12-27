@@ -64,6 +64,9 @@ class ReplayJob:
         self.tool = tool
         # 筆の速さ（人の筆の何倍か。tool_motion.stage_speed の工程と回数の表から窓が入れる）。無ければ tool_motion.PRO_SPEED
         self.pace_x = pace_x
+        # 直しの回の速さが初回の何倍か（tool_motion.round_ratio）。窓が入れる。1 コマの道のりの上限（STEP_R）にも掛ける。
+        # 掛けないと、太い筆は初回から上限に当たっていて、pace_x を上げても速くならない（F216）
+        self.round_x = 1.0
         # 影と明暗の工程は、大きな調子で膜を置く（FINISH の内まで合わせる）。なめらかな変化の細かい合わせは仕上げが受け持つ。前は
         # 影・明暗・仕上げのどれも同じ所を SMOOTH_FIT まで合わせた（832×1216 で影と明暗の合計 7,184 秒が 2,979 秒。B-514、B-515）
         self.broad = bool(broad)
@@ -387,10 +390,10 @@ class ReplayJob:
         self.color = tuple(int(v) for v in color[:3])
 
     def _fine(self, r) -> float:
-        """筆の半径 r の区切りを進む速さの倍数（1 以下）。1 コマの道のりを r × STEP_R までにする（細い筆も FINE_FLOOR × speed までは進む）"""
+        """筆の半径 r の区切りを進む速さの倍数（1 以下）。1 コマの道のりを r × STEP_R（直しの回は × round_x）までにする（細い筆も FINE_FLOOR × speed までは進む）"""
         if not self.speed:
             return 1.0
-        return min(1.0, max(self.STEP_R * float(r) / self.speed, self.FINE_FLOOR))
+        return min(1.0, max(self.STEP_R * self.round_x * float(r) / self.speed, self.FINE_FLOOR))
 
     def _put_upto(self, idx, capsules, pos):
         """区切りの途中まで進んだ筆先 pos までに、筆の丸が通った画素を置く: 区切りの向きへの射影が筆先より手前の画素と、

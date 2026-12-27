@@ -1142,6 +1142,26 @@ def dust_mask(image, base=None):
     return Image.fromarray((m * 255).astype("uint8"))
 
 
+PLAIN_NEAR = 24    # 地の色と同じとみる差（RGB のどれか。私の推測）
+PLAIN_SHARE = 0.8  # 囲みの周りの帯が、この割合以上その地の色なら平らな地。文字と読み違えた棚・髪・生き物の 6 か所は 0.17〜0.61 だった
+
+
+def on_plain_ground(image, box) -> bool:
+    """囲みの周り（囲みの高さと同じ幅の帯）が、ほぼ 1 色の平らな地か。平らなら、囲みを周りの色で埋めても跡が残らない"""
+    import numpy as np
+    a = np.asarray(image.convert("RGB")).astype(np.int16)
+    x0, y0, x1, y1 = (int(round(v)) for v in box[:4])
+    wide = max(4, y1 - y0)
+    top, left = max(0, y0 - wide), max(0, x0 - wide)
+    part = a[top:y1 + wide, left:x1 + wide]
+    ring = np.ones(part.shape[:2], bool)
+    ring[max(0, y0 - 3 - top):y1 + 3 - top, max(0, x0 - 3 - left):x1 + 3 - left] = False
+    around = part[ring]
+    if not len(around):
+        return False
+    return bool((np.abs(around - np.median(around, axis=0)).max(axis=1) <= PLAIN_NEAR).mean() >= PLAIN_SHARE)
+
+
 def local_texture(image, mask) -> float:
     """囲みの中の明るさのばらつき（標準偏差）。線や質感がある所は大きく、
     塗りつぶされた所は 0 に近くなる。直しが形を塗りつぶしていないかを見る"""

@@ -293,7 +293,6 @@
 | `ai/trace_lines.py:1059` | `agreement` | 定数 | 6 | 変わる |  |  |
 | `ai/trace_lines.py:1061` | `agreement` | 定数 | 5 | 変わる |  |  |
 | `ai/two_stage.py:351` | `fix_hands` | ぼかし | 4 | 変わる |  |  |
-| `ai/underpaint_mend.py:96` | `mend` | 太らせ・削り（回数） | 1 | 変わらない（1 画素の隣） |  |  |
 | `paint/adjust.py:45` | `blur_background` | ぼかし | 1.5 | 変わる |  |  |
 | `paint/brush.py:155` | `_dry_tip` | 面積・塊の大きさ | 1 | 変わる |  |  |
 | `paint/brush.py:159` | `_dry_tip` | 面積・塊の大きさ | 1 | 変わる |  |  |

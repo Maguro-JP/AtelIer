@@ -153,7 +153,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             # 見張りが捨てた工程の出力の代わりに、工程の入り口の絵が届いた。描いた所は消さず、レイヤーも外さず、入り口の絵の色へも
             # 塗り戻さない。塗り戻すと、そのあと届く直した絵をもう一度塗るので、塗って消す動きに見えた（B-512、B-532）。
             # src には筆が塗った絵を残し、次に届く絵との違う所だけを上から塗る（下塗りは _tool_prepare の mend、影から後は _tool_over）
-            # 下塗りは、見張りの読み違いと分かって採り直すことがある（phases の misread）ので、順番待ちから外さない
+            # 元の絵がある回の塗り以降は、描く側が捨てずに塗り重ねるので、ここへは来ない。下塗りは次の工程の土台なので、順番待ちから外さない
             if kind != "塗り":
                 self._tool_drop_rejected(kind)
                 self._pro_left = {**(getattr(self, "_pro_left", None) or {}), kind: img.copy()}
@@ -162,8 +162,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             self.stop_button.setEnabled(True)
             return
         previous = src.get(kind)   # 同じ工程の前の絵（確かめのあとの直しの絵なら、直した所を前の絵との違いで知る）
-        # この回で同じ工程の絵が届いた数（0 が初回、1 が直しの 1 回目、2 から直しの n 回目）。描く様子の速さを工程と回数の表
-        # （tool_motion.stage_speed）から決める。直しは回数が多くなるので、回を重ねるほど速く見せる
+        # この回で同じ工程の絵が届いた数（0 が初回、n が直しの n 回目）。描く様子の速さを工程と回数の表
+        # （tool_motion.stage_speed）から決める。直しは 1 回ごとに 2 倍ずつ速くする
         rounds = getattr(self, "_pro_rounds", None)
         if rounds is None:
             rounds = self._pro_rounds = {}
@@ -412,7 +412,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
                       last: bool = False, previous=None, rounds=None, own: bool = True):
         """ToolQueue の prepare。レイヤーを立て、手本から道具の頼み（ToolJob）を作る。返りは (レイヤーの番号, ToolJob)。
         previous は同じ工程の前の絵（確かめのあとの直しの絵が来たとき、直した囲みを前の絵との違いで決める）。
-        rounds はこの絵で同じ工程を描いた回数（0 が初回、1 が直しの 1 回目、2 から直しの n 回目）。描く様子の速さを工程と回数の表
+        rounds はこの絵で同じ工程を描いた回数（0 が初回、n が直しの n 回目）。描く様子の速さを工程と回数の表
         （tool_motion.stage_speed）から決める。順番待ちに入れたときでなく描き始める今読むので、描いている途中で高速モードを
         切り替えても次の工程から効く。None（描き終わりの絵をそろえる回）は前と同じ PRO_SPEED。
         own は、この絵でもう描いた工程か（隠した工程のレイヤーを、この絵の物として追跡に残すか）"""
@@ -633,6 +633,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
                         allow_white=(kind in ("ハイライト", "仕上げ")), under=under,
                         exact=(kind == "仕上げ"), light=(kind in ("影", "落ち影", "明暗")), pace_x=pace_x,
                         broad=(kind in ("影", "落ち影", "明暗")))
+        job.round_x = tool_motion.round_ratio(speed_round)
         stage_jobs = getattr(self, "_pro_stage_jobs", None)
         if stage_jobs is None:
             stage_jobs = self._pro_stage_jobs = {}
@@ -695,6 +696,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         from PIL import Image
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint import pro_layers as pro
+        from atelier.paint import tool_motion
         from atelier.paint.replay_job import ReplayJob
         canvas = self.canvas
         size = canvas.size_px()
@@ -719,6 +721,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         # 色味も戻せる半透明の画素で塗る（明るさの膜だけでは下の色が違う所を戻せない）。白も置いてよい（_tool_confirm と同じ筆）
         job = ReplayJob(flat, target, existing, below=flat, tool="brush", allow_white=True, light=False, pace_x=pace_x,
                         edge=True)
+        if pace_x is not None:
+            job.round_x = max(1.0, pace_x / tool_motion.first_speed(kind))   # 直しの回の速さが、初回の何倍か
         stage_jobs = getattr(self, "_pro_stage_jobs", None)
         if stage_jobs is None:
             stage_jobs = self._pro_stage_jobs = {}
@@ -733,6 +737,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         塗り戻さない。捨てた仕上げを描き始めていなければ、採った絵を仕上げの手本にして描く。
         覚え（_pro_left）は残し、再開した回に次の絵が届いたら、その絵で上から塗る"""
         from atelier.paint import pro_layers as pro
+        from atelier.paint import tool_motion
         left = dict(getattr(self, "_pro_left", None) or {})
         if not left:
             return
@@ -743,7 +748,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             live = self._run_layers()
             drawn = [k for k in left if k in live and self._painted(live[k])]
             if drawn:
-                return self._tool_over_paint(max(drawn, key=pro.rank), picture, None, live, seen=True)
+                top = max(drawn, key=pro.rank)
+                return self._tool_over_paint(top, picture, tool_motion.stage_speed(top, self._mend_round(top)), live, seen=True)
             return self._tool_prepare(picture, pro.FINAL, pro.TOOL_OF[pro.FINAL], last=True) if pro.FINAL in left else None
         self._tool_queue().add(f"{kind}の直し", settle)
 
@@ -757,6 +763,15 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         except Exception:   # noqa: BLE001  帯が無い窓（試験）でも記録は残す
             pass
 
+    def _mend_round(self, kind: str) -> int:
+        """工程 kind の塗り直しが、この絵で何回目の直しか（1 から）。届いた直しの絵の回数に、確かめのあとの塗り直しの回数を足して数える"""
+        rounds = getattr(self, "_pro_rounds", None)
+        if rounds is None:
+            rounds = self._pro_rounds = {}
+        key = ("塗り直し", kind)
+        rounds[key] = rounds.get(key, 0) + 1
+        return max(0, rounds.get(kind, 1) - 1) + rounds[key]
+
     def _tool_confirm(self, kind: str, sample, last=None, aimed=None):
         """ToolQueue の prepare。筆が kind の工程を描き終えたキャンバスの見え方を、工程の手本と塊ごとに比べ（canvas_confirm.inspect）、
         違う塊だけを手本の見え方へ塗り直す筆の頼みを返す。比べるのは重い（1024×1536 で 3 秒ほど）ので、画面のスレッドでは比べず、
@@ -768,6 +783,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint import canvas_confirm
         from atelier.paint import pro_layers as pro
+        from atelier.paint import tool_motion
         from atelier.paint.replay_job import ReplayJob
         # 直す所の無かった直しの絵が立てたレイヤーを先に外す。live を読んだあとに外すと、_run_layers が新しい dict に替わり、
         # このあと立てる直しのレイヤーが追跡に入らない
@@ -803,7 +819,11 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         existing = np.asarray(qimage_to_pil_rgba(layer.image))
         # 直しは色の差も直せる半透明の画素で塗る（明るさの膜だけでは、下の色が違う所を手本の色に戻せない）。白も置いてよい
         # （違う塊の外は今の見え方のままなので、筆は何も置かない）
-        job = ReplayJob(flat, target, existing, below=flat, tool="brush", allow_white=True, light=False)
+        # 何回目でも同じ速さだと、同じ所の塗り直しがいつまでも続いて見えた（F216）
+        turn = self._mend_round(kind)
+        job = ReplayJob(flat, target, existing, below=flat, tool="brush", allow_white=True, light=False,
+                        pace_x=tool_motion.stage_speed(kind, turn))
+        job.round_x = tool_motion.round_ratio(turn)
         self._tool_queue().items.appendleft((f"{kind}の確かめ", lambda: self._tool_confirm_next(kind, sample, holder, layer, last, aimed)))
         return index, job
 

@@ -34,43 +34,47 @@ PRO_SPEED = 4.0
 # （3.9 倍）に Pro の一番遅い速さ（PRO_SPEED）を合わせた。Plus は生成した絵をなぞる分だけ Pro より筆の本数が少ないので、同じ倍率でも
 # 全体の時間は Pro より短い。値は私の推測
 PLUS_SPEED = PRO_SPEED
-# 描く様子の速さの表（人の手の速さの何倍か）。Pro と Plus で別の表にし、(初回, 直しの 1 回目, 直しの 2 回目から) の 3 段を持つ。
+# 描く様子の速さの表（人の手の速さの何倍か）。Pro と Plus で別の表にし、初回の速さだけを持つ。直しは、回を重ねるごとに 2 倍ずつ速くする。
 # 直しは、同じ工程の絵がその絵の中でもう一度届いた回（Pro は検品のあとの描き直し・崩れの直し・「（直し）」のレイヤー、
 # Plus は補修となぞり直し）。直しは回数が多くなるので回を重ねるほど速く見せ、初回の魅せる所に時間を回す。
-# 値は 2026-12-20 の利用者の指定（Plus 4・6・8、Pro 2・4・8）。速さを変えるときは、この表だけを直す。
-# 工程ごとに変えたいときは *_STAGE_SPEEDS に {レイヤーの種類: (初回, 直し 1 回目, 直し n 回目)} を足す（既定では使わない）。
+# 前は直しの 2 回目から 8 倍のままで、直しの多い絵では同じ速さの直しがいつまでも続いて見えた（F216）。上限は見え方には置かない。
+# 速さを変えるときは、この表だけを直す。工程ごとに変えたいときは *_STAGE_SPEEDS に {レイヤーの種類: 初回の速さ} を足す（既定では使わない）。
 # Pro の線の工程（ToolPlayer の線）も同じ表の値を、人の手の速さ（ToolPlayer.LINE_SPEED）に掛けて使う（line_ratio。前は #418 で
-# 人の手の速さのままだったが、2026-12-20 の利用者の指定「Pro は 2・4・8」で線の工程も例外にしない）
-PRO_ROUNDS = (2.0, 4.0, 8.0)
-PLUS_ROUNDS = (4.0, 6.0, 8.0)
+# 人の手の速さのままだったが、2026-12-20 の利用者の指定で線の工程も例外にしない）
+PRO_FIRST = 2.0
+PLUS_FIRST = 4.0
+ROUND_RATIO = 2.0   # 直しの 1 回ごとに掛ける速さ
 PRO_STAGE_SPEEDS: dict = {}
 PLUS_STAGE_SPEEDS: dict = {}
 # 高速モード（設定のデバッグの「高速モード」。atelier/app/settings.apply_debug が入れる）。オンなら Pro・Plus のどの工程も直しも
-# FAST_SPEED 倍で描く。筆を上げて移る・1 コマに 1 本・置く画素は変えない。16 倍は私の推測（試すときに待たない速さ）
+# FAST_SPEED 倍か、それより速い直しの速さで描く。筆を上げて移る・1 コマに 1 本・置く画素は変えない。16 倍は私の推測（試すときに待たない速さ）
 # 環境変数 ATELIER_FAST=1 でも入る（窓の経路で描かせる試験を 16 倍で流すため。tests/fast_mode.py。速さそのものを測る試験は外して流す）
 FAST = os.environ.get("ATELIER_FAST") == "1"
 FAST_SPEED = 16.0
 
 
-def speed_row(kind=None, plus: bool = False) -> tuple:
-    """工程 kind（レイヤーの種類）の速さの表の 1 行 (初回, 直し 1 回目, 直し n 回目)。plus は Plus の表"""
-    stages, rounds = (PLUS_STAGE_SPEEDS, PLUS_ROUNDS) if plus else (PRO_STAGE_SPEEDS, PRO_ROUNDS)
-    return tuple(float(v) for v in stages.get(kind, rounds))
+def first_speed(kind=None, plus: bool = False) -> float:
+    """工程 kind（レイヤーの種類）の初回の速さ。plus は Plus の表"""
+    stages, first = (PLUS_STAGE_SPEEDS, PLUS_FIRST) if plus else (PRO_STAGE_SPEEDS, PRO_FIRST)
+    return float(stages.get(kind, first))
+
+
+def round_ratio(rounds: int = 0) -> float:
+    """rounds 回目の速さが、初回の何倍か（初回 1、直しの 1 回目 2、2 回目 4、3 回目 8）"""
+    return ROUND_RATIO ** min(30, max(0, int(rounds or 0)))   # 30 回目で 10 億倍。それより先は数があふれるだけで、見え方は変わらない
 
 
 def line_ratio(kind=None, rounds: int = 0) -> float:
     """Pro の線の工程で、紙に付けて引く速さ（人の手の速さ、ToolPlayer.LINE_SPEED）に掛ける倍率。ほかの工程と同じ Pro の表の値
-    （初回 2 倍・直しの 1 回目 4 倍・2 回目から 8 倍。利用者の指定で線の工程も例外にしない）。高速モードなら FAST_SPEED"""
+    （初回 2 倍、直しは 1 回ごとに 2 倍ずつ。利用者の指定で線の工程も例外にしない）。高速モードなら FAST_SPEED 以上"""
     return stage_speed(kind, rounds)
 
 
 def stage_speed(kind=None, rounds: int = 0, plus: bool = False) -> float:
-    """工程 kind の rounds 回目の描く様子の速さ（人の手の何倍か）。rounds は 0 が初回、1 が直しの 1 回目、2 から先は直しの n 回目。
-    plus は Plus の表、外すと Pro の表。高速モード（FAST）なら、どれも FAST_SPEED"""
-    if FAST:
-        return FAST_SPEED
-    row = speed_row(kind, plus)
-    return row[min(max(0, int(rounds)), len(row) - 1)]
+    """工程 kind の rounds 回目の描く様子の速さ（人の手の何倍か）。rounds は 0 が初回、n が直しの n 回目。
+    plus は Plus の表、外すと Pro の表。高速モード（FAST）なら、FAST_SPEED より遅くしない"""
+    x = first_speed(kind, plus) * round_ratio(rounds)
+    return max(x, FAST_SPEED) if FAST else x
 
 
 class Tool:

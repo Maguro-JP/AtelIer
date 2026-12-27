@@ -651,7 +651,7 @@ class ToolPlayer:
     def _paper_speed(self) -> float:
         """紙に付けて線を引く速さの上限（人の手の何倍か）。線の工程は LINE_SPEED、ほかは tool_motion.PRO_SPEED。
         頼みに速さの表の値があれば、色の工程はその値（job.pace_x）、線の工程は LINE_SPEED × job.line_x（tool_motion.line_ratio。
-        Pro の表の 2・4・8 倍、高速モードは 16 倍）"""
+        Pro の表の初回 2 倍と、直しの 1 回ごとに 2 倍ずつ。高速モードは 16 倍以上）"""
         # 窓が速さを入れていない頼み（描き終わりの絵をそろえる回、道具だけを動かす所）は、高速モードなら FAST_SPEED、ほかは前のまま
         fast = tool_motion.FAST_SPEED if tool_motion.FAST else None
         if getattr(self.job, "kind", None) == "line":
