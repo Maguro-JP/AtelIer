@@ -368,7 +368,10 @@ public class MainActivity extends Activity {
             connect(url, "");
         });
         box.addView(open);
-        box.addView(keepOnSwitch());
+        Button settings = new Button(this);
+        settings.setText("設定");
+        settings.setOnClickListener(v -> showRemoteSettings());
+        box.addView(settings);
         setContentView(box);
     }
 
