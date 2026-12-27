@@ -4,7 +4,7 @@ from unittest import mock
 
 import numpy as np
 from scipy import ndimage
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from atelier.dev import clean_enlarge, hand_fan, hand_mend as hm, hand_rough, hand_shape
 
@@ -231,6 +231,24 @@ class Lowered(unittest.TestCase):
         self.assertEqual((fingers(was, 0.7), fingers(a, 0.7)), (3, 4))
         self.assertTrue((a[~ndimage.binary_dilation(fresh, iterations=6)] == was[~ndimage.binary_dilation(fresh, iterations=6)]).all())
         self.assertTrue(new[tuple(np.rint(p[7][::-1]).astype(int))])
+
+    def test_gap_between_fingers_is_not_drawn_as_a_line_when_the_hand_has_no_outline(self):
+        """線で縁を描かない絵の、指の細い隙間は地の色のまま。線で描く絵では、薄い線を濃くする"""
+        from atelier.dev import hand_finish
+        for ink, darker in ((None, False), ((60, 35, 40), True)):
+            was = Image.new("RGB", (240, 240), (130, 110, 120))
+            ImageDraw.Draw(was).rectangle((70, 60, 170, 200), fill=(245, 215, 200), outline=ink, width=3)
+            now = was.copy()
+            ImageDraw.Draw(now).rectangle((118, 60, 121, 120), fill=(130, 110, 120))
+            now = now.filter(ImageFilter.GaussianBlur(1.2))      # 縁の中間の色が、濃くされてぎざぎざになった
+            p = np.zeros((21, 2))
+            p[0], p[[5, 9, 13, 17]] = (120, 200), [(90, 130), (110, 130), (130, 130), (150, 130)]
+            hand = np.zeros((240, 240), bool)
+            hand[60:201, 70:171] = True
+            slit = hand.copy()
+            slit[60:121, 118:122] = False
+            done = np.asarray(hand_finish.tidy(now, was, slit, hand, p)).astype(int)
+            self.assertEqual(bool((np.asarray(now).astype(int) - done)[80:110, 115:125].max() > 8), darker)
 
     def test_raised_arm_gets_no_rough(self):
         im, broken, points, labels = self.setting()

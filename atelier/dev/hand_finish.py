@@ -37,6 +37,9 @@ def tidy(made, big, now, was, points):
     want, mean = _skin(old, before), _skin(lab, core)
     rim = old[ndimage.binary_dilation(was, iterations=2) & ~before]
     ink = np.median(rim[rim[:, 0] <= np.percentile(rim[:, 0], 15)], 0)
+    # 縁を線で描かない絵もある。元の手の縁に、地より暗い線が無ければ足さない（指の隙間の地を線と読んで、縁がぎざぎざになった）
+    beside = old[ndimage.binary_dilation(was, iterations=3 * thin) & ~ndimage.binary_dilation(was, iterations=2 * thin)]
+    lined = ink[0] < np.percentile(beside[:, 0], 25) - 2 if len(beside) else True
     depth = ndimage.gaussian_filter(ndimage.distance_transform_edt(hand) - ndimage.distance_transform_edt(~hand), 1.0)
     # 手首から手の側へ、なだらかに効かせる
     way = p[[5, 9, 13, 17]].mean(0) - p[0]
@@ -64,11 +67,11 @@ def tidy(made, big, now, was, points):
     out = lab + (low - lab) * fill[..., None]
     line = low + (ink - low) * INK
     draw = np.clip((valley - 1.5) / 7, 0, 1) * np.exp(-(depth / (2.2 * s)) ** 2) * np.clip(near / 0.1, 0, 1) * mine
-    draw *= out[..., 0] > line[..., 0]      # もう濃い線は触らない
+    draw *= lined * (out[..., 0] > line[..., 0])      # もう濃い線は触らない
     out = out + (line - out) * draw[..., None]
     # 元の手の線より赤い線は、明るさを変えずに、色みだけを元の線へ寄せる
     red = np.clip((out[..., 1] - ink[1] - 4) / 10, 0, 1) * np.clip((low[..., 0] - out[..., 0] - 10) / 15, 0, 1) * np.clip(near / 0.1, 0, 1) * np.clip(depth / s + 3, 0, 1) * mine
-    out[..., 1:] += (ink[1:] - out[..., 1:]) * 0.8 * red[..., None]
+    out[..., 1:] += (ink[1:] - out[..., 1:]) * 0.8 * lined * red[..., None]
     move = np.broadcast_to(want - mean, out.shape).copy()
     move[..., 1] -= TIP * np.maximum(low[..., 1] - mean[1] - 1, 0)
     out = out + move * (np.clip(depth / (2 * s) + 0.5, 0, 1) * np.clip(near / 0.3, 0, 1) * mine)[..., None]
