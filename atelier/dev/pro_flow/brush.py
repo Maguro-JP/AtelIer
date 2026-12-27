@@ -6,7 +6,7 @@
 描いているレイヤーをロックされたら、その場で筆を上げる。描ききれなかった工程は Run.short に覚え、続きを描くときに描く。
 
 - 線の工程は Stage のストロークをそのままの順に引く。ストロークの無い線の絵は、道具が線をなぞる（tool_player.ToolJob）
-- 色の工程は coats が 1 色ずつの所に分け、carry が筆の運びにする。筆は 1 本に 1 色で、濃さ（筆圧・にじみ）だけが場所で変わる
+- 色の工程は coats が筆の跡（marks.Mark）の並びに分ける。筆は 1 本に 1 色で、通り道に沿って太さ（筆圧）が変わる
 - 紙の色・線の有無・下塗りの濃さは決めつけない。どの工程も、今のキャンバスの見え方と、その上に工程の絵を重ねた見え方だけから塗る
 """
 from __future__ import annotations
@@ -17,57 +17,47 @@ import time
 import numpy as np
 from PIL import Image
 
-from atelier.dev.pro_flow import carry, coats
+from atelier.dev.pro_flow import coats
 from atelier.paint.replay_job import ReplayJob
 
 FAR = 16           # 描き足す所: 行き先との色の差がこれを超える画素（0〜255。私の推測）
-EARLY = 1.5        # 仕上げより前の工程で塗る所とみる違いの倍率（小さい違いは、次の工程が一緒に合わせる。同じ所を工程ごとに塗り直さない）
+LAPS = 9           # 塗り終えるまでに 1 つの画素へ筆を重ねる回数の見込み（進みの表示だけに使う）
 SPOT = 12          # 残った所をまとめて 1 か所と数える近さ（画素）
+GROUND = "塗り"     # 紙を覆う工程のレイヤー
+EXACT = ("細部", "仕上げ")   # 覆い終えた絵の上で、工程の見え方そのままを行き先にするレイヤー（pro_layers の名前）
 ROUTE = "dev"      # 工程の絵の印の route。この印の絵だけを窓がここへ渡す
 
 
 class PatchJob(ReplayJob):
-    """色の工程 1 つを、1 本に 1 色・濃さは筆圧で変わる筆で塗る頼み。画面でのたどり方と速さは ReplayJob のまま"""
+    """色の工程 1 つを、1 本に 1 色・太さは筆圧で変わる筆で塗る頼み。画面でのたどり方と速さは ReplayJob のまま"""
 
-    def __init__(self, below, goal, existing, way, pace_x=None, least=1.0, core=None):
+    def __init__(self, below, goal, existing, way, pace_x=None, core=None):
         super().__init__(coats_seen(below, existing), goal, existing, below=below, pace_x=pace_x)
-        self.way, self.least, self.core = way, least, core
-        self._patch = None
+        self.way, self.core = way, core
+        self._mark = None
         self._whole = 0        # 塗る画素の数の見込み
-        self._fresh = {}       # 塗っている途中の所の、まだ置いていない画素
+        self._fresh = None     # いまの 1 本の、まだ置いていない画素
 
     def _plan(self):
+        def stop():
+            if self._closed:
+                raise _Closed
         try:
-            w, h = self.before.size
-            self.radius = max(2, round(min(w, h) / 15))
             below, goal = np.asarray(self.below), np.asarray(self.after)
-            flows = {}
-
-            def flow(r):
-                key = round(float(r), 1)
-                if key not in flows:
-                    from atelier.paint import human_paint as hp
-                    flows[key] = hp._flow(hp._blur(goal.astype(np.float32), max(1, int(round(r)))), r)[:2]
-                return flows[key]
-
-            def stop():
-                if self._closed:
-                    raise _Closed
-            pos = last = None
-            self._whole = w * h * (1.3 if self.way == "cover" else 0.0)
-            for group in coats.plan(self.way, below, self.existing.copy(), goal, stop, self.least, self.core):
-                if len(group) > 1 or self.way != "cover":
-                    self._whole += sum(int((p.power > 0).sum()) for p in group)
-                group[:] = carry.in_turn(group, pos)   # 次の膜は、この順で塗ったあとの見え方から求める
-                for patch in group:
-                    for event in carry.strokes(patch, (w, h), pos, last, flow, stop):
-                        with self._room:
-                            while not self._closed and len(self._events) - self._at >= self.AHEAD_MAX:
-                                self._room.wait(1.0)
-                            stop()
-                            self._events.append(event)
-                        if event[0] == "move":
-                            pos, last = event[1][:2], patch.color
+            self._start_speed()
+            planned = 0
+            want = np.abs(np.asarray(self.before, int) - goal).max(2) > coats.SEEN
+            guess = LAPS * (self._layer[..., 3].size if self.way == "cover" else int(want.sum()))
+            self._whole = guess
+            for mark in coats.plan(self.way, below, self.existing.copy(), goal, self.speed, stop, self.core):
+                planned += int((mark.power > 0).sum())
+                self._whole = max(guess, 1.1 * planned)
+                with self._room:
+                    while not self._closed and len(self._events) - self._at >= self.AHEAD_MAX:
+                        self._room.wait(1.0)
+                    stop()
+                    self._events.extend((("lift",), *mark.events(goal.shape[1])))
+            self._whole = planned
         except _Closed:
             pass
         except Exception as error:   # noqa: BLE001  画面のスレッドの advance で、同じ失敗として出し直す
@@ -77,13 +67,13 @@ class PatchJob(ReplayJob):
 
     def _take_color(self, color):
         super()._take_color(color)
-        if color[4] is not self._patch:
-            self._patch = color[4]
-            self._fresh = self._patch.power > 0
+        if color[4] is not self._mark:
+            self._mark = color[4]
+            self._fresh = self._mark.power > 0
 
     def _put(self, idx):
-        """idx の画素に、いまのストロークの 1 色を、その所の濃さで重ねる。同じ所の中で 1 つの画素に 2 度は置かない"""
-        p = self._patch
+        """idx の画素に、いまのストロークの 1 色を、その所の濃さで重ねる。1 本の中で 1 つの画素に 2 度は置かない"""
+        p = self._mark
         idx = np.asarray(idx, np.int64)
         ys, xs = np.divmod(idx, self._layer.shape[1])
         y, x = ys - p.top, xs - p.left
@@ -178,18 +168,15 @@ class Run:
         below = self._look(canvas.layers[index:])
         under = [x for k, x in self.live.items() if k in pro.COLOR_KINDS and x is not layer]
         whole = any(self._pixels(x)[..., 3].min() == 255 for x in under)
-        # 行き先は、今の見え方に工程の絵を重ねた物。仕上げだけは工程の見え方そのままで、前の工程の小さな違いもここで一緒に合わせる
+        # 行き先は、今の見え方に工程の絵を重ねた物。細部は線のきわと細い物の全部を、仕上げは残りを受け持つので、工程の見え方そのまま
         # （下を覆い終えていない絵で合わせると、透けて見える線まで塗りつぶすので、重ねた物にする）
-        last = whole and stage.layer == pro.FINAL
-        self.goal = np.asarray(stage.seen.resize(below.size) if last else _over(below, image))
+        exact = whole and stage.layer in EXACT
+        self.goal = np.asarray(stage.seen.resize(below.size) if exact else _over(below, image))
         way = coats.way_of(image)
         if way == "cover" and whole:
             way = "film"   # もう覆い終えた絵の上は、全部を塗り直さず、違う所にだけ重ねる
-        if last:
-            way = "glaze"
         self.way = way
-        return index, PatchJob(below, Image.fromarray(self.goal), self._pixels(layer), way, tool_motion.stage_speed(stage.layer, 0),
-                               least=1.0 if last else EARLY)
+        return index, PatchJob(below, Image.fromarray(self.goal), self._pixels(layer), way, tool_motion.stage_speed(stage.layer, 0))
 
     def _line_job(self, stage, image, existing, rest=None):
         """線の工程の頼み。rest（途中で筆を上げたときの残りのストローク）があれば、それだけを引く"""
@@ -268,6 +255,9 @@ class Run:
             return np.zeros(1, bool), np.zeros(1)
         now = np.asarray(self._look(self.window.canvas.layers[self._index(layer) + 1:]), int)
         d = np.abs(now - self.goal).max(2)
+        if stage.layer == GROUND:   # 面の境の 1〜2 画素の揺れは、下塗りでなく、線のきわを描く細部が受け持つ
+            from scipy import ndimage
+            return ndimage.binary_opening(d > FAR, np.ones((3, 3), bool)), d
         return d > FAR, d
 
     def settle(self, stage):

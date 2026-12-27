@@ -72,8 +72,8 @@ class Stages(unittest.TestCase):
         glow = np.exp(-((x - 80) ** 2 + (y - 50) ** 2) / 900)[..., None]
         lamp = np.clip(np.array([200, 140, 70]) * (1 - glow) + np.array([255, 250, 190]) * glow, 0, 255).astype(np.uint8)
         base = Image.fromarray(lamp)
-        steps = stages._colors(base, np.zeros(lamp.shape[:2], bool), (), False, None, Image.new("RGB", base.size, "white"), lambda: None)
-        seen = [np.asarray(see) for _layer, see, _strokes in steps]
+        steps = stages._colors(base, np.zeros(lamp.shape[:2], bool), Image.new("RGB", base.size, "white"), (), lambda: None)
+        seen = [np.asarray(see) for _layer, see in steps]
 
         def chroma(a):
             return float(np.hypot(*np.moveaxis(rgb2lab(a / 255.0)[..., 1:], 2, 0))[glow[..., 0] > 0.3].mean())
@@ -90,13 +90,13 @@ class Stages(unittest.TestCase):
         blush = np.exp(-((x - 60) ** 2 + (y - 60) ** 2) / (2 * 7 ** 2))[..., None]
         skin = np.clip(np.array([250, 226, 212]) * (1 - blush) + np.array([244, 186, 172]) * blush, 0, 255).astype(np.uint8)
         base = Image.fromarray(skin)
-        steps = stages._colors(base, np.zeros(skin.shape[:2], bool), (), False, None, Image.new("RGB", base.size, "white"), lambda: None)
+        steps = stages._colors(base, np.zeros(skin.shape[:2], bool), Image.new("RGB", base.size, "white"), (), lambda: None)
 
         def red(a):
             a = rgb2lab(np.asarray(a) / 255.0)[..., 1]
             return float(a[55:66, 55:66].mean() - a[:20, :20].mean())
         want = red(skin)
-        for k, (_layer, see, _strokes) in enumerate(steps):
+        for k, (_layer, see) in enumerate(steps):
             self.assertGreater(red(see), 0.8 * want, k)
 
     def test_shine_in_a_finger_is_not_a_line(self):
@@ -229,9 +229,9 @@ class Entry(unittest.TestCase):
 
 
 class Brush(unittest.TestCase):
-    def paint(self, way, below, goal, least=1.0, core=None):
+    def paint(self, way, below, goal, core=None):
         from atelier.dev.pro_flow import brush
-        job = brush.PatchJob(below, goal, np.zeros((*goal.size[::-1], 4), np.uint8), way, least=least, core=core)
+        job = brush.PatchJob(below, goal, np.zeros((*goal.size[::-1], 4), np.uint8), way, core=core)
         job.AHEAD_MAX = 10 ** 9
         job.begin()
         end = time.monotonic() + 120
@@ -264,12 +264,56 @@ class Brush(unittest.TestCase):
         layer = np.zeros_like(job._layer)
         for event in events:
             if event[0] == "move" and len(event[2]):
-                patch = event[4][4]
+                mark = event[4][4]
                 ys, xs = np.divmod(event[2], goal.width)
-                power = patch.power[ys - patch.top, xs - patch.left]
+                power = mark.power[ys - mark.top, xs - mark.left]
                 old = layer.reshape(-1, 4)[event[2], 3].copy()
-                coats.lay(layer.reshape(-1, 4), event[2], patch.color, power)
+                coats.lay(layer.reshape(-1, 4), event[2], mark.color, power)
                 self.assertTrue((layer.reshape(-1, 4)[event[2], 3] >= old).all())
+
+    def marks(self, events):
+        """運びを筆の跡ごとに分けた (Mark, 通り道 (x, y, 半径)) の並び"""
+        out = []
+        for event in events:
+            if event[0] == "lift":
+                out.append(None)
+            elif out[-1] is None:
+                out[-1] = event[4][4], [event[1]]
+            else:
+                self.assertIs(event[4][4], out[-1][0])   # 筆を上げずに次の跡へ移らない
+                out[-1][1].append(event[1])
+        return [(mark, np.array(path)) for mark, path in out]
+
+    def test_every_stroke_moves_farther_than_its_width_and_pressure_changes_the_width(self):
+        """点（下ろしてから上げるまでの道のりが筆の太さより短い筆）で塗らない。太い所から細い先まで続く形は、筆圧で太さの変わる 1 本で塗る"""
+        big = Image.new("RGB", (800, 640), (236, 214, 200))
+        ImageDraw.Draw(big).polygon([(80, 80), (240, 120), (720, 560), (180, 260)], fill=(70, 40, 60))   # 太い根から細い先への毛束
+        goal = big.resize((200, 160), Image.Resampling.LANCZOS)
+        for way, start in (("cover", Image.new("RGB", goal.size, "white")), ("film", Image.new("RGB", goal.size, (236, 214, 200)))):
+            with self.subTest(way=way):
+                got = self.marks(self.paint(way, start, goal)[1])
+                far = [np.hypot(*np.diff(p[:, :2], axis=0).T).sum() / (2 * np.median(p[:, 2])) for _m, p in got]
+                self.assertLess(np.mean(np.array(far) < 1), 0.05)
+                step = [np.abs(np.diff(p[:, 2])).max() / p[:, 2].max() for _m, p in got]
+                self.assertLess(np.median(step), 0.75)
+        lock = max((p for m, p in got if sum(m.color) < 300), key=lambda p: np.ptp(p[:, 0]))
+        self.assertGreater(np.ptp(lock[:, 0]), 80)            # 1 本が、毛束の長さの半分より先まで続く
+        self.assertGreater(lock[:, 2].max() / lock[:, 2].min(), 2)
+
+    def test_a_shadow_is_painted_along_itself_and_never_over_the_lit_side(self):
+        """影の膜の筆は、影の中だけを通る。影の無い所の上は通らない"""
+        base = np.full((160, 200, 3), (210, 170, 150), np.uint8)
+        shade = np.zeros((160, 200), bool)
+        shade[30:130, 60:90] = True
+        dark = np.where(shade[..., None], base * 0.6, base).astype(np.uint8)
+        job, events = self.paint("light", Image.fromarray(base), Image.fromarray(dark))
+        self.assertFalse((job._layer[..., 3] > 0)[~shade].any())
+        paths = [path for _mark, path in self.marks(events)]
+        for path in paths:
+            x, y = np.rint(path[:, 0]).astype(int), np.rint(path[:, 1]).astype(int)
+            self.assertTrue(shade[y, x].all())
+        along = [np.abs(np.diff(p[:, :2], axis=0)).sum(0) for p in paths]
+        self.assertGreater(sum(a[1] for a in along), 2 * sum(a[0] for a in along))   # 縦に長い影は、縦に塗る
 
     def test_shade_is_only_black_and_white_and_later_coats_leave_right_places_alone(self):
         """影と明暗は黒と白の濃さだけで置く。仕上げは、もう合っている所を塗り直さない"""
@@ -296,7 +340,7 @@ class Brush(unittest.TestCase):
         red = np.stack([160 - y * 0.3 - 60 * np.exp(-((x - 60) ** 2 + (y - 50) ** 2) / 900), 8 + x * 0.05, 26 + x * 0.05], -1)
         dull = np.stack([175 + 0 * x, 20 + 0 * x, 36 + 0 * x], -1)
         goal, now = (Image.fromarray(np.round(a).astype(np.uint8)) for a in (red, dull))
-        job, _events = self.paint("glaze", now, goal)
+        job, _events = self.paint("film", now, goal)
         d = coats.seen(np.asarray(now), job._layer) - np.asarray(goal, np.float32)
         self.assertLess(np.abs(d).max(2).mean(), 2.7)
         soft = ndimage.uniform_filter(d, (3, 3, 0))
@@ -313,7 +357,7 @@ class Brush(unittest.TestCase):
         goal = wall + (rough * 25 * (x > 110))[..., None]
         now = wall + (2.6 * np.sin(x / 9) * np.sin(y / 11) + rough * 8 * (x > 110))[..., None]
         now, goal = (Image.fromarray(np.clip(np.round(a), 0, 255).astype(np.uint8)) for a in (now, goal))
-        job, events = self.paint("glaze", now, goal)
+        job, events = self.paint("film", now, goal)
         strokes = [0]
         for event in events:
             if event[0] == "lift":
@@ -337,7 +381,7 @@ class Brush(unittest.TestCase):
         now[cloth] = (178, 22, 44)
         goal[cloth] = (172, 8, 34)
         now, goal = (Image.fromarray(np.round(a).astype(np.uint8)) for a in (now, goal))
-        job, _events = self.paint("glaze", now, goal)
+        job, _events = self.paint("film", now, goal)
         d = (coats.seen(np.asarray(now), job._layer) - np.asarray(goal, np.float32))[62:108, 72:128]
         self.assertLess(np.abs(d.mean((0, 1))).max(), 2)
         self.assertLess(np.percentile(np.abs(d).max(2), 95), 4)
@@ -516,7 +560,9 @@ class Brush(unittest.TestCase):
                     self.assertGreater((run._pixels(layer)[..., 3] > 0).sum(), 1.5 * (before[kind] > 0).sum())
                 d = np.abs(np.asarray(run._look(), int) - np.asarray(goal)).max(2)
                 self.assertLess(d.mean(), 3)
-                self.assertEqual(int((d > brush.FAR).sum()), 0)
+                # 面の境に 1〜2 画素だけ残った違いは、一番細い筆の丸より小さい。点の筆で拾わず、残った数を隠さずに伝える
+                self.assertLess((d > brush.FAR).mean(), 0.002)
+                self.assertEqual(sum(px for n, _s, px in run.left() if n == "仕上げ"), int((d > brush.FAR).sum()))
 
     def test_window_paints_to_the_end_and_can_stop_go_on_and_undo(self):
         """窓の筆が構図ラフから仕上げまで描き、止めた所から続けられ、元に戻す 1 回で前の絵に戻る"""
@@ -542,7 +588,7 @@ class Brush(unittest.TestCase):
                 if queue.wait_reason():
                     time.sleep(0.002)
         self.assertEqual(queue.waiting(), 11 - (queue.current is not None))   # 画面の「あと N 工程」が工程の数と合う
-        go(lambda: queue.current == "下塗り" and queue.player.job.progress() and queue.player.job.progress()[1] > 0.3)
+        go(lambda: queue.current == "下塗り" and queue.player.job.progress() and queue.player.job.progress()[1] > 0.05)   # 紙を覆い終える前（覆うのは進みの初めの 1 割ほど）
         w.stop()
         self.assertEqual(ends, [True])
         self.assertFalse(queue.active())

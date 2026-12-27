@@ -4490,3 +4490,11 @@
 - 直し: 手・足・顔と、文字などの絵の面の崩れは、網点の点を除いた絵で読む（without_tone）。囲みや絵の全体を塗り重ねるときも、残っている点は変えない（tone_dots）。点の下の絵も一緒に塗り重ね、直した手を崩れと数え続けない
 - 数: 網点を頼んだ人物 2 枚を実寸で流し、消えていた 1,736 画素と 237 画素の点が残るようになった。ほかの画素は 1 つも変わらない。別の人物 1 枚では、文字と読まれた 43 行が 0 行になり、窓と壁の点が残った
 - 試験: tests/test_pro_paint_over.py の test_the_asked_tone_stays_on_a_hand、test_the_asked_tone_hides_no_repair_and_is_not_read_as_letters
+
+## B-873 新しい Pro（Dev）の塗り・影・明暗・ハイライト・仕上げが点の筆だらけで、筆圧で太さが変わらない
+
+- 重さ: 重い／状態: 直した（claude/DEV-stages-carry）／見つけた日: 2026-12-27／知った所: 筆の動きの図（開発環境だけ。リリースの Pro には入っていない）
+- 原因: 筆の計算が、画素ごとに置く濃さへ行き先の絵を写していた。どんな通り道でも絵が浮き出るので、通り道と太さが形と関係なくなり、離れた小さい所は触れるだけの筆で拾っていた。影と明暗の膜も画素ごとの明るさの差だったので、線の脇の筋と離れた点が入り、仕上げが絵の大半を塗り直した
+- 直し: 1 本ごとに、形に沿った通り道・筆圧で変わる太さ・1 色・薄さだけを決める形へ作り直した（marks.py、coats.py。carry.py は無くした）。工程の分け方も、影・明暗・ハイライトの大きなまとまりを先に決め、線・毛束は細部が描き切る形にした（stages.py の _colors）
+- 残り: 1〜2 画素の粒と細かい毛の揺れは、筆の跡では拾わないので残る
+- 試験: tests/test_dev_pro_flow.py の test_every_stroke_moves_farther_than_its_width_and_pressure_changes_the_width、test_a_shadow_is_painted_along_itself_and_never_over_the_lit_side
