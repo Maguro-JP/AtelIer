@@ -1,4 +1,5 @@
 """AtelIer Dev の、広げた絵の上で崩れた手だけを直す形（atelier/dev/hand_mend.py・hand_shape.py・hand_rough.py・clean_enlarge.py）"""
+import dataclasses
 import functools
 import unittest
 from unittest import mock
@@ -113,7 +114,8 @@ class Mending(unittest.TestCase):
         # 元の絵、描き直す前の大きい絵、描き直した後、の順に読まれる
         looks = iter([[before], [hm.Hand([v * 1.5 for v in before.box], before.points * 1.5, before.measure, before.bad, before.score)]] + [[grown]] * 9)
         with mock.patch.object(hm, "look", lambda _im: next(looks)), mock.patch.object(hm, "labels_of", lambda _im: None), \
-                mock.patch.object(hm, "held", lambda *_: []), mock.patch.object(hm, "body_of", lambda _im: {}):
+                mock.patch.object(hm, "held", lambda *_: []), mock.patch.object(hm, "body_of", lambda _im: {}), \
+                mock.patch.object(hm, "formed", lambda *_: None):      # 正しい形を計算で描けない向きの手だけが、模型に回る
             done, rows = hm.mend(base, big, "1girl, waving", 7, draw, lambda *_: None)
         return big, done, rows, drawn
 
@@ -208,6 +210,10 @@ class Lowered(unittest.TestCase):
         spot = got.image.copy()
         ImageDraw.Draw(spot).ellipse((x - 2, y - 2, x + 2, y + 2), fill=(245, 215, 200))
         self.assertIn("切れ端", hm.flaws_of(spot, got, False)[0])
+        again = hm.wiped(dataclasses.replace(got, image=spot), False)      # 手は捨てず、残った所だけを消し直す
+        self.assertEqual(hm.flaws_of(again.image, again, False), [])
+        moved = (np.asarray(again.image) != np.asarray(spot)).any(2)
+        self.assertTrue(moved.any() and not (moved & (got.whole | ~again.changed())).any())
         cut = np.asarray(got.image).copy()
         yy = np.mgrid[0:600, 0:450][0]
         gap = (np.abs(got.form.depth) < 4) & (yy > 225) & (yy < 250)      # 手首の両側の線を、肌の色で消す

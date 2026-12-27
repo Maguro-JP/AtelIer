@@ -354,6 +354,39 @@ def flaws_of(image, done, fan: bool) -> list[str]:
     return out
 
 
+def wiped(shape, fan: bool):
+    """計算で描いた手のまわりに残った点や切れ端を、そこだけ消した物。手は正しく描けているのに、後ろの線の端が少し残っただけで、手ごと捨てない。
+    消しても減らなくなるまで繰り返す"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    from atelier.dev import hand_ground, hand_inspect
+    length = float(np.linalg.norm(shape.points[9] - shape.points[0])) if fan else shape.length
+    hand = ndimage.binary_dilation(shape.whole, iterations=3)
+    sleeve = np.zeros(hand.shape, bool) if fan else shape.cuff.down < 1
+    first = hand_inspect.remains(shape.image, shape.whole, shape.old, length)
+    if not first.any():
+        return shape
+    near = ndimage.binary_dilation(first, iterations=12)
+
+    def found(image, old):      # 検品で見つかった所のまわりでは、検品より小さい点まで消す
+        return hand_inspect.remains(image, shape.whole, old, length, 2) & near
+    spots = found(shape.image, shape.old)
+    while spots.any():
+        hole = ndimage.binary_dilation(spots, iterations=6) & ~hand & ~sleeve
+        old, made = shape.old | hole, []
+        for way in (hand_ground.fill, hand_ground.smooth):
+            image = Image.fromarray(np.uint8(np.rint(way(shape.image, hole, hand | sleeve))))
+            made.append((int(found(image, old).sum()), image))
+        rest, image = min(made, key=lambda t: t[0])
+        if rest >= spots.sum():
+            break
+        shape.image, shape.old, spots = image, old, found(image, old)
+        if fan:
+            shape.changed = shape.changed | hole
+    return shape
+
+
 def arm_of(points: dict, hand: Hand):
     """その手の腕の、肘から手首への向き（長さ 1）と、手から見て体のある側（絵の右なら 1）。腕が読めなければ None"""
     import math
@@ -551,6 +584,7 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
             continue
         shape = formed(base, big, hand, hands, points, labels)
         if shape:
+            shape = wiped(shape, isinstance(shape, hand_fan.Fan))
             row["flaws"] = flaws_of(shape.image, shape, isinstance(shape, hand_fan.Fan))
             changed = shape.changed if isinstance(shape, hand_fan.Fan) else shape.changed()
             row["tries"].append({"way": "形", "no": "。".join(row["flaws"])})

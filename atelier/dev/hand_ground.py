@@ -284,6 +284,19 @@ def fill(image, hole, avoid):
     return done
 
 
+def smooth(image, hole, avoid):
+    """hole の中を、縁の色からなだらかにつないだ RGB の配列。写しで埋めると、また点が写ってくる小さな穴に使う"""
+    import numpy as np
+    a = np.asarray(image.convert("RGB"), np.float32)
+    ys, xs = np.nonzero(hole)
+    if not len(ys):
+        return a
+    cut = (slice(max(0, ys.min() - 4), ys.max() + 5), slice(max(0, xs.min() - 4), xs.max() + 5))
+    out = a.copy()
+    out[cut] = np.clip(_harmonic(a[cut], hole[cut], ~(hole | avoid)[cut]), 0, 255)
+    return out
+
+
 def _filled(image, hole, avoid, calm: bool):
     import numpy as np
     from scipy import ndimage

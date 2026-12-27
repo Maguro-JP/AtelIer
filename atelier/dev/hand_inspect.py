@@ -14,7 +14,7 @@ def _lab(rgb):
     return rgb2lab(rgb)
 
 
-def remains(image, whole, old, length: float):
+def remains(image, whole, old, length: float, least: int = 6):
     """古い手を消した所に残った、点・線の切れ端の画素（真偽の配列）。消した所の外へ続く線（戸の縁、服のひだ）は、背景の物なので数えない"""
     import numpy as np
     from scipy import ndimage
@@ -35,7 +35,7 @@ def remains(image, whole, old, length: float):
     part, n = ndimage.label((odd > max(SPECK, 1.5 * rough)) & ~hand, np.ones((3, 3)))
     size = np.bincount(part.ravel(), minlength=n + 1)
     out = np.bincount(part[~ndimage.binary_dilation(gone, iterations=2)], minlength=n + 1)
-    own = (size >= 6) & (out < 4)
+    own = (size >= least) & (out < 4)
     own[0] = False
     seen[cut] = own[part]
     return seen
