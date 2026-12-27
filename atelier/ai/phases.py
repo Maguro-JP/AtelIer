@@ -751,6 +751,7 @@ def _same_place(a, b) -> bool:
     return inside(a, b) or inside(b, a)
 
 
+COLOR_TOOLS = ("posterize", "blotch", "cover", "prominence", "saturate")   # 形を変えずに色だけをならす・足す直しの道具
 LOST_PART = "元の絵にあった形が見つからない"   # 塗り以降の絵で、元の絵で見つかっていた手・足・顔が見つからなくなった（B-837）
 
 
@@ -1769,16 +1770,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if not same or any(b == tuple(p["box"]) for p in same for b in boxes):
                     boxes.append(box)   # 元の絵には無い所の手、または崩れた手の今の囲み
         if boxes:
-            img, px = paint_over(img, boxes)
+            img, px = paint_over(img, boxes, mended="mended_shape")   # 色をならす道具の跡を守ると、崩れた手が半分だけ残る
             found += px
         return img, found
 
-    def kept_pixels(img, mended=True):
+    def kept_pixels(img, mended="mended", before=None):
         """塗り重ねで変えない画素（直し・赤ペンで変えた所、アタリで消した物）と、線を強調する画風の清書の線の画素。無ければ None。
-        mended が偽なら、直しで変えた所は守らない"""
+        mended は守る直しの跡の名前（note_mend）。"mended" は全部、"mended_shape" は色をならす道具の跡を除いた物、None は守らない。
+        before（計算の前の絵）があれば、そこでもう元の絵の色になっている画素は守らない（直しは残っていないので、守ると潰れだけが残る。B-841）"""
         from numpy import asarray
-        removed, hold = st.get("removed"), st.get("mended") if mended else None
+        removed, hold = st.get("removed"), st.get(mended, st.get("mended")) if mended else None
         hold = hold if hold is not None and hold.shape == (img.height, img.width) else None
+        if hold is not None and before is not None:
+            from atelier.ai import base_paint
+            hold = hold & base_paint.differs(before, shade_reference())
         if removed is not None and removed.getextrema()[1] != 0:
             gone = asarray(removed.convert("L").resize(img.size)) > 0
             hold = gone if hold is None else hold | gone
@@ -1795,18 +1800,46 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import base_paint
         area = (base_paint.pushed_away if toward else base_paint.crushed)(before, img, ref)
         if area is None:
+            note_crushed("仕上げ", what, None, img)
             return img
-        out, px = paint_over(img, None, area, within=base_paint.touched(before, img))
+        out, px = paint_over(img, None, area, within=base_paint.touched(before, img), mended="mended_shape", before=before)
+        note_crushed("仕上げ", what, (base_paint.pushed_away if toward else base_paint.crushed)(before, out, ref), out)
         if px:
             gate_log.append({"where": f"「仕上げ」の計算（{what}）", "why": [], "painted": px})
             say(f"「仕上げ」の計算（{what}）でつぶれた所を、元の絵の色で塗り重ねました（{px} 画素）")
         return out
 
-    def paint_over(img, boxes, area=None, within=None, mended=True):
+    def note_crushed(stage, what, area, img):
+        """塗り重ねたあとも、直しの跡（赤ペンなど）を守るために潰れたまま残った所を、残った崩れに出す。黙って残さない（B-841）。
+        area は塗り重ねたあとの絵で探し直した潰れた所。無ければ、工程の入り口へ戻ってやり直した絵に、前の回の行を残さない"""
+        key = f"{stage}／つぶれた所（{what}）"
+        hold = None if area is None else kept_pixels(img, "mended_shape")[0]
+        left = 0 if hold is None else int((area & hold).sum())
+        if not left:
+            if key not in (st.get("crushed_left") or {}):   # 前の回の潰れは、同じ計算をもう一度掛けた絵にはまだ残っていることがある
+                remaining.pop(key, None)
+            return
+        st["crushed_left"] = {**(st.get("crushed_left") or {}), key: area & hold}   # 途中保存から続けた直しでも外せるよう、絵と一緒に持つ
+        flaw = f"「{stage}」の計算（{what}）でつぶれた所が残っている（直した所を守るため、塗り重ねていない。{left} 画素）"
+        remaining[key] = [f"{stage}: {flaw}"]
+        say(flaw)
+
+    def settle_crushed(moved):
+        """潰れたまま残った所（note_crushed）が、あとの直し（赤ペンなど）で全部描き直されたら、残った崩れから外す"""
+        left = {}
+        for key, area in (st.get("crushed_left") or {}).items():
+            area = area & ~moved if area.shape == moved.shape else area
+            if area.any():
+                left[key] = area
+            else:
+                remaining.pop(key, None)
+        st["crushed_left"] = left
+
+    def paint_over(img, boxes, area=None, within=None, mended="mended", before=None):
         """元の絵の色で塗り重ねる（base_paint.repaint）。下塗りのレイヤーにも同じ所を塗る。boxes も area も None なら、
         絵の全体から崩れた所を拾う"""
         from atelier.ai import base_paint
-        ref, (hold, ink) = shade_reference(), kept_pixels(img, mended)
+        ref, (hold, ink) = shade_reference(), kept_pixels(img, mended, before)
         i = plan.current()["phase"] if not plan.done() else n - 1
         out, px = base_paint.repaint(img, ref, boxes, hold, ink, area, fine=names[i] in ("明暗", "ハイライト", "仕上げ"), within=within)
         if px and names[i] == "下塗り":
@@ -3224,6 +3257,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st["seed"] + v * 1000
         color = None
         if prefer_quality:
+            st.pop("mended_shape", None)
+            st.pop("crushed_left", None)
             st.pop("mended", None)   # 線の工程の直しの跡。色はここで元の絵から塗り始めるので、塗り重ねと手本合わせから守る所ではない
         # 線画の紙が灰色だと、描き重ねは灰色の絵から始まって色がほとんど乗らず、
         # 線画らしいかの判定も外れて線レイヤーを乗せられなかった（検証 46030668432）。
@@ -3386,7 +3421,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 手本へ寄せるだけの計算が手本から遠ざけた所は、その場で塗り重ねて直す。手・足・顔の囲みの外（小物、囲みを取れない顔）は
             # 検品も工程の出口も見ないので、潰れた物が知らせも無く仕上がりまで残った（B-836）
             area = base_paint.pushed_away(im, laid, ref)
-            laid, back = paint_over(laid, None, area) if area is not None else (laid, 0)
+            laid, back = paint_over(laid, None, area, mended="mended_shape", before=im) if area is not None else (laid, 0)
+            if k == kind == "ハイライト":   # 影と明暗で残った所は、次の計算が元の絵の色へ寄せる
+                note_crushed(kind, "手本から遠ざかった所", base_paint.pushed_away(im, laid, ref), laid)
             return (im, 0, back) if back and laid.tobytes() == im.convert("RGB").tobytes() else (laid, px, back)
 
         out, hit, back = lay(img, kind)
@@ -3626,15 +3663,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None, "描き足すと前の絵より汚れるので、描き足した絵は採りません"
         return out, ""
 
-    def note_mend(before, after):
+    def note_mend(before, after, op=None):
         """直し（検品の直し・赤ペン）が変えた画素を覚える。仕上げの手本合わせは、この画素を手本に戻さない。
         手本そのものの崩れ（透けた指など）を後の工程で直したとき、手本に寄せるとその崩れが戻り、直しと手本合わせが
-        交互に同じ所を書き換えて工程が終わらなかった"""
+        交互に同じ所を書き換えて工程が終わらなかった。
+        色をならす道具（COLOR_TOOLS）の跡は、形の直しの跡（mended_shape）に入れない。絵の広い範囲に及ぶので、計算が潰した所を
+        塗り重ねるときにも守ると、潰れた所が半分しか戻らなかった（B-841）"""
         import numpy
         if before is None or after is None or before.size != after.size:
             return
         moved = (numpy.asarray(before.convert("RGB")) != numpy.asarray(after.convert("RGB"))).any(axis=2)
+        settle_crushed(moved)
         old = st.get("mended")
+        kept = st.get("mended_shape", old)   # 跡を分けていない版の途中保存は、全部を形の直しとみる
+        kept = kept if kept is not None and kept.shape == moved.shape else numpy.zeros_like(moved)
+        st["mended_shape"] = kept if op in COLOR_TOOLS else kept | moved
         st["mended"] = moved if old is None or old.shape != moved.shape else (old | moved)   # 新しい配列（dict(st) の控えを書き換えない）
 
     def detail_keep(img):
@@ -7643,7 +7686,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if op == "region_reference" and how.get("ref") != "line":
                                 say("崩れた手・足・顔の囲みの中を、元の絵の色で塗り重ねています: " + "、".join(s.get("flaws", [])[:3]))
                                 # 前の版の途中保存は、線画を直した跡も「直した所」に持っている。守ると、崩れた手のその画素だけが残った
-                                tried, _hit = paint_over(cur, boxes, mended=False) if over_base() else pt.restore_boxes_from_reference(cur, raw_ref, boxes)
+                                tried, _hit = paint_over(cur, boxes, mended=None) if over_base() else pt.restore_boxes_from_reference(cur, raw_ref, boxes)
                             elif op == "region_reference":
                                 # 清書で崩れた囲みを、形を直しきった線画の画素へ戻す（清書は形を変えない）
                                 raw_ref = (st.get("layers") or {}).get("線画")
@@ -7882,7 +7925,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 moved.add(tkey(i, item))
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 if how.get("ref") != "base":   # 元の絵の色で塗り重ねた所は、守る直しではない
-                                    note_mend(cur, tried)
+                                    note_mend(cur, tried, op)
+                                else:
+                                    from atelier.ai import base_paint
+                                    settle_crushed(base_paint.touched(cur, tried))
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if op == "rotate":
                                     st["horizon_rotation"] = st.get("horizon_rotation", 0.0) + angle

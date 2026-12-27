@@ -8,6 +8,7 @@
 - 影・明暗・ハイライトの計算が、手・足・顔の囲みの外の物を潰しても、その工程の絵に出さない（B-836）
 - 明暗から後で塗り重ねた所に、色の段（縞）を残さない（B-835）
 - 仕上げの計算（手本合わせ、画風の筆）が形を潰しても、検品が読めたかに関わらず、潰した所だけ元の絵の形に戻る。良い筆は残す（B-837）
+- 色をならす道具が広く変えた絵でも、潰れた所は全部戻る。赤ペンなどの直しを守るために塗り重ねない所は、残った崩れに出す（B-841）
 - 元の絵で見つかっていた手が見つからなくなっても、直ったことにして残った崩れから消さない（B-837）
 - 前の版（0.2.24）で止めた途中保存に残る、手本の画素へ戻す直しと模型の描き直しを、線画を貼らず模型も呼ばずに続ける（B-838）
 - 元の絵にもある崩れは、隠さずに残った崩れとして 1 回だけ数え、直しの回を足さずに描き終わる
@@ -259,6 +260,63 @@ class ProPaintOverTest(unittest.TestCase):
         self.assert_painted_over(painter, said)
         self.assertTrue(any("「仕上げ」の計算（手本合わせ）でつぶれた所" in m for m in said))
         self.assertFalse((np.asarray(got["image"].convert("RGB").crop(gone)) == RED).all(axis=2).any())
+
+    def crush_where_a_color_tool_worked(self, stage):
+        """下塗りで斑点の道具が絵の広い範囲の色を変えたあと、stage の計算がその中の形を潰す。返すのは (結果, 描き手, 知らせ, 潰した所)"""
+        wide, gone = (8, 20, 56, 80), (22, 30, 42, 50)
+        light, match, worked, hits = light_steps.from_reference, reference_restore.toward_reference, [], []
+
+        def spots(image, *_a, **_kw):
+            return (None, 0) if worked else (Image.new("L", image.size, 255), 1)
+
+        def tone(image, *_a, **_kw):
+            worked.append(1)
+            out = image.convert("RGB").copy()
+            out.paste(out.crop(wide).point([min(255, v + 40) for v in range(256)] + [max(0, v - 40) for v in range(256)] * 2), wide)
+            return out, Image.new("L", image.size, 255)
+
+        def crushed(out, name):
+            if name != stage:
+                return out
+            hits.append(1)
+            out = out.convert("RGB").copy()
+            out.paste(RED, gone)
+            return out
+
+        def lit(img, ref, kind, *a, **kw):
+            out, n = light(img, ref, kind, *a, **kw)
+            return crushed(out, kind), n
+
+        def matched(ref, img, **kw):
+            out, n = match(ref, img, **kw)
+            return crushed(out, "仕上げ"), max(n, 1)
+
+        with patch.object(pt, "new_blotch_mask", side_effect=spots), patch.object(pt, "mend_blotches", side_effect=tone), \
+                patch.object(light_steps, "from_reference", side_effect=lit), \
+                patch.object(reference_restore, "toward_reference", side_effect=matched):
+            got, painter, said, _pics, _layer = run(Clean, "red apple", gate_open=True)
+        self.assertTrue(worked and hits, "色の道具か、潰す計算が動いていない")
+        self.assertFalse([m for m in said if "直す前の絵に戻します" in m], "色の道具の直しが残っていない")
+        self.assertEqual(painter.late, [])
+        return got, painter, said, gone
+
+    def test_a_shape_crushed_where_a_color_tool_worked_comes_back_whole(self):
+        """色をならす道具の跡を守る所に入れると、潰れた所が残り、残った崩れにも出なかった（B-841）"""
+        for stage in ("影", "明暗", "ハイライト", "仕上げ"):
+            with self.subTest(stage=stage):
+                got, painter, said, gone = self.crush_where_a_color_tool_worked(stage)
+                self.assert_painted_over(painter, said)
+                self.assertFalse((np.asarray(got["image"].convert("RGB").crop(gone)) == RED).all(axis=2).any())
+                self.assertFalse([f for f in got["left"] if "つぶれた所" in str(f)], got["left"])
+
+    def test_a_crushed_place_kept_for_a_repair_is_reported(self):
+        """直しの跡がまだ絵に残っている所は塗り重ねない。潰れたまま残るので、残った崩れに出す"""
+        for stage in ("ハイライト", "仕上げ"):
+            with self.subTest(stage=stage), patch.object(phases, "COLOR_TOOLS", ()), \
+                    patch.object(base_paint, "differs", side_effect=lambda image, _ref: np.ones((image.height, image.width), bool)):
+                got, _painter, said, gone = self.crush_where_a_color_tool_worked(stage)
+                self.assertTrue((np.asarray(got["image"].convert("RGB").crop(gone)) == RED).all(axis=2).any())
+                self.assertEqual(sum("つぶれた所が残っている" in str(f) for f in got["left"]), 1, got["left"])
 
     def finish_with(self, checks, paint, prompt="1girl, waving, oil painting"):
         """画風の筆の段の 1 つを paint に替えて最後まで流す"""
