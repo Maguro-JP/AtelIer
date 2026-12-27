@@ -389,7 +389,6 @@ class PhoneMixin:
         # 接続先は PC。取得できた実測値だけを返し、取得不能な項目は省略する（推定値で埋めない）。
         import os
         import platform
-        import sys
         info = {
             "os": f"{platform.system()} {platform.release()}".strip(),
             "architecture": platform.machine() or None,
