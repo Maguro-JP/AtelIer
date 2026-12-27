@@ -1,11 +1,11 @@
-"""AtelIer Dev の、広げた絵の上で崩れた手だけを直す形（atelier/dev/hand_mend.py・hand_shape.py・fine_texture.py）"""
+"""AtelIer Dev の、広げた絵の上で崩れた手だけを直す形（atelier/dev/hand_mend.py・hand_shape.py・hand_rough.py・clean_enlarge.py）"""
 import unittest
 from unittest import mock
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-from atelier.dev import fine_texture, hand_mend as hm, hand_shape
+from atelier.dev import clean_enlarge, hand_mend as hm, hand_rough, hand_shape
 
 GOOD = {"cover": {f: 0.97 for f in hm.FINGERS}, "fingers": {"count": 4, "rows": [4, 4, 4, 4, 4], "reason": ""}}
 FIST = {"cover": {f: 0.95 for f in hm.FINGERS}, "fingers": {"count": None, "rows": [0, 1, 1, 0, 0], "reason": "指が 0 本にしか見えない"}}
@@ -64,7 +64,7 @@ class Mending(unittest.TestCase):
         # 元の絵、描き直す前の大きい絵、描き直した後、の順に読まれる
         looks = iter([[before], [hm.Hand([v * 1.5 for v in before.box], before.points * 1.5, before.measure, before.bad, before.score)]] + [[grown]] * 9)
         with mock.patch.object(hm, "look", lambda _im: next(looks)), mock.patch.object(hm, "labels_of", lambda _im: None), \
-                mock.patch.object(hm, "held", lambda *_: []):
+                mock.patch.object(hm, "held", lambda *_: []), mock.patch.object(hm, "body_of", lambda _im: {}):
             done, rows = hm.mend(base, big, "1girl, waving", 7, draw, lambda *_: None)
         return big, done, rows, drawn
 
@@ -105,17 +105,62 @@ class Shape(unittest.TestCase):
         self.assertEqual(float(mask[:20].max()), 0.0)
 
 
-class Texture(unittest.TestCase):
-    def test_faint_weave_returns_and_edges_do_not(self):
-        rng = np.random.default_rng(1)
-        a = np.full((160, 160, 3), 180.0)
-        a[:, 80:] = 40
-        weave = rng.normal(0, 4, (160, 160))[..., None]
-        base = Image.fromarray(np.clip(a + weave, 0, 255).astype(np.uint8))
-        flat = Image.fromarray(a.astype(np.uint8)).resize((240, 240))
-        done = np.asarray(fine_texture.restore(base, flat), float)
-        self.assertGreater(done[60:180, 20:90].std(), 1.0)                     # 平らにされた模様が戻る
-        self.assertLess(np.abs(done[:, 118:122] - np.asarray(flat, float)[:, 118:122]).max(), 1.5)   # 線の縁は、整えたまま
+class Lowered(unittest.TestCase):
+    """下ろした手は、正しい形の下描きの上から描く"""
+
+    def setting(self):
+        """袖から肌の塊が出ている絵"""
+        im = Image.new("RGB", (300, 400), (150, 170, 175))
+        d = ImageDraw.Draw(im)
+        d.rectangle((110, 0, 190, 130), fill=(35, 45, 80))
+        d.rounded_rectangle((122, 125, 178, 230), 14, fill=(245, 215, 200))
+        p = np.full((21, 2), 150.0)
+        p[:, 1] = np.linspace(140, 220, 21)
+        p[0], p[9] = (150, 140), (150, 185)
+        labels = np.zeros((400, 300), np.uint8)
+        labels[:130, 110:191] = 4
+        points = {"left_wrist": (150, 140), "left_elbow": (150, 20), "left_shoulder": (110, 0), "right_shoulder": (0, 0)}
+        return im, hm.Hand([115, 120, 185, 235], p, BLOB, UNCOUNTED, -1.0), points, labels
+
+    def test_rough_hand_has_four_fingers_and_leaves_the_sleeve(self):
+        im, broken, points, labels = self.setting()
+        big = im.resize((450, 600), Image.Resampling.BICUBIC)
+        got = hm.rough_of(im, big, broken, [broken], points, labels)
+        shape = hand_rough.follows(got.image, got.put, got.length, got.whole)
+        self.assertEqual((shape["gaps"], shape["lines"]), ([3, 3, 3], 3))
+        self.assertEqual(hm.better_rough(broken, None, shape), "")
+        self.assertTrue(hm.better_rough(broken, None, hand_rough.follows(big, got.put, got.length, got.whole)))      # 元の塊は、手の形と読まない
+        a, b = np.asarray(big), np.asarray(got.image)
+        self.assertTrue((a[:185] == b[:185]).all())                         # 袖は変えない
+        self.assertEqual(float(got.grid()[:185].max()), 0.0)
+
+    def test_raised_arm_gets_no_rough(self):
+        im, broken, points, labels = self.setting()
+        points["left_elbow"] = (150, 300)
+        self.assertIsNone(hm.rough_of(im, im, broken, [broken], points, labels))
+
+    def test_wrist_without_a_hand_is_reported(self):
+        _im, broken, points, _labels = self.setting()
+        self.assertEqual(hm.unseen(points, [broken]), [])
+        self.assertEqual(hm.unseen(points, []), ["left"])
+
+
+class Enlarging(unittest.TestCase):
+    def test_ribs_and_weave_stay_as_drawn_and_outlines_are_cleaned(self):
+        """拡大の模型が細い線に変えた畝は使わず、ぎざぎざの輪郭だけを整えた絵にする"""
+        yy, xx = np.mgrid[0:200, 0:200].astype(float)
+        a = np.full((200, 200), 200.0)
+        a[:, 100:] = 180 + 14 * np.sin(xx[:, 100:] * 2 * np.pi / 7)       # 編み目の畝
+        jag = 40 + 2 * (yy.astype(int) % 2)                                 # 段の付いた縁
+        a[xx < jag] = 40
+        base = Image.fromarray(np.uint8(a)).convert("RGB")
+        net = np.asarray(base.resize((300, 300), Image.Resampling.BICUBIC), float).copy()
+        net[:, 150:] = np.where(np.arange(150) % 10 < 2, 90, 200)[None, :, None]     # 畝を、細い硬い線にした絵
+        net[:, :90] = np.where(np.arange(90) < 61, 40, 200)[None, :, None]           # 縁は、まっすぐに整えた絵
+        done = np.asarray(clean_enlarge.blend(base, Image.fromarray(np.uint8(net))), float)[..., 0]
+        soft = np.asarray(base.resize((300, 300), Image.Resampling.BICUBIC), float)[..., 0]
+        self.assertLess(np.abs(done[20:280, 170:280] - soft[20:280, 170:280]).max(), 1.5)
+        self.assertLess(done[20:280, 61].std(), 0.5 * soft[20:280, 61].std())
 
 
 if __name__ == "__main__":
