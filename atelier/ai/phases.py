@@ -1680,8 +1680,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return left if left.any() else None
 
     def without_tone(img):
-        """手・足・顔を読むための、頼みの網点の点を除いた絵。点の乗った手は、指が欠けた・手の色が違うと読まれ、
-        手の囲みの網点だけが元の絵の色で四角く塗りつぶされた（B-842）。網点が無ければ img そのもの"""
+        """手・足・顔と絵の面の崩れを読むための、頼みの網点の点を除いた絵。点の乗った手は、指が欠けた・手の色が違うと読まれ、
+        手の囲みの網点だけが元の絵の色で四角く塗りつぶされた。点の並びは崩れた文字とも読まれ、背景の色で埋められた（B-842）。網点が無ければ img そのもの"""
         got = memo.get("without_tone")
         if got is not None and got[0] is img and got[1] is st.get("toned"):
             return got[2]
@@ -1870,6 +1870,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ref, (hold, ink) = shade_reference(), kept_pixels(img, mended, before)
         dots = tone_dots(img) if area is None else None   # 囲みや絵の全体を塗るときは、頼みの網点を消さない（B-842）
         if dots is not None:
+            # 点の下の絵も同じ所を塗り直す。壊れたまま持つと、点を除いて読むたびに、直した手が壊れて見える
+            moved, under = st["splits"]["仕上げ"]
+            st["splits"] = {**st["splits"], "仕上げ": (moved, base_paint.repaint(under, ref, boxes, hold, ink, fine=True)[0])}
+            memo.pop("without_tone", None)
             hold = dots if hold is None else hold | dots
         i = plan.current()["phase"] if not plan.done() else n - 1
         out, px = base_paint.repaint(img, ref, boxes, hold, ink, area, fine=names[i] in ("明暗", "ハイライト", "仕上げ"), within=within)
@@ -4348,6 +4352,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         flaws, regions, numbers, unread, unmeasured = [], [], {}, {}, {}
         if pt.line_like(img):
             return flaws, regions, numbers, unread, unmeasured
+        img = without_tone(img)
         if not pf.wants_text(st["prompt"]):
             tx = pf.stray_text(img)
             if tx.get("readable") and tx["boxes"]:

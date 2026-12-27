@@ -363,6 +363,45 @@ class ProPaintOverTest(unittest.TestCase):
         self.assertEqual(int((end != dot).any(axis=2).sum()), 0, "頼まれた網点が消えた")
         self.assertFalse([f for f in got["left"] if "指" in str(f)], got["left"])
 
+    def test_the_asked_tone_hides_no_repair_and_is_not_read_as_letters(self):
+        """網点を入れる前に壊れていた手は、点を残して塗り重ねて直り、直した後は崩れと数えない。点の並びを崩れた文字と読んで埋めない"""
+        from atelier.qc import picture_flaws
+        dot, base, match = (40, 40, 40), {}, reference_restore.toward_reference
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                good = {**HAND, "bad": [], "hands": [{"box": list(BOX), "bad": [], "seen": True}]}
+                if pt.line_like(image):
+                    return good
+                now = np.asarray(image.convert("RGB").crop(BOX), int)
+                off = np.abs(now - base.setdefault("hand", now)).max(axis=2) > 20
+                return dict(HAND) if off.sum() >= 3 else good
+
+        def tone(img, *_a):
+            out = np.array(img.convert("RGB"))
+            out[::4, ::4] = dot
+            return Image.fromarray(out, "RGB"), True
+
+        def scratch(ref, img, **kw):   # 線 1 本だけの崩れ。計算の見張りは拾わず、手の検品だけが拾う
+            out, n = match(ref, img, **kw)
+            out = np.array(out.convert("RGB"))
+            out[12, 12:28] = RED
+            return Image.fromarray(out), max(n, 1)
+
+        def letters(image):
+            dots = (np.asarray(image.convert("RGB"))[::4, ::4] == dot).all(axis=2).any()
+            return {"readable": True, "boxes": [[4, 40, 60, 90]] if dots else []}
+
+        with patch.object(phases, "tone_onto", side_effect=tone), patch.object(picture_flaws, "stray_text", side_effect=letters), \
+                patch.object(reference_restore, "toward_reference", side_effect=scratch):
+            got, painter, _said, _pics, _layer = run(Checks, "1girl, waving, halftone")
+        self.assertEqual(painter.late, [])
+        end = np.asarray(got["image"].convert("RGB"))
+        self.assertEqual(int((end[::4, ::4] != dot).any(axis=2).sum()), 0, "頼まれた網点が消えた")
+        self.assertFalse((end == RED).all(axis=2).any(), "壊れた線が残った")
+        self.assertFalse([f for f in got["left"] if "指" in str(f) or "文字" in str(f)], got["left"])
+
     def test_a_flawed_hand_that_can_no_longer_be_found_is_not_counted_as_fixed(self):
         spot = (BOX[0] + 3, BOX[1] + 3, BOX[0] + 5, BOX[1] + 5)
         for held in (False, True):   # 塗り重ねで元の絵の手に戻る回と、守る所（直しの跡）なので塗り重ねられない回
