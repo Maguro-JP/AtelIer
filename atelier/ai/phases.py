@@ -5532,14 +5532,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def note_seam(seam):
         """つないで返した直しの縁を覚える。あとの工程の検品（with_seams）が、その縁に食い違いが出ていないかを確かめる"""
-        st["seams"] = [*(st.get("seams") or []), seam.convert("L")][-SEAMS_KEPT:]
+        seam = seam.convert("L")
+        st["seams"] = [*(s for s in st.get("seams") or [] if s.size != seam.size or s.tobytes() != seam.tobytes()), seam][-SEAMS_KEPT:]
 
     def seam_slips(img):
         """前の直しの縁ごとの、線の食い違い [(縁の囲み, [(x, y)])]。食い違いのある縁だけ"""
         if img is None:
             return []
-        found = [(seam, mend_joins.slips(img, seam)) for seam in st.get("seams") or ()]
-        return [(seam, spots) for seam, spots in found if spots]
+        seen, now, found = memo.get("seam_slips") or {}, {}, []
+        for seam in st.get("seams") or ():
+            box = seam.resize(img.size).getbbox()
+            if box is None:
+                continue
+            near = img.crop((max(0, box[0] - 64), max(0, box[1] - 64), min(img.width, box[2] + 64), min(img.height, box[3] + 64)))
+            key = (img.size, img.mode, seam.tobytes(), near.tobytes())     # 縁のまわりが変わっていない絵は測り直さない
+            now[key] = seen[key] if key in seen else mend_joins.slips(img, seam)
+            if now[key]:
+                found.append((seam, now[key]))
+        memo["seam_slips"] = now
+        return found
 
     def rejoin_mask(img, k):
         """食い違いの残った直しの縁から、線の続きをたどった囲み。無ければ None"""

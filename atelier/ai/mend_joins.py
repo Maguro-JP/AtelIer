@@ -507,24 +507,28 @@ def slips(image, seam) -> list:
     x0, y0, x1, y1 = _window(solid, image.size)
     a, solid = _rgb(image.crop((x0, y0, x1, y1))), solid[y0:y1, x0:x1]
     h, w = solid.shape
-    out, look = [], _Look(a)
+    out, look = [], None
     for rim in _rim(solid):
         y, x, ny, nx = rim
+        n = len(y)
+        if n < 4 * SLIP_FAR:
+            continue
+        beside = {at: _fault(a, rim, at) for at in (0.0, -2.0, 2.0)}
+        if max(v.max() for v in beside.values()) <= SLIP:
+            continue     # 縁の上に食い違いが 1 つも無ければ、平行な線と比べるまでもない（ほとんどの直しはここで終わる）
+        beside.update({at: _fault(a, rim, at) for at in (-20.0, -16.0, -12.0, -8.0, 8.0, 12.0, 16.0, 20.0)})
+        look = look or _Look(a)
 
         def along(at):
             """縁のその所の近くを、縁に沿って走る線が通っているか（点ごと）。縁に触れるだけの線は、少し進むだけで大きく横へ動いて見える"""
             iy, ix = np.clip(np.rint(y + ny * at), 0, h - 1).astype(int), np.clip(np.rint(x + nx * at), 0, w - 1).astype(int)
             flat = np.abs(look.way[iy, ix, 0] * nx + look.way[iy, ix, 1] * ny) < SLIP_FLAT
             return ndimage.maximum_filter1d((flat & (look.slope[iy, ix] > EDGE)).astype(np.uint8), 11, mode="wrap") > 0
-        n = len(y)
-        if n < 4 * SLIP_FAR:
-            continue
         edge = (x < 4) | (y < 4) | (x > w - 5) | (y > h - 5)      # 絵の端
-        beside = {at: _fault(a, rim, at) for at in (-20.0, -16.0, -12.0, -8.0, 0.0, 8.0, 12.0, 16.0, 20.0)}
 
         def count(level):
             """縁から level だけ離れた線の上の、食い違いの所 [k]。縁のまわり 12 画素の平行な線でも同じだけ重ならない所は除く"""
-            plain = ndimage.maximum_filter1d(np.max([beside[at] for at in beside if 6 < abs(at - level) < 14], axis=0), 25, mode="wrap")
+            plain = ndimage.maximum_filter1d(np.max([beside[at] for at in beside if abs(at) != 2 and 6 < abs(at - level) < 14], axis=0), 25, mode="wrap")
             hits = []
             for at in (level, level - 2.0, level + 2.0):     # あとの工程は絵を引き直すので、縁は 2 画素ほど動く
                 now = (beside[at] if at in beside else _fault(a, rim, at)) - np.maximum(plain, 0)
