@@ -94,7 +94,7 @@ def ink_shapes(shape, z, paths, scale, paper=2.0, color=INK):
 
 
 def without_irises(paths, blobs, z):
-    """瞳の中と縁の線を外す。瞳は、読んだ輪郭（`eye_shape.read`）の 1 本で引き、中の色むらは引かない"""
+    """瞳の中と縁の線を外す。瞳は `iris_strokes` で引き、中の色むらは引かない"""
     for (y, x), iris in blobs:
         pad = max(2, int(0.12 * iris.any(1).sum()))
         near = _grown(np.pad(iris, pad), pad).astype(np.float32)
@@ -102,10 +102,11 @@ def without_irises(paths, blobs, z):
     return paths
 
 
-def with_rings(paths, rings):
-    """瞳の輪郭の道を足す"""
-    band = np.median(np.concatenate([b for _p, b in paths]), 0) if paths else np.array([0.8, 5.0])
-    return paths + [(q, np.tile(np.maximum(band, (0.8, 5.0)), (len(q), 1))) for q in rings]
+def iris_strokes(ways, z, paper=2.0, color=INK):
+    """瞳の縁、瞳孔、光の道 [(道, 太さ)]（`eye_lines.lines`）を、同じ太さの線にする。閉じた線なので、入り抜きは付けない"""
+    k = paper / z
+    return [{"tool": "gpen", "color": tuple(color), "width": round(wide * k, 2), "what": "瞳",
+             "points": [(round(float(x), 2), round(float(y), 2), 1.0) for y, x in (q + 0.5) * k - 0.5]} for q, wide in ways]
 
 
 def _grown(shape, r):

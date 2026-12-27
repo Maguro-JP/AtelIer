@@ -285,7 +285,7 @@ class FinishedLines(unittest.TestCase):
         rim = path((420, 325), (420, 440))
         self.assertEqual(len(line_sort.no_shades([rim, frame], lab, 4, face=face)), 2)
 
-    def test_the_coloured_eye_of_an_animal_is_filled_and_a_berry_is_not(self):
+    def test_the_coloured_eye_of_an_animal_is_drawn_in_lines_and_a_berry_is_not(self):
         from scipy import ndimage as nd
         y, x = np.mgrid[:960, :960]
         a = np.full((960, 960, 3), (120.0, 135, 170))
@@ -297,10 +297,10 @@ class FinishedLines(unittest.TestCase):
                 a[np.hypot(y - 468, x - cx + 10) < 8] = 255
         dark, irises, rings = eye_shape.read_beasts(Image.fromarray(np.uint8(nd.gaussian_filter(a, (1.5, 1.5, 0)))), 4)
         self.assertEqual(len(irises), 1)
-        self.assertTrue(rings)
-        self.assertGreater(dark[486:496, 245:260].mean(), 0.9)
-        self.assertFalse(dark[466:470, 238:242].any())
-        self.assertFalse(dark[:, 500:].any())
+        rim = max((q for q, _w in rings), key=len)
+        self.assertLess(np.abs(np.hypot(rim[:, 0] - 480, rim[:, 1] - 250) - 64).max(), 5)
+        self.assertGreater(len(rings), 1)   # 瞳孔か光も、線で引く
+        self.assertFalse(dark.any())   # 瞳の中は塗らない
 
     def test_the_edge_of_a_shadow_over_the_nose_goes_and_an_open_mouth_stays(self):
         y, x = np.mgrid[:800, :800] / 4
@@ -317,7 +317,7 @@ class FinishedLines(unittest.TestCase):
         lip = path(*np.stack([4 * (108 + 9 * np.sin(turn)), 4 * (100 + 14 * np.cos(turn))], 1))
         self.assertEqual(len(line_sort.no_shades([lip, frame], mouth, 4, face=face)), 2)
 
-    def test_red_lower_lashes_are_not_filled_with_black_and_a_deep_violet_iris_is(self):
+    def test_only_the_black_upper_lid_is_filled_not_red_lashes_or_a_deep_violet_iris(self):
         from scipy import ndimage as nd
         y, x = np.mgrid[:480, :800]
         a = np.full((480, 800, 3), (240.0, 215, 200))
@@ -328,7 +328,8 @@ class FinishedLines(unittest.TestCase):
         picture = Image.fromarray(np.uint8(nd.gaussian_filter(a, (2, 2, 0))))
         dark = eye_shape.read(picture, 4, {"right_eye": (65, 60), "left_eye": (135, 60)})[0]
         self.assertEqual(int(dark[290:312].sum()), 0)
-        self.assertGreater(dark[230:250, 250:270].mean(), 0.9)
+        self.assertGreater(dark[192:200, 200:320].mean(), 0.9)
+        self.assertEqual(int(dark[220:280, 230:290].sum()), 0)   # 濃くても色のある瞳は、線で引く
 
     def test_a_folded_edge_near_the_frame_is_drawn_on_both_sides(self):
         y, x = np.mgrid[:200, :400]
@@ -339,17 +340,20 @@ class FinishedLines(unittest.TestCase):
         self.assertGreater(np.ptp(every[every[:, 0] < 170][:, 1]), 200)
         self.assertGreater(np.ptp(every[every[:, 0] > 182][:, 1]), 200)
 
-    def test_two_eyes_alike_are_filled_alike(self):
+    def test_two_eyes_alike_are_drawn_alike(self):
         y, x = np.mgrid[:240, :400]
         light = np.full((240, 400), 235.0)
-        for cx, floor in ((130, 60), (270, 60)):
-            light[np.hypot(y - 120, x - cx) < 22] = floor + 25
-        light[108:114, 240:300] = 5   # 片目だけに、真っ黒なまつ毛がかかる
+        for cx in (130, 270):
+            light[np.hypot(y - 120, x - cx) < 22] = 85
+            light[(np.abs(y - 100) < 4) & (np.abs(x - cx) < 34)] = 8
+        light[np.hypot(y - 124, x - 270) < 6] = 10   # 片目だけ、瞳孔の縁がはっきりしている
         picture = Image.fromarray(np.uint8(np.repeat(light[..., None], 3, 2)))
-        shape = eye_shape.read(picture, 1, {"right_eye": (130, 120), "left_eye": (270, 120)})[0]
+        shape, _blobs, rings = eye_shape.read(picture, 1, {"right_eye": (130, 120), "left_eye": (270, 120)})
         left, right = shape[:, :200].sum(), shape[:, 200:].sum()
-        self.assertGreater(left, 1000)
-        self.assertLess(abs(right - left), 0.35 * left)
+        self.assertGreater(left, 300)
+        self.assertLess(abs(right - left), 0.2 * left)
+        sides = [q[:, 1].mean() < 200 for q, _w in rings]
+        self.assertEqual((sides.count(True), sides.count(False)), (1, 1))   # 片目だけに瞳孔を引かない
 
     def test_black_hair_touching_the_corner_of_an_eye_is_not_part_of_the_eye(self):
         y, x = np.mgrid[:240, :400]
@@ -374,11 +378,24 @@ class FinishedLines(unittest.TestCase):
             a[(np.abs(y - 196) < 9) & (np.abs(x - cx) < 70)] = 12   # 上まぶたの線
         picture = Image.fromarray(np.uint8(nd.gaussian_filter(a, (2, 2, 0))))
         dark, blobs, rings = eye_shape.read(picture, 4, {"right_eye": (65, 60), "left_eye": (135, 60)})
-        self.assertEqual((len(blobs), len(rings)), (2, 2))
-        for cx, q in zip((260, 540), sorted(rings, key=lambda q: q[:, 1].mean())):
-            self.assertLess(np.abs(np.hypot(q[:, 0] - 240, q[:, 1] - cx) - 44).max(), 8)
-        self.assertTrue(dark[232, 265] and dark[196, 215])
-        self.assertFalse(dark[270, 260] or dark[222, 246])
+        self.assertEqual((len(blobs), len(rings)), (2, 4))
+        rings = [q for q, _w in rings]
+        for cx in (260, 540):
+            rim, light = sorted((q for q in rings if abs(q[:, 1].mean() - cx) < 60), key=len, reverse=True)
+            self.assertLess(np.abs(np.hypot(rim[:, 0] - 240, rim[:, 1] - cx) - 44).max(), 8)
+            self.assertLess(np.abs(np.hypot(light[:, 0] - 222, light[:, 1] - cx + 14) - 8).max(), 4)
+            self.assertEqual(int(dark[216:290, cx - 40:cx + 40].sum()), 0)   # 中の濃い上半分は、塗りの工程に任せる
+            self.assertTrue(dark[196, cx - 45])
+
+    def test_a_shut_eye_gets_no_iris(self):
+        y, x = np.mgrid[:240, :400]
+        light = np.full((240, 400), 235.0)
+        light[np.hypot(y - 120, x - 130) < 22] = 85
+        for cx, cy in ((130, 100), (270, 120)):
+            light[(np.abs(y - cy) < 5) & (np.abs(x - cx) < 34)] = 8
+        shape, _blobs, rings = eye_shape.read(Image.fromarray(np.uint8(np.repeat(light[..., None], 3, 2))), 1, {"right_eye": (130, 120), "left_eye": (270, 120)})
+        self.assertFalse([q for q, _w in rings if q[:, 1].mean() > 200])
+        self.assertGreater(shape[117:123, 245:295].mean(), 0.9)
 
     def test_a_light_on_the_nose_is_not_ringed_and_the_nose_stays(self):
         picture = np.full((200, 200, 3), (240, 215, 200), np.uint8)

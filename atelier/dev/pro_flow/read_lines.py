@@ -67,7 +67,8 @@ def from_map(picture, big, seen, points=None, person=False, stop=lambda: None, l
     dark, blobs, rings = eye_shape.read(big, ZOOM, points) if person else eye_shape.read_beasts(big, ZOOM)
     paths = line_eyes.without_irises(whole, blobs, ZOOM)
     shapes, paths = line_eyes.ink_shapes(dark, ZOOM, paths, ZOOM)
-    paths = line_eyes.with_rings(line_eyes.calm_eyes(paths, picture, points, ZOOM) if person else paths, rings)
+    shapes += line_eyes.iris_strokes(rings, ZOOM)
+    paths = line_eyes.calm_eyes(paths, picture, points, ZOOM) if person else paths
     stop()
     clean = [scaled(s, 0.5) for s in line_pens.strokes(paths, picture, ZOOM, body=body) + shapes]   # 2 倍の紙の太さで決めてから戻す
     return Lines(whole, clean, [fine(s) for s in clean], sketch(whole, picture.size))
