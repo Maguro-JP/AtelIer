@@ -60,6 +60,8 @@ class RemotePageRefresh(unittest.TestCase):
         self.assertRegex(d, r'<img id="now"[^>]*src="/now\?k=tok&amp;rev=1')
         self.assertEqual(self.hits["now"], 1, self.hits)   # 絵が替わっていなければ読み直さない（前は取り直しのたびに読んだ）
         self.assertIn('id="updated">最終更新', d)
+        self.assertIn('id="settingsPanel"', d)
+        self.assertIn('id="nowViewer"', d)
 
     def test_stuck_picture_is_given_up_and_the_newest_one_is_shown(self):
         """今の絵の 1 枚の応答が来ないままでも、しばらくで見切って一番新しい絵を読む（#640）。見切るまでは最後の絵を
