@@ -40,6 +40,7 @@ import numpy as np
 from atelier.paint import tool_motion
 from atelier.paint.fill_ops import fill_ops
 from atelier.paint.line_ops import line_ops
+from atelier.paint.mend_order import beside
 from atelier.paint.refine_ops import (composite, finish_pixels, pixels_stalled, progressed, refine_fill, refine_lines,
                                       region_of, score_colors, score_lines)
 from atelier.paint.tool_ops import rgb_on_white
@@ -55,6 +56,7 @@ class ToolJob:
                  plan=None, pace_x=None):
         # pace_x は描く様子の速さ（人の手の何倍か。tool_motion.stage_speed の工程と回数の表から窓が入れる）。無ければ PRO_SPEED
         self.pace_x = pace_x
+        self.aim_line = None   # 線の 1 本ごとに、画素の濃さの上限を決める物（line_aim.LineAim）。線の直し（LineMendJob）が持つ
         self.line_x = None   # 線の工程で人の手の速さ（LINE_SPEED）に掛ける倍率（tool_motion.line_ratio）。窓が入れる。無ければ 1
         # plan は描く側のストロークから作った初めの操作（pro_layers.stroke_ops）。あれば手本の絵をなぞり直さず、その順に引く
         self.plan = list(plan) if plan else None
@@ -137,14 +139,15 @@ class ToolJob:
                 op.group = None   # 全部の色を塗ったあとの直し。色ごとの整えはしない
             return ops
         if self.parts:
-            ops = []
+            rub, ops = [], []
             for k, (tool, mine) in enumerate(self.parts):
                 got = refine_lines(layer_rgba, self.sample, tool, self.color, round_no, start, protect=self.protect,
                                    only=mine, erase=self.erase and k == 0)
                 if got:
                     start = tuple(got[-1].points[-1][:2])
-                ops += got
-            return ops
+                rub += [op for op in got if op.kind == "erase"]
+                ops += [op for op in got if op.kind != "erase"]
+            return beside(rub, ops)
         ops = refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start, protect=self.protect)
         return ops if self.erase else [op for op in ops if op.kind != "erase"]
 
@@ -334,7 +337,9 @@ class ToolPlayer:
         self.paused = False
         if self.phase == "draw" and self.op is not None:
             x, y, p = self.op.at(self.s_prev)
-            self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p)
+            aim = getattr(self.job, "aim_line", None)   # 線の直しは、止めて続けた残りの分も手本と合う画素を変えない
+            more = {} if aim is None else {"aim": aim, "lead": self.op.lead + self.s_prev}
+            self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p, **more)
         if self.threaded:
             self._last = None
             self.timer.start()
@@ -472,11 +477,16 @@ class ToolPlayer:
         return self.COLOR_SECONDS if self.job is not None and self.job.kind == "fill" else self.PHASE_SECONDS
 
     def _rest(self, n: int) -> float:
-        """n 本目の線の前に置く間（実の秒）。丁寧に引く工程だけ。毎回同じ再生になるよう、線の番号で決める"""
-        if not self.careful() or n <= 0:
+        """n 本目の線の前に置く間（実の秒）。丁寧に引く工程だけ（その場で消しては引く線の直しには置かない。_switch_s）。毎回同じ再生になるよう、線の番号で決める"""
+        if not self.careful() or n <= 0 or getattr(self.job, "both_hands", False):
             return 0.0
         lo, hi = self.CAREFUL_REST
         return lo + (hi - lo) * ((n * 7919) % 13) / 12.0
+
+    def _switch_s(self) -> float:
+        """道具か色を持ち替える間の秒。線の直し（LineMendJob）は、修正ペンとペンを両手に持ち、その場で消して引く。1 本ごとに
+        持ち替えの間を足すと、まとめて消していたときより直しが長くなる"""
+        return 0.0 if getattr(self.job, "both_hands", False) else tool_motion.SWITCH_S
 
     def ops_seconds(self, ops) -> float:
         """ops を人の手の速さ（pace 1）で描く秒の見積もり。移る・持ち替える・描くを _next と _draw_seconds と同じ決まりで足す"""
@@ -487,7 +497,7 @@ class ToolPlayer:
             total += self._rest(self.strokes_done + k)
             key = (op.brush, op.color)
             if last is not None and key != last:
-                total += tool_motion.SWITCH_S
+                total += self._switch_s()
             last = key
             total += self._draw_seconds(op)
             pos = tuple(op.points[-1][:2])
@@ -638,7 +648,7 @@ class ToolPlayer:
         d = max(tool_motion.PEN_LIFT_S, dist / (tool_motion.TRAVEL_MM_S * self.px_mm)) + self.rest_t
         key = (self.op.brush, self.op.color)
         if self.last_brush is not None and key != self.last_brush:
-            d += tool_motion.SWITCH_S
+            d += self._switch_s()
         self.last_brush = key
         self.phase, self.t, self.dur = "travel", 0.0, d
 
@@ -775,8 +785,9 @@ class ToolPlayer:
                     # 筆は 1 本で、画面の 1 コマには 1 か所しか描かない。このコマで引き終えた線から離れた所の線は、次のコマから引く
                     # （運びはこのコマで終えてある。前は速めた回で、同じコマに離れた 2 か所の線が出た）
                     break
+                aim = getattr(self.job, "aim_line", None)
                 self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p,
-                                              lead=self.op.lead)
+                                              lead=self.op.lead, **({"aim": aim} if aim is not None else {}))
                 self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._paper_seconds(self.op), 0.0
                 self.pos = (x, y)
                 continue

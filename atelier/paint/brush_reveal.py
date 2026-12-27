@@ -5,9 +5,10 @@ AI モード・Select モード・加工・修正の結果は通さず、置い�
 1 ストロークずつ順に動いて描き込む。決まりは 4 つ。
 - 筆も消しゴムも 1 つだけ。同時に 2 か所が現れる・消えることはない。各画素は、筆の中心がそこを通った時刻に出る
 - 動きは絵に沿わせる。線はつながった線に沿ってなぞり、面は塊の長い向き（主軸）に沿った何本かの太い筆で塗る
-- 大きい物から先に、細部は後。順は 消す → 外形の線 → 大きな面（多い色・大きい面・真ん中の主役から）→ 細部の線 → 細かい所
+- 大きい物から先に、細部は後。順は（線の絵どうしの移りを除いて）消す → 外形の線 → 大きな面（多い色・大きい面・真ん中の主役から）→ 細部の線 → 細かい所
 - 速さも間も一定にしない。入りと抜きはゆっくり、長い筆は速く、筆と筆の間は毎回少し違う間を置く
-- 消すときは大きい消しゴムで、近い消し跡を塊にまとめ、塊ごとに往復でこする。塊は今の位置から近い順に回る
+- 消すときは大きい消しゴムで、近い消し跡を塊にまとめ、塊ごとに往復でこする。塊は今の位置から近い順に回る。線の絵から線の絵へ移るときは、
+  先に全部消さず、線 1 本ぶんの広さを消すたびに、すぐ近くの線を引く
 前は、塗りが全部の塊で同時に真ん中から広がり（何百本の筆が同時に動く見え方）、はらいの斜線が塊の中に一斉に出、
 仕上げと消す所が画面の上から 1 行ずつ走る（レーザープリンタのような機械の動き）見え方だった。
 
@@ -48,6 +49,7 @@ PEN_LIFT = 0.04           # ストロークの間にペンを上げている最�
 SHORT_SLOW = 0.75         # 短い筆の速さの倍率の下限（短い筆はゆっくり置く）
 LONG_FAST = 1.6           # 長い筆の速さの倍率の上限（長い筆は勢いで速く運ぶ）
 SECONDS = 2.4             # 移りの長さの下限（秒）
+ERASE_TILE = 8.0          # 線の絵どうしの移りで、1 度にこすって消す広さ（消しゴムの半径の倍。私の推測）
 ERASER_R = 14.0           # 消しゴムの半径（計算の大きさ 384 のときの画素）。前は線の太さ（3〜12）で小さく、細かく走った
 BRUSH_R_MAX = 24.0        # 大きな面を塗る筆の半径の上限。太い筆で手数を減らす（12 では背景が細い帯の往復になった）
 SMALL_R = 7.0             # 細かい所を描く筆の半径
@@ -274,6 +276,28 @@ def _sweep(ys, xs, r, cur):
     return out
 
 
+def _tiles(ys, xs, side: float) -> list:
+    """消し跡 1 つを、side 画素の升で分ける（つながった線の網を 1 度に全部消さない）"""
+    key = (ys // max(1.0, side)).astype(np.int64) * 100003 + (xs // max(1.0, side)).astype(np.int64)
+    return [(ys[key == k], xs[key == k]) for k in np.unique(key)]
+
+
+def _erase_beside(segs: list) -> list:
+    """消す 1 こすりを、一番近い線を引く直前に置いた並び（segs の番号の表）。先に全部消すと、描く前に絵が無くなって見えた"""
+    from scipy.spatial import cKDTree
+    rubs = [i for i, g in enumerate(segs) if g[0] == "erase"]
+    draws = [i for i, g in enumerate(segs) if g[0] != "erase" and len(g[1])]
+    if not rubs or not draws:
+        return list(range(len(segs)))
+    tree = cKDTree(np.concatenate([np.stack([segs[i][1], segs[i][2]], 1) for i in draws]))
+    who = np.repeat(draws, [len(segs[i][1]) for i in draws])
+    before: dict = {}
+    for i in rubs:
+        far, k = tree.query(np.stack([segs[i][1], segs[i][2]], 1))
+        before.setdefault(int(who[k[int(np.argmin(far))]]), []).append(i)
+    return [n for i in range(len(segs)) if segs[i][0] != "erase" for n in [*before.get(i, []), i]]
+
+
 def _chain(groups, start):
     """近くにある同じ色の小さなかけら（groups は (ys, xs) の表）を、1 本の筆の通り道でつなぐ。
     かけらごとに 1 回ずつ筆を置くと、点を打つように見えた。かけらの長い向きの両端を、近い順にたどる線にする。
@@ -418,6 +442,10 @@ class Plan:
         # 前は工程が変わるたびに少しずれた線を全部消してから描き直し、全部消して描き直しているように見えた
         from scipy.ndimage import distance_transform_edt
         brighter = self.diff & (lum_a - lum_b > 25)
+        # 両方が線の絵（紙が大半で、色が無い）か。sketch の物差しは中間の灰色も 1 割までしか許さず、髪や布の線の込んだ線画と清書が
+        # 入らない。消す順だけは、込んだ線の絵でも 1 本ずつにする
+        self.line_art = all(float((lum > WHITE_LEAST).mean()) > 0.65 and float((p.max(axis=2) - p.min(axis=2)).mean()) <= 15.0
+                            for lum, p in ((lum_a, self.A), (lum_b, self.B)))
         self._match_radius = max(4.0, 12.0 * self._k) if sketch else 4.0
         moved = np.zeros_like(brighter)
         if ridge_a.any() and ridge_b.any():
@@ -512,7 +540,10 @@ class Plan:
         # 1. 消す: 近い消し跡を消しゴムの大きさでまとめ、塊ごとに往復でこする
         t0 = len(segs)
         if self.erase.any():
-            run_zig("erase", clumps(self.erase, er * 0.5), lambda n_: er)
+            marks = clumps(self.erase, er * 0.5)
+            if self.line_art:   # 線の絵どうしの移りは、線 1 本ぶんずつ消して、すぐ近くの線を引く（_erase_beside）
+                marks = [g for ys, xs in marks for g in _tiles(ys, xs, ERASE_TILE * er)]
+            run_zig("erase", marks, lambda n_: er)
         stages.append(("erase", t0, len(segs)))
         # 線の縁の薄い差（ぼけた縁）と、同じ線を引き直して明るくなった所は、一番近い線の画素と同じ時刻に、
         # その線のストロークで一緒に描く（細かい所の段で別に塗ると、筆が線をもう 1 度往復した）
@@ -712,6 +743,12 @@ class Plan:
                     cur[0], cur[1] = tps[-1][1], tps[-1][2]
         stages.append(("detail", t0, len(segs)))
 
+        where = list(range(len(segs)))   # 並べ替えたあとの並び（元の番号）
+        if self.line_art:
+            where = _erase_beside(segs)
+            segs = [segs[i] for i in where]
+            self.pigments = {where.index(i): c for i, c in self.pigments.items()}
+
         # 筆で描かない小さな差は、一番近いストロークの画素の仲間にする（そのストロークの筆が通ったときに一緒に入れ替える）
         segmap = np.full((h, w), -1, np.int32)
         for si, sg in enumerate(segs):
@@ -769,8 +806,9 @@ class Plan:
         for kind, ys, xs, pos, L, tps, r in segs:
             dist = 0.0 if prev is None else float(np.hypot(tps[0][1] - prev[0], tps[0][2] - prev[1]))
             travel += dist
-            # 間: 移る時間に、ひと呼吸（0〜0.06 秒）、長い筆のあとの息継ぎ、道具を持ち替えるときの間を足す
-            rest_s = float(rng.uniform(0.0, 0.06)) + min(0.10, 0.08 * prev_draw) + (0.10 if prev_kind not in (None, kind) else 0.0)
+            # 間: 移る時間に、ひと呼吸（0〜0.06 秒）、長い筆のあとの息継ぎ、道具を持ち替えるときの間を足す（その場で消しては引く
+            # 線の絵の移りには、持ち替えの間を置かない。1 本ごとに足すと、まとめて消していたときより長くなる）
+            rest_s = float(rng.uniform(0.0, 0.06)) + min(0.10, 0.08 * prev_draw) + (0.10 if prev_kind not in (None, kind) and not (self.line_art and "erase" in (prev_kind, kind)) else 0.0)
             moves.append(0.0 if prev is None else max(PEN_LIFT, dist / (TRAVEL_PX_PER_SEC * sk)) + rest_s)
             # 太い筆は 1 往復で広く塗るので、太さに合わせて速く動かす（手数を減らす。細い筆の速さのままだと大きな面だけで 10 秒かかった）
             boost = min(1.5, max(1.0, (r or 0.0) / (8.0 * sk))) if kind == "fill" else 1.0   # 速すぎると 1 コマで筆の丸の外まで出た
@@ -819,8 +857,9 @@ class Plan:
         self.lift = lift
         self.stage = {}
         for name, s0, s1 in stages:
-            if s1 > s0:
-                self.stage[name] = (self.strokes[s0][0], self.strokes[s1 - 1][1])
+            mine = [self.strokes[n] for n, i in enumerate(where) if s0 <= i < s1]
+            if mine:
+                self.stage[name] = (mine[0][0], mine[-1][1])
         # 互換: 線の段の秒
         ls = self.stage.get("line")
         self.line_seconds = (ls[1] - ls[0]) * self.seconds if ls else 0.0
