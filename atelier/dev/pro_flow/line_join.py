@@ -19,6 +19,7 @@ BEND = 0.45          # 端の向きと、たどり始めの向きの揃い方の
 TURNED = 0.55        # たどる道の、端の向きとの揃い方の下限（cos）
 NEAR = 1.0           # これより近い線へは、折れていてもつなぐ
 WANDER = 1.5         # 道の長さは、両端の間のこの倍まで
+FAINT = (0.6, 0.55)  # つながない道の、跡の濃さの平均の上限と、なめらかな曲線からの揺れの下限（元の絵の 2 倍の画素）
 
 
 def traces(picture, read=None):
@@ -138,6 +139,11 @@ def _seek(tip, way, own, trace, board, r, search):
         return None
     if seen.mean() < TRACE[0] or np.percentile(seen, 20) < TRACE[1]:
         return None
+    if len(run) > 6 and seen.mean() < FAINT[0]:   # 薄い跡でふらつく道は、続きではなく、色むらを渡っている
+        even = resample(run, 1.0)
+        u = np.linspace(-1, 1, len(even))
+        if np.sqrt(sum(np.mean((even[:, c] - np.polyval(np.polyfit(u, even[:, c], 2), u)) ** 2) for c in (0, 1))) > FAINT[1]:
+            return None
     run += (y0, x0)
     run[0] = tip
     calm = resample(run, 6.0)

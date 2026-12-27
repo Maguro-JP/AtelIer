@@ -4,8 +4,8 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from atelier.dev.pro_flow import (figure_edge, line_borders, line_eyes, line_paths, line_pens, line_rule, model_lines, pencil_tone,
-                                  read_lines, shade_lines)
+from atelier.dev.pro_flow import (eye_shape, figure_edge, line_borders, line_eyes, line_paths, line_pens, line_rule, model_lines,
+                                  pencil_tone, read_lines, shade_lines)
 
 
 def ring(size=480, radius=160, gap=False):
@@ -87,11 +87,11 @@ class ModelLines(unittest.TestCase):
         a = np.full((1200, 1200, 3), 190, np.uint8)
         a[np.hypot(x - 240, y - 240) < 48] = 4
         a[np.hypot(x - 222, y - 222) < 9] = 250
-        dark = line_eyes.black_dots(Image.fromarray(a), 4)
+        dark = eye_shape.black_dots(Image.fromarray(a), 4)
         self.assertTrue(dark[260, 260])
         self.assertFalse(dark[222, 222] or dark[100, 100])
         a[:480, :480][np.hypot(x - 222, y - 222)[:480, :480] < 9] = 4   # 中に光の無い黒い丸は、耳や暗いすき間かもしれないので塗らない
-        self.assertFalse(line_eyes.black_dots(Image.fromarray(a), 4).any())
+        self.assertFalse(eye_shape.black_dots(Image.fromarray(a), 4).any())
 
     def test_a_soft_edge_of_a_thing_is_one_line_and_a_shade_on_a_limb_is_not(self):
         from scipy import ndimage as nd
@@ -207,10 +207,56 @@ class FinishedLines(unittest.TestCase):
             light[np.hypot(y - 120, x - cx) < 22] = floor + 25
         light[108:114, 240:300] = 5   # 片目だけに、真っ黒なまつ毛がかかる
         picture = Image.fromarray(np.uint8(np.repeat(light[..., None], 3, 2)))
-        shape = line_eyes.eye_shapes(picture, 1, {"right_eye": (130, 120), "left_eye": (270, 120)})
+        shape = eye_shape.read(picture, 1, {"right_eye": (130, 120), "left_eye": (270, 120)})[0]
         left, right = shape[:, :200].sum(), shape[:, 200:].sum()
         self.assertGreater(left, 1000)
         self.assertLess(abs(right - left), 0.35 * left)
+
+    def test_the_rim_of_an_iris_is_one_line_without_the_colours_inside(self):
+        from scipy import ndimage as nd
+        y, x = np.mgrid[:480, :800]
+        a = np.full((480, 800, 3), (240.0, 215, 200))
+        for cx in (260, 540):
+            far = np.hypot(y - 240, x - cx)
+            a[far < 44] = (200, 150, 40)
+            a[(far < 44) & (y < 236)] = (70, 45, 30)
+            a[np.hypot(y - 222, x - cx + 14) < 8] = 255
+            a[(np.abs(y - 196) < 9) & (np.abs(x - cx) < 70)] = 12   # 上まぶたの線
+        picture = Image.fromarray(np.uint8(nd.gaussian_filter(a, (2, 2, 0))))
+        dark, blobs, rings = eye_shape.read(picture, 4, {"right_eye": (65, 60), "left_eye": (135, 60)})
+        self.assertEqual((len(blobs), len(rings)), (2, 2))
+        for cx, q in zip((260, 540), sorted(rings, key=lambda q: q[:, 1].mean())):
+            self.assertLess(np.abs(np.hypot(q[:, 0] - 240, q[:, 1] - cx) - 44).max(), 8)
+        self.assertTrue(dark[232, 265] and dark[196, 215])
+        self.assertFalse(dark[270, 260] or dark[222, 246])
+
+    def test_a_light_on_the_nose_is_not_ringed_and_the_nose_stays(self):
+        picture = np.full((200, 200, 3), (240, 215, 200), np.uint8)
+        y, x = np.mgrid[:200, :200]
+        picture[np.hypot(y - 125, x - 100) < 7] = 255
+        picture[138:146, 99:101] = (150, 100, 90)
+        turn = np.linspace(0, 2 * np.pi, 200)
+        ring_ = np.stack([125 + 7 * np.sin(turn), 100 + 7 * np.cos(turn)], 1) * 4
+        got = line_eyes.calm_eyes([(ring_, np.ones((200, 2))), path((552, 400), (584, 400))], Image.fromarray(picture),
+                                  {"right_eye": (70, 100), "left_eye": (130, 100)}, 4)
+        self.assertEqual([len(p) for p, _b in got], [len(path((552, 400), (584, 400))[0])])
+
+    def test_the_back_of_an_animal_is_not_made_straight(self):
+        lab = np.full((300, 400, 3), (90.0, 0, 0), np.float32)
+        y, x = np.mgrid[:300, :400]
+        lab[y > 150 + 1.2 * np.sin(x / 7)] = (30, 10, 20)   # 毛で揺れた縁
+        fur = path((150, 60), (150, 340))
+        got = line_rule.rule([((fur[0] + 0.5) * 4 - 0.5, fur[1])], lab)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(len(got[0][0]), len(fur[0]))
+
+    def test_a_longer_line_beside_a_straight_one_is_not_cut(self):
+        lab = np.full((200, 300, 3), (80, 0, 0), np.float32)
+        lab[100:, :200] = (50, 0, 0)   # 棚の縁
+        x = np.arange(20.0, 1180)
+        under = np.stack([408 + 24 * (x / 1180 - 0.4) ** 2, x], 1)   # そのすぐ下を、わずかに曲がって先まで続く縁
+        got = line_rule.rule([path((398, 20), (398, 790)), (under, np.ones((len(x), 2)))], lab)
+        self.assertTrue(any(np.ptp(p[:, 1]) > 1100 for p, _b in got))
 
     def test_a_mouth_that_fades_in_the_middle_is_followed_to_its_end(self):
         faint = np.zeros((480, 480), np.float32)

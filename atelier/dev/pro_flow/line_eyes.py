@@ -1,24 +1,21 @@
-"""まつ毛と瞳のように塗りつぶす濃い形を読み、筆でなぞって塗る道にする。
+"""まつ毛と瞳のように塗りつぶす濃い形を、筆でなぞって塗る道にし、目のまわりの線を整える。形は `eye_shape.py` が読む。
 
 値はどれも私の推測。
 """
 from __future__ import annotations
 
-import math
-
 import numpy as np
 
+from atelier.dev.pro_flow.eye_shape import EYE, eyes_of
 from atelier.dev.pro_flow.line_borders import like_face
 from atelier.dev.pro_flow.line_paths import chains, headings, length_of, no_spurs, pair_up, resample, smooth, spans
 from atelier.dev.pro_flow.line_pens import INK
 
-DARK = 0.25           # まつ毛と瞳の濃い所とみる暗さ（一番暗い所から肌までの、暗い側のこの割合）
-BOTH = 12.0           # 両目で同じ境を使ってよい、まわりの肌の明るさの違い（片目だけが影の中にある絵では分ける）
+DIP = 1.0             # 肌の上の線とみる、両脇より暗い度合い（明るさ、Lab）
+SPOT = 0.13           # 小さな鼻の点とみて残す、短い線の長さ（顔の中とみる半径の倍）
+BOLD = 8.0            # 髪の上でも、はっきり描かれた眉とみる、両脇より暗い度合い（明るさ、Lab）
 TINY = 0.11           # 目の中の切れ端とみる長さ（2 つの目の間の倍）
 BROW = (0.17, 0.62)   # 眉のある高さ（目を結ぶ線から上へ、2 つの目の間の倍）
-DOT_SHINE = 45.0      # 黒い目の中の光とみる明るさの下限
-DOT_DARK = 13.0       # 黒い目とみる明るさの上限（0〜100）
-EYE = (0.36, 0.29)    # 目のまわりとみる楕円の半径（2 つの目の間の倍。横、縦）
 
 
 def filled(shape, z, least=0.0):
@@ -69,116 +66,13 @@ def _pointed(p, wide):
 
 def nose_and_mouth(points, z):
     """2 つの目の点から見た、鼻と口のある所（真ん中の (y, x), 半径。z 倍の絵の画素）。目の点が無ければ None"""
-    eyes = [np.array((points or {})[n][:2], float) for n in ("right_eye", "left_eye") if n in (points or {})]
-    if len(eyes) != 2:
+    eyes = eyes_of(points)
+    if not eyes:
         return None
     way = eyes[1] - eyes[0]
     way = way if way[0] >= 0 else -way
     x, y = ((eyes[0] + eyes[1]) / 2 + 0.55 * np.array([-way[1], way[0]]) + 0.5) * z   # 目を結ぶ線の真下
     return np.array([y, x]), 0.42 * float(np.hypot(*way)) * z
-
-
-def eye_shapes(big, z, points):
-    """まつ毛・まぶた・瞳の濃い所の形（真偽の配列、big の大きさ）。big は元の絵を z 倍にはっきり広げた絵。
-    一番暗い所から肌の明るさまでを目ごとに測り、暗い側だけを取るので、白い光と瞳の明るい所は抜けて残る"""
-    from scipy import ndimage as nd
-    from skimage.color import rgb2lab
-    shape = np.zeros((big.height, big.width), bool)
-    eyes = [np.array((points or {})[n][:2], float) for n in ("left_eye", "right_eye") if n in (points or {})]
-    if len(eyes) != 2:
-        return shape
-    gap = float(np.hypot(*(eyes[0] - eyes[1]))) * z
-    if gap < 40:
-        return shape
-    seen = []
-    for cx, cy in eyes:
-        cx, cy = (cx + 0.5) * z, (cy + 0.5) * z
-        x0, y0 = max(0, int(cx - 0.5 * gap)), max(0, int(cy - 0.45 * gap))
-        x1, y1 = min(big.width, int(cx + 0.5 * gap)), min(big.height, int(cy + 0.45 * gap))
-        light = nd.gaussian_filter(rgb2lab(np.asarray(big.crop((x0, y0, x1, y1)).convert("RGB")))[..., 0], max(0.5, 0.0025 * gap))
-        yy, xx = np.mgrid[y0:y1, x0:x1]
-        inside = np.hypot((xx - cx) / (EYE[0] * gap), (yy - cy) / (EYE[1] * gap)) < 1
-        if inside.any():
-            seen.append((cx, cy, np.s_[y0:y1, x0:x1], light, yy, xx, inside, *np.percentile(light[inside], (2, 85))))
-    limits = [floor + DARK * (skin - floor) for *_rest, floor, skin in seen]
-    if len(limits) == 2 and abs(seen[0][-1] - seen[1][-1]) < BOTH:   # 片目ずつの境で測ると、同じ濃さの瞳が片方だけ黒く塗れた
-        limits = [sum(limits) / 2] * 2
-    for (cx, cy, box, light, yy, xx, inside, floor, skin), limit in zip(seen, limits):
-        y0, x0 = box[0].start, box[1].start
-        dark = (light < limit) & inside
-        runs = dark.copy()   # 外側で縦に長く続く暗い所は、まつ毛ではなく横の髪
-        long = nd.binary_opening(np.pad(dark, 1), np.ones((max(3, int(0.14 * gap)), 1), bool))[1:-1, 1:-1]
-        runs[long & (np.abs(xx - cx) > 0.24 * gap)] = False
-        dark = nd.binary_opening(runs, iterations=1) if runs.any() else runs
-        marks, n = nd.label(dark)
-        size = np.bincount(marks.ravel(), minlength=n + 1)
-        away = nd.mean(np.hypot((xx - cx) / (EYE[0] * gap), (yy - cy) / (EYE[1] * gap)), marks, np.arange(n + 1))
-        keep = (size > (0.02 * gap) ** 2) & (away < 0.8)   # 目の外から入る髪は、線のほうで引く
-        keep[0] = False
-        dark = keep[marks]
-        holes, n = nd.label(~dark)
-        dark |= (np.bincount(holes.ravel(), minlength=n + 1) < (0.025 * gap) ** 2)[holes]
-        dark |= _pupil(light, floor, (cy - y0, cx - x0), gap)
-        dark = nd.gaussian_filter(dark.astype(np.float32), 0.012 * gap) > 0.5   # まつ毛の塊の縁のちぎれをならす
-        shape[box] |= dark
-    return shape
-
-
-def _pupil(light, floor, middle, gap):
-    """瞳の真ん中の、まわりの虹彩より暗い丸（瞳孔）。大きい目では、まつ毛より明るいので輪だけになっていた。読めなければ空"""
-    from scipy import ndimage as nd
-    rows, cols = np.ogrid[:light.shape[0], :light.shape[1]]
-    away = np.hypot(rows - middle[0], cols - middle[1]) / gap
-    none = np.zeros(light.shape, bool)
-    core, rim = light[away < 0.045], light[(away > 0.09) & (away < 0.14)]
-    if gap < 400 or core.size < 20 or not rim.size:   # 小さい目の瞳孔は、まつ毛と同じ濃さで描いてあり、もう塗れている
-        return none
-    low, high = np.percentile(core, 25), np.median(rim)
-    if high - low < 8:
-        return none
-    seen = nd.gaussian_filter(light, 0.006 * gap) < (low + high) / 2
-    y, x = (v.mean() for v in np.nonzero(seen & (away < 0.06)))
-    one = nd.binary_opening(seen & (np.hypot(rows - y, cols - x) < 0.078 * gap), iterations=max(1, int(0.01 * gap)))
-    return one if one.sum() > 0.5 * math.pi * (0.078 * gap) ** 2 else none
-
-
-def black_dots(big, z):
-    """動物の黒い目のような、まわりより際立って黒い、丸くまとまった小さい形（真偽の配列、big の大きさ）。
-    体の点が無い絵では目の場所が分からないので、形だけで決める。中に小さな光の無い物は、耳や、物の間の暗いすき間と
-    見分けられないので塗らず、線だけで引く"""
-    from scipy import ndimage as nd
-    from skimage.color import rgb2lab
-    from skimage.measure import regionprops
-    small = big.resize((big.width // z, big.height // z), 1)
-    light = nd.gaussian_filter(rgb2lab(np.asarray(small.convert("RGB")))[..., 0], 0.6)
-    out = np.zeros((big.height, big.width), bool)
-    marks, _n = nd.label(light < DOT_DARK)
-    for i, where in enumerate(nd.find_objects(marks), 1):
-        y0, x0 = (max(0, w.start - 6) for w in where)
-        y1, x1 = where[0].stop + 6, where[1].stop + 6
-        one = marks[y0:y1, x0:x1] == i
-        holes = nd.binary_fill_holes(one) & ~one
-        full = one | (holes & ~nd.binary_opening(holes, iterations=5))   # 目の中の小さな光は、丸さを見るときは埋める
-        deep = nd.distance_transform_edt(np.pad(full, 1))[1:-1, 1:-1]
-        r = float(deep.max())
-        if r < 4 or 3.2 * r * r > 0.006 * light.size:
-            continue
-        core = nd.distance_transform_edt(deep <= 0.8 * r) <= 0.8 * r + 0.5   # 目につながる影の筋を切り、丸い所だけにする
-        got, _n = nd.label(core)
-        core = got == got[np.unravel_index(deep.argmax(), deep.shape)]
-        shape = regionprops(core.astype(int))[0]
-        if (light[y0:y1, x0:x1][core] > DOT_SHINE).sum() < 4:
-            continue
-        ring = nd.binary_dilation(core, iterations=4) & ~nd.binary_dilation(core, iterations=2)
-        if shape.axis_minor_length < 0.72 * shape.axis_major_length or core.sum() < 0.4 * one.sum():
-            continue
-        if np.mean(light[y0:y1, x0:x1][ring] > DOT_DARK + 8) < 0.65:
-            continue
-        box = (x0 * z, y0 * z, min(x1, light.shape[1]) * z, min(y1, light.shape[0]) * z)
-        fine = nd.gaussian_filter(rgb2lab(np.asarray(big.crop(box).convert("RGB")))[..., 0], 1.0)
-        near = np.repeat(np.repeat(nd.binary_dilation(core), z, 0), z, 1)[:fine.shape[0], :fine.shape[1]]
-        out[box[1]:box[3], box[0]:box[2]] |= (fine < DOT_DARK + 3) & near
-    return out
 
 
 def ink_shapes(shape, z, paths, scale, paper=2.0, color=INK):
@@ -198,6 +92,31 @@ def ink_shapes(shape, z, paths, scale, paper=2.0, color=INK):
     return out, _cut(paths, lambda p: nd.map_coordinates(far, ((p + 0.5) * z / scale - 0.5).T, order=1, mode="nearest") > 0.8, scale)
 
 
+def without_irises(paths, blobs, z):
+    """瞳の中と縁の線を外す。瞳は、読んだ輪郭（`eye_shape.read`）の 1 本で引き、中の色むらは引かない"""
+    for (y, x), iris in blobs:
+        pad = max(2, int(0.12 * iris.any(1).sum()))
+        near = _grown(np.pad(iris, pad), pad).astype(np.float32)
+        paths = _cut(paths, lambda p: _at(near, p - (y - pad, x - pad)) < 0.5, z)
+    return paths
+
+
+def with_rings(paths, rings):
+    """瞳の輪郭の道を足す"""
+    band = np.median(np.concatenate([b for _p, b in paths]), 0) if paths else np.array([0.8, 5.0])
+    return paths + [(q, np.tile(np.maximum(band, (0.8, 5.0)), (len(q), 1))) for q in rings]
+
+
+def _grown(shape, r):
+    from scipy import ndimage as nd
+    return nd.distance_transform_edt(~shape) < r
+
+
+def _at(a, p):
+    from scipy import ndimage as nd
+    return nd.map_coordinates(a, p.T, order=1, mode="constant")
+
+
 def _cut(paths, free, scale, least=4.0):
     """道のうち free が真の区間だけを残す。端が切られた所は、もう線の端ではない"""
     kept = []
@@ -212,15 +131,33 @@ def _cut(paths, free, scale, least=4.0):
     return kept
 
 
+def _glow(q, lab, skin, middle, radius):
+    """顔の中の、両脇とも肌で、両脇より暗い筋になっていない線か（鼻や頬の光と、ぼけた影の縁。人は線にしない）"""
+    from scipy import ndimage as nd
+    size = length_of(q)
+    if len(q) < 4 or size < SPOT * radius and np.hypot(*(q[0] - q[-1])) > 0.5 * size or (np.hypot(*(q - middle).T) > radius).any():
+        return False
+    head = headings(q)
+    side = np.stack([-head[:, 1], head[:, 0]], 1)
+
+    def seen(a, r):
+        return nd.map_coordinates(a, (q + r * side).T, order=1, mode="nearest")
+    if np.mean(np.minimum(seen(skin, 3), seen(skin, -3)) > 0.5) < 0.6:
+        return False
+    core = np.min([seen(lab[..., 0], r) for r in (-0.8, 0, 0.8)], axis=0)
+    return float(np.median(np.minimum(seen(lab[..., 0], 3), seen(lab[..., 0], -3)) - core)) < DIP
+
+
 def calm_eyes(paths, picture, points, scale):
     """目のまわりの線を、人が清書した目に近づける。
     - 目の中の短い枝と小さな輪（まつ毛の塊からはみ出した切れ端、瞳の色むらの縁）を外す
+    - 鼻や頬の光の縁のように、肌の上で暗い筋になっていない線を外す
     - 前髪の上に透けて見える眉は、髪の所で切る。髪の筋と交わって、箱や網目に見えていた
     scale は道が元の絵の何倍か"""
     from scipy import ndimage as nd
     from skimage.color import rgb2lab
-    eyes = [np.array((points or {})[n][:2], float)[::-1] for n in ("left_eye", "right_eye") if n in (points or {})]
-    if len(eyes) != 2 or not paths:
+    eyes = [e[::-1] for e in eyes_of(points)]
+    if not eyes or not paths:
         return paths
     gap = float(np.hypot(*(eyes[0] - eyes[1])))
     if gap < 10:
@@ -234,6 +171,8 @@ def calm_eyes(paths, picture, points, scale):
     kept = []
     for p, band in paths:
         q = (p + 0.5) / scale - 0.5
+        if _glow(q, lab, skin, middle - 0.5 * gap * up, 0.62 * gap):
+            continue
         size = length_of(q)
         if gap > 40 and size < TINY * gap and any((np.hypot((q - e) @ along / EYE[0], (q - e) @ up / EYE[1]) < 0.9 * gap).all() for e in eyes):
             continue
@@ -242,8 +181,11 @@ def calm_eyes(paths, picture, points, scale):
         if there.any() and len(q) > 8:
             head = headings(p)
             side = np.stack([-head[:, 1], head[:, 0]], 1)
-            one, two = (nd.map_coordinates(skin, (q + k * side).T, order=1, mode="nearest") for k in (2.5, -2.5))
-            over = there & (np.abs(head @ along) > 0.75) & (np.maximum(one, two) < 0.35)
+            reach = np.linspace(2.5, max(2.5, 0.09 * gap), 3)   # 眉の太さと細い髪の束の、向こうの肌まで見る
+            one, two = (np.max([nd.map_coordinates(skin, (q + w * k * side).T, order=1, mode="nearest") for k in reach], 0) for w in (1, -1))
+            light = [nd.map_coordinates(lab[..., 0], (q + k * side).T, order=1, mode="nearest") for k in (0, 4, -4)]
+            bold = np.minimum(light[1], light[2]) - light[0] > BOLD
+            over = there & (np.abs(head @ along) > 0.75) & (np.maximum(one, two) < 0.35) & ~bold
             over = nd.binary_opening(over, np.ones(max(3, int(0.05 * gap * scale)), bool))
             if over.any():
                 kept += [(p[s:e], band[s:e]) for s, e in spans(~over) if length_of(q[s:e]) > 0.06 * gap]

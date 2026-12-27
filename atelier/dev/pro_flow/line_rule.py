@@ -20,6 +20,10 @@ SEEN = (3.0, 1.2)     # 線が続いているとみる、両脇の色の違い�
 CORNER = 0.85         # 角とみる、折れた先の向きの揃い方（cos）
 HOLE = 9.0            # 続いているとみてよい、途中の見えない長さ
 OWN = 0.55            # 直線のうち、読んだ道が乗っている割合の下限（色の違いだけをたどって、本の並びを横切らない）
+TRUE = (0.1, 0.006, 0.8)   # まっすぐな物の縁とみる、直線からの縁の揺れ（下限と、長さに掛ける倍率と、上限）。毛や体の縁は、短く見ればまっすぐでも揺れている
+FRONT = 10.0          # 途切れた所を手前の物とみる、両脇のどちらの色からも違う度合い（Lab）
+MEET = 7.0            # 角と突き当たりで、端を相手の線に合わせる距離
+MANY = (12, 0.25)     # まっすぐな物のある絵とみる直線の数と、それより少ない絵でも引き直す長さ（絵の短い辺の倍）。動物の体にも、短く見ればまっすぐな所はある
 SURE = 0.8            # 直線のうち、見えている割合の下限
 
 
@@ -64,9 +68,13 @@ def rule(paths, lab, unit=4.0, body=None):
             alive[j] = not size[0] - 4 < (ends[j].mean(0) - middle) @ way < size[1] + 4
         alive[i] = False
         ruled.append((middle, way, *size))
+    if len(ruled) < MANY[0]:
+        ruled = [r for r in ruled if r[3] - r[2] > MANY[1] * min(h, w)]
     if not ruled:
         return paths
     kept = []
+    ruled = _meeting(ruled)
+    tips = np.array([m + d * t for m, d, lo, hi in ruled for t in (lo, hi)])
     bands = [[] for _r in ruled]
     for (p, band), (q, _b) in zip(paths, whole):
         head = headings(q) if len(q) > 2 else np.zeros_like(q)
@@ -75,6 +83,8 @@ def rule(paths, lab, unit=4.0, body=None):
             t = (q - m) @ d
             by = (np.abs((q - m) @ np.array([-d[1], d[0]])) < 1.25 * BESIDE) & (t > lo - 3) & (t < hi + 3) & (np.abs(head @ d) > 0.94)
             by = steady(by, 2) if len(by) > 2 else by
+            if by.any() and np.median(np.abs((q - m) @ np.array([-d[1], d[0]]))[by]) > OFF and length_of(q) - by.sum() / len(q) * length_of(q) > 3 * MEET:
+                continue   # すぐ脇を通って、その先まで続く別の線。切ると段になる
             on |= by
             if by.any():
                 bands[k].append(band[np.linspace(0, len(band) - 1, len(q)).astype(int)[by]])
@@ -83,13 +93,43 @@ def rule(paths, lab, unit=4.0, body=None):
             continue
         for s, e in spans(~on):
             a, b = (int(round(v / len(q) * len(p))) for v in (s, e))
-            if length_of(q[s:e]) > 5:
+            size = length_of(q[s:e])
+            if size > 5 and not (size < 2 * MEET and all(np.hypot(*(tips - v).T).min() < MEET for v in (q[s], q[e - 1]))):   # 引き直した角に残る、丸い角の切れ端
                 kept.append((p[a:b], band[a:b]))
     for (m, d, lo, hi), band in zip(ruled, bands):
         line = m + d * np.arange(lo, hi + 0.01, 0.25)[:, None]
         usual = np.median(np.concatenate(band), 0) if band else np.array([0.6, 5.0])
         kept.append(((line + 0.5) * unit - 0.5, np.tile(np.maximum(usual, (0.5, 4.0)), (len(line), 1))))
     return [(p, b) for p, b in kept if len(p) > 3]
+
+
+def _meeting(ruled):
+    """引き直した直線の端を、近くで交わる直線の上に合わせる。角は 1 点で閉じ、突き当たりははみ出さない"""
+    out = [list(r) for r in ruled]
+    for i, (m, d, lo, hi) in enumerate(ruled):
+        for end, tip in ((2, lo), (3, hi)):
+            best = MEET
+            for j, (n, e, a, b) in enumerate(ruled):
+                turn = d[0] * e[1] - d[1] * e[0]
+                if j == i or abs(turn) < 0.35:
+                    continue
+                gap = n - m
+                t, u = (gap[0] * e[1] - gap[1] * e[0]) / turn, (gap[0] * d[1] - gap[1] * d[0]) / turn
+                if abs(t - tip) < best and a - MEET < u < b + MEET and lo + 8 < t + (end == 2) * 1e9 and t < hi - 8 + (end == 3) * 1e9:
+                    best = abs(t - tip)
+                    out[i][end] = t
+    return [tuple(r) for r in out]
+
+
+def _wavers(t, line, side, soft):
+    """縁（色が一番急に変わる所）の、直線からの揺れ"""
+    from scipy import ndimage as nd
+    off = np.arange(-4, 4.01, 0.25)
+    at = (line[:, None] + off[None, :, None] * side).reshape(-1, 2).T
+    seen = np.stack([nd.map_coordinates(c, at, order=1, mode="nearest").reshape(len(t), -1) for c in soft], -1)
+    steep = np.linalg.norm(np.gradient(nd.gaussian_filter1d(seen, 1.0, axis=0), 0.25, axis=1), axis=2)
+    peak = nd.median_filter(off[(steep * np.exp(-(off / 3) ** 2)).argmax(1)], 5)
+    return float(np.sqrt(np.mean((peak - np.median(peak)) ** 2)))
 
 
 def _fit(points):
@@ -156,6 +196,15 @@ def _shown(points, first, middle, way, side, soft, size, body=None):
     deep = max(SEEN[1], 0.5 * float(np.median(dip[own])))
     shown = own | (strong > max(SEEN[0], 0.5 * norm)) & alike | (dip > deep)
     shown = nd.binary_closing(np.pad(shown, 4), np.ones(5, bool))[4:-4]
+    here = (one + two) / 2
+    front = ~shown & (np.linalg.norm(one - two, axis=1) < FRONT)   # 桟や柱が手前を横切る所。両脇が同じ、別の色になる
+    for beside in (one, two):
+        front &= np.linalg.norm(here - np.median(beside[own], axis=0), axis=1) > FRONT
+    front = nd.binary_opening(front, np.ones(2, bool))
+    far = np.flatnonzero(own)[[0, -1]]
+    for end, past in ((far[0], t < t[far[0]]), (far[1], t > t[far[1]])):   # 読んだ道の先で、両脇とも別の色になったら、別の物の上
+        on = slice(max(0, end - 8), end + 9)
+        front |= past & np.logical_and.reduce([np.linalg.norm(b - np.median(b[on], axis=0), axis=1) > 1.5 * FRONT for b in (one, two)])
     if body is not None:
         at = np.clip(np.rint(middle + t[:, None] * way).astype(int), 0, (size[0] - 1, size[1] - 1))
         inside = body[at[:, 0], at[:, 1]]
@@ -165,7 +214,7 @@ def _shown(points, first, middle, way, side, soft, size, body=None):
     for sign in (-1, 1):   # 途切れるまで伸ばす。同じ直線に乗っていても、間に何も見えない切れ端は別の物
         k, last, hole = (a, a, 0) if sign < 0 else (b, b, 0)
         while 0 <= k < len(t):
-            if body is not None and inside[k]:
+            if front[k] or body is not None and inside[k]:
                 break
             hole = 0 if shown[k] else hole + 1
             last = k if shown[k] else last
@@ -175,5 +224,7 @@ def _shown(points, first, middle, way, side, soft, size, body=None):
         a, b = (last, b) if sign < 0 else (a, last)
     part = shown[a:b + 1]
     if b - a < 8 or part.mean() < SURE or own[a:b + 1].mean() < OWN:
+        return None
+    if _wavers(t[a:b + 1], line[a:b + 1], side, soft) > min(TRUE[0] + TRUE[1] * (b - a), TRUE[2]):
         return None
     return float(t[a]), float(t[b])

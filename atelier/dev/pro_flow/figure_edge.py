@@ -23,7 +23,7 @@ LONGEST = 640    # 分けるときの絵の長い辺
 
 
 def figure(picture, points, labels=None):
-    """人物の画素（真偽の配列）。体の点が足りなければ None"""
+    """人物の画素（真偽の配列）。目の点が足りなければ None"""
     from PIL import Image, ImageDraw
     from scipy import ndimage as nd
     from skimage.color import rgb2lab
@@ -36,8 +36,13 @@ def figure(picture, points, labels=None):
     p = {k: np.array(v[:2], float) for k, v in (points or {}).items()}
     eyes = [p[n] for n in ("left_eye", "right_eye") if n in p]
     one, two = p.get("left_shoulder"), p.get("right_shoulder")
-    if len(eyes) != 2 or one is None or two is None:
+    if len(eyes) != 2:
         return None
+    if one is None or two is None:   # 顔だけの絵は、肩を目の幅から置く
+        along = eyes[0] - eyes[1]
+        down = np.array([-along[1], along[0]])
+        down = down if down[1] > 0 else -down
+        one, two = (sum(eyes) / 2 + 1.7 * down + k * along for k in (1.2, -1.2))
     k = min(1.0, LONGEST / max(size))
     small = picture.convert("RGB").resize((max(1, round(size[0] * k)), max(1, round(size[1] * k))), 4)   # 4 = BOX
     p = {n: v * k for n, v in p.items()}

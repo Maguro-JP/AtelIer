@@ -58,19 +58,20 @@ def even(seen, fat=1):
 
 def from_map(picture, big, seen, points=None, person=False, stop=lambda: None, labels=None):
     """4 倍に広げた絵 big と、その半分の大きさで読んだ図 seen から Lines"""
-    from atelier.dev.pro_flow import figure_edge, line_eyes, line_pens, model_lines
+    from atelier.dev.pro_flow import eye_shape, figure_edge, line_eyes, line_pens, model_lines
     body = figure_edge.figure(picture, points, labels) if person else None
     gate = wide(np.clip((even(seen, 3) - GATE[0]) / (GATE[1] - GATE[0]), 0, 1), big.size)
     whole = model_lines.trace_furrows(big, gate, wide(even(seen), big.size), face=line_eyes.nose_and_mouth(points, ZOOM) if person else None,
                                       person=person, body=body)
     stop()
     if person:
-        dark = line_eyes.eye_shapes(big, ZOOM, points)
+        dark, blobs, rings = eye_shape.read(big, ZOOM, points)
+        paths = line_eyes.without_irises(whole, blobs, ZOOM)
     else:
-        dark = line_eyes.black_dots(big, ZOOM)
-    shapes, paths = line_eyes.ink_shapes(dark, ZOOM, whole, ZOOM)
+        dark, paths = eye_shape.black_dots(big, ZOOM), whole
+    shapes, paths = line_eyes.ink_shapes(dark, ZOOM, paths, ZOOM)
     if person:
-        paths = line_eyes.calm_eyes(paths, picture, points, ZOOM)
+        paths = line_eyes.with_rings(line_eyes.calm_eyes(paths, picture, points, ZOOM), rings)
     stop()
     clean = [scaled(s, 0.5) for s in line_pens.strokes(paths, picture, ZOOM, body=body) + shapes]   # 2 倍の紙の太さで決めてから戻す
     return Lines(whole, clean, [fine(s) for s in clean], sketch(whole, picture.size))

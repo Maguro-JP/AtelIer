@@ -74,7 +74,8 @@ def no_shine(paths, picture, face, unit):
         a, b, mid = (nd.map_coordinates(light, (q + k * side).T, order=1, mode="nearest") for k in (2.5, -2.5, 0))
         rim = (nd.map_coordinates(near, q.T, order=1, mode="nearest") < 2.5) & (np.minimum(a, b) - mid < 2)
         rim = steady(rim, 3 * unit)
-        if length_of(p) > 1.5 * r and rim.mean() < 0.3:   # つやのそばを通るだけの、頭の輪郭と長い髪の筋
+        way = np.abs(p[-1] - p[0])
+        if length_of(p) > 1.5 * r and rim.mean() < 0.3 or length_of(p) > 0.8 * r and way[0] > max(way[1], 0.75 * length_of(p)):   # つやのそばを通るだけの頭の輪郭と、光の当たった長い毛束の縁。つやの帯は頭を横切り、毛束は縦に流れる
             rim[:] = False
         kept += [(p[s:e], band[s:e]) for s, e in spans(~rim) if length_of(p[s:e]) > (SHORT * unit if rim.any() else 0)]
     return kept
