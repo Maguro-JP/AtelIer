@@ -846,3 +846,4 @@
 - 2026-12-27: 塗りの筆は、塗る所の幅に合わせて筆圧で太さを変え、太い所から細い先まで 1 本で塗る | 太さの決まった筆に分けると、細い先と隙間を点と細い筆で埋めることになり、本数と持ち替えが増える | 触る場所: `atelier/paint/stroke_pressure.py`・`atelier/paint/human_paint.py`・`atelier/dev/pro_flow/carry.py`
 - 2026-12-27: 直しは、線・色・影・背景の模様がまわりとつながり、直した跡が見えない所までを 1 つの直しとする。つながらない直しは採らず、つなぎ目を直しきってから渡す | 囲みの中だけを比べて採ると、中の形は良くなっても、囲みの縁で絵が切れた | 触る場所: `atelier/ai/phases.py` の `redraw_on_base` と `_inside`、`atelier/ai/engine.py` の `seams`
 - 2026-12-27: 直しと検品の比べる相手は、元の絵ではなく正しい形にする。元の絵に最初からあった崩れも残せば不合格にし、直せないときに元の絵へ戻して終わりにしない | 「元の絵より悪くない」を合格にすると、元の絵の崩れがそのまま完成になる | 触る場所: `atelier/ai/phases.py` の `settle_background`・`redraw_on_base`・`redraw_limb`、`atelier/dev/hand_mend.py`
+- 2026-12-27: 赤ペンと工程の直しは、囲みを直す所の目印とし、囲みの外とも矛盾が無くなる所まで、続いている物をたどって直す。「囲みの外は 1 画素も変えない」は「つながりに関係の無い所は 1 画素も変えない」に置き換える | 外を固定すると、中が正しい形になるほど、外の続きとずれて縁で切れた | 触る場所: `atelier/ai/engine.py` の `fix`・`_fix_once`・`hires_inpaint`・`seams`、`atelier/ai/seam_fix.py`、`atelier/ai/redpen_local.py`
