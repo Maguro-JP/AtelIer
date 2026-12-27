@@ -56,8 +56,9 @@ class Dusty(Rec):
 
 
 class RedPenStaysTest(unittest.TestCase):
-    def draw(self, stage, prompt, redo=False):
-        """stage を描いたあとで止め、赤ペンでゴミを囲んで再開する。返すのは (赤ペンのあとに窓へ届いた絵, 直す前と直した絵, 結果)"""
+    def draw(self, stage, prompt, redo=False, dot=None, painter=Dusty):
+        """dot は、赤ペンで直す前の絵に置く黒い汚れの四角（元の絵には無い物）。
+        stage を描いたあとで止め、赤ペンでゴミを囲んで再開する。返すのは (赤ペンのあとに窓へ届いた絵, 直す前と直した絵, 結果)"""
         at, initial, repair_, redone = phases.NAMES.index(stage), phase_plan.Plan.initial.__func__, redpen_local.repair, []
         shown, pair = [], []
 
@@ -68,6 +69,8 @@ class RedPenStaysTest(unittest.TestCase):
             return plan
 
         def fix(cur, *a, **kw):
+            if dot:
+                ImageDraw.Draw(cur).rectangle((dot[0], dot[1], dot[2] - 1, dot[3] - 1), fill=20 if cur.mode == "L" else (20, 20, 20))
             out, name = repair_(cur, *a, **kw)
             self.assertEqual(name, "ゴミ")
             pair.append((cur, out))
@@ -89,8 +92,8 @@ class RedPenStaysTest(unittest.TestCase):
             ImageDraw.Draw(pen).rectangle((PEN[0], PEN[1], PEN[2] - 1, PEN[3] - 1), fill=255)
             pen.save(Path(d) / "pen.png")
             kw = dict(checks=Clean, prefer_quality=True, pause_key="pen", on_preview=seen, confirm=confirm)
-            self.assertTrue(pro_stop.draw(Dusty(), prompt, 7, SIZE, Path(d) / "k", **kw)["asked"])
-            got = pro_stop.draw(Dusty(), prompt, 7, SIZE, Path(d) / "k", resume=True, answer=(phases.REDPEN, str(Path(d) / "pen.png")), **kw)
+            self.assertTrue(pro_stop.draw(painter(), prompt, 7, SIZE, Path(d) / "k", **kw)["asked"])
+            got = pro_stop.draw(painter(), prompt, 7, SIZE, Path(d) / "k", resume=True, answer=(phases.REDPEN, str(Path(d) / "pen.png")), **kw)
         self.assertEqual(redone, [at] if redo else [])
         self.assertEqual(len(pair), 1)
         return shown, pair[0], got
@@ -113,6 +116,39 @@ class RedPenStaysTest(unittest.TestCase):
                 moved = (np.asarray(before.convert("RGB")) != np.asarray(after)).any(axis=2)
                 moved[PEN[1]:PEN[3], PEN[0]:PEN[2]] = False
                 self.assertFalse(moved.any())   # 囲みの外は 1 画素も変えない
+
+    def test_a_mark_removed_from_the_lines_leaves_no_paper_in_the_paint(self):
+        """清書の白い紙で消した黒い点は、色の付いた元の絵には無い物なので、塗った絵に紙の白を残さない"""
+        class Dark(Rec):
+            def paint(self, *a, **kw):
+                out = super().paint(*a, **kw).convert("RGB")
+                ImageDraw.Draw(out).rectangle((0, 0, 23, 23), fill=(50, 77, 97))
+                return out
+
+        _shown, _pair, got = self.draw("清書", "1girl, waving, red scarf", dot=DUST, painter=Dark)
+        a = np.asarray(got["image"].convert("RGB"), int)[PEN[1]:PEN[3], PEN[0]:PEN[2]]
+        self.assertLess(np.abs(a - (50, 77, 97)).max(), 24)
+
+    def test_a_line_fix_reaches_the_source_only_where_the_source_has_the_mark(self):
+        """線の絵の直しは、元の絵にも同じ物（1 画素のずれは許す）があるときだけ入れ、まわりの色で消す。髪のように続く線は消さない"""
+        after = Image.new("RGB", (60, 40), "white")
+        before = after.copy()
+        before.paste((20, 20, 20), (30, 18, 33, 21))
+        pen = Image.new("L", (60, 40))
+        pen.paste(255, (22, 10, 42, 30))
+        plain = np.repeat(np.tile(np.linspace(40, 90, 60), (40, 1))[..., None], 3, axis=2).astype(np.uint8) + np.uint8([0, 30, 50])
+        strand = plain.copy() + np.uint8(90)
+        strand[:, 30:33] = 30   # 上から下まで続く暗い髪
+        for source in (plain, strand):
+            im = Image.fromarray(source)
+            self.assertIs(redpen_local.carry_source(im, before, after, pen), im)
+        dusty = plain.copy()
+        dusty[18:21, 31:34] = 0
+        out = np.asarray(redpen_local.carry_source(Image.fromarray(dusty), before, after, pen), int)
+        self.assertLess(np.abs(out - plain).max(), 12)
+        changed = (out != dusty).any(axis=2)
+        changed[10:30, 22:42] = False
+        self.assertFalse(changed.any())
 
     def test_the_fix_is_carried_into_the_source_with_its_own_light(self):
         """元の絵は右ほど暗い。直した所には元の絵の明るさの流れを足し、直す前の黒は残さず、囲みの外は変えない"""
