@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QGraphicsScene, QGraphicsVi
                                QPushButton, QVBoxLayout)
 
 LONGEST = 1536        # これより長い辺の絵は、この長さに縮めてから作る（作る秒は画素の数に比べて延びる。私の推測）
-THUMB = QSize(80, 116)  # 11 工程が初めの窓の幅に全部並ぶ大きさ
+THUMB = QSize(72, 104)  # 12 工程が初めの窓の幅に全部並ぶ大きさ
 
 
 class _Stopped(Exception):

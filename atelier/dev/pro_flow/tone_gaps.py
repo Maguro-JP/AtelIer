@@ -27,6 +27,7 @@ OVERLAP = 6         # つなぐ線を、残っている線に重ねる長さの�
 FORK = 4            # 芯の枝とみる長さ（画素）
 BLUNT = 0.8         # 端のすぐ手前の濃さが、奥の濃さのこの割合以上なら、細らずに終わった端とみる
 FAINT = 40          # 切れの間に、これより濃い線が続いていれば、薄いだけでつながった線とみる（0〜255。直さず、面だけを分ける）
+OPEN_REACH = 7.0    # 先の細った端が、これより離れていればつながない（画素。髪の先や、布のひだの端）
 PLAIN = (9.0, 24.0) # 面が漏れなくても切れとみる、隙間の長さ（画素）と向きの外れ（度）の上限
 PLAIN_LONG = 14     # 同じく、両側の線の長さの下限（点線・縫い目をつながない）
 SIDE_LEAST = 24     # 分かれた面とみる広さの下限（画素）
@@ -190,6 +191,8 @@ def _facing(lines, reach):
         turn = _angle(a["toward"], -b["toward"])
         if off > FACE + 20 * max(0.0, 1 - size / 6) or turn > 50:   # 近い端どうしは、画素の刻みで向きが揺れる
             continue
+        if size > OPEN_REACH and not (a["blunt"] and b["blunt"]):
+            continue   # 先の細る線は、そこで終わらせるつもりで引いた線
         p, q = a["way"][min(a["firm"], len(a["way"]) - 1)], b["way"][min(b["firm"], len(b["way"]) - 1)]
         plain = (size <= PLAIN[0] and off <= PLAIN[1] and a["blunt"] and b["blunt"]
                  and min(len(a["way"]), len(b["way"])) >= PLAIN_LONG)
@@ -321,7 +324,13 @@ def _chains(lines):
     size = np.bincount(lab.ravel(), minlength=n + 1)
     near = ndimage.convolve(plain.astype(np.uint8), np.ones((3, 3), np.uint8), mode="constant") - plain
     done = set()
-    for y, x in zip(*np.nonzero(plain & (near <= 1))):
+    starts = np.argwhere(plain & (near <= 1))
+    rings = np.setdiff1d(np.arange(1, n + 1), lab[starts[:, 0], starts[:, 1]])   # 端の無い輪は、どこか 1 点から一周を読む
+    if len(rings):
+        flat = lab.ravel()
+        order = np.argsort(flat, kind="stable")
+        starts = np.concatenate([starts, np.stack(np.unravel_index(order[np.searchsorted(flat[order], rings)], lab.shape), 1)])
+    for y, x in starts:
         i = int(lab[y, x])
         if i in done or size[i] < 2 * BACK:
             continue

@@ -192,6 +192,7 @@ def note(run, stage):
         return None
     from atelier.dev.pro_flow import brush
     far = _apart(state["target"], run._pixels(layer))
+    layer.tone = {"pattern": "halftone", "amount": 100, "shade": state["dense"]}   # 描いたあとに、レイヤーの欄で柄と濃さを変えられる
     row = {"name": stage.name, "seconds": round(time.monotonic() - run.began, 1), "strokes": state.get("rub", {}).get("strokes", 0),
            "frames": state.get("frames", 0), "waited": 0, "topped": 0, "gaps": len(state["gaps"]), "mended": len(state["mended"]),
            "left": int(far.sum()), "spots": brush._spots(far), "mean": round(float(far.mean()), 4), "most": int(far.any())}
