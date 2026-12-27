@@ -1,6 +1,7 @@
 package jp.maguro.atelier.remote;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -385,12 +386,6 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
 
-        Button change = new Button(this);
-        change.setText("URL を変える");
-        change.setTextSize(13);
-        change.setGravity(Gravity.CENTER);
-        change.setOnClickListener(v -> showSetup(prefs().getString(KEY_URL, "")));
-
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);    // PC のページは進み具合を JavaScript で読み直す
@@ -423,13 +418,11 @@ public class MainActivity extends Activity {
         // 「スマホに受け取る」「保存」のリンク。WebView は自分では落とさないので、ここで受けて端末に残す
         web.setDownloadListener((dlUrl, userAgent, disposition, mimetype, length) -> saveDownload(dlUrl, disposition, mimetype));
         box.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        // 下の帯に、常時表示の切り替えと URL を変えるボタンを並べる
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(keepOnSwitch(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        bar.addView(change, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 接続中の画面には設定ボタンだけを置き、常時表示・接続先変更は設定内に集約する。
+        Button settings = new Button(this);
+        settings.setText("設定");
+        settings.setOnClickListener(v -> showRemoteSettings());
+        box.addView(settings, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(box);
         web.loadUrl(url);
         watch.opened();
@@ -530,6 +523,26 @@ public class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    /** Remote の設定は接続画面から分離し、必要なときだけ開く。 */
+    private void showRemoteSettings() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18);
+        content.setPadding(pad, dp(8), pad, 0);
+        content.addView(keepOnSwitch());
+        Button changeUrl = new Button(this);
+        changeUrl.setText("接続先 URL を変更");
+        changeUrl.setOnClickListener(v -> {
+            showSetup(prefs().getString(KEY_URL, ""));
+        });
+        content.addView(changeUrl);
+        new AlertDialog.Builder(this)
+                .setTitle("AtelIer Remote の設定")
+                .setView(content)
+                .setPositiveButton("閉じる", null)
+                .show();
     }
 
     /**
