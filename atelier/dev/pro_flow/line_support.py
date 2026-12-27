@@ -19,6 +19,7 @@ OWN = 0.7             # 後ろの物が替わった縁とみる、間の中で�
 WOBBLE = 0.7          # なめらかに伸びる道とみる、揺れの上限
 STRAIGHT = 0.03       # 間がまっすぐとみる、ふくらみ（長さの倍）
 CLEAR = 0.7           # 手前の線が、色のほとんど変わらない所にあるとみる、横切る色の変わり方（Lab の二乗平均）
+FAINT = 0.3           # 定規で引いたようになめらかに伸びる線で、続きとみる色の変わり方の下限
 SLIP = 1.0            # 道が線の芯からずれていてよい幅
 JOINT = 3.0           # これより短い間は、画素の抜けとみて測らない
 CRISP = 0.65          # 物の境とみる、すぐ脇（2 画素）までの色の変わり方の、離れた所（8 画素）までの変わり方に対する割合
@@ -51,10 +52,11 @@ def likeness(q, start, end, soft, both=True):
     core = seen[:, slip:-slip]
     best = np.full(end - start, -1.0)
     faint = both or _wobble(q[max(0, start - TAIL):end]) < WOBBLE
+    smooth = _wobble(q[max(0, start - TAIL):end + TAIL]) < 0.5 * WOBBLE
     sizes = []
     for part in (core[max(0, start - TAIL):start], core[end:end + TAIL] if both else core[:0]):
         if len(part) >= 4:
-            sizes.append(_match(best, seen[start:end], part, slip, faint))
+            sizes.append(_match(best, seen[start:end], part, slip, faint, FAINT if smooth else CLEAR))
     if sizes and end - start >= TAIL:
         own = np.full(end - start, -1.0)
         size = _match(own, seen[start:end], core[start:end], slip)
@@ -78,7 +80,7 @@ def _level(seen):
     return seen - r * (seen * r).sum(1, keepdims=True) / (r ** 2).sum()
 
 
-def _match(best, seen, part, slip, faint=False):
+def _match(best, seen, part, slip, faint=False, least=CLEAR):
     """seen の点ごとに、part のふつうの変わり方との揃い方を best へ足し、part の強さを返す。
     faint なら、弱くなっていても、同じ形の変わり方がはっきり残っていれば続きとみる（両側の端が向き合っているときと、手前の線からなめらかに
     伸びる道だけに使う）"""
@@ -97,7 +99,7 @@ def _match(best, seen, part, slip, faint=False):
             for a, b in ((now, usual), (_level(now), _level(usual[None])[0])):
                 power = (a ** 2).sum((1, 2))
                 same = (a * b).sum((1, 2)) / np.sqrt(np.maximum(power * (b ** 2).sum(), 1e-9)) > SHAPE
-                best[same & (power > CLEAR ** 2 * len(usual))] = 1.0
+                best[same & (power > least ** 2 * len(usual))] = 1.0
     return size
 
 

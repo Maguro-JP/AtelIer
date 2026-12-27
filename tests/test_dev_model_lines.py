@@ -266,6 +266,42 @@ class FinishedLines(unittest.TestCase):
         lab[49:51, 94:108] = (80, 0, 0)   # 間に何も描かれていない
         self.assertEqual(joined(lab), 2)
 
+    def test_a_ruled_line_that_grows_faint_is_still_one_line(self):
+        lab = np.full((100, 200, 3), (30.0, 0, 0))
+        lab[49:51, 20:180] = (24, 0, 0)
+        lab[49:51, 92:108] = (28.6, 0, 0)   # 暗い所で、同じ線が薄くなる
+        q = np.stack([np.full(151, 49.5), np.arange(25.0, 176)], 1)
+        self.assertTrue(line_support.goes_on(q, 60, 90, line_support.softened(lab)))
+        lab[49:51, 92:108] = (30, 0, 0)
+        self.assertFalse(line_support.goes_on(q, 60, 90, line_support.softened(lab)))
+
+    def test_the_rim_of_a_lip_stays_where_a_shadow_falls_across_the_face(self):
+        y, x = np.mgrid[:800, :800] / 4
+        face, frame = (np.array([400.0, 400.0]), 120.0), path((20, 20), (20, 780))
+        lab = np.full((800, 800, 3), (80, 10, 14), np.float32)
+        lab[x > 112] = (52, 14, 14)   # 顔の片側に落ちた影
+        lab[(y > 105) & (y < 113) & (np.abs(x - 100) < 22)] = (55, 42, 24)   # 影とつながる唇
+        lab[18:23] = (20, 0, 0)
+        rim = path((420, 325), (420, 440))
+        self.assertEqual(len(line_sort.no_shades([rim, frame], lab, 4, face=face)), 2)
+
+    def test_the_coloured_eye_of_an_animal_is_filled_and_a_berry_is_not(self):
+        from scipy import ndimage as nd
+        y, x = np.mgrid[:960, :960]
+        a = np.full((960, 960, 3), (120.0, 135, 170))
+        for cx, pupil in ((250, True), (700, False)):
+            r = np.hypot(y - 480, x - cx)
+            a[r < 64] = (235, 170, 20)
+            if pupil:
+                a[r < 24] = (15, 10, 10)
+                a[np.hypot(y - 468, x - cx + 10) < 8] = 255
+        dark, irises, rings = eye_shape.read_beasts(Image.fromarray(np.uint8(nd.gaussian_filter(a, (1.5, 1.5, 0)))), 4)
+        self.assertEqual(len(irises), 1)
+        self.assertTrue(rings)
+        self.assertGreater(dark[486:496, 245:260].mean(), 0.9)
+        self.assertFalse(dark[466:470, 238:242].any())
+        self.assertFalse(dark[:, 500:].any())
+
     def test_the_edge_of_a_shadow_over_the_nose_goes_and_an_open_mouth_stays(self):
         y, x = np.mgrid[:800, :800] / 4
         face, frame = (np.array([400.0, 400.0]), 120.0), path((20, 20), (20, 780))   # frame は、顔から離れた別の線

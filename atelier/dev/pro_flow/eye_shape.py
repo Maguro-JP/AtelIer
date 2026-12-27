@@ -18,12 +18,20 @@ VIVID = (0.5, 20.0)   # 黒から離れているとみる、色の鮮やかさ�
 BLACK = 0.13          # まわりによらず黒とみる暗さ（一番暗い所から肌までの割合）
 BOTH = 12.0           # 両目で同じ境を使ってよい、まわりの肌の明るさの違い（片目だけが影の中にある絵では分ける）
 APART = (9, 12, 15, 18, 22, 27, 33)   # 瞳とみる、肌と白目からの色の離れ（この中から、縁がはっきりし、両目の大きさがそろう物を選ぶ）
+OWN_TONE = (8, 12, 17, 23)   # 瞳とみる、瞳そのものの色からの離れ
+SURE_RIM = 1.3        # 瞳の下の縁がはっきりしているとみる、色の変わり方（目のまわりの急な所の倍）
+OTHER = (35.0, 0.1)   # 瞳とは別の物の色とみる離れと、瞳の形に入ってよい割合
+GLINT = ((3, 6, 10), 8.0, 1.7, 0.12, 30.0)   # 縁にかかった光とみる、一番明るい所からの差、縁の幅をみる差、その差だけ下げたときの広がり、瞳からはみ出してよい広さ（瞳の倍）、まわりの暗さ
+FULL_IRIS = 0.9       # 瞳の中を黒く塗ってよい割合。これを超えるときは、瞳の中の明るさだけで分ける
+TONE_AT = 0.07        # 瞳そのものの色を取る、目の点からの広さ
 SHINE = ((0.025, 0.004, 0.0), (0.05, 0.02, 0.0), (0.16, 0.05, 0.3))   # 瞳の中の光とみる、穴の半分の幅の上限、縁に食い込んだ光を埋める幅、その良さの引き。
                       # 小さい方は、白目を瞳に入れない。大きい方は白目まで埋めることもあるので、もう片方の目と大きさがそろうときに採る
 LOWER = ((1.15, 1.9, 2.2), (1.7, 2.9, 3.0))   # 中に入る丸の下へ足す、角ばった瞳や長い瞳の残りの広さ（横、縦。丸の半径の倍）と、瞳の画素の数の上限（丸の倍）
 WHITE = (0.7, 18.0, 0.12)   # 白目の色とみる、まわりに対する明るさの下限と、鮮やかさの上限。瞳の形に入ってよい割合
 IRIS = (0.05, 0.19)   # 瞳の半径の範囲
 FINE = 260            # 瞳を探すときの、2 つの目の間の画素の数
+BEAST = 0.17          # 体の点の無い絵で、瞳の半径から目のまわりの広さを決める割合（2 つの目の間の倍）
+FUR = (0.012, 18.0)   # 毛のある目の黒い形をならす幅と、縁取りとみる明るさの上限
 REACH = 0.36          # 目の物とみる、瞳から黒い所をたどった長さの上限
 THICK = 0.045         # まつ毛の太さの半分の上限。これより太い黒は髪か瞳
 TAPER = 0.08          # 髪や眉へ続く所で切ったときに、細く抜く長さ
@@ -40,7 +48,6 @@ def eyes_of(points):
 def read(big, z, points):
     """(黒く塗る形（真偽の配列、big の大きさ）, [瞳の形 (左上の (y, x), 真偽の配列)], [瞳の輪郭の道 (y, x)])。
     big は元の絵を z 倍にはっきり広げた絵"""
-    from scipy import ndimage as nd
     shape = np.zeros((big.height, big.width), bool)
     eyes = eyes_of(points)
     gap = math.dist(*eyes) * z if eyes else 0.0
@@ -54,17 +61,44 @@ def read(big, z, points):
         views[0]["floor"] = views[1]["floor"] = (views[0]["floor"] + views[1]["floor"]) / 2
     for v in views:
         v["ink"] = _black(v, gap)
-    picked = _irises(views, gap)
     blobs, rings = [], []
-    for v, iris in zip(views, picked):
-        ink = _of_eye(v["ink"] if iris is None else _black(v, gap, iris), iris, v, gap)
-        ink = _no_specks(nd.gaussian_filter(ink.astype(np.float32), 0.004 * gap) > 0.5, gap)
-        y0, x0 = v["at"]
-        shape[y0:y0 + ink.shape[0], x0:x0 + ink.shape[1]] |= ink
+    for v, iris in zip(views, _irises(views, gap)):
+        rings += _paint(shape, v, iris, gap)
         if iris is not None:
-            blobs.append(((y0, x0), iris))
-            rings += [q + (y0, x0) for q in _ring(iris, ink, v, gap)]
+            blobs.append((v["at"], iris))
     return shape, blobs, rings
+
+
+def _paint(shape, view, iris, gap, even=0.004, least=None):
+    """1 つの目の黒く塗る所を shape へ足し、瞳の輪郭の道を返す。even は形をならす幅。
+    least を渡すと、瞳の外ではその明るさより暗い所だけを黒とみる（毛の縞を縁取りに数えないため）"""
+    from scipy import ndimage as nd
+    ink = _of_eye(view["ink"] if iris is None else _black(view, gap, iris), iris, view, gap)
+    if least is not None:
+        ink &= iris | (view["lab"][..., 0] < least)
+    ink = _no_specks(nd.gaussian_filter(ink.astype(np.float32), even * gap) > 0.5, gap)
+    y0, x0 = view["at"]
+    shape[y0:y0 + ink.shape[0], x0:x0 + ink.shape[1]] |= ink
+    return [q + (y0, x0) for q in _ring(iris, ink, view, gap, least is None)] if iris is not None else []
+
+
+def read_beasts(big, z):
+    """体の点の無い絵の目。`read` と同じ形で返す。色の付いた瞳は人物の瞳と同じに、黒い目は形のまま塗る"""
+    from atelier.dev.pro_flow import coloured_eyes
+    shape, blobs, rings = np.zeros((big.height, big.width), bool), [], []
+    for (y, x), iris in coloured_eyes.find(big):
+        rows, cols = np.nonzero(iris)
+        gap = math.sqrt(len(rows) / math.pi) / BEAST
+        v = _view(big, (x + cols.mean(), y + rows.mean()), np.array([1.0, 0.0]), np.array([0.0, 1.0]), gap)
+        if v is None:
+            continue
+        y0, x0 = v["at"]
+        whole = np.zeros(v["inside"].shape, bool)
+        inside = (rows + y - y0 >= 0) & (rows + y - y0 < whole.shape[0]) & (cols + x - x0 >= 0) & (cols + x - x0 < whole.shape[1])
+        whole[rows[inside] + y - y0, cols[inside] + x - x0] = True
+        rings += _paint(shape, v, whole, gap, FUR[0], FUR[1])
+        blobs.append(((y0, x0), whole))
+    return (shape if blobs else black_dots(big, z)), blobs, rings
 
 
 def _view(big, middle, along, down, gap):
@@ -102,7 +136,29 @@ def _black(view, gap, iris=None):
     near = nd.zoom(nd.gaussian_filter(near, 0.5 * AROUND * gap / k), [a / b for a, b in zip(light.shape, near.shape)], order=1)
     view["rel"] = (light - floor) / np.maximum(near - floor, 1e-6)
     view["dark"] = (light < floor + HALF * (near - floor)) & (near - light > STAND) | (light < floor + BLACK * max(float(view["skin"][0]) - floor, 1.0))
+    if iris is not None:
+        view["dark"] = _in_iris(view, iris, gap)
     return view["dark"] & view["inside"]
+
+
+def _in_iris(view, iris, gap):
+    """瞳の中の黒。まわりの肌や白目とではなく、瞳の中の暗い方と明るい方に分ける。人が瞳を描くとき、上の影と瞳孔を黒く塗り、
+    下の明るい所を空けるのと同じ分け方。まわりとの比べでは、瞳の途中を境が通り、上の影が切れ端に割れた"""
+    from scipy import ndimage as nd
+    from skimage.filters import threshold_otsu
+    dark, own, even = view["dark"], iris.astype(np.float32), 0.012 * gap   # ペンの幅より細かい明るさのむらは、形にしない。白目は混ぜない
+    light = nd.gaussian_filter(view["lab"][..., 0] * own, even) / np.maximum(nd.gaussian_filter(own, even), 1e-3)
+    core = nd.binary_erosion(iris, iterations=max(1, int(0.012 * gap)))
+    some = light[core]
+    some = some[some <= np.percentile(some, 90)] if len(some) else some   # 光は数えない
+    if len(some) < 30 or np.ptp(some) < 1:
+        return dark
+    deep = core & (light < threshold_otsu(some))
+    if not deep.any() or np.median(light[core & ~deep]) - np.median(light[deep]) < STAND:
+        return dark
+    deep &= view["lab"][..., 0] < np.median(light[core & ~deep])   # ならす前の明るさで、小さな光を残す
+    both = dark | deep
+    return both if both[core].mean() < FULL_IRIS else np.where(core, deep, dark)   # 黒い瞳は、全部を塗ると目が読めない
 
 
 def _of_eye(ink, iris, view, gap):
@@ -172,18 +228,54 @@ def _no_specks(ink, gap):
 def _irises(views, gap):
     """目ごとの瞳の形（真偽の配列。読めなければ None）"""
     got = _pick([_iris_shapes(v, gap) for v in views])
+    got = [m if m is None else _with_shine(v, m, gap) for v, m in zip(views, got)]
     return [None] * len(got) if got and all(m is not None and _cut_short(v, m, gap) for v, m in zip(views, got)) else got
+
+
+def _with_shine(view, iris, gap):
+    """縁にかかった光を瞳に足す。光の所で縁が内へえぐれ、瞳が欠けて見えた。光は、まわりのどこからも急に明るくなる小さな島で、
+    白目は、陰へなだらかに続くか、瞳の外へ大きく出る"""
+    from scipy import ndimage as nd
+    from skimage.morphology import convex_hull_image
+    light = nd.gaussian_filter(view["lab"][..., 0], 0.004 * gap)
+    hull, whole = convex_hull_image(iris), float(iris.sum())
+    near = nd.binary_dilation(iris, iterations=max(1, int(0.03 * gap)))
+    top = float(light[near].max())
+    for drop in GLINT[0]:
+        marks, _n = nd.label(light > top - drop)
+        wide, _n = nd.label(light > top - drop - GLINT[1])
+        for i in np.unique(marks[near & (marks > 0)]):
+            one = marks == i
+            size = float(one.sum())
+            if not 0.01 * whole < size < 0.3 * whole or (one & ~iris).sum() < 0.1 * size:
+                continue
+            if (wide == wide[one][0]).sum() > GLINT[2] * size or (one & ~hull).sum() > GLINT[3] * whole:
+                continue
+            away = nd.distance_transform_edt(~one)
+            ring = light[(away > 0.02 * gap) & (away < 0.03 * gap)]
+            if np.percentile(ring, 75) > np.median(light[one]) - GLINT[4]:
+                continue
+            more = convex_hull_image(iris | nd.binary_dilation(one, iterations=max(1, int(0.012 * gap))))
+            if more.sum() < (1 + 2 * GLINT[3]) * max(whole, float(hull.sum())):
+                return nd.gaussian_filter(more.astype(np.float32), 0.014 * gap) > 0.5
+    return iris
 
 
 def _cut_short(view, iris, gap):
     """瞳の形が、途中で切れているか。青や灰の薄い瞳は、下の明るい側が肌や白目と近い色になり、縁を読み違える。
     そのときは形を使わず、読んだ筋の線で引く"""
+    from scipy import ndimage as nd
     u, v, lab = view["u"], view["v"], view["lab"]
     r = math.sqrt(iris.sum() / math.pi) / gap
     under = (np.abs(u - u[iris].mean()) < 0.5 * r) & (v > v[iris].max() + 0.1 * r) & (v < v[iris].max() + 0.5 * r)
     clear = iris & ~view["dark"]
     if not under.any() or clear.sum() < 0.3 * iris.sum():
         return False
+    rim = nd.binary_dilation(iris & ~nd.binary_erosion(iris, iterations=3), iterations=max(1, int(0.01 * gap)))
+    rim &= (v > v[iris].mean() + 0.5 * r) & (np.abs(u - u[iris].mean()) < 0.7 * r)
+    steep = nd.maximum_filter(view["steep"], max(3, int(0.03 * gap)))
+    if rim.any() and np.percentile(steep[rim], 25) > SURE_RIM * np.percentile(view["steep"][view["inside"]], 90):
+        return False   # 下の縁がはっきりしていれば、下にあるのは陰になった白目
     pale = (float(np.median(lab[..., 0][clear])) - view["floor"]) / max(float(view["skin"][0]) - view["floor"], 1e-6)
     return pale > 0.45 and float(np.median(_apart(lab, view["skin"])[under])) > 4
 
@@ -226,8 +318,12 @@ def _iris_shapes(view, gap):
     rows, cols = np.ogrid[:ink.shape[0], :ink.shape[1]]
     clear = nd.distance_transform_edt(~ink)
     ways = [(*b, LOWER[0]) for b in SHINE] + [(*SHINE[1], LOWER[1])]
-    for least, (light, notch, less, lower) in ((a, b) for a in APART for b in ways):
-        full = np.pad(((apart > least) & inside | ink) & under, pad)
+    reads = [apart > least for least in APART]
+    own = _own_tone(lab, ink, np.hypot(u, v), float(view["skin"][0]))
+    if own is not None:
+        reads += [own < most for most in OWN_TONE]
+    for eye, (light, notch, less, lower) in ((a, b) for a in reads for b in ways):
+        full = np.pad((eye & inside | ink) & under, pad)
         full = nd.distance_transform_edt(nd.distance_transform_edt(~full) < max(1.0, notch * g)) >= max(1.0, notch * g)   # 丸い筆で閉じる
         full = full[pad:-pad, pad:-pad]
         holes, n = nd.label(~full)   # 瞳の光は埋める。まつ毛と下まぶたに囲まれた白目は埋めない
@@ -256,8 +352,10 @@ def _iris_shapes(view, gap):
             continue
         less = less + 4 * max(0.0, wide / max(tall, 1e-6) - 1.2) + 8 * max(0.0, 0.92 - blob.sum() / max(convex_hull_image(blob).sum(), 1))
         less += 4 * max(0.0, float(white[blob].mean()) - WHITE[2])   # 白目ごとの目の全体
+        if own is not None and (blob & ~ink).any():
+            less += 4 * max(0.0, float((own > OTHER[0])[blob & ~ink].mean()) - OTHER[1])   # 下まつ毛や肌まで入った形
         past = nd.binary_dilation(blob, iterations=max(1, int(0.035 * g))) & ~blob & (v > v[at])
-        less += 3 * float((ink | (apart > least))[past].mean()) if past.any() else 0.0   # 瞳の途中で切れた形と、下まつ毛まで入った形。外は白目か肌のはず
+        less += 3 * float((ink | eye)[past].mean()) if past.any() else 0.0   # 瞳の途中で切れた形と、下まつ毛まで入った形。外は白目か肌のはず
         rim = blob ^ nd.binary_erosion(blob)
         free = rim & (clear > 0.02 * g)
         rim = free if free.sum() > 10 else rim
@@ -265,6 +363,18 @@ def _iris_shapes(view, gap):
         whole = nd.zoom(blob.astype(np.float32), [a / b for a, b in zip(view["ink"].shape, blob.shape)], order=1) if k < 1 else blob.astype(np.float32)
         out.append((min(1.0, 2 * sharp) + math.log(r / g / 0.1) - less, r / g, nd.gaussian_filter(whole, 0.014 * gap) > 0.5))
     return out
+
+
+def _own_tone(lab, ink, away, skin):
+    """瞳そのものの色からの離れ。赤いまつ毛や陰になった白目は、肌と白を結ぶ線からも離れていて、肌との違いだけでは瞳と分けられない。
+    瞳は上が暗く下が明るいので、目の点のまわりの暗い方と明るい方の 2 つの色を取り、近い方で測る"""
+    near = (away < TONE_AT) & ~ink & ~((lab[..., 0] > skin) & (np.hypot(lab[..., 1], lab[..., 2]) < WHITE[1]))
+    if near.sum() < 12:
+        return None
+    some = lab[near]
+    low, high = np.percentile(some[:, 0], (35, 65))
+    tones = [np.median(some[pick], 0) for pick in (some[:, 0] <= low, some[:, 0] >= high)]
+    return np.min([np.linalg.norm((lab - t) * (0.6, 1, 1), axis=2) for t in tones], axis=0)
 
 
 def _under_lid(ink, g):
@@ -281,8 +391,8 @@ def _under_lid(ink, g):
     return np.arange(ink.shape[0])[:, None] >= np.where(lid.any(0), lid.argmax(0), 0)[None]
 
 
-def _ring(iris, ink, view, gap):
-    """瞳の輪郭のうち、黒く塗った所に隠れない区間。上まぶたの線より上へは出さない"""
+def _ring(iris, ink, view, gap, lid=True):
+    """瞳の輪郭のうち、黒く塗った所に隠れない区間。人物（lid）では、上まぶたの線より上へは出さない"""
     from scipy import ndimage as nd
     from skimage.measure import find_contours
     from atelier.dev.pro_flow.line_paths import length_of, resample, spans
@@ -298,7 +408,7 @@ def _ring(iris, ink, view, gap):
         below |= nd.map_coordinates(ink.astype(np.float32), (q + step * down).T, order=1, mode="constant") > 0.5
     rise = nd.map_coordinates(view["v"], q.T, order=1, mode="nearest")
     middle = float(np.mean(view["v"][iris]))
-    show = (far > 0) & ~(below & (rise < middle))
+    show = (far > 0) & ~(lid & below & (rise < middle))
     if not show.any():
         return []
     if show.all():

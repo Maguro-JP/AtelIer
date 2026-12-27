@@ -64,14 +64,10 @@ def from_map(picture, big, seen, points=None, person=False, stop=lambda: None, l
     whole = model_lines.trace_furrows(big, gate, wide(even(seen), big.size), face=line_eyes.nose_and_mouth(points, ZOOM) if person else None,
                                       person=person, body=body)
     stop()
-    if person:
-        dark, blobs, rings = eye_shape.read(big, ZOOM, points)
-        paths = line_eyes.without_irises(whole, blobs, ZOOM)
-    else:
-        dark, paths = eye_shape.black_dots(big, ZOOM), whole
+    dark, blobs, rings = eye_shape.read(big, ZOOM, points) if person else eye_shape.read_beasts(big, ZOOM)
+    paths = line_eyes.without_irises(whole, blobs, ZOOM)
     shapes, paths = line_eyes.ink_shapes(dark, ZOOM, paths, ZOOM)
-    if person:
-        paths = line_eyes.with_rings(line_eyes.calm_eyes(paths, picture, points, ZOOM), rings)
+    paths = line_eyes.with_rings(line_eyes.calm_eyes(paths, picture, points, ZOOM) if person else paths, rings)
     stop()
     clean = [scaled(s, 0.5) for s in line_pens.strokes(paths, picture, ZOOM, body=body) + shapes]   # 2 倍の紙の太さで決めてから戻す
     return Lines(whole, clean, [fine(s) for s in clean], sketch(whole, picture.size))

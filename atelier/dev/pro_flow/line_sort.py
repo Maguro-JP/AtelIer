@@ -10,6 +10,7 @@ from atelier.dev.pro_flow.line_borders import at_size, at_size_lab, hue_turn, li
 from atelier.dev.pro_flow.line_paths import SHORT, bow_of, headings, is_mouth, length_of, spans, steady
 
 SHADE_DEEP, SHADE_ALIKE, SHADE_STEP, SHADE_FREE = 3.0, 8.0, 25.0, 60.0   # 影の境とみる、筋の浅さ（明るさ）、両脇の色みの差、明るさの差、道の途中でも切る長さ
+LIP = (22.0, 0.33)   # 唇の縁とみる、暗い側の赤みの強さと、端から端までの長さ（鼻と口の所の半径の倍。短い物は唇の照りの縁）
 FLAT, SPREAD = 1.0, 1.5   # 鼻と口の所で、影の境とみる谷の浅さ（明るさ）と、暗い側が続いているとみる広がり（鼻と口の所の半径の倍）
 BETWEEN, DOUBLE = 10.0, 5.6   # 2 本の線に挟まれたとみる距離と、二重線とみる距離
 CLOSE = 9.0           # 込み合った所で、弱い方を間引く隣との距離
@@ -195,6 +196,9 @@ def no_shades(paths, lab, unit, deep=1.0, face=None, skin=None):
         if is_mouth(p, face):   # 薄く描いてあるので、浅さだけでは影と見分けない
             if np.median(valley[k]) > FLAT or not _spreads(p, soft[0], a[0][k], b[0][k], side[k], unit, face):
                 kept.append((p, band))
+            else:   # 顔の影が唇にかかると、唇の縁も暗い側が広がって見える。赤みの違う所は唇の縁なので残す
+                red = steady(np.where(a[0][k] < b[0][k], 1, -1) * (a[1][k] - b[1][k]) > LIP[0], 3 * unit)
+                kept += [(p[s:e], band[s:e]) for s, e in spans(red) if np.hypot(*(p[e - 1] - p[s])) > LIP[1] * face[1]]
             continue
         if size > SHADE_FREE * unit and np.hypot(*(p[-1] - p[0])) > 0.995 * size and not extra[k].mean() > 0.6:
             kept.append((p, band))
