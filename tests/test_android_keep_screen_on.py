@@ -42,9 +42,14 @@ class KeepScreenOnTest(unittest.TestCase):
         create = body(self.src, "protected void onCreate(")
         self.assertRegex(create, r"applyKeepOn\(prefs\(\)\.getBoolean\(KEY_KEEP_ON, false\)\)")
 
-    def test_switch_is_on_both_screens(self):
-        for head in ("private void showSetup(", "private void showPage("):
-            self.assertIn("keepOnSwitch()", body(self.src, head), f"{head} に常時表示の切り替えが無い")
+    def test_switch_is_available_on_both_screens_through_settings(self):
+        setup = body(self.src, "private void showSetup(")
+        page = body(self.src, "private void showPage(")
+        settings = body(self.src, "private void showRemoteSettings(")
+        self.assertIn("keepOnSwitch()", setup)
+        self.assertIn("showRemoteSettings()", page)
+        self.assertIn("keepOnSwitch()", settings)
+        self.assertIn("接続先 URL を変更", settings)
 
     def test_no_wake_lock_permission(self):
         self.assertNotIn("WAKE_LOCK", MANIFEST.read_text(encoding="utf-8"))
