@@ -96,15 +96,20 @@ def without_lines(rgb):
     if not line.any() or line.all():
         return rgb
     # 紙との境の線は、紙でなく描いた物の側の色で埋める（紙の白で埋めると、物の外の縁に白い筋が残った）
-    blank = line | (rgb.min(axis=2) >= PAPER)
+    sheet = rgb.min(axis=2) >= PAPER
+    blank = line | sheet
     off, near = ndimage.distance_transform_edt(line, return_indices=True)
+    by_paper = ndimage.binary_dilation(sheet, np.ones((5, 5)))
     if not blank.all():
         far, thing = ndimage.distance_transform_edt(blank, return_indices=True)
         near = np.where(far <= off + LINE_REACH, thing, near)
     full = rgb[near[0], near[1]].astype(np.float32)
-    ink = (line | ~blank)[..., None].astype(np.float32)
+    # 紙との境の明るいぼけで、面の色より紙の白に近い画素は紙にする（暗い髪の外の紙に、黒い点を置かない。B-407）
+    old = rgb.astype(np.float32)
+    outer = line & by_paper & (np.abs(255 - old).max(axis=2) < np.abs(full - old).max(axis=2))
+    ink = ((line | ~blank) & ~outer)[..., None].astype(np.float32)
     even = ndimage.gaussian_filter(full * ink, (1.0, 1.0, 0)) / np.maximum(ndimage.gaussian_filter(ink, (1.0, 1.0, 0)), 1e-3)
-    return np.where(line[..., None], _u8(even), rgb)
+    return np.where(outer[..., None], np.uint8(255), np.where(line[..., None], _u8(even), rgb))
 
 
 def _films(rgb, even):
