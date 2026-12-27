@@ -155,6 +155,17 @@ class DarkHairTest(unittest.TestCase):
         self.assertEqual(int((np.abs(got[45:96, 62:65] - hair).max(axis=2) > 8).sum()), 0, "光の筋の間の髪が、光の色になった")
         self.assertLessEqual(int(np.abs(got[176:185, 40:120] - skin).max()), 8, "肌の上の線が残った")
 
+    def test_red_strap_on_black_fur_is_not_taken_for_a_shine(self):
+        """黒い毛の上の赤い肩ひもは、明るさがほとんど同じでも別の物。毛の光の筋とみて、黒く塗らない（B-840）。灰色の光の筋は、今まで通り毛の面にまとめる"""
+        from atelier.ai.flat_shapes import flat_shapes
+        fur, strap, shine = (13, 10, 10), (46, 13, 13), (60, 54, 56)
+        for streak, kept in ((strap, True), (shine, False)):
+            im = Image.new("RGB", (800, 400), fur)
+            ImageDraw.Draw(im).rectangle((400, 150, 404, 190), fill=streak)
+            out, _ = flat_shapes(np.asarray(im), np.zeros((400, 800), bool))
+            off = int(np.abs(out[170, 402].astype(int) - streak).max())
+            (self.assertLessEqual if kept else self.assertGreater)(off, 8, f"{streak} が {out[170, 402].tolist()} になった")
+
 
 class BroadShadowTest(unittest.TestCase):
     def _run(self, broad):
