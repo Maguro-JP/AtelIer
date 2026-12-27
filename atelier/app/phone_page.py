@@ -110,7 +110,7 @@ button:disabled { opacity:.5; }
 <div class="head"><h1><b>A</b>tel<b>I</b>er-Remote</h1><div class="tools"><button id="settingsOpen" type="button" aria-haspopup="dialog">設定</button></div></div>
 <div id="settingsPanel" role="dialog" aria-modal="true" aria-label="Remote 設定" hidden>
   <div class="settingsSheet"><div class="settingsTitle">Remote 設定</div>
-    <button id="refresh" type="button">今すぐ更新</button>
+    <button id="refresh" type="button" title="PC の AtelIer から、今の進み具合と絵を取り直します（画面を下に引いても更新できます）">更新</button>
     <button id="theme" type="button">テーマ: 自動</button>
     <button id="settingsClose" type="button">閉じる</button>
   </div>
