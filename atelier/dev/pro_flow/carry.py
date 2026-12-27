@@ -19,6 +19,9 @@ PLAIN = 60        # この画素の数より狭い所は、太さを選ばず、
 NEXT = 3.0        # 太い筆の次の列の始まりが、筆の半径のこの倍より近ければ、筆を上げずに折り返す
 FIT = 0.05        # 太い筆を、塗る所の割合が筆の丸の中でこれ以上の所から始める（残りを細い筆に回すと、上げ下ろしが増えて長くかかる）
 KEEP = 0.05       # 太い筆のストロークを、塗る所の割合がこれを下回るまで伸ばす
+SOAK = 3.0        # 筆の丸の外へ、色がにじむ幅（画素）
+DOT = 4           # 塗る画素がこの数以下のストロークを、触れるだけの点とみる
+DOT_SEEN = 8.0    # 点の筆で塗ってよい、見え方の変わり（0〜255。human_paint.FINISH と同じ、描き終わりに残してよい差）
 HOP = 6.0         # 同じ色の次の所が、この距離（画素）より近ければ、筆を上げずに続ける
 OTHER = 30.0      # 次の所を選ぶとき、違う色の所をこの距離（画素）だけ遠いとみる（色を替える回数を減らす）
 
@@ -60,7 +63,8 @@ def strokes(patch, size, pos, last, flow, stop=lambda: None):
     fine = hp.min_radius(w, h)
     here = None if pos is None else (pos[0] - ox, pos[1] - oy)
     down = last == patch.color and here is not None
-    for event in _paint(area, np.pad(patch.power, pad), patch.reach, broad, fine, here, down, lambda r: tuple(f[oy:oy + lh, ox:ox + lw] for f in flow(r)), stop):
+    events = _paint(area, np.pad(patch.power, pad), patch.reach, broad, fine, here, down, lambda r: tuple(f[oy:oy + lh, ox:ox + lw] for f in flow(r)), stop)
+    for event in _no_dots(events, np.pad(patch.power, pad), patch, pad):
         if event[0] == "lift":
             yield event
             continue
@@ -71,11 +75,12 @@ def strokes(patch, size, pos, last, flow, stop=lambda: None):
 
 
 def _paint(area, power, reach, broad, fine, pos, down, flow, stop):
-    """area を筆の通ってよい面として、power のある画素を残らず塗る運び。座標は切り出しの中"""
+    """area を筆の通ってよい面として、power のある画素を残らず塗る運び。座標は切り出しの中。
+    太い筆の段ごとに、脇に残った細い端を、そこを通った筆のにじみとして一緒に塗ってから、次の細い筆に渡す"""
     h, w = area.shape
     left = power > 0          # まだ塗っていない画素
+    out = []
     room = None
-    ys, xs = np.nonzero(left)
     if int(area.sum()) >= PLAIN:
         room = hp._inside_dist(area, broad)
         if room.max() > LONG:
@@ -88,12 +93,77 @@ def _paint(area, power, reach, broad, fine, pos, down, flow, stop):
             if r <= LONG:
                 break
             stop()
+            some = []
             for event in _long(left, r, room, flow(r), pos, not down):
                 if event[0] == "move":
                     pos, down = event[1][:2], True
-                yield event
-        ys, xs = np.nonzero(left)
-    yield from _rest(left, ys, xs, fine, max(fine, hp.MEND * broad), room, pos, down)
+                some.append(event)
+            _soak(some, left, w)
+            out += some
+    ys, xs = np.nonzero(left)
+    out += _rest(left, ys, xs, fine, max(fine, hp.MEND * broad), room, pos, down)
+    return out
+
+
+def _soak(events, left, w):
+    """left の画素のうち、events の筆が塗った所のすぐ脇の物を、その筆の区切りに足す（events と left を書き換える）。
+    筆圧で細った入りと抜きの脇や、列と列の間には 1〜4 画素の端が残る。それを 1 つずつ細い筆で拾うと、触れるだけの点の筆になる。
+    本物の筆は穂先の外へ少しにじむので、にじむ幅（SOAK）までは同じ 1 本で塗る"""
+    from scipy import ndimage
+    if not left.any():
+        return
+    owner = np.full(left.size, -1, np.int32)
+    for i, e in enumerate(events):
+        if e[0] == "move" and len(e[2]):
+            owner[e[2]] = i
+    if owner.max() < 0:
+        return
+    far, near = ndimage.distance_transform_edt(owner.reshape(left.shape) < 0, return_indices=True)
+    ys, xs = np.nonzero(left & (far <= SOAK))
+    if not len(ys):
+        return
+    left[ys, xs] = False
+    who = owner[near[0, ys, xs] * w + near[1, ys, xs]]
+    order = np.argsort(who, kind="stable")
+    who, idx = who[order], (ys * w + xs)[order]
+    cuts = np.nonzero(np.diff(who))[0] + 1
+    for i, more in zip(who[np.r_[0, cuts]], np.split(idx, cuts)):
+        e = events[i]
+        events[i] = (*e[:2], np.concatenate([e[2], more]), *e[3:])
+
+
+def _no_dots(events, power, patch, pad):
+    """触れるだけの点の筆（DOT 画素以下のストローク）を減らした運び。脇を塗った筆があれば、その筆のにじみに入れる。
+    離れた点で、見え方が DOT_SEEN も変わらない物は出さず、patch.power からも外す（次の膜は、塗っていない物として見る）。
+    はっきり見える点（瞳の光・石の目地の切れ端）と、残らず塗る所（patch.keep）の点は残す"""
+    starts = [0] + [i for i, e in enumerate(events) if e[0] == "lift" and i] + [len(events)]
+    some = [slice(a, b) for a, b in zip(starts, starts[1:]) if b > a]
+    dots = [g for g in some if sum(len(e[2]) for e in events[g] if e[0] == "move") <= DOT]
+    if not dots:
+        return events
+    was, left = {}, np.zeros(power.shape, bool)
+    for g in dots:   # 点の筆の画素をいったん外し、脇の筆に入る物を入れてから、残りを戻す
+        was[g.start] = events[g]
+        for i, e in enumerate(events[g], g.start):
+            if e[0] == "move":
+                left.reshape(-1)[e[2]] = True
+                events[i] = (*e[:2], e[2][:0], e[3])
+    _soak(events, left, power.shape[1])
+    flat, out = left.reshape(-1), []
+    for g in some:
+        if g.start not in was:
+            out += events[g]
+            continue
+        back = [e if e[0] == "lift" else (*e[:2], e[2][flat[e[2]]], e[3]) for e in was[g.start]]
+        idx = np.concatenate([e[2] for e in back if e[0] == "move"] or [np.zeros(0, np.int64)])
+        if not len(idx):
+            continue
+        if patch.keep or power.reshape(-1)[idx].max() * patch.reach >= DOT_SEEN:
+            out += back
+            continue
+        ys, xs = np.divmod(idx, power.shape[1])
+        patch.power[ys - pad[0][0], xs - pad[1][0]] = 0
+    return out
 
 
 def _long(left, r, room, flow, pos, lift):

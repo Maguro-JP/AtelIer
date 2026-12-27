@@ -25,12 +25,18 @@ RIM = 1            # cover: まだ塗っていない隣の面へはみ出す幅�
 SPECK = 12         # 塗る所が、つながってこの画素の数より小さく、違いも SPECK_SEEN より小さければ塗らない（粒を点の筆で拾わない）
 SPECK_SEEN = 24.0
 SEEN = 1.0         # 膜: 見え方の変わりがこれより小さい画素には置かない（0〜255）
+LAST_SEEN = 0.5    # 仕上げの膜の SEEN（1 の段が続くと、なめらかな壁に輪の形の筋が見えた）
 POINT_SEEN = 12.0  # 1 色の広がりが SPECK より小さく、見え方の変わりもこれより小さければ置かない
 COATS = {"cover": 1, "light": 1, "film": 2, "glaze": 2}   # 膜を重ねる回数の上限（cover は、面を塗ったあとの回数）
 AGAIN = 1.5        # 膜の 2 回目で塗る所とみる違いの倍率（1 回目で合った所へ、もう一度筆を出さない）
 WASH = 1.0         # 塗る所のまわりで、ならした違いがこれを超える所まで続けて塗る（濃さが 0 へ消えるまで塗り、縁に段を作らない）
 WASH_FROM = 3.0    # 塗り始める所の、ならした違い（0〜255）
 WASH_POINT = 9.0   # 塗り始める所の、1 画素の違い
+WIDE = 4.0         # 広く続く違いをみる、ならす広さ（画素）
+WIDE_SEEN = 1.0    # 広く続く違いがこれを超えれば、小さくても塗る（0〜255）
+SMOOTH = 4.0       # 行き先の傾き（1 画素の色の変わり。0〜255）のならしがこれより小さい所ほど、小さい違いも塗る
+SMOOTH_LEAST = 0.4 # なめらかな所で、塗る所とみる違いに掛ける倍率
+GRAIN = 1.0        # film: 1 画素ごとの揺れとみる違い（0〜255）
 WASH_REACH = 10    # 塗る所のまわりで、濃さを 0 へ消していく幅（画素。切れ目を見せない）
 BLUR = 0.5         # cover: 面の間をぼかすときの、塗る所とみる違いの倍率（なだらかな壁では、面の色の差が 3 しか無くても輪の形の段に見えた）
 PIGMENTS = (0, 64, 128, 191, 255)   # film: 絵の具を選ぶ、色の立方体の目盛り
@@ -40,8 +46,8 @@ HEAVY = 8.0        # film: 絵の具を選ぶとき、違いがこれより大�
 SKIP = 4           # film: 使う絵の具を選ぶとき、測る画素の間
 TONES = 40         # film: 1 回の膜で使う絵の具の数の上限（暗くする色と明るくする色のそれぞれ）
 TONE_WORTH = 0.0005 # film: 足しても外れがこの割合しか減らない絵の具は使わない
-MIX = 100          # film: 絵の具を混ぜ直す、続く所の広さの下限（画素）
-BROAD = 9          # film と light: 筆の通る面を、塗る所のまわりへ広げる幅（画素）
+MIX = 400          # film: 絵の具を混ぜ直す、続く所の広さの下限（画素）
+BROAD = 14         # film と light: 筆の通る面を、塗る所のまわりへ広げる幅（画素）
 MELT = 6.0         # film: 絵の具の替わり目で、濃さを入れ替える広さ（画素）
 MELT_LEAST = 0.15  # film: 受け持ちの割合がこれより小さい絵の具は置かない（同じ画素に、何色も重ねない）
 FITS = 8           # film: 替わり目で、画素に合う絵の具を選ぶ強さ
@@ -56,6 +62,7 @@ class Patch:
     power: np.ndarray      # uint8 (h, w)
     area: np.ndarray       # bool (h, w)
     reach: float = 1.0     # 濃さ 1 段（1/255）で画面の色が変わる大きさ（0〜1）。薄い膜は太い筆で置ける
+    keep: bool = False     # 小さい所も残らず塗るか（下を覆う面と描き足し。ほかの膜では、見えない点を筆で拾わない）
 
 
 def lay(layer, at, color, power):
@@ -150,7 +157,7 @@ def _flat(layer, goal, stop):
         # 自分の面は覆う。縁の画素だけは、下に塗ってある隣の面の色と混ぜる（縁をぎざぎざにしない）
         edge = mine & ~ndimage.binary_erosion(mine, iterations=1, border_value=1)
         power = np.where(bare | (mine & ~edge), 1.0, np.where(area, share, 0.0)) * area
-        patch = Patch(tuple(int(v) for v in c), y0, x0, np.round(power * 255).astype(np.uint8), area)
+        patch = Patch(tuple(int(v) for v in c), y0, x0, np.round(power * 255).astype(np.uint8), area, keep=True)
         y, x = np.nonzero(patch.power)
         lay(flat, (y + y0) * w + x + x0, patch.color, patch.power[y, x])
         yield patch
@@ -198,17 +205,31 @@ def _turns(size, middle, boxes):
 
 
 # ---- 薄い色を重ねる ----
-def _washed(v, least, core=None):
+def _calm(d, ease):
+    """違い d（h, w, 3）から、1 画素ごとの細かい揺れ（GRAIN まで。なめらかな所は ease 倍）を除いた物。揺れまで合わせると、塗る所が 1〜4 画素の島に
+    何万個も割れて、見えない点を筆で拾うことになる。はっきりした細部（GRAIN の 2 倍より大きい揺れ）と、もう合っている画素（違い 0）は
+    そのまま残す"""
+    from scipy import ndimage
+    base = ndimage.gaussian_filter(d, (1.5, 1.5, 0))
+    fine = d - base
+    calm = base + fine * np.clip(np.abs(fine).max(2, keepdims=True) / (GRAIN * ease) - 1, 0, 1)
+    return np.where(np.abs(d).max(2, keepdims=True) < 0.5, 0, calm)
+
+
+def _washed(v, least, core=None, wide=None, ease=1.0):
     """続けて塗る所の割合（0〜1）。v は違いの大きさ（0 以上）。はっきり違う所は 1 で、そのまわりは離れるほど 0 へ消える。
-    core を渡せば、その画素を塗り始める所にする（描き足し）"""
+    core を渡せば、その画素を塗り始める所にする（描き足し）。wide は、小さくても広く続く違いのある所で、ここも塗り始める所にする
+    （残すと、塗った所との境がなめらかな壁にしみや筋になって見える）。ease は、塗る所とみる違いに掛ける、画素ごとの倍率"""
     from scipy import ndimage
     soft = ndimage.uniform_filter(v, 3)
     if core is None:
-        core = (soft > WASH_FROM * least) | (v > WASH_POINT * least)
+        core = (soft > WASH_FROM * least * ease) | (v > WASH_POINT * least * ease)
         lab, n = ndimage.label(core, np.ones((3, 3)))
-        few = (np.bincount(lab.ravel(), minlength=n + 1) < SPECK / least ** 3) & (ndimage.maximum(v, lab, np.arange(n + 1)) < SPECK_SEEN)
+        few = (np.bincount(lab.ravel(), minlength=n + 1) < SPECK / least) & (ndimage.maximum(v, lab, np.arange(n + 1)) < SPECK_SEEN)
         few[0] = True
         core = ~few[lab]
+        if wide is not None:
+            core |= wide
     if not core.any():
         return core.astype(np.float32)
     far = ndimage.distance_transform_edt(~core)
@@ -239,11 +260,18 @@ def _veil(now, goal, least, stop, core=None):
     だんだんに入れ替える（段を見せない）。色みを絵全体で 2 つの向きに分けて順に重ねると、赤い布のような隅の色が合わずに鈍った"""
     from scipy import ndimage
     d = goal - now
-    wash = _washed(np.abs(d).max(2), least, core)
+    wide, ease = None, 1.0
+    if core is None:
+        # なめらかな所では、込み入った所なら見えない 3〜4 の違いも、面の継ぎ目の細い筋になって見える
+        slope = np.sqrt(sum(ndimage.gaussian_gradient_magnitude(goal[..., c], 1.0) ** 2 for c in range(3)))
+        ease = np.clip(ndimage.gaussian_filter(slope, 3) / SMOOTH, SMOOTH_LEAST, 1).astype(np.float32)
+        d = _calm(d, ease[..., None])
+        wide = np.abs(ndimage.gaussian_filter(d, (WIDE, WIDE, 0))).max(2) > WIDE_SEEN * max(least, 1.0)
+    wash = _washed(np.abs(d).max(2), least, core, wide, ease)
     if not wash.any():
         return []
     d *= wash[..., None]
-    lum = ndimage.uniform_filter(d @ W8, 5)   # 明暗は、まわりとならして分ける（1 画素ごとに明と暗へ割れて粒になるのを防ぐ）
+    lum = d @ W8   # 画素ごとに分ける（まわりとならして分けると、面の継ぎ目の画素が逆の向きになって塗れず、細い筋が残った）
     out = []
     for dark in (True, False):
         side = (wash > 0) & ((lum < 0) if dark else (lum >= 0))
@@ -251,11 +279,11 @@ def _veil(now, goal, least, stop, core=None):
             continue
         rows, cols = np.nonzero(side.any(1))[0], np.nonzero(side.any(0))[0]
         cut = np.s_[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
-        out += _one_side(now[cut], d[cut], side[cut], (rows[0], cols[0]), stop, core is not None)
+        out += _one_side(now[cut], d[cut], side[cut], (rows[0], cols[0]), stop, core is not None, LAST_SEEN if least == 1.0 and core is None else SEEN)
     return out
 
 
-def _one_side(now, d, side, at, stop, points):
+def _one_side(now, d, side, at, stop, points, faint):
     from scipy import ndimage
     colors, pick = _mixed(*_palette(now, d, side, stop), now, d, stop)
     # 色ごとの受け持ちを、にじんだ境で分ける。にじむ先でも、その画素に合わない色は置かない（物の縁に、隣の物の色がにじんで出る）
@@ -286,7 +314,7 @@ def _one_side(now, d, side, at, stop, points):
     for k, cut, part, a, far in some:
         stop()
         a = a * part / left[cut]
-        out += _pieces(colors[k], np.round(a * 255).astype(np.uint8), far * a, (cut[0].start + at[0], cut[1].start + at[1]), points)
+        out += _pieces(colors[k], np.round(a * 255).astype(np.uint8), far * a, (cut[0].start + at[0], cut[1].start + at[1]), points, faint)
     return out
 
 
@@ -356,12 +384,12 @@ def _misses(colors, now, d, side, alike, stop):
     return out, max(1e-6, float((full * weight).sum() + OWN * full[side].sum()))
 
 
-def _pieces(color, power, change, at=(0, 0), points=False):
+def _pieces(color, power, change, at=(0, 0), points=False, faint=SEEN):
     """薄い膜 1 色を、つながった広がりごとの Patch にする。change は見え方の変わる大きさ（画素ごと。0〜255）。
     筆の通る面は、塗る所のまわりへ BROAD だけ広げる（濃さ 0 の所には何も置かないので、薄い膜を太い筆で一続きに置ける）。
     points なら、小さい所も置く（描き足し）"""
     from scipy import ndimage
-    power = np.where(change < SEEN, 0, power)
+    power = np.where(change < faint, 0, power)
     if not power.any():
         return []
     out = []
@@ -372,5 +400,5 @@ def _pieces(color, power, change, at=(0, 0), points=False):
         view = float((change[cut] * area).max())
         if not points and (mine > 0).sum() < SPECK and view < POINT_SEEN:
             continue   # 目に見えない違いを、点の筆で拾わない
-        out.append(Patch(tuple(int(q) for q in color), cut[0].start + at[0], cut[1].start + at[1], mine, area, view / max(1, int(mine.max()))))
+        out.append(Patch(tuple(int(q) for q in color), cut[0].start + at[0], cut[1].start + at[1], mine, area, view / max(1, int(mine.max())), points))
     return out

@@ -294,6 +294,30 @@ class Brush(unittest.TestCase):
         soft = ndimage.uniform_filter(d, (3, 3, 0))
         self.assertLess(max(np.abs(np.diff(soft, axis=0)).max(), np.abs(np.diff(soft, axis=1)).max()), 3)
 
+    def test_the_last_coat_does_not_dot_and_leaves_no_blotch_on_a_wall(self):
+        """仕上げは、細かい揺れのある所を触れるだけの点の筆で拾わない（1 本で 4 画素以下しか塗らない筆が 3〜4 割あった）。
+        なめらかな壁に広く続く 2〜3 の違いも、一部だけ塗ってしみのように残さない"""
+        from scipy import ndimage
+        from atelier.dev.pro_flow import coats
+        y, x = np.mgrid[0:160, 0:200].astype(np.float32)
+        rough = ndimage.gaussian_filter(np.random.default_rng(3).normal(0, 1, (160, 200)), 1)
+        wall = np.stack([190 - x * 0.1, 140 - x * 0.1, 120 - y * 0.05], -1)
+        goal = wall + (rough * 25 * (x > 110))[..., None]
+        now = wall + (2.6 * np.sin(x / 9) * np.sin(y / 11) + rough * 8 * (x > 110))[..., None]
+        now, goal = (Image.fromarray(np.clip(np.round(a), 0, 255).astype(np.uint8)) for a in (now, goal))
+        job, events = self.paint("glaze", now, goal)
+        strokes = [0]
+        for event in events:
+            if event[0] == "lift":
+                strokes.append(0)
+            else:
+                strokes[-1] += len(event[2])
+        self.assertGreater(len(strokes), 20)
+        self.assertLess(np.mean(np.array(strokes) <= 4), 0.05)
+        d = coats.seen(np.asarray(now), job._layer) - np.asarray(goal, np.float32)
+        blotch = np.abs(ndimage.gaussian_filter(d, (3, 3, 0))).max(2)[8:-8, 8:90]
+        self.assertLess(blotch.max(), 1.2)
+
     def test_a_small_red_part_is_not_dulled_by_the_colors_around_it(self):
         """違いの多くが青と黄の向きにある絵でも、小さい赤い布の色が鈍らない（決まった色の絵の具をそのまま重ねると、赤の向きがずれて
         緑が 4 残った。その場所の違いに合わせて混ぜる）"""
@@ -359,6 +383,34 @@ class Brush(unittest.TestCase):
         go(lambda: False)
         self.assertEqual(list(run.unfinished()), ["影"])
         self.assertIn("描ききれなかった工程: 影", told.state.text())
+
+    def test_the_brush_stops_when_its_layer_is_locked(self):
+        """描いている途中でレイヤーをロックされたら、そこから先は 1 画素も置かず、次の工程へ進む"""
+        from PySide6.QtWidgets import QApplication
+        from atelier.dev.pro_flow import brush, stages
+        from tests.test_brushtools import window
+        QApplication.instance() or QApplication([])
+        w = window()
+        w.closing_checked = True
+        self.addCleanup(w.close)
+        w.PRO_TOOL_THREADED = False
+        run = brush.draw(w, stages.build(picture().resize((80, 96)), person=False)[5:])
+        queue = w._pro_tool_queue
+
+        def go(until):
+            end = time.monotonic() + 100
+            while queue.active() and not until() and time.monotonic() < end:
+                queue.step(1 / 60)
+                if queue.wait_reason():
+                    time.sleep(0.002)
+        go(lambda: queue.current == "下塗り" and queue.player.job is not None and queue.player.job._laid > 500)
+        run.live["塗り"].locked = True
+        held = run._pixels(run.live["塗り"]).copy()
+        self.assertTrue(0 < (held[..., 3] > 0).mean() < 1)
+        go(lambda: run.settled)
+        self.assertTrue((run._pixels(run.live["塗り"]) == held).all())
+        self.assertEqual(list(run.unfinished()), ["下塗り"])
+        w.stop()
 
     def test_window_paints_to_the_end_and_can_stop_go_on_and_undo(self):
         """窓の筆が構図ラフから仕上げまで描き、止めた所から続けられ、元に戻す 1 回で前の絵に戻る"""

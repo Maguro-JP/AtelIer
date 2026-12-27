@@ -31,6 +31,7 @@ class PatchJob(ReplayJob):
     def __init__(self, below, goal, existing, way, pace_x=None, least=1.0, core=None):
         super().__init__(coats_seen(below, existing), goal, existing, below=below, pace_x=pace_x)
         self.way, self.least, self.core = way, least, core
+        self.held = lambda: False   # いま描いてはいけないか（描いている途中でレイヤーをロックされた）
         self._patch = None
         self._whole = 0        # 塗る画素の数の見込み
         self._fresh = {}       # 塗っている途中の所の、まだ置いていない画素
@@ -73,6 +74,14 @@ class PatchJob(ReplayJob):
             self._error = error
         finally:
             self._planned = True
+
+    def _advance(self, n):
+        if self.held():   # ロックされたら、その場で筆を止める。残りは描き足しで断られ、描ききれなかった工程として知らせる
+            self.close()
+            self.dabs = []
+            self._finish()
+            return None
+        return super()._advance(n)
 
     def _take_color(self, color):
         super()._take_color(color)
@@ -184,8 +193,14 @@ class Run:
         if last:
             way = "glaze"
         self.way = way
-        return index, PatchJob(below, Image.fromarray(self.goal), self._pixels(layer), way, tool_motion.stage_speed(stage.layer, 0),
-                               least=1.0 if last else EARLY)
+        return index, self._hold(PatchJob(below, Image.fromarray(self.goal), self._pixels(layer), way, tool_motion.stage_speed(stage.layer, 0),
+                                          least=1.0 if last else EARLY), stage)
+
+    def _hold(self, job, stage):
+        """工程のレイヤーをロックされたら止まる頼みにする"""
+        from atelier.paint import layer_groups as groups
+        job.held = lambda: groups.held(self.live[stage.layer])
+        return job
 
     def _line_job(self, stage, image, existing):
         from atelier.paint import pro_layers as pro, tool_motion
@@ -228,9 +243,9 @@ class Run:
                 return None   # 終わりの線の工程より前は、上の工程が引き直す下地（線の細りやかすれを、短い線で重ねてなぞらない）
             return index, self._line_job(stage, pro.fit(stage.image, self.window.canvas.size_px()), self._pixels(layer))
         # 違う画素を真ん中にして、まわりの小さい違いへ濃さを消しながら塗る（四角く切り取って合わせると、鈍い所の中に四角が見えた）
-        return index, PatchJob(self._look(self.window.canvas.layers[index:]), Image.fromarray(self.goal), self._pixels(layer),
-                               "light" if self.way == "light" else "film",
-                               tool_motion.stage_speed(stage.layer, 0), core=far)
+        return index, self._hold(PatchJob(self._look(self.window.canvas.layers[index:]), Image.fromarray(self.goal), self._pixels(layer),
+                                          "light" if self.way == "light" else "film",
+                                          tool_motion.stage_speed(stage.layer, 0), core=far), stage)
 
     def _apart(self, stage, layer):
         """行き先と目に見えて違う画素（bool）と、画素ごとの差"""
