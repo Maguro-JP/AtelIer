@@ -84,8 +84,9 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
         self.assertGreaterEqual(float(np.median(moves)), human * 0.99, "筆が人の速さより遅い（一定の速さで進んでいない）")
 
     def test_brush_follows_the_stage_and_round_table(self):
-        """窓が渡す速さの表の値（ReplayJob の pace_x。初回 4・直しの 1 回目 6・直しの n 回目 8 倍）で、筆の 1 コマの道のりが決まる。
-        pace_x の無い頼みは前と同じ人の筆の PRO_SPEED 倍"""
+        """窓が渡す速さの表の値（ReplayJob の pace_x。初回 2 倍、直しは 1 回ごとに 2 倍ずつ）で、筆の 1 コマの道のりが決まる。
+        pace_x の無い頼みは前と同じ人の筆の PRO_SPEED 倍。太い筆も、直しの回ごとに 1 コマの道のりが 2 倍になる
+        （前は筆の半径の半分で頭打ちになり、直しを重ねても速くならなかった。F216）"""
         from atelier.paint import tool_motion
         from atelier.paint.replay_job import ReplayJob
         size = (540, 1952)
@@ -96,6 +97,27 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
             job._start_speed()
             want = hand * (tool_motion.PRO_SPEED if x is None else x)
             self.assertAlmostEqual(job.speed, want, delta=want * 1e-6, msg=f"筆の速さが表の {x} 倍と違う")
+        for radius in (2.0, 18.0, 60.0):
+            steps = []
+            for turn in range(5):
+                job = ReplayJob(Image.new("RGB", size, "white"), Image.new("RGB", size, "gray"), blank,
+                                pace_x=tool_motion.stage_speed("塗り", turn))
+                job.round_x = tool_motion.round_ratio(turn)
+                job._start_speed()
+                steps.append(job.speed * job._fine(radius))
+            for slow, fast in zip(steps, steps[1:]):
+                self.assertAlmostEqual(fast / slow, 2.0, places=6, msg=f"半径 {radius:g} の筆が、直しの回ごとに 2 倍にならない: {steps}")
+
+    def test_every_repaint_of_a_stage_is_twice_as_fast_as_the_one_before(self):
+        """確かめのあとの塗り直しも直しの 1 回に数える。前は何回目でも同じ速さで、同じ所の塗り直しがいつまでも続いて見えた（F216）"""
+        from atelier.app.window.pro_tool_draw import ProToolDrawMixin
+        from atelier.paint import tool_motion
+        window = type("Window", (), {"_mend_round": ProToolDrawMixin._mend_round})()
+        window._pro_rounds = {"塗り": 1}   # 塗りの初回を描き終えた
+        self.assertEqual([tool_motion.stage_speed("塗り", window._mend_round("塗り")) for _ in range(4)], [4.0, 8.0, 16.0, 32.0])
+        window._pro_rounds["塗り"] = 2     # 直しの絵が 1 枚届いた
+        self.assertEqual(window._mend_round("塗り"), 6)
+        self.assertEqual(window._mend_round("影"), 1, "ほかの工程の直しまで数えている")
 
 
 if __name__ == "__main__":

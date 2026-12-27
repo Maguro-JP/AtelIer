@@ -126,10 +126,10 @@ class PlusPaceTest(unittest.TestCase):
         for key in ("pencil", "color_pencil", "pen", "gpen", "brush"):
             mm_s = plus_pace_px_s(key, size) / px_per_mm(size)
             self.assertAlmostEqual(mm_s / TOOLS[key].speed_mm_s, PLUS_SPEED)
-        # Plus の速さの表（2026-12-20 の利用者の指定）: 初回 4 倍・直しの 1 回目 6 倍・直しの 2 回目から 8 倍。Pro とは別の表。
+        # Plus の速さの表（利用者の指定）: 初回 4 倍、直しは 1 回ごとに 2 倍ずつ。Pro とは別の表。
         # Plus の筆は工程の画材の人の手の速さ × この表で進み、上げて移る筆も同じ倍率
         for kind in ("構図ラフ", "アタリ", "線画", "清書", "塗り", "仕上げ"):
-            for rounds, x in enumerate((4, 6, 8, 8)):
+            for rounds, x in enumerate((4, 8, 16, 32)):
                 with self.subTest(kind=kind, rounds=rounds):
                     self.assertEqual(stage_speed(kind, rounds, plus=True), x)
                     mm_s = plus_pace_px_s("pen", size, kind, rounds) / px_per_mm(size)
