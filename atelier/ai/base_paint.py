@@ -36,6 +36,11 @@ def _away(image, reference):
     return np.abs(a - b).max(axis=2)
 
 
+def differs(image, reference):
+    """元の絵の色と、目で見分けられるほど違う画素（真偽の配列）"""
+    return _away(image, reference) > FAR
+
+
 def _clip(box, size):
     x0, y0, x1, y1 = (int(round(v)) for v in box)
     return max(0, x0), max(0, y0), min(size[0], x1), min(size[1], y1)
