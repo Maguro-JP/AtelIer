@@ -330,8 +330,8 @@ function loadNow(rev, force) {
       nowFresh = true;
       img.hidden = !busy;
       nowImg.replaceWith(img); nowImg = img;   // 読み終えた絵と入れ替える（読みかけの絵や壊れた絵の印を出さない）
-      if (!nowViewer.hidden && nowViewRevision === nowRev) nowViewerImage.src = img.src;
       nowRev = want.split("#")[0];
+      if (!nowViewer.hidden) { nowViewerImage.src = img.src; restoreNowView(nowRev); }
       document.getElementById("nowCap").hidden = !busy;
     }
     if (nowWant !== want) loadNow(nowWant.split("#")[0], nowWant.includes("#"));
