@@ -19,7 +19,7 @@ def readable(hole, avoid) -> float:
 HOLD = 0.04        # 写しの色そのものへ寄せる強さ。段差だけで解くと、線の継ぎ目の食い違いが、まわりへ広くにじむ
 
 
-def _harmonic(b, hole, known, gx=None, gy=None, near=None):
+def _harmonic(b, hole, known, gx=None, gy=None, near=None, hold=HOLD):
     """hole の中を、段差が gx・gy（無ければ 0）に一番近く、色が near から離れない色で埋める。known でも hole でもない所とは、つながない"""
     import numpy as np
     from scipy import sparse
@@ -45,7 +45,7 @@ def _harmonic(b, hole, known, gx=None, gy=None, near=None):
             step = g.reshape(-1, b.shape[2])[inside if sign > 0 else at]
             right -= sign * step * (inner | edge)[:, None]
     if near is not None:
-        hold = HOLD + 0.5 * np.maximum(0, 4 - np.round(diagonal))      # 袖に接して隣の少ない画素は、段差の誤りが積もって暗い点になる
+        hold = hold + 0.5 * np.maximum(0, 4 - np.round(diagonal))      # 袖に接して隣の少ない画素は、段差の誤りが積もって暗い点になる
         diagonal += hold
         right += hold[:, None] * near.reshape(-1, b.shape[2])[inside]
     rows, cols = np.concatenate(rows), np.concatenate(cols)
@@ -172,9 +172,11 @@ class _Copies:
     def cut(self, a, y, x):
         return a[y[:, None] + self.dy, x[:, None] + self.dx]
 
-    def search(self, a, sure, turns: int, reach: float, line=None, much=None):
-        """a に似た写し元を探す。line と much は、またぐ線の色と、その確かさ"""
+    def search(self, a, sure, turns: int, reach: float, line=None, much=None, busy=None):
+        """a に似た写し元を探す。line と much は、またぐ線の色と、その確かさ。busy は、写し元の、まわりの地に比べた目立ち方"""
         import numpy as np
+        if busy is not None:
+            plain = 1 - np.clip(2 * much[self.y, self.x], 0, 1)
         if line is not None:
             guide, firm = self.cut(line, self.y, self.x), 3.0 * self.cut(much, self.y, self.x) / (2 * HALF + 1) ** 2
         want, weight = self.cut(a, self.y, self.x), self.cut(sure, self.y, self.x)
@@ -187,6 +189,8 @@ class _Copies:
             gap = gap - np.clip(mean, -DRIFT, DRIFT)[:, None]
             away = np.hypot(sy - self.y[i], sx - self.x[i]) / reach
             held = 0.0 if line is None else ((((seen - guide[i]) ** 2).sum(2)) * firm[i]).sum(1)
+            if busy is not None:
+                held = held + busy[sy, sx] * plain[i]
             return ((gap ** 2).sum(2) * weight[i]).sum(1) + 0.02 * (mean ** 2).sum(1) + 0.6 * away + held, mean      # 同じくらい似ていれば、近い方
 
         every = np.arange(len(self.y))
@@ -228,8 +232,59 @@ class _Copies:
         return np.stack(out, 1).reshape(a.shape).astype(np.float32)
 
 
+def _busy(a, good, hole):
+    """7 画素四方ごとの、なだらかな地から外れた強さ。まわりの地の普通の細かさを超える分だけを返す。
+    写しどうしは似ているだけで釣り合うので、線の通っていない所に、線の写しが塊で居着くことがある"""
+    import numpy as np
+    from scipy import ndimage
+    w = np.maximum(ndimage.gaussian_filter(good.astype(np.float32), 5), 1e-3)
+    soft = np.stack([ndimage.gaussian_filter(a[..., c] * good, 5) / w for c in range(3)], 2)
+    off = ndimage.uniform_filter(((a - soft) ** 2).sum(2) * good, 2 * HALF + 1)
+    near = good & (ndimage.distance_transform_edt(~hole) < 0.5 * max(hole.shape))
+    usual = np.percentile(off[near], 75) if near.any() else 0.0
+    return np.maximum(0, off - 2 * usual).astype(np.float32)
+
+
+ISLAND = 12.0     # まわりの色とこれより違う所を、浮いた塊とみる（私の推測）
+
+STRAY = 0.03      # 埋めた所に対する、浮いた塊の割合の上限。居着いた線は 0.08、色の境目がある正しい地は 0.01 まで
+
+
+def islands(done, hole) -> int:
+    """埋めた所の中で、縁のどこにもつながらずに浮いている、まわりと違う色の画素の数。地の続きの線は、必ず縁まで届く"""
+    import numpy as np
+    from scipy import ndimage
+    if not hole.any():
+        return 0
+    ys, xs = np.nonzero(hole)
+    cut = (slice(max(0, ys.min() - 20), ys.max() + 20), slice(max(0, xs.min() - 20), xs.max() + 20))
+    a, h = done[cut], hole[cut]
+    size = max(9, int(ndimage.distance_transform_edt(h).max()) // 2 * 2 + 1)
+    # 4 分の 1 の大きさで真ん中の値を取る（大きい枠の計算は遅い）
+    small = np.stack([ndimage.median_filter(a[::4, ::4, c], max(5, size // 4 * 2 + 1)) for c in range(3)], 2)
+    soft = np.stack([ndimage.zoom(small[..., c], (h.shape[0] / small.shape[0], h.shape[1] / small.shape[1]), order=1) for c in range(3)], 2)
+    part, n = ndimage.label(np.abs(ndimage.gaussian_filter(a, (1, 1, 0)) - soft).max(2) > ISLAND)
+    count = np.bincount(part[h], minlength=n + 1)
+    count[np.unique(part[~ndimage.binary_erosion(h, iterations=3)])] = 0
+    count[0] = 0
+    return int(count[count > 30].sum())
+
+
 def fill(image, hole, avoid):
-    """hole の中を、周りの地の続きで埋めた RGB の配列（小数）。avoid は、地として写してはいけない所（袖、手、肌）。hole の外は変えない"""
+    """hole の中を、周りの地の続きで埋めた RGB の配列（小数）。avoid は、地として写してはいけない所（袖、手、肌）。hole の外は変えない。
+
+    写しは似た物どうしで釣り合うので、まれに、線の通っていない所へ線の写しが塊で居着く。そのときだけ、線の写しを抑えて作り直す
+    （初めから抑えると、片側にしか見えない窓の縁などの続きがぼけた）"""
+    done = _filled(image, hole, avoid, False)
+    odd = islands(done, hole)
+    if odd > STRAY * hole.sum():
+        again = _filled(image, hole, avoid, True)
+        if islands(again, hole) < odd:
+            return again
+    return done
+
+
+def _filled(image, hole, avoid, calm: bool):
     import numpy as np
     from scipy import ndimage
     a = np.asarray(image.convert("RGB"), np.float32)
@@ -270,11 +325,24 @@ def fill(image, hole, avoid):
         copies, inside = fresh, ndimage.distance_transform_edt(h_)
         sure = np.where(blank, 1e-4, np.maximum(0.25, 0.9 ** inside)).astype(np.float32)
         gx, gy = np.diff(a_, axis=1, append=a_[:, -1:]), np.diff(a_, axis=0, append=a_[-1:])
+        busy = _busy(a_, g_, h_) if calm else None
+        base = _spread(a_, g_)
+        base = np.where(h_[..., None], base + (line - base) * much[..., None], a_)
+
+        def near():
+            """重ねた写しの色。広い明るさは、まわりの地から広げた色に合わせる（写しごとの明るさの差が積もると、平らな壁に薄い縦のむらが出た）"""
+            if not calm:
+                return copies.mixed(a_, drift=copies.drift)
+            got = np.where(h_[..., None], copies.mixed(a_, drift=copies.drift), a_)
+            known = ndimage.gaussian_filter((~blank).astype(np.float32), 6) + 1e-3
+            off = np.stack([ndimage.gaussian_filter((base - got)[..., c] * ~blank, 6) / known for c in range(3)], 2)
+            return got + np.clip(off, -DRIFT, DRIFT)
         for turn in range(5 if depth else 3):
-            copies.search(x, sure, 3 if turn else 5, max(h_.shape) / 2, line, much)
-            x = _harmonic(a_, h_, g_, copies.mixed(gx), copies.mixed(gy), copies.mixed(a_, drift=copies.drift))
+            copies.search(x, sure, 3 if turn else 5, max(h_.shape) / 2, line, much, busy)
+            # 探す途中で段差だけに任せると、食い違った写しの明るさが行き過ぎ、次の回でそれに似た線が選ばれて広がる
+            x = _harmonic(a_, h_, g_, copies.mixed(gx), copies.mixed(gy), near(), 0.3 if calm else HOLD)
         if not depth:
-            x = _harmonic(a_, h_, g_, copies.mixed(gx, True), copies.mixed(gy, True), copies.mixed(a_, drift=copies.drift))
+            x = _harmonic(a_, h_, g_, copies.mixed(gx, True), copies.mixed(gy, True), near())
         now = x
     out = a.copy()
     if now is not None:

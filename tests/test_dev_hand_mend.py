@@ -75,6 +75,7 @@ class Picking(unittest.TestCase):
         self.assertEqual(hm.covered(im, one, [one, other], None), "もう片方の手")
         self.assertTrue(hm.doubtful(hand(FIST, UNCOUNTED, 2.0)))
         self.assertEqual(hm.doubtful(hand(FIST, [], 0.5)), "")          # 指摘の無い、曲げた手
+        self.assertTrue(hm.doubtful(hand(FIST, [], -0.8)))              # 検品が何も言わなくても、潰れた塊のことがある
         self.assertEqual(hm.doubtful(hand(FIST, UNCOUNTED, 6.0)), "")
 
     def test_hand_read_in_two_ways_is_not_called_broken(self):
@@ -90,8 +91,8 @@ class Picking(unittest.TestCase):
         self.assertTrue(hm.better(was, hand(GOOD, ["ring 0.84（0.85〜1.02）"], 1.7)))
         self.assertTrue(hm.better(was, hand(GOOD, [], 6.0), 0.5))         # 囲みの縁で切れた手は、点が高くても使わない
         self.assertTrue(hm.better(was, hand(FIST, [], -1.0)))             # 指が見えないだけの手は、良くなったと言えない
-        self.assertEqual(hm.better(was, hand({**FIST, "bent": list(hm.FINGERS)}, [], -1.0)), "")       # 指摘の消えた、曲げた手。点は正しくても低い
-        self.assertTrue(hm.better(was, hand({**FIST, "bent": list(hm.FINGERS)}, [], -3.0)))
+        self.assertEqual(hm.better(was, hand({**FIST, "bent": list(hm.FINGERS)}, [], 0.5)), "")       # 指摘の消えた、曲げた手。点は正しくても低い
+        self.assertTrue(hm.better(was, hand({**FIST, "bent": list(hm.FINGERS)}, [], -0.8)))
         self.assertTrue(hm.better(hand(TORN, UNCOUNTED, 8.0), hand(GOOD, [], 4.0)))
         self.assertTrue(hm.better(was, hand({**GOOD, "fingers": {"count": 5, "rows": [6, 5, 5, 5, 5]}}, [], 6.0)))
 

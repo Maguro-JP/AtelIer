@@ -181,7 +181,8 @@ SHAPELESS_POOR = 2.5  # 検品が手の形を読めない手は、点がこれ�
 MELTED = 0.7      # 指の画素のうち手の色の割合。これより低い指は、溶けたか、別の物に隠れている
 GONE = 0.35       # これより低い指は、ほとんど地の色
 SOUND = 3.0       # 描き直した手を使うのに要る見た目の点
-CLEAN = -2.0      # 検品の指摘が 1 つも無い手は、点がこれより高ければ使う（曲げた手の点は、正しくても低い。指摘の無い 20 手に、崩れは 1 つで、点は -2 より下）
+CLEAN = 0.0       # 検品の指摘が 1 つも無い曲げた手は、点がこれより高ければ崩れとしない（曲げた手の点は、正しくても低い）。
+                  # 指摘が無いのに潰れていた 2 つの手は -3.5 と -0.8。これより上に、崩れと分かった手は無い（私の推測。数が少ない）
 TORN = 0.35       # 縁の食い違いの上限。目で見て良かった手は 0.24 と 0.30、切れた手は 0.39 より上（12 枚）
 MELTED_WHY = "指が地の色に溶けている"      # 手のひらは読めている手
 FINGERS = ("index", "middle", "ring", "pinky")
@@ -241,7 +242,7 @@ def doubtful(hand: Hand) -> str:
     """崩れとは言い切れないが、正しいとも確かめられない手なら、その理由。元の絵にあることは、正しい証しにしない。
     検品の指摘があって、見た目の点が、描き直した手に求める点（SOUND）に届かない手（印付きの手では、正しい 166 のうち 2、崩れた 116 のうち 9）"""
     fingers = hand.measure.get("fingers") or {}
-    if broken(hand) or fingers.get("count") == 4 or hand.score is None or not hand.painted or not hand.bad or hand.score >= SOUND:
+    if broken(hand) or fingers.get("count") == 4 or hand.score is None or not hand.painted or hand.score >= (SOUND if hand.bad else CLEAN):
         return ""
     return "" if any(b.startswith("読めない") for b in hand.bad) else DOUBT_WHY
 
@@ -538,6 +539,8 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
                 row["unread"] = "手と読めず、正しいか確かめられない"
             elif hand.bad and hand.score is None:
                 row["unread"] = "見た目の点が測れず、正しいか確かめられない"
+            elif hand.score is not None and hand.score < SOUND and hand.measure.get("fingers", {}).get("count") != 4:
+                row["unread"] = "指を数えられず見た目の点も低く、正しいか確かめられない"
             continue
         if labels is None:
             labels = labels_of(base)

@@ -114,6 +114,7 @@ def lay(big, mine, arm, length: float, thumb: int, cloth, tail=None):
     """広げた絵の古い手を周りの地で埋め、正しい形の手を置いた物。
     mine は古い手、arm は肘から手首への向き、thumb は親指の側、cloth は服の画素、tail は手から外れた指の切れ端。置けなければ None"""
     import numpy as np
+    from scipy import ndimage
     from atelier.dev import hand_cuff, hand_form, hand_ground
     cuff = hand_cuff.measure(big, mine, arm, cloth)
     if cuff is None:
@@ -141,6 +142,11 @@ def lay(big, mine, arm, length: float, thumb: int, cloth, tail=None):
     # 袖口のまわりは地ではない。地の続きを読むのに使わない
     middle = (cuff.left + cuff.right) / 2
     sleeve = (cuff.down < 3) & (np.abs(cuff.across - middle) < (cuff.right - cuff.left) / 2 + 0.6 * cuff.thick) & ~cuff.earth
+    # 袖口のすぐ下で古い手から続いていた線（手首の縁や腕輪）は、手だけを消すと、短い切れ端になって縁に残る
+    off = np.abs(cuff.across - middle) - (cuff.right - cuff.left) / 2
+    stub = (cuff.down > 0.5) & (cuff.down < 0.3 * cuff.thick) & (off > 0) & (off < 0.4 * cuff.thick) & ~cuff.earth & ~ndimage.binary_erosion(cloth, iterations=2)
+    part, _n = ndimage.label(stub | old, np.ones((3, 3)))
+    old = old | stub & np.isin(part, np.unique(part[old]))
     done.back, done.old = hand_ground.without(big, old & free, sleeve, free, length)
     if done.back is None:
         return None
