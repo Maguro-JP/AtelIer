@@ -957,6 +957,10 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
     return ", ".join(out), list(dict.fromkeys(lost))
 
 
+JOIN_TURNS = 3        # 赤ペンの 1 回の直しで、つながるまで囲みを広げて描き直す回数（私の推測）
+JOIN_STRENGTH = 0.5   # 残った切れのまわりを描き足す強さ（私の推測）
+
+
 def fix_strength(strength: float, tags: list[str]) -> float:
     """直しの強さ。色や形を変える指示は 0.95 より下げない（本物の模型で 0.75 では髪の色も目の開き方も変わらなかった）。
     崩れを直す指示と、その他は利用者の強さのまま"""
@@ -2115,7 +2119,9 @@ def hires_inpaint(image, mask, run, scale: float = 1.5):
     # 直す所の外は元の画素のまま残す。境目は直す所の内側でだけなじませる（外へはにじませない）
     from atelier.ai.morphology import shrink_image
     inner = ImageChops.multiply(shrink_image(mask, 9).filter(ImageFilter.GaussianBlur(3)), mask)
-    return Image.composite(out, src, inner)
+    pasted = Image.composite(out, src, inner)
+    pasted.unpasted = out   # 重ねる前の絵。縁を外の線とつなぐ直し（atelier/ai/edge_joins.py）が使う
+    return pasted
 
 
 # 背景を頼まれなかったときに足す場面。頼みに背景の言葉が無いと、模型はいつも同じ無地か同じ浜辺を描き、
@@ -3205,6 +3211,25 @@ class Studio:
                                          on_step=lambda i, n: say(f"描いています（{i}/{n}・{k}/{count} か所目の継ぎ目）"))
         return result
 
+    def _fix_joined(self, before, mask, prompt, seed, strength, k, count, say, reference, ref_scale, recolor):
+        """1 か所を直し、囲みの外の続きとつないだ物を返す（edge_joins.settle の辞書）。left が 0 でなければ、絵に入れない。
+        前は囲みの外を 1 画素も変えず、縁に出た段を元の絵に戻していたので、線が正しい所へ動いた直しは、どれも縁で切れた"""
+        from PIL import Image
+        from atelier.ai import edge_joins, mend_joins, seam_fix
+        if min(before.size) < mend_joins.SIDE_LEAST:   # 線 1 本が数画素の小さい絵では線を追えないので、縁の段を戻して色だけを合わせる
+            flat = self._fix_once(before, mask, prompt, seed, strength, k, count, say, reference, ref_scale)
+            image, tried = seam_fix.settle(before, Image.composite(flat.convert("RGB"), before, mask), mask, say=lambda t: say(f"{t}（{k} か所目）"))
+            return {"image": image, "area": mask, "seam": mask, "outside": 0, "left": None,
+                    "numbers": dict(**(tried[-1] if tried else {}), tries=len(tried))}
+
+        def draw(image, where, turn):
+            what = "か所目" if turn % 2 == 0 else "か所目のつなぎ目"
+            extra = dict(reference=reference, ref_scale=ref_scale) if turn % 2 == 0 else {}
+            return self.painter.redraw(prompt, seed + 100 * turn, image, where, strength=strength if turn % 2 == 0 else JOIN_STRENGTH,
+                                       on_step=lambda i, n: say(f"描いています（{i}/{n}・{k}/{count} {what}）"), **extra)
+        got = edge_joins.settle(before, mask, draw, recolor, turns=JOIN_TURNS, say=lambda t: say(f"{t}（{k} か所目）"))
+        return {**got, "numbers": dict(**seam_fix.measure(before, got["image"], got["area"]), left=got["left"], outside=got["outside"])}
+
     def source_words(self, source: str | None, image, say=None) -> str:
         """元の絵の言葉。その絵を描いたときの頼みの訳（記録の prompt）だけを使う。
         記録の無い絵からタグを読んで足すと、頼んでいない言葉（monochrome、transparent background など）が模型に渡ったので読まない"""
@@ -3258,7 +3283,8 @@ class Studio:
         for k, (mask, note) in enumerate(regions, 1):
             selection = mask.convert("L").resize(image.size)
             accepted = selection.point(lambda v: 255 if v > 127 else 0) if check else selection
-            touched = _Chops.lighter(touched, accepted)
+            if not check:
+                touched = _Chops.lighter(touched, accepted)
             say(f"頼みを描く言葉に直しています（{k}/{len(regions)} か所目）")
             if k == 1 and check:
                 source = self.source_words(source, image, say)
@@ -3289,31 +3315,39 @@ class Studio:
                 power = fix_strength(strength, getattr(self, "last_fix_tags", [])) if check else strength
                 if power != strength:
                     say(f"色や形を変える指示なので、強さ {power} で直します（低いと元の色と形が残った）")
-            result = self._fix_once(before, mask, prompt, seed + k, power, k, len(regions), say, reference, ref_scale)
-            if check and box:
-                say(drawn_as_asked(result.crop(box), getattr(self, "last_fix_tags", []), k))
-            if check:
-                # 境目の色・明るさ・線を元の絵に合わせる（atelier/ai/seam_fix.py。囲みの中の縁の帯だけを数字で合わせ、外は変えない）。
-                # 模型での描き直しには繋げない
-                m = accepted
-                result = _Image.composite(result.convert("RGB"), before, m)   # 囲みの外は 1 画素も変えない
-                result, tried = seamfix.settle(before, result, m, say=lambda t: say(f"{t}（{k} か所目）"))
-                self.last_seam.append(dict(region=k, **(tried[-1] if tried else {}), tries=len(tried)))
-            best_flaws = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, result, mask)] if check else []
-            again_no = 0
-            while check and best_flaws and not getattr(self.painter, "stop", False):
-                again_no += 1
-                say(f"崩れが残ったので、種を替えて直し直しています（{k} か所目・崩れ {len(best_flaws)} 件）")
+            if not check:   # 絵全体を描き替える加工（ちびキャラ）
+                result = self._fix_once(before, mask, prompt, seed + k, power, k, len(regions), say, reference, ref_scale)
+                prompts.append(prompt)
+                continue
+
+            def attempt(turn):
                 # 種は囲みごとの種（seed + k）と重ならないよう 1000 ずつ離す（私の推測）
-                again = self._fix_once(before, mask, prompt, seed + k + 1000 * again_no, power, k, len(regions), say,
-                                       reference, ref_scale)
-                again = _Image.composite(again.convert("RGB"), before, m)   # 囲みの外は 1 画素も変えない
-                again, tried = seamfix.settle(before, again, m, say=lambda t: say(f"{t}（{k} か所目）"))
-                got = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, again, mask)]
-                if len(got) >= len(best_flaws):
+                got = self._fix_joined(before, accepted, prompt, seed + k + 1000 * turn, power, k, len(regions), say, reference, ref_scale,
+                                       recolor=power != strength)
+                bad = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, got["image"], got["seam"])]
+                return got, bad
+
+            def weight(got, bad):   # 外の線とつながらない直しは、ほかの崩れがいくつ少なくても採らない
+                return got["left"] or 0, len(bad)
+            got, best_flaws = attempt(0)
+            again_no = 0
+            while (got["left"] or best_flaws) and not getattr(self.painter, "stop", False):
+                again_no += 1
+                say(f"崩れが残ったので、種を替えて直し直しています（{k} か所目・崩れ {len(best_flaws) + (got['left'] or 0)} 件）")
+                new, bad = attempt(again_no)
+                if weight(new, bad) >= weight(got, best_flaws):
                     break   # 崩れが減らない（進みが止まった）。前の直しのほうを残す
-                result, best_flaws = again, got
-                self.last_seam[-1] = dict(region=k, **(tried[-1] if tried else {}), tries=len(tried))
+                got, best_flaws = new, bad
+            self.last_seam.append(dict(region=k, **got["numbers"]))
+            if got["left"]:
+                best_flaws = [f"{k} か所目: 直した所と外の線が {got['left']} か所つながらないので、絵に入れていません。囲みを広げると直せることがあります"]
+            else:
+                result = got["image"]
+                touched = _Chops.lighter(touched, got["area"])
+                if box:
+                    say(drawn_as_asked(result.crop(box), getattr(self, "last_fix_tags", []), k))
+                if got["outside"]:
+                    say(f"囲みの外の線の続きも {got['outside']} 画素合わせました（{k} か所目）")
             say(f"確かめました（{k} か所目・崩れ {len(best_flaws)} 件）")
             prompts.append(prompt)
             self.last_flaws += best_flaws
