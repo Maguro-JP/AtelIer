@@ -71,6 +71,8 @@ def tidy(made, big, now, was, points):
     out = out + (line - out) * draw[..., None]
     # 元の手の線より赤い線は、明るさを変えずに、色みだけを元の線へ寄せる
     red = np.clip((out[..., 1] - ink[1] - 4) / 10, 0, 1) * np.clip((low[..., 0] - out[..., 0] - 10) / 15, 0, 1) * np.clip(near / 0.1, 0, 1) * np.clip(depth / s + 3, 0, 1) * mine
+    narrow = np.clip((ndimage.grey_closing(light, size=(round(8 * s) | 1,) * 2) - light - 4) / 8, 0, 1)
+    red *= np.maximum(narrow, np.exp(-(depth / (2.2 * s)) ** 2))      # 細い線と輪郭だけ。広い陰の色は、その絵の塗り方
     out[..., 1:] += (ink[1:] - out[..., 1:]) * 0.8 * lined * red[..., None]
     move = np.broadcast_to(want - mean, out.shape).copy()
     move[..., 1] -= TIP * np.maximum(low[..., 1] - mean[1] - 1, 0)

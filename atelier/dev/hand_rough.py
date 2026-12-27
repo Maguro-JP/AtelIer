@@ -154,6 +154,10 @@ def drawn(made, rough: Rough):
     flesh = ndimage.binary_opening(own & (skin[..., 1] > tone[1] - 7) & (skin[..., 2] > tone[2] - 7) & (light > under - 60), iterations=2)
     kept = ndimage.binary_fill_holes(ndimage.binary_dilation(flesh, iterations=max(2, round(0.035 * rough.length))))
     kept |= rough.whole[at] & (along < 0.1)      # 手首は、元の腕からつないだ形を信じる
+    # 縁の白い切れ端。手の縁の近くにあり、地より明るく、肌より色みが無い
+    side = ndimage.distance_transform_edt(rough.whole[at]) <= reach
+    chip = side & (along < 0.6) & (light > under + 8) & (skin[..., 0] > tone[0] - 10) & (skin[..., 2] < tone[2] - 6) & (np.abs(skin[..., 1]) < 6)
+    kept &= ~ndimage.binary_dilation(chip)
     # 手の外は、周りからつないだ地にする。模型の描いた地は色がずれ、古い手の跡の形に境が残った
     out = np.clip(ndimage.gaussian_filter((~kept).astype(np.float32), 0.7) * 2 - 0.6, 0, 1) * ~kept
     x = np.rint(x + (g - x) * (out * room)[..., None])
@@ -448,6 +452,11 @@ def lay(big, mine, arm, length: float, thumb: int, cloth, tail=None):
     sleeve = (cloth & ~near & (along < 0.6)) | (along < edge)      # 袖口と、そこから出る肌の初めは、元の絵のまま
     old = ndimage.binary_dilation(hand, iterations=max(3, round(0.13 * length))) & ~sleeve
     a = ground(big, old, sleeve | hand, length)
+    # 手から離れた所は、薄い跡だけを消す。元と大きく違う服の所は、手の跡ではなくひだや柄なので、元の絵のまま
+    was = np.asarray(big.convert("RGB"), np.float32)
+    far = ~ndimage.binary_dilation(hand, iterations=max(2, round(0.1 * length)))
+    apart = ndimage.binary_dilation(far & (kinds > 0) & (np.abs(a - was).max(2) > 14), iterations=2) & far
+    a = a + (was - a) * ndimage.gaussian_filter(apart.astype(np.float32), 1.0)[..., None]
     back = np.uint8(np.clip(np.rint(a), 0, 255))
     a = np.where((whole > 0.5)[..., None] & (along < 0.3)[..., None], np.asarray(big.convert("RGB"), np.float32), a)      # 手首は、元の肌から下描きへなだらかに移す
     ink = light + (dim - light) * ndimage.gaussian_filter(shade, 0.05 * length)[..., None]
