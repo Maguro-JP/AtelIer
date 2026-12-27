@@ -28,6 +28,7 @@ class Rough:
     sleeve: object        # 触らない袖の濃さ（0〜1）
     put: object           # 手の座標を絵へ移す関数
     length: float
+    back: object = None   # 手の後ろの地だけの絵
 
     def joints(self):
         """手の関節 21 点（並びは hand_shape と同じ）"""
@@ -111,12 +112,61 @@ def draw(size, put, length: float, wrist: float = 0.27):
     return out
 
 
+def drawn(made, rough: Rough):
+    """下描きの上から描いた手の画素と、手の縁の外の白い縁取りを地に戻した絵と、残った縁取りの割合。
+
+    平らな下描きの上から描くと、模型は切り絵のように、輪郭の外へ白い縁取りを付けることがある。暗い地の上では目立つ"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    a, back = np.asarray(made.convert("RGB")).copy(), np.asarray(rough.back)
+    reach = max(2, round(0.06 * rough.length))
+    ys, xs = np.nonzero(rough.grid() > 0)
+    at = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
+    x, g, room = a[at].astype(np.float32), back[at].astype(np.float32), rough.grid()[at] > 0
+    wrist, knuckle = rough.put(np.array([(0.0, 0.0), (0.0, 1.0)])) - (at[1].start, at[0].start)
+    yy, xx = np.mgrid[0:room.shape[0], 0:room.shape[1]]
+    along = ((xx - wrist[0]) * (knuckle - wrist)[0] + (yy - wrist[1]) * (knuckle - wrist)[1]) / rough.length ** 2
+    light, under = x @ (0.3, 0.59, 0.11), g @ (0.3, 0.59, 0.11)
+    differs = room & (np.abs(x - g).max(2) > 14)
+    own = ndimage.binary_opening(ndimage.binary_fill_holes(differs | ~room), iterations=1)
+    seen, _n = ndimage.label(own & room & (along > -0.2))
+    own = (seen == np.argmax(np.bincount(seen[seen > 0]))) if seen.any() else own & False
+    # 袖や囲みの縁との境は、手の縁と数えない
+    depth = ndimage.distance_transform_edt(own | ~room | (along < -0.1))
+    band = own & (along > 0.1)
+    steps = [np.median((light - under)[band & (depth > d) & (depth <= d + 1)]) if (band & (depth > d) & (depth <= d + 1)).any() else 0.0 for d in range(2 * reach)]
+    top = int(np.argmax(steps[:reach]))
+    low = top + int(np.argmin(steps[top:]))
+    if steps[top] > 12 and steps[top] - steps[low] > 12:      # 明るい帯の内側に、暗い線がある
+        ink = np.median(x[band & (depth > low) & (depth <= low + 1) & (light < np.percentile(light[band], 20))], 0)
+        soft = ndimage.gaussian_filter(depth, 1.0) - low      # 0 が線の外の縁、2 ほどで手の面
+        way = (np.clip((along + 0.1) / 0.06, 0, 1) * room)[..., None]
+        rim = (np.clip(soft + 0.5, 0, 1) * np.clip(2.6 - soft, 0, 1))[..., None] * way
+        x = x + (np.minimum(x, ink) - x) * 0.85 * rim
+        x = np.rint(x + (g - x) * (np.clip(0.5 - soft, 0, 1) * ndimage.binary_dilation(own, iterations=2))[..., None] * way)
+        own &= soft > 0
+    a[at] = np.uint8(np.clip(x, 0, 255))
+    hand = np.zeros(room.shape, bool)
+    seen, _n = ndimage.label(ndimage.binary_opening(ndimage.binary_fill_holes(own), iterations=2))
+    if seen.any():
+        hand = seen == np.argmax(np.bincount(seen[seen > 0]))
+    whole = np.zeros(a.shape[:2], bool)
+    whole[at] = hand
+    # 縁の外側が地より明るく、すぐ内側に暗い線がある所の割合。戻しきれなかった縁取り
+    light = ndimage.gaussian_filter(x @ (0.3, 0.59, 0.11), 0.5)
+    edge = hand & (ndimage.distance_transform_edt(hand | ~room | (along < 0.1)) <= 2)
+    near = ndimage.minimum_filter(np.where(hand, light, 255.0), size=2 * reach + 1)
+    rim = float((edge & (light > under + 12) & (light - near > 25)).sum() / max(1, edge.sum()))
+    return whole, Image.fromarray(a), round(rim, 2)
+
+
 GAPS = ((1.20, 1.32, 1.44), (-0.285, -0.065, 0.185))      # 指の間を確かめる所。指の途中を横に切る 3 本と、その上の指の間の位置（人差し指の側が +）
 
 
 def follows(image, put, length: float, whole) -> dict:
     """描いた手が、下描きの形に沿っているか。cover は下描きの手の中の肌の割合、gaps は横に切った 3 本ごとの、見つかった指の間の線の数（3 が正しい）、
-    extra は 4 本の指の幅の中に見える線の数の最大。曲げた手や下ろした手は、見た目の点と指の数えでは測れないので、形の分かっている所を直に見る"""
+    lines は 4 本の指の幅の中に見える線の数の最大。曲げた手や下ろした手は、見た目の点と指の数えでは測れないので、形の分かっている所を直に見る"""
     import numpy as np
     from scipy import ndimage
     from skimage.color import rgb2lab
@@ -245,4 +295,4 @@ def lay(big, mine, arm, length: float, thumb: int, cloth, tail=None):
     ink = ink + (dark - ink) * line[..., None]
     k = whole * np.clip((along - 0.1) / 0.12, 0, 1) * (1 - ndimage.gaussian_filter(sleeve.astype(np.float32), 0.7))
     done = np.uint8(np.clip(np.rint(a + (ink - a) * k[..., None]), 0, 255))
-    return Rough(Image.fromarray(done), k > 0.5, old, ndimage.gaussian_filter(sleeve.astype(np.float32), 0.7), put, length)
+    return Rough(Image.fromarray(done), k > 0.5, old, ndimage.gaussian_filter(sleeve.astype(np.float32), 0.7), put, length, np.uint8(np.clip(np.rint(a), 0, 255)))

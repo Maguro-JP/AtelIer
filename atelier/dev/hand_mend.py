@@ -246,9 +246,10 @@ def words_for(hand: Hand) -> str:
 
 # 下ろした手は、曲げた指を見た目の点と指の数えで測れない。下描きの形に沿って描けたかを直に見る
 COVER = 0.85      # 下描きの手の中が、肌の色である割合の下限（私の推測）
+RIM = 0.4         # 手の縁に残った明るい縁取りの割合の上限（戻せた手は 0.21〜0.25、残った手は 0.6）
 
 
-def better_rough(before: Hand, after: Hand | None, shape: dict, tear: float = 0.0) -> str:
+def better_rough(before: Hand, after: Hand | None, shape: dict, tear: float = 0.0, rim: float = 0.0) -> str:
     """下描きの上から描いた手を使ってよければ空の文字。だめなら理由"""
     if shape["cover"] < COVER:
         return f"下描きの手の形に肌が足りない（{shape['cover']}）"
@@ -256,6 +257,8 @@ def better_rough(before: Hand, after: Hand | None, shape: dict, tear: float = 0.
         return f"指が 4 本に分かれていない（{shape['gaps']}、線 {shape['lines']}）"
     if tear > TORN:
         return f"囲みの縁で手か袖が切れている（{tear}）"
+    if rim > RIM:
+        return f"手の縁に、切り絵のような明るい縁取りが残った（{rim}）"
     if after and None not in (after.score, before.score) and after.score < before.score - 0.5:
         return f"元の手より見た目の点が低い（{before.score} から {after.score}）"
     return ""
@@ -315,7 +318,7 @@ def unseen(points: dict, hands: list[Hand]) -> list[str]:
 # 1 つの手に試す順。良いと言えた所で止める。強さ・種の足し
 # 0.75 より上は、元の手の向きと大きさを離れて崩れやすかった
 TRIES = ((0.6, 0), (0.6, 1), (0.5, 2), (0.75, 3))
-ROUGH_TRIES = ((0.5, 0), (0.6, 1), (0.4, 2))      # 下描きの上から描くとき。0.6 より上は、下描きの指から離れる
+ROUGH_TRIES = ((0.6, 0), (0.6, 1), (0.65, 2))      # 下描きの上から描くとき。0.5 では平らな下描きのまま、縁に切り絵のような縁取りが付いた
 
 
 def paint(big, grid, mine, strength: float, words: str, seed: int, draw, start=None):
@@ -326,20 +329,21 @@ def paint(big, grid, mine, strength: float, words: str, seed: int, draw, start=N
 
 
 def finish(made, big, hand: Hand, after: Hand | None, rough, labels, k: float):
-    """描き直した手の色と縁の線を、元の手に合わせた絵。手と読めなければ、そのまま"""
+    """描き直した手の色と縁の線を、元の手に合わせた絵と、輪郭の外に残った明るい縁取りの割合。手と読めなければ、そのまま"""
     import numpy as np
     from PIL import Image
-    from atelier.dev import hand_finish, hand_shape
+    from atelier.dev import hand_finish, hand_rough, hand_shape
     if labels is not None:
         labels = np.asarray(Image.fromarray(np.asarray(labels)).resize(big.size, Image.Resampling.NEAREST))
     old = np.array(hand.points, float)
     old[:, :2] *= k
     was = hand_shape.hand(big, old, labels)[0]
     if rough:
-        return hand_finish.tidy(made, big, rough.whole, was, rough.joints())
+        now, made, rim = hand_rough.drawn(made, rough)
+        return hand_finish.tidy(made, big, now, was, rough.joints()), rim
     if after is None:
-        return made
-    return hand_finish.tidy(made, big, hand_shape.hand(made, after.points, labels)[0], was, after.points)
+        return made, 0.0
+    return hand_finish.tidy(made, big, hand_shape.hand(made, after.points, labels)[0], was, after.points), 0.0
 
 
 def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 5400.0):
@@ -373,13 +377,13 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
             raw, made = paint(big, grid, mine, strength, asked(words, prompt), seed + more, draw, rough and rough.image)
             tear = torn(raw, big, grid, k * math.dist(hand.points[9][:2], hand.points[0][:2]))
             after, shape = same(look(made), hand.grown(k)), None
-            made = finish(made, big, hand, after, rough, labels, k)
+            made, rim = finish(made, big, hand, after, rough, labels, k)
             if rough:
                 shape = hand_rough.follows(made, rough.put, rough.length, rough.whole)
-                no = better_rough(now, after, shape, tear)
+                no = better_rough(now, after, shape, tear, rim)
             else:
                 no = better(now, after, tear)
-            row["tries"].append({"strength": strength, "seed": seed + more, "words": words, "rough": bool(rough), "no": no, "torn": tear,
+            row["tries"].append({"strength": strength, "seed": seed + more, "words": words, "rough": bool(rough), "no": no, "torn": tear, "rim": rim,
                                  "shape": shape, "after": after and after.told()})
             note(number, len(row["tries"]), made, row, raw, rough)
             if not no:

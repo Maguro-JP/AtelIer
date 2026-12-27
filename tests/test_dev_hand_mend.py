@@ -3,6 +3,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from scipy import ndimage
 from PIL import Image, ImageDraw
 
 from atelier.dev import clean_enlarge, hand_mend as hm, hand_rough, hand_shape
@@ -133,6 +134,25 @@ class Lowered(unittest.TestCase):
         a, b = np.asarray(big), np.asarray(got.image)
         self.assertTrue((a[:185] == b[:185]).all())                         # 袖は変えない
         self.assertEqual(float(got.grid()[:185].max()), 0.0)
+
+    def test_bright_rim_outside_the_outline_goes_back_to_the_ground(self):
+        """暗い地の上の手に、輪郭の外の白い縁取りが付いた絵。縁取りだけを地に戻し、手の面と袖は残す"""
+        im, broken, points, labels = self.setting()
+        dark = Image.fromarray(np.where((np.asarray(im) == (150, 170, 175)).all(2)[..., None], np.uint8([70, 80, 90]), np.asarray(im)))
+        got = hm.rough_of(dark, dark.resize((450, 600), Image.Resampling.BICUBIC), broken, [broken], points, labels)
+        free = got.grid() > 0
+        far = ndimage.distance_transform_edt(~got.whole)
+        rim = free & (far > 0) & (far <= 2.5)
+        a = np.asarray(got.image).copy()
+        a[rim] = 250
+        whole, done, left = hand_rough.drawn(Image.fromarray(a), got)
+        low = rim & (np.mgrid[0:600, 0:450][0] > 260)
+        self.assertGreater(np.asarray(done).mean(2)[low].size, 100)
+        self.assertLess(np.asarray(done).mean(2)[low].mean(), 130)
+        self.assertLess(left, hm.RIM)
+        inner = ndimage.binary_erosion(got.whole, iterations=6)
+        self.assertLess(np.abs(np.asarray(done).astype(int) - a)[inner].mean(), 1.0)
+        self.assertGreater(whole[inner].mean(), 0.95)
 
     def test_raised_arm_gets_no_rough(self):
         im, broken, points, labels = self.setting()

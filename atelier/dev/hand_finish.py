@@ -43,13 +43,24 @@ def tidy(made, big, now, was, points):
     way /= np.linalg.norm(way) or 1.0
     yy, xx = np.mgrid[at[0].start:at[0].start + hand.shape[0], at[1].start:at[1].start + hand.shape[1]]
     mine = np.clip(((xx - p[0][0]) * way[0] + (yy - p[0][1]) * way[1]) / (0.35 * palm), 0, 1)
-    skin = (hand & (np.abs(lab - mean).max(2) < 9)).astype(float)
+    gap = lab - mean
+    skin = (hand & (np.abs(gap[..., [0, 2]]).max(2) < 12) & (gap[..., 1] > -9) & (gap[..., 1] < 20)).astype(float)      # 桃色の濃い指先も肌
     near = ndimage.gaussian_filter(skin, 4 * s)
     low = np.stack([ndimage.gaussian_filter(lab[..., c] * skin, 4 * s) for c in range(3)], 2) / np.maximum(near, 1e-4)[..., None]
     light = ndimage.gaussian_filter(lab[..., 0], 0.4)
     valley = ndimage.grey_closing(light, size=(round(5 * s) | 1,) * 2) - light      # 両側より暗い細い線の深さ
-    pale = hand & (depth < 7 * s) & (lab[..., 0] > low[..., 0] - 8) & (lab[..., 1] < low[..., 1] - PALE) & (valley < 4)
-    fill = np.clip(ndimage.gaussian_filter(ndimage.binary_dilation(pale).astype(float), 0.7) * 1.3, 0, 1) * np.clip(depth, 0, 1) * mine
+    # 手の画素は、白い筋の内側で止まることがある。筋の外の線までを手に入れる。指の股の地は、外の地と同じ色なので入れない
+    off = (~ndimage.binary_dilation(hand, iterations=round(5 * s))).astype(float)
+    share = ndimage.gaussian_filter(off, 6 * s)
+    around = np.stack([ndimage.gaussian_filter(lab[..., c] * off, 6 * s) for c in range(3)], 2) / np.maximum(share, 1e-4)[..., None]
+    own = np.linalg.norm(lab - around, axis=2) > 6
+    white = (lab[..., 0] > low[..., 0] - 3) & (lab[..., 1] < low[..., 1] - PALE) & (lab[..., 2] < low[..., 2] + 5) & own
+    shut = ndimage.binary_closing(hand | ((valley > 3) & (depth > -7 * s)), iterations=round(3 * s))
+    band = shut & white & (depth > -6 * s) & (depth < 7 * s)
+    pale = band | (hand & (depth < 7 * s) & (lab[..., 0] > low[..., 0] - 8) & (lab[..., 1] < low[..., 1] - PALE) & (valley < 4))
+    hand = ndimage.binary_opening(hand | band, iterations=1)
+    depth = ndimage.gaussian_filter(ndimage.distance_transform_edt(hand) - ndimage.distance_transform_edt(~hand), 1.0)
+    fill = np.clip(ndimage.gaussian_filter(ndimage.binary_dilation(pale).astype(float), 0.7) * 1.6, 0, 1) * np.clip(depth + 1, 0, 1) * mine
     out = lab + (low - lab) * fill[..., None]
     line = low + (ink - low) * INK
     draw = np.clip((valley - 1.5) / 7, 0, 1) * np.exp(-(depth / (2.2 * s)) ** 2) * np.clip(near / 0.1, 0, 1) * mine
