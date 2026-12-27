@@ -74,6 +74,39 @@ def render(under: np.ndarray, region: np.ndarray, pattern: str, amount: int) -> 
     return out
 
 
+def screen_step(size) -> int:
+    """網点の並びの刻み（画素）。点はこの刻みの市松の升に並ぶので、隣の点との間は斜めにこの 1.4 倍になる。
+    画素の数にそろえるので、どの点も同じ形になり、面の境で並びがずれたり縞（モアレ）が出たりしない"""
+    return max(3, round(min(size) / 200))
+
+
+def _screen_table(step: int):
+    """升の中の画素と濃さ（0〜255）から、点が画素を覆う割合（0〜255）を引く表 (2*step, 2*step, 256)"""
+    fine = 8
+    at = (np.arange(2 * step * fine) + 0.5) / (step * fine) * np.pi
+    x, y = np.meshgrid(at, at)
+    height = (np.cos(x) * np.cos(y)).ravel()   # 市松の升の真ん中が山。濃さ 50% までは丸い点、それより濃いと丸い抜けになる
+    order = np.empty(len(height))
+    order[np.argsort(-height, kind="stable")] = (np.arange(len(height)) + 0.5) / len(height)
+    order = order.reshape(2 * step, fine, 2 * step, fine).transpose(0, 2, 1, 3).reshape(2 * step, 2 * step, -1)
+    dense = np.arange(256) / 255.0
+    return np.round((order[..., None, :] < dense[:, None]).mean(-1) * 255).astype(np.uint8)
+
+
+def screen(shade: np.ndarray) -> np.ndarray:
+    """濃さの絵（uint8。0 は紙、255 はベタ）を、絵全体で 1 つの並び（斜め 45 度）の網点にしたトーンのレイヤー（H×W×4 の uint8）。
+    柄の道具（draw_tools.pattern_fill の halftone）は下の絵の明るさから点を作り、点の縁が画素の段になるので、
+    濃さを面ごとに決めて貼る所（漫画のトーン）ではこちらを使う"""
+    shade = np.asarray(shade, np.uint8)
+    h, w = shade.shape
+    step = screen_step((w, h))
+    y, x = np.ogrid[:h, :w]
+    out = np.zeros((h, w, 4), np.uint8)
+    out[..., 3] = _screen_table(step)[y % (2 * step), x % (2 * step), shade]
+    out[out[..., 3] > 0, :3] = FG
+    return out
+
+
 def settings(tone: dict | None) -> tuple[str, int]:
     """レイヤーの持つ設定の（模様, 配置量）。持っていなければ Pro が入れたときの値"""
     tone = tone or {}

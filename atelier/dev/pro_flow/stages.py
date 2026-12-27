@@ -43,7 +43,7 @@ W8 = np.array([0.299, 0.587, 0.114], np.float32)
 
 @dataclass
 class Stage:
-    name: str                 # 工程の名前（pro_design.PHASES）
+    name: str                 # 工程の名前（tone_stage.names）
     layer: str                # レイヤーの名前
     medium: str               # 画材
     image: Image.Image        # この工程が描いたレイヤー（RGBA。描いていない所は透明）
@@ -53,11 +53,13 @@ class Stage:
 
 
 def build(picture, *, points=None, labels=None, person=None, boxes=(), scene=None, stop=lambda: None, say=lambda _name: None,
-          lacking=None) -> list:
+          lacking=None, manga=None) -> list:
     """完成した絵 picture から、全工程の Stage を描く順に返す。points（体の 17 点）・labels（部位分け）・boxes（手・足・顔の囲み）は
     先に測った物があれば渡す（read_parts）。person は人物の絵か（None なら、体の点があるか、顔の目が読めるかで決める）。
+    manga は、線とトーンで完成にする白黒の漫画か（None なら、白と黒だけの絵のとき）。
     say には作り始める工程の名前を渡す。lacking（表）には、網が無いために欠けた物の言葉を足す"""
     from atelier.ai import plus_pipeline, pro_design
+    from atelier.dev.pro_flow import tone_stage
     from atelier.paint import pro_layers
     base = picture.convert("RGB")
     if person is None:
@@ -75,6 +77,10 @@ def build(picture, *, points=None, labels=None, person=None, boxes=(), scene=Non
                          _seen_lines(drawn, phase.layer), strokes, time.perf_counter() - t))
     clean = np.asarray(out[-1].image)[..., 3] >= 128   # 線の芯
     colors = _colors(base, clean, boxes, person, labels, _shrunk(out[-1].seen, base.size), stop)
+    say(tone_stage.NAME)
+    out.append(tone_stage.make(base, out[-1]))   # 塗りの見え方（上の colors）には、トーンの点を入れない
+    if tone_stage.is_mono(base) if manga is None else manga:
+        return out + tone_stage.left_blank(pro_design.COLORS, out[-1].seen)
     for phase in pro_design.COLORS:
         stop()
         say(phase.name)

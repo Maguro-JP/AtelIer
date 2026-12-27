@@ -17,7 +17,7 @@ import time
 import numpy as np
 from PIL import Image
 
-from atelier.dev.pro_flow import carry, coats
+from atelier.dev.pro_flow import carry, coats, tone_stage
 from atelier.paint.replay_job import ReplayJob
 
 FAR = 16           # 描き足す所: 行き先との色の差がこれを超える画素（0〜255。私の推測）
@@ -164,6 +164,8 @@ class Run:
         self.began = time.monotonic()
         self._follow()
         window._pro_layers = self.live   # 一時停止・下描きを隠す所など、窓の今の仕組みに工程のレイヤーを知らせる
+        if stage.layer == tone_stage.LAYER:
+            return tone_stage.prepare(self, stage)
         layer = window._tool_layer(stage.layer, self.live)
         canvas.rebuild()
         if hasattr(window, "_refresh_layers"):
@@ -175,7 +177,7 @@ class Run:
             return None
         if stage.layer in pro.LINE_KINDS:
             return index, self._line_job(stage, image, self._pixels(layer), self.undrawn.get(stage.name))
-        below = self._look(canvas.layers[index:])
+        below = self._look(canvas.layers[index:] + tone_stage.under_paint(self, stage))
         under = [x for k, x in self.live.items() if k in pro.COLOR_KINDS and x is not layer]
         whole = any(self._pixels(x)[..., 3].min() == 255 for x in under)
         # 行き先は、今の見え方に工程の絵を重ねた物。仕上げだけは工程の見え方そのままで、前の工程の小さな違いもここで一緒に合わせる
@@ -188,6 +190,9 @@ class Run:
         if last:
             way = "glaze"
         self.way = way
+        ready = tone_stage.take_ready(self, stage, below, self.goal, self._pixels(layer), way)
+        if ready is not None:
+            return index, ready
         return index, PatchJob(below, Image.fromarray(self.goal), self._pixels(layer), way, tool_motion.stage_speed(stage.layer, 0),
                                least=1.0 if last else EARLY)
 
@@ -398,6 +403,7 @@ class Run:
         queue.on_idle, queue.on_change = self.window._tool_idle, self.window._tool_phase_changed
         queue.on_fail = self.window._tool_failed
         self._unwatch()
+        tone_stage.drop(self)
         self._put_away(list(self.brought))
         queue.__dict__.pop("finish", None)
         self.window._tool_idle()
@@ -492,7 +498,8 @@ def receive(window, job, image, drawn):
 
     def settled():
         try:
-            run.settle(stage)
+            if stage.layer != tone_stage.LAYER:
+                run.settle(stage)
             run._put_away([stage.layer])
         finally:   # 記録に失敗しても、工程の終わりを待っている側を待たせたままにしない
             run.settled.add(stage.name)
@@ -511,6 +518,7 @@ def receive(window, job, image, drawn):
     def first():
         run.stage = stage
         run.short.pop(stage.name, None)
-        run.then(step(lambda: run.top_up(stage)), step(settled))
+        middle = tone_stage.steps(run, stage) if stage.layer == tone_stage.LAYER else [lambda: run.top_up(stage)]
+        run.then(*map(step, middle), step(settled))
         return step(lambda: run.prepare(stage))[1]()
     queue.add(stage.name, first)

@@ -190,8 +190,8 @@ class StagesWindow(QDialog):
 
     def _on_step(self, turn, name):
         if turn == self._turn:
-            from atelier.ai import pro_design
-            names = [p.name for p in pro_design.PHASES]
+            from atelier.dev.pro_flow import tone_stage
+            names = tone_stage.names()
             self._doing = f"{name}を作っています（{names.index(name) + 1}／{len(names)}）" if name in names else name
             self._tell()
 

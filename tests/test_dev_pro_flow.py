@@ -39,13 +39,13 @@ class Stages(unittest.TestCase):
     def test_layers_stack_to_the_picture_without_any_model(self):
         """全工程のレイヤーが描く順にそろい、重ねると完成した絵と 1 画素も違わない。測る模型も描く模型も呼ばない"""
         from atelier.ai import part_labels, pro_design, two_stage
-        from atelier.dev.pro_flow import stages
+        from atelier.dev.pro_flow import stages, tone_stage
         base = picture()
         used = mock.Mock(side_effect=AssertionError("模型を呼んだ"))
         with mock.patch.object(two_stage, "_vitpose", used), mock.patch.object(part_labels, "seg", used):
             got = stages.build(base, person=False)
         used.assert_not_called()
-        self.assertEqual([s.name for s in got], [p.name for p in pro_design.PHASES])
+        self.assertEqual([s.name for s in got], tone_stage.names())
         see = Image.new("RGB", base.size, "white")
         for stage in got:
             if stage.name in [p.name for p in pro_design.COLORS]:
@@ -219,7 +219,7 @@ class Entry(unittest.TestCase):
             while d._worker is not None and time.monotonic() < end:
                 app.processEvents()
                 time.sleep(0.01)
-            self.assertEqual(d.strip.count(), 11, d.state.text())
+            self.assertEqual(d.strip.count(), 12, d.state.text())
             self.assertEqual([layer.image for layer in w.canvas.layers], before)
             d.start(str(path))   # 次の絵を作り始めたら、前の絵の工程を残さない
             self.assertEqual(d.strip.count(), 0)
@@ -402,7 +402,7 @@ class Brush(unittest.TestCase):
         w.closing_checked = True
         self.addCleanup(w.close)
         w.PRO_TOOL_THREADED = False
-        run = brush.draw(w, stages.build(picture().resize((80, 96)), person=False)[5:])
+        run = brush.draw(w, stages.build(picture().resize((80, 96)), person=False)[6:])
         queue = w._pro_tool_queue
 
         def go(until):
@@ -483,7 +483,7 @@ class Brush(unittest.TestCase):
         続きは描ききれなかった工程を描き、上に描いた物を消さずに、元の絵へ合わせる"""
         from atelier.dev.pro_flow import brush, stages
         goal = picture().resize((80, 96))
-        steps = stages.build(goal, person=False)[5:]
+        steps = stages.build(goal, person=False)[6:]
         names = [s.name for s in steps]
         for name, how in (("影", "locked"), ("影", "hidden"), ("下塗り", "locked")):
             with self.subTest(name=name, how=how):
@@ -541,7 +541,7 @@ class Brush(unittest.TestCase):
                 queue.step(1 / 60)
                 if queue.wait_reason():
                     time.sleep(0.002)
-        self.assertEqual(queue.waiting(), 11 - (queue.current is not None))   # 画面の「あと N 工程」が工程の数と合う
+        self.assertEqual(queue.waiting(), 12 - (queue.current is not None))   # 画面の「あと N 工程」が工程の数と合う
         go(lambda: queue.current == "下塗り" and queue.player.job.progress() and queue.player.job.progress()[1] > 0.3)
         w.stop()
         self.assertEqual(ends, [True])
