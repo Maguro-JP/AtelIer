@@ -102,7 +102,7 @@ def _lines(base, points, labels, person, scene, boxes, stop, lacking):
     線を読む網が無いときは、元の大きさのまま計算で読む（_traced）"""
     from atelier.ai import atari_strokes, ink_order, rough_strokes, scene_strokes
     from atelier.ai.phases import ROUGH_DETAIL_ONLY
-    from atelier.dev.pro_flow import read_lines
+    from atelier.dev.pro_flow import pencil_tone, read_lines
     from atelier.person import body_frame
     size = base.size
 
@@ -122,11 +122,13 @@ def _lines(base, points, labels, person, scene, boxes, stop, lacking):
     yield atari, False
 
     stop()
-    read = read_lines.read(base, points, person, stop) if min(size) >= READ_LEAST else None
+    read = read_lines.read(base, points, person, stop, labels) if min(size) >= READ_LEAST else None
     if read is None and lacking is not None:
         lacking.append("拡大して読んだ細かい線")
     if read is not None:
-        detail = read.rough + [x for x in detail if x.get("what") == "調子"]
+        detail = read.rough
+    tones = pencil_tone.strokes(base, [p for p, _b in read.whole], read_lines.ZOOM) if read is not None else pencil_tone.strokes(base, [], 1)
+    detail = [x for x in detail if x.get("what") != "調子"] + tones
     yield detail, True
 
     stop()
@@ -144,7 +146,7 @@ def _lines(base, points, labels, person, scene, boxes, stop, lacking):
 
 def _shadows(base, paths, zoom, points, labels, person):
     """影の斜線。人物の絵は、服の所だけに引く（色だけで面を分けると、壁と床にも引く）"""
-    from atelier.dev.pro_flow import fine_lines, model_lines, read_lines
+    from atelier.dev.pro_flow import fine_lines, read_lines, shade_lines
     if min(base.size) < SHADE_LEAST:
         return []
     where = None
@@ -154,13 +156,13 @@ def _shadows(base, paths, zoom, points, labels, person):
         where = fine_lines.clothed(base, points)
         if where is None:
             return []
-    return [read_lines.scaled(s, 0.5) for s in model_lines.shadow_lines(base, paths, zoom, where=where)]
+    return [read_lines.scaled(s, 0.5) for s in shade_lines.shadow_lines(base, paths, zoom, where=where)]
 
 
 def _calculated(base, points, labels, person, scene, boxes, stop):
     """線を読む網が無いときの、(道, 線画のストローク, 清書のストローク)"""
     from atelier.ai import border_lines, scene_strokes
-    from atelier.dev.pro_flow import fine_lines, model_lines
+    from atelier.dev.pro_flow import fine_lines, line_paths
     size = base.size
     limbs = [b for b in boxes or () if not _on_face(b, points)] if person else []   # 顔の線は trace_lines.closer が受け持つ
     paths, major, hair, eyes, close = _traced(base, points, labels, person, scene, limbs, stop)
@@ -174,7 +176,7 @@ def _calculated(base, points, labels, person, scene, boxes, stop):
     plain = _shrunk(_render(pen, size), size)
     ink = scene_strokes.fit_close(border_lines.soften(base, ink, size, split=True, keep=_near_ink(plain)), close, "gpen")
     ink = fine_lines.with_pupils(fine_lines.fit_limbs(ink, limbs, "gpen"), eyes, base)
-    flat = [(model_lines.resample(np.array([q[:2] for q in p], float)[:, ::-1]), None) for p in paths if len(p) > 1]
+    flat = [(line_paths.resample(np.array([q[:2] for q in p], float)[:, ::-1]), None) for p in paths if len(p) > 1]
     return [q for q in flat if len(q[0]) > 1], pen, ink
 
 

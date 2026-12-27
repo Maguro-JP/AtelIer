@@ -4,7 +4,8 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from atelier.dev.pro_flow import model_lines, read_lines
+from atelier.dev.pro_flow import (figure_edge, line_borders, line_eyes, line_paths, line_pens, line_rule, model_lines, pencil_tone,
+                                  read_lines, shade_lines)
 
 
 def ring(size=480, radius=160, gap=False):
@@ -34,7 +35,7 @@ class ModelLines(unittest.TestCase):
 
     def test_no_line_on_blank_paper(self):
         self.assertEqual(model_lines.trace_furrows(drawn(0 * ALL), ALL, 0 * ALL), [])
-        self.assertEqual(model_lines.shadow_lines(Image.new("RGB", (120, 90), "white"), [], 2), [])
+        self.assertEqual(shade_lines.shadow_lines(Image.new("RGB", (120, 90), "white"), [], 2), [])
 
     def test_a_line_only_the_models_read_is_drawn_on_its_centre(self):
         # 光る物の縁。暗い筋は無いが、模型の図には輪が出ている
@@ -50,7 +51,7 @@ class ModelLines(unittest.TestCase):
     def test_strokes_thin_out_at_both_ends(self):
         d = np.zeros((480, 480), np.float32)
         d[236:244, 60:420] = 1
-        made = model_lines.strokes(model_lines.trace_furrows(drawn(d), ALL), Image.new("RGB", (120, 120), "white"), 4)
+        made = line_pens.strokes(model_lines.trace_furrows(drawn(d), ALL), Image.new("RGB", (120, 120), "white"), 4)
         self.assertEqual(len(made), 1)
         press = [q[2] for q in made[0]["points"]]
         self.assertLess(max(press[0], press[-1]), 0.5 * max(press))
@@ -64,10 +65,19 @@ class ModelLines(unittest.TestCase):
         rows = sorted(round(float(p[:, 0].mean())) for p, _b in paths if 215 < p[:, 1].mean() < 285)
         self.assertEqual(rows, [160])
         # 目の点から見て鼻と口のある所の短い線は、薄くても残す
-        mouth = model_lines.nose_and_mouth({"right_eye": (47, 60), "left_eye": (77, 60)}, 4)
+        mouth = line_eyes.nose_and_mouth({"right_eye": (47, 60), "left_eye": (77, 60)}, 4)
         self.assertLess(np.hypot(*(mouth[0] - (320, 250))), mouth[1])
         paths = model_lines.trace_furrows(drawn(np.clip(dark, 0, 1).astype(np.float32)), ALL, face=mouth)
         self.assertTrue([p for p, _b in paths if abs(p[:, 0].mean() - 320) < 3 and abs(p[:, 1].mean() - 250) < 8])
+
+    def test_a_small_nose_dark_in_the_middle_stays(self):
+        """点のような鼻は、端が薄くて全体の濃さの真ん中が低くても残す"""
+        y, x = np.mgrid[:480, :480]
+        deep = np.where((x == 250) & (abs(y - 320) < 12), np.maximum(0.2, 1.4 * np.exp(-((y - 320) / 5.0) ** 2)), 0).astype(np.float32)
+        none = np.zeros_like(deep)
+        mouth = line_eyes.nose_and_mouth({"right_eye": (47, 60), "left_eye": (77, 60)}, 4)
+        for face, left in ((mouth, 1), (None, 0)):   # 同じ点でも、顔の外では切れ端として外す
+            self.assertEqual(len(model_lines._follow(deep, none, none, deep > 0, deep, deep, 0.38, 0.13, 5.0, 2.0, face)), left)
 
     def test_a_furrow_the_models_did_not_read_is_not_drawn(self):
         self.assertEqual(model_lines.trace_furrows(drawn(ring()), 0 * ALL), [])
@@ -77,11 +87,11 @@ class ModelLines(unittest.TestCase):
         a = np.full((1200, 1200, 3), 190, np.uint8)
         a[np.hypot(x - 240, y - 240) < 48] = 4
         a[np.hypot(x - 222, y - 222) < 9] = 250
-        dark = model_lines.black_dots(Image.fromarray(a), 4)
+        dark = line_eyes.black_dots(Image.fromarray(a), 4)
         self.assertTrue(dark[260, 260])
         self.assertFalse(dark[222, 222] or dark[100, 100])
         a[:480, :480][np.hypot(x - 222, y - 222)[:480, :480] < 9] = 4   # 中に光の無い黒い丸は、耳や暗いすき間かもしれないので塗らない
-        self.assertFalse(model_lines.black_dots(Image.fromarray(a), 4).any())
+        self.assertFalse(line_eyes.black_dots(Image.fromarray(a), 4).any())
 
     def test_a_soft_edge_of_a_thing_is_one_line_and_a_shade_on_a_limb_is_not(self):
         from scipy import ndimage as nd
@@ -143,6 +153,103 @@ class ModelLines(unittest.TestCase):
         self.assertEqual(len(lacking), 1)
         self.assertEqual(got[-1].seen.tobytes(), picture.tobytes())
         self.assertTrue(got[4].strokes)
+
+
+def path(*points):
+    """折れ線の道（4 倍の絵の画素）と、その濃さと太さ"""
+    p = line_paths.resample(np.array(points, float))
+    return p, np.tile([1.0, 6.0], (len(p), 1))
+
+
+class FinishedLines(unittest.TestCase):
+    """選んだ線を、人が清書した線にそろえる所"""
+
+    def test_a_straight_edge_is_one_line_but_nothing_is_drawn_where_nothing_is_seen(self):
+        lab = np.full((200, 300, 3), (80, 0, 0), np.float32)
+        lab[100:, :200] = (30, 0, 0)   # 左から 200 画素まで続く棚の縁。その先には何も無い
+        pieces = [path((398, 40), (398, 300)), path((399, 380), (398, 700)), path((398, 1000), (398, 1100))]
+        body = np.zeros((200, 300), bool)
+        got = sorted(line_rule.rule(pieces, lab), key=lambda v: v[0][:, 1].min())
+        self.assertEqual(len(got), 2)
+        self.assertLess(got[0][0][:, 1].min(), 20)
+        self.assertLess(abs(got[0][0][:, 1].max() - 800), 24)
+        body[:, 120:160] = True   # 人物の後ろを通る線は、人物の手前で止まる
+        ruled = max(line_rule.rule(pieces, lab, body=body), key=lambda v: len(v[0]))[0]
+        self.assertFalse(((ruled[:, 1] > 490) & (ruled[:, 1] < 630)).any())
+
+    def test_a_gap_in_the_outline_of_a_figure_is_closed(self):
+        y, x = np.mgrid[:200, :200] - 99.5
+        body = np.hypot(y, x) < 60
+        lab = np.where(body[..., None], (20, 0, 0), (45, 0, 0)).astype(np.float32)
+        turn = np.linspace(0.6, 2 * np.pi - 0.6, 1500)   # 右側が抜けた丸
+        ring = np.stack([99.5 + 60 * np.sin(turn), 99.5 + 60 * np.cos(turn)], 1) * 4 + 1.5
+        paths = [(ring, np.tile([1.0, 6.0], (len(ring), 1)))]
+        more = figure_edge.with_rim(paths, body, lab)[1:]
+        self.assertEqual(len(more), 1)
+        self.assertLess(np.abs(np.hypot(*(more[0][0] / 4 - 99.8).T) - 60).max(), 2.5)
+        self.assertGreater(np.ptp(more[0][0][:, 0]) / 4, 55)
+        self.assertEqual(len(figure_edge.with_rim(paths, body, 0 * lab)), 1)   # 色の変わらない所には足さない
+
+    def test_a_brow_is_cut_where_hair_lies_over_it_and_scraps_in_the_eye_go(self):
+        picture = np.full((200, 200, 3), (250, 225, 205), np.uint8)
+        picture[:80, 118:] = (120, 90, 70)   # 右の前髪
+        points = {"right_eye": (70, 100), "left_eye": (130, 100)}
+        brow, scrap, lid = path((290, 220), (290, 580)), path((400, 270), (400, 284)), path((370, 240), (360, 320))
+        got = line_eyes.calm_eyes([brow, scrap, lid], Image.fromarray(picture), points, 4)
+        self.assertEqual(len(got), 2)
+        self.assertLess(got[0][0][:, 1].max(), 500)
+        self.assertGreater(got[0][0][:, 1].max(), 440)
+
+    def test_two_eyes_alike_are_filled_alike(self):
+        y, x = np.mgrid[:240, :400]
+        light = np.full((240, 400), 235.0)
+        for cx, floor in ((130, 60), (270, 60)):
+            light[np.hypot(y - 120, x - cx) < 22] = floor + 25
+        light[108:114, 240:300] = 5   # 片目だけに、真っ黒なまつ毛がかかる
+        picture = Image.fromarray(np.uint8(np.repeat(light[..., None], 3, 2)))
+        shape = line_eyes.eye_shapes(picture, 1, {"right_eye": (130, 120), "left_eye": (270, 120)})
+        left, right = shape[:, :200].sum(), shape[:, 200:].sum()
+        self.assertGreater(left, 1000)
+        self.assertLess(abs(right - left), 0.35 * left)
+
+    def test_a_mouth_that_fades_in_the_middle_is_followed_to_its_end(self):
+        faint = np.zeros((480, 480), np.float32)
+        faint[240:243, 280:330] = 0.3
+        face = (np.array([240.0, 240.0]), 120.0)
+        mouth = path((240, 180), (241, 235))
+        got = model_lines._whole_mouth([mouth], faint, face)
+        self.assertGreater(got[0][0][:, 1].max(), 320)
+        self.assertEqual(model_lines._whole_mouth([mouth], 0 * faint, face)[0][0][:, 1].max(), mouth[0][:, 1].max())
+
+    def test_pencil_tone_is_uneven_and_stays_off_small_and_light_places(self):
+        a = np.full((400, 400, 3), 240, np.uint8)
+        a[60:260, 60:260] = 60
+        a[330:342, 300:380] = 60   # ベルトのような細い所
+        made = pencil_tone.strokes(Image.fromarray(a), [], 1)
+        self.assertGreater(len(made), 20)
+        ends = np.array([(s["points"][0][:2], s["points"][-1][:2]) for s in made])
+        self.assertTrue(((ends > 55) & (ends < 265)).all())
+        way = ends[:, 1] - ends[:, 0]
+        self.assertGreater(np.std(np.arctan2(way[:, 1], way[:, 0]) % np.pi), 0.08)
+        self.assertGreater(np.std(np.hypot(*way.T)) / np.mean(np.hypot(*way.T)), 0.15)
+
+    def test_the_shade_on_a_flat_board_runs_along_the_board(self):
+        a = np.full((300, 400, 3), 220, np.uint8)
+        a[60:240, 60:340] = (190, 150, 110)
+        a[60:240, 200:340] = (120, 95, 70)
+        frame = [path(*(np.array(c) * 4.0)) for c in (((60, 60), (60, 340)), ((240, 60), (240, 340)), ((60, 60), (240, 60)), ((60, 340), (240, 340)))]
+        made = shade_lines.shadow_lines(Image.fromarray(a), frame, 4)
+        self.assertGreater(len(made), 5)
+        way = np.array([np.subtract(s["points"][-1][:2], s["points"][0][:2]) for s in made])
+        turn = np.arctan2(way[:, 1], way[:, 0]) % np.pi
+        self.assertLess(np.hypot(np.sin(2 * turn).std(), np.cos(2 * turn).std()), 0.3)   # 扇の形に広がらない
+
+    def test_brown_hair_is_not_read_as_the_skin_of_the_face(self):
+        lab = np.full((60, 60, 3), (90, 6, 12), np.float32)
+        lab[:20] = (55, 12, 22)
+        skin = line_borders.like_face(lab, 40, 30, 5)
+        self.assertTrue(skin[25:].all())
+        self.assertFalse(skin[:20].any())
 
 
 if __name__ == "__main__":

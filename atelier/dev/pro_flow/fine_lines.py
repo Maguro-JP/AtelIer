@@ -573,7 +573,7 @@ def clothed(picture, points):
     from scipy import ndimage
     from skimage.color import rgb2lab
     from atelier.ai import ink_shadow, subject_shape
-    from atelier.dev.pro_flow import model_lines
+    from atelier.dev.pro_flow import line_borders
     p = {k: tuple(map(float, v[:2])) for k, v in (points or {}).items()}
     one, two = p.get("left_shoulder"), p.get("right_shoulder")
     if one is None or two is None:
@@ -592,7 +592,7 @@ def clothed(picture, points):
                 if a and b:
                     pen.line([a, b], fill=255, width=max(1, round(2 * half)))
     body = np.asarray(sheet) > 0
-    bare = subject_shape.skin(picture) | model_lines._wide(rgb2lab(np.asarray(picture.convert("RGB"))), body)   # 肌と、脚の間や腕の外に見える壁
+    bare = subject_shape.skin(picture) | line_borders.broad_plain(rgb2lab(np.asarray(picture.convert("RGB"))), body)   # 肌と、脚の間や腕の外に見える壁
     out = body & ~bare
     near = ndimage.distance_transform_edt(~out) < WEAR * half
     plain, keys = ink_shadow.hue_labels(picture)

@@ -28,7 +28,7 @@ class Lines:
     rough: list      # 描き込みラフの鉛筆のストローク。同じ道を、一息の長さに分けて引く
 
 
-def read(picture, points=None, person=False, stop=lambda: None):
+def read(picture, points=None, person=False, stop=lambda: None, labels=None):
     """picture の線を読む。網が使えなければ None。person は人物の絵か（目を、体の点のまわりの濃い形で塗る）"""
     from atelier.dev.pro_flow import line_net
     try:
@@ -40,7 +40,7 @@ def read(picture, points=None, person=False, stop=lambda: None):
         logging.getLogger(__name__).warning("線を読む網を使えませんでした", exc_info=True)
         return None
     stop()
-    return from_map(picture, big, seen, points, person, stop)
+    return from_map(picture, big, seen, points, person, stop, labels)
 
 
 def wide(a, size):
@@ -56,20 +56,23 @@ def even(seen, fat=1):
     return nd.gaussian_filter(nd.grey_dilation(np.clip((seen - 0.04) / (max(0.2, full) - 0.04), 0, 1), fat), 1.0)
 
 
-def from_map(picture, big, seen, points=None, person=False, stop=lambda: None):
+def from_map(picture, big, seen, points=None, person=False, stop=lambda: None, labels=None):
     """4 倍に広げた絵 big と、その半分の大きさで読んだ図 seen から Lines"""
-    from atelier.dev.pro_flow import model_lines
+    from atelier.dev.pro_flow import figure_edge, line_eyes, line_pens, model_lines
+    body = figure_edge.figure(picture, points, labels) if person else None
     gate = wide(np.clip((even(seen, 3) - GATE[0]) / (GATE[1] - GATE[0]), 0, 1), big.size)
-    whole = model_lines.trace_furrows(big, gate, wide(even(seen), big.size), face=model_lines.nose_and_mouth(points, ZOOM) if person else None,
-                                      person=person)
+    whole = model_lines.trace_furrows(big, gate, wide(even(seen), big.size), face=line_eyes.nose_and_mouth(points, ZOOM) if person else None,
+                                      person=person, body=body)
     stop()
     if person:
-        dark = model_lines.eye_shapes(big, ZOOM, points)
+        dark = line_eyes.eye_shapes(big, ZOOM, points)
     else:
-        dark = model_lines.black_dots(big, ZOOM)
-    shapes, paths = model_lines.ink_shapes(dark, ZOOM, whole, ZOOM)
+        dark = line_eyes.black_dots(big, ZOOM)
+    shapes, paths = line_eyes.ink_shapes(dark, ZOOM, whole, ZOOM)
+    if person:
+        paths = line_eyes.calm_eyes(paths, picture, points, ZOOM)
     stop()
-    clean = [scaled(s, 0.5) for s in model_lines.strokes(paths, picture, ZOOM) + shapes]   # 2 倍の紙の太さで決めてから戻す
+    clean = [scaled(s, 0.5) for s in line_pens.strokes(paths, picture, ZOOM, body=body) + shapes]   # 2 倍の紙の太さで決めてから戻す
     return Lines(whole, clean, [fine(s) for s in clean], sketch(whole, picture.size))
 
 
@@ -91,16 +94,16 @@ def sketch(paths, size):
     """描き込みラフ。清書と同じ道を、鉛筆で一息ずつ、少し揺らし、継ぎ目を重ねて引く"""
     from scipy import ndimage as nd
     from atelier.ai import rough_strokes
-    from atelier.dev.pro_flow import model_lines
+    from atelier.dev.pro_flow import line_paths
     rng = np.random.default_rng(5)
     unit = min(size)
     width = max(rough_strokes.MIN_WIDTH, unit * rough_strokes.WIDTH_SHARE)
     out = []
     for p, band in paths:
-        q = model_lines.resample((p + 0.5) / ZOOM - 0.5)
+        q = line_paths.resample((p + 0.5) / ZOOM - 0.5)
         if len(q) < max(8, 0.012 * unit):   # 小さい所は線画で描く
             continue
-        head = model_lines._headings(q)
+        head = line_paths.headings(q)
         side = np.stack([-head[:, 1], head[:, 0]], 1)
         sway = nd.gaussian_filter1d(rng.normal(0, 1, len(q)), 12, mode="nearest") * math.sqrt(12 * 2 * math.sqrt(math.pi)) * SWAY / 2
         q = q + side * sway[:, None]
