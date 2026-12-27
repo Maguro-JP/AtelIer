@@ -545,6 +545,7 @@ def _ground(before, drawn, target, where):
     ground = (ndimage.gaussian_filter(ground.astype(np.float32), 1.2) > .5) & (sel | old)
     lab, _n = ndimage.label((sel | old) & ~ground)       # 対象とつながらない小さい点は、新しい形ではない
     ground |= (sel | old) & ~np.isin(lab, np.unique(lab[core & (lab > 0)]))
+    ground &= ~_outline(b, ground, sel | old)
     outside = ~old & (~sel | ground) & ~goes_on
     lab, n = ndimage.label(ground | outside)     # 対象の外の地とつながっている所だけ（手のひらの影や、爪の光は地ではない）
     touch = np.unique(lab[outside & ndimage.binary_dilation(old, iterations=2)])
@@ -561,6 +562,26 @@ def _ground(before, drawn, target, where):
     far[cut] = False
     got[far] = np.asarray(before.convert("RGB"))[far]
     return Image.fromarray(got, "RGB")
+
+
+def _outline(b, ground, where):
+    """対象の形に沿った、暗い輪郭の線（色は対象とも地とも違うので、色の近さでは地と読んで落とす）。横から対象に突き当たる後ろの線は、対象に沿って短いので入れない"""
+    import numpy as np
+    from scipy import ndimage
+    light, kept = b.mean(2), where & ~ground
+    near = ground & ndimage.binary_dilation(kept, iterations=4)
+
+    def mean(of):
+        n = ndimage.gaussian_filter(of.astype(np.float32), 5)
+        return np.where(n > .02, ndimage.gaussian_filter(light * of, 5) / np.maximum(n, .02), 255.0)
+
+    line = near & (light < np.minimum(mean(kept), mean(~kept)) - 14)
+    lab, n = ndimage.label(line, np.ones((3, 3)))
+    out = np.zeros_like(line)
+    for k, box in enumerate(ndimage.find_objects(lab), 1):
+        if max(v.stop - v.start for v in box) >= 12:
+            out |= lab == k
+    return out
 
 
 def _nearer_line(a, old):

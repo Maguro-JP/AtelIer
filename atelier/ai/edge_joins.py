@@ -79,7 +79,7 @@ def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, 
     room は、模型に描かせてよい所（mask より広い）。fit(描いた絵, 描かせた所) は、(描けた形に合わせた直す所, 地を戻した絵) を返す（mend_target.fit）。
     渡したときは、囲みそのものは広げず、描かせる所だけを広げる（対象でない所を直す所に入れない）。
     それでも残れば、次の回は囲みを広げて描き直す。left が 0 にならなかった物は、呼ぶ側が絵に入れない"""
-    from PIL import ImageChops
+    from PIL import Image, ImageChops
     best, flat = None, mask.convert("L").point(lambda v: 255 if v > 127 else 0)
     size = before.size[0] * before.size[1]
     most = max(flat.histogram()[255] * SPREAD, size * WIDEST)
@@ -92,6 +92,7 @@ def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, 
             drawn = raw(draw(before, ring(may), 2 * turn))
             full = drawn if drawn.size == before.size else drawn.resize(before.size)
             where, drawn = fit(drawn, may)
+            drawn_fit = drawn
         # 対象の形で直すときは、対象でない物（後ろの柱、隣の服）を動かさずにつなぐ。描けた側を外の線へ寄せるだけで足りなければ、外の続きも動かす
         got = connect(before, drawn, where, recolor, still=still or fit is not None, model=full if fit is not None else None)
         seams = [(got["seam"], full if fit is not None else drawn)]
@@ -127,12 +128,24 @@ def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, 
             got = {**two, "area": area, "seam": seam, "left": len(left), "spots": left, "moved": max(got["moved"], two["moved"]),
                    "outside": ImageChops.subtract(area, flat).histogram()[255]}
         if fit is not None and not still:      # 地を元のままにするとどうしてもつながらない。描けた地も使って、外の続きと寄せ合う
-            got = connect(before, full, where, recolor)
-            if (got["left"] or 0) < best["left"]:
-                best = got
-            if not got["left"]:
-                return got
+            # 描けた地を使うのは、切れの残った所のまわりだけから始める（後ろの物を、要らない所まで動かさない）
+            for wide in (SPOT, 2 * SPOT, None):
+                near = may if wide is None else ImageChops.multiply(_around(best["spots"], wide, before.size), may)
+                got = connect(before, Image.composite(full, drawn_fit, near), ImageChops.lighter(where, near), recolor, model=full)
+                if (got["left"] or 0) < best["left"]:
+                    best = got
+                if not got["left"]:
+                    return got
     return best
+
+
+def _around(spots, wide, size):
+    """切れの所を中心にした、半径 wide の丸"""
+    from PIL import Image, ImageDraw
+    out = Image.new("L", size, 0)
+    for x, y in spots:
+        ImageDraw.Draw(out).ellipse([x - wide, y - wide, x + wide, y + wide], fill=255)
+    return out
 
 
 def _still_there(spots, mended):
