@@ -35,6 +35,15 @@ class Picking(unittest.TestCase):
         self.assertEqual(hm.broken(hand(FIST, ["thumb 0.79（0.8〜1.12）"], 1.1)), "")
         self.assertEqual(hm.broken(hand(FIST, ["読めない: 手らしさ 0.17"], -1.0)), "")
         self.assertEqual(hm.broken(hand(BLOB, UNCOUNTED, None)), "")
+        lump = {"cover": {}, "fingers": {"count": None, "rows": [], "reason": "曲げた指がある"}}
+        self.assertTrue(hm.broken(hand(lump, ["手の形が読めない（指がくっついたか、ぼやけている）"], 1.6)))
+        self.assertEqual(hm.broken(hand(lump, [], 0.6)), "")                 # 検品が何も言わない、握った手
+
+    def test_hand_read_in_two_ways_is_not_called_broken(self):
+        a, b, c = hand(BLOB, UNCOUNTED, -1.0), hand(BLOB, UNCOUNTED, -2.0, (50, 50, 160, 160)), hand(BLOB, UNCOUNTED, -1.0)
+        c.points = c.points + 90
+        self.assertFalse(hm.steady(a, [a, b]))
+        self.assertTrue(hm.steady(a, [a, c]))
 
     def test_redrawn_hand_must_be_sound_and_not_worse(self):
         was = hand(BLOB, UNCOUNTED, -1.0)
@@ -163,6 +172,8 @@ class Lowered(unittest.TestCase):
         _im, broken, points, _labels = self.setting()
         self.assertEqual(hm.unseen(points, [broken]), [])
         self.assertEqual(hm.unseen(points, []), ["left"])
+        self.assertEqual(hm.left([{"hand": 0, "why": "形が崩れている", "fixed": True}, {"hand": 1, "why": "手の形が読めない", "fixed": False}], ["left"]),
+                         ["1 番の手: 手の形が読めない", "左腕の先に、手と読める形が見つからない"])
 
 
 class Enlarging(unittest.TestCase):

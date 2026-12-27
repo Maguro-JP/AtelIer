@@ -160,6 +160,7 @@ def only_hand(drawn, big, grid, mine):
 # 直す手の選び方。正しい手を選ばないことを一番に置く。値は、学習に使っていない 98 手（目で見て答えを付けた）と印付きの手で決めた
 POOR = 1.2        # 見た目の点がこれより低く、指にも読めない所がある手は、崩れ
 SPREAD_POOR = 5.5 # 開いた手で、指が地の色に溶けている（下の値）なら、点がこれより低い所まで崩れとみる
+SHAPELESS_POOR = 2.5  # 検品が手の形を読めない手は、点がこれより低ければ崩れとみる
 MELTED = 0.7      # 指の画素のうち手の色の割合。これより低い指は、溶けたか、別の物に隠れている
 GONE = 0.35       # これより低い指は、ほとんど地の色
 SOUND = 3.0       # 描き直した手を使うのに要る見た目の点
@@ -187,10 +188,19 @@ def broken(hand: Hand) -> str:
     odd = melted or any("数えられない" in b or b.startswith("指が") for b in hand.bad)
     if hand.score < POOR and hand.bad and odd and not unread:
         return "形が崩れている"
+    # 検品が「手の形が読めない」と言う手は、握った手や物を持つ手の指摘（数えられない）とは別で、指がくっついた塊が多い
+    if hand.score < SHAPELESS_POOR and any(b.startswith("手の形が読めない") for b in hand.bad):
+        return "手の形が読めない"
     rows = sorted(fingers.get("rows") or [])
     if len(rows) >= 3 and rows[0] >= 3 and rows[2] >= 4 and melted >= 2 and min(colors) < GONE and hand.score < SPREAD_POOR:
         return "指が地の色に溶けている"
     return ""
+
+
+def steady(hand: Hand, hands: list[Hand]) -> bool:
+    """1 つの手を 1 通りに読めているか。離れて見た囲みと寄って見た囲みで別々に読まれた手は、関節も点も当てにならないので、崩れと決めない"""
+    import math
+    return not any(h is not hand and math.dist(h.points[9][:2], hand.points[9][:2]) < 0.3 * min(h.box[2] - h.box[0], hand.box[2] - hand.box[0]) for h in hands)
 
 
 def same(hands: list[Hand], box) -> Hand | None:
@@ -315,6 +325,12 @@ def unseen(points: dict, hands: list[Hand]) -> list[str]:
     return out
 
 
+def left(rows: list[dict], missing=()) -> list[str]:
+    """直せずに残った崩れ。人が見て決められるように、手の番号と理由で返す"""
+    side = {"left": "左", "right": "右"}
+    return [f"{r['hand']} 番の手: {r['why']}" for r in rows if r["why"] and not r["fixed"]] + [f"{side[v]}腕の先に、手と読める形が見つからない" for v in missing]
+
+
 # 1 つの手に試す順。良いと言えた所で止める。強さ・種の足し
 # 0.75 より上は、元の手の向きと大きさを離れて崩れやすかった
 TRIES = ((0.6, 0), (0.6, 1), (0.5, 2), (0.75, 3))
@@ -356,7 +372,7 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
     k, rows, began, hands = big.width / base.width, [], time.monotonic(), look(base)
     labels = points = None
     for number, hand in enumerate(hands):
-        why = broken(hand)
+        why = broken(hand) if steady(hand, hands) else ""
         row = {"hand": number, **hand.told(), "why": why, "tries": [], "fixed": False}
         rows.append(row)
         if not why:

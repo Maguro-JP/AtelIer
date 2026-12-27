@@ -95,7 +95,7 @@ def whole(kit, base, big, prompt, seed, out: Path) -> int:
     if marks["hands"]:
         marks["unseen"] = hand_mend.unseen(hand_mend.body_of(base), hand_mend.look(base))
     done.save(out / "mended.png")
-    marks.update(seconds=took.seconds, peak_gb=round(took.top, 2), left=[r["hand"] for r in marks["hands"] if r["why"] and not r["fixed"]])
+    marks.update(seconds=took.seconds, peak_gb=round(took.top, 2), left=hand_mend.left(marks["hands"], marks.get("unseen", ())))
     (out / "mend.json").write_text(json.dumps(marks, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
     print("MEND", json.dumps(marks, ensure_ascii=False, default=float), flush=True)
     return 0
