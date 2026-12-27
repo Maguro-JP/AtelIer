@@ -298,7 +298,7 @@ themeBtn.onclick = () => {
 themeApply();
 document.getElementById("settingsOpen").setAttribute("aria-expanded", "false");
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
-systemTheme.addEventListener?.("change", () => { if (themeNow() === "auto") themeApply(); });
+if (systemTheme.addEventListener) systemTheme.addEventListener("change", () => { if (themeNow() === "auto") themeApply(); });
 // ---- 進み具合の取り直し ----
 // 描いている間は詰めて取り直し、描いていない間は前の 3 秒に戻す（スマホの通信と PC の負荷を増やさない）。
 // 前は 3 秒ごとに今の絵の読み込みを始め直し、読み終わる前に次を始めると前の読み込みが打ち切られた（遅い Wi-Fi で、
