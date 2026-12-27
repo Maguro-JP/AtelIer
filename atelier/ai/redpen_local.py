@@ -72,3 +72,59 @@ def carry(picture, before, after, selection):
     out = p.copy()
     out[area] = np.where((back & old[area])[:, None], b[area], fixed)
     return Image.fromarray(out.astype(np.uint8), "RGB")
+
+
+SAME = 0.6   # carry_source: 直した塊の画素のうち、この割合以上が元の絵でも同じ物（1 画素のずれは許す）なら、元の絵にもある物とみる（私の推測）
+
+
+def carry_source(picture, before, after, selection):
+    """線の工程（清書まで）の赤ペンの直しを、色の付いた元の絵 picture に入れる。
+    線の絵の紙は白く、元の絵とは地の色が違うので、色どうしを比べる carry では、髪や影の暗い色を消した黒い点と読み違え、
+    紙の白を置いて傷を残した。ここでは、元の絵のすぐ外の色から見て、直す前と同じ向きに外れた塊だけを、元の絵にもある物とみる。
+    まわりへ続く物は、元の絵の髪や線なので触らない。置くのは、元の絵のすぐ外の色（直しが足した色があれば、その差も足す）。元の絵に無い物の直しでは picture そのものを返す"""
+    import numpy as np
+    from scipy import ndimage
+
+    if picture is None or selection is None or not before.size == after.size == selection.size:
+        return picture
+    if picture.size != before.size:
+        before, after, selection = (im.resize(picture.size, Image.Resampling.NEAREST) for im in (before, after, selection))
+    p, a, b = (np.asarray(im.convert("RGB"), np.int16) for im in (picture, before, after))
+    marked = np.asarray(selection.convert("L")) >= 128
+    change = moved(before, after) & marked
+    square = np.ones((3, 3), bool)
+    # 輪郭だけが線になった物は、中も同じ物として見る。すぐ外の色は、縁のにじみの外から取る
+    reach = ndimage.binary_dilation(ndimage.binary_fill_holes(change), structure=square, iterations=HALO)
+    if not change.any() or reach.all():
+        return picture
+
+    def outside(area, pic):
+        ys, xs = ndimage.distance_transform_edt(area, return_distances=False, return_indices=True)
+        return pic[ys, xs]
+
+    ground, paper = outside(reach, p), outside(change, b)
+    # 直しが置いた色の差は、直した所の外では、直した所のいちばん近い画素の物を使う（線は元の絵の物と 1 画素ほどずれる）
+    gone, kept = (np.clip(ground + outside(~change, pic - paper), 0, 255) for pic in (a, b))
+    like = reach & (np.abs(p - gone).sum(axis=2) < np.abs(p - kept).sum(axis=2))
+    # まわりへ続いている物は、元の絵の髪や影や線で、消した物ではない。端まで届くか、同じ色のまま外へ続くかで見る
+    lab, count = ndimage.label(like, structure=square)
+    wide = ndimage.binary_dilation(reach, structure=square, iterations=2)
+    edge, rim = (m & ~ndimage.binary_erosion(m, structure=square, border_value=1) for m in (reach, wide))
+    for k in range(1, count + 1):
+        blob = lab == k
+        alike = wide & (blob | (np.abs(p - np.median(p[blob], axis=0)).max(axis=2) <= FAR))
+        if (blob & edge).any() or (ndimage.binary_propagation(blob, structure=square, mask=alike) & rim).any():
+            like &= ~blob
+    near = ndimage.binary_dilation(like, structure=square)
+    lab, count = ndimage.label(ndimage.binary_fill_holes(change), structure=square)
+    area = np.zeros(change.shape, bool)
+    for k in range(1, count + 1):
+        blob = lab == k
+        if (near & change & blob).sum() >= SAME * (change & blob).sum():
+            area |= ndimage.binary_dilation(blob, structure=square, iterations=HALO)
+    area &= marked & (like | (np.abs(p - kept).max(axis=2) > FAR))
+    if not area.any():
+        return picture
+    out = p.copy()
+    out[area] = kept[area]
+    return Image.fromarray(out.astype(np.uint8), "RGB")
