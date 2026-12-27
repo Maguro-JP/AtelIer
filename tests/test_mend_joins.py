@@ -109,12 +109,38 @@ class Connect(unittest.TestCase):
         ImageDraw.Draw(blank).rectangle([190, 100, 410, 310], fill=(250, 246, 238))   # 囲みの中の線を消してしまった絵
 
         def draw(image, where, turn):
-            asked.append(np.asarray(where).astype(bool).sum())
+            asked.append(np.asarray(where).astype(bool))
             return Image.composite(blank if turn == 0 else room(), image, where)
         got = edge_joins.settle(im, mask, draw)
         self.assertGreater(len(asked), 1, "切れた直しを、そのまま採った")
-        self.assertLess(asked[1], asked[0] / 2)
+        ys = np.nonzero(asked[1].any(axis=1))[0]    # 切れた横線（200 行目）のまわりだけ。囲みの上と下は描き直さない
+        self.assertTrue(140 <= ys.min() and ys.max() <= 260 and asked[1].sum() < asked[0].sum() * 0.6, (ys.min(), ys.max()))
         self.assertEqual(len(got["spots"]) == 0, got["left"] == 0)
+
+
+    def test_a_slip_that_goes_on_outside_is_followed_to_its_end(self):
+        """囲みの外まで続く食い違い。外の線を曲げて寄せると縁の外で波打ったので、続きを先へたどって描き足し、どの線もまっすぐにする"""
+        right = Image.new("RGB", SIZE, "white")
+        d = ImageDraw.Draw(right)
+        for y in (150, 172, 200, 222, 250):
+            d.line([0, y, 600, y], fill="black", width=3)
+        a, broken = np.asarray(right), np.asarray(right).copy()
+        for x in range(300, 480):                       # 真ん中から右が 9 画素ずれ、右へ行くほど戻る
+            broken[:, x] = np.roll(a[:, x], round(9 * min(1, (480 - x) / 90)), axis=0)
+        mask, asked = ring((250, 130, 350, 270)), []
+
+        def draw(image, where, turn):
+            asked.append(where)
+            return Image.composite(right, image, where)
+        got = edge_joins.settle(Image.fromarray(broken), mask, draw)
+        self.assertEqual(got["left"], 0)
+        self.assertGreater(len(asked), 1)
+        out = np.asarray(got["image"].convert("L"), float)
+        for y in (150, 172, 200, 222, 250):
+            band = 255 - out[y - 9:y + 10, 200:560]
+            at = (band * np.arange(-9, 10)[:, None]).sum(axis=0) / np.maximum(band.sum(axis=0), 1)
+            self.assertLess(np.abs(np.diff(at[::8])).max(), 2.5, y)     # 折れない
+        self.assertTrue((out[:, :200] == np.asarray(right.convert("L"))[:, :200]).all())
 
 
 class LineSteps(unittest.TestCase):

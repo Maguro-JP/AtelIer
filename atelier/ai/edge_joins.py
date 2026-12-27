@@ -10,6 +10,8 @@
    終わりまで動かす（_straight）
 4. 縁の内と外が同じ面なのに色が違う所は、中の色を縁から奥へなだらかに合わせる（_even）
 5. つないだあとに mend_joins で測り、残った切れの数を返す。呼ぶ側は、残っていれば絵に入れない
+6. 曲げてつなぐのは小さい食い違いだけ。大きく曲げると、まっすぐな柱や服の線が波打つ。大きい食い違いは、線の続きを囲みの外へたどり、
+   その線のまわりを模型に描き足させる（settle、onward）
 
 外で変わるのは、つながる線のまわりだけ。ほかの画素は元の画素のまま返す。切り出して貼り戻すことはしない。
 """
@@ -25,12 +27,18 @@ LEAST = 14.0      # 線・境目とみる、両脇 1.5 画素の色の差の下�
 REACH = 22        # 縁の上で読む、線の動きの上限
 TURN = 3.0        # 縁に沿って動きを 1 画素変えるときの、色の差に直した重さ
 LEAN = 0.3        # 動き 1 画素ごとの重さ。平行な線が並ぶ所で、隣の線まで動かさない
-BEND = 0.7        # 1 画素進むごとに、線を横へこれより大きく動かしたら、つながっても折れて見えるので、残った崩れに数える
+BEND = 0.4        # 1 画素進むごとに、線を横へこれより大きく動かしたら、つながっても折れて見えるので、残った崩れに数える
+MOST = 4.5        # 縁の線を、曲げてつなぐ量の上限（画素）。これより大きい食い違いは、線の続きを描き足す
 ROUGH = 60.0      # 切れ 1 か所を、縁の小さい食い違いいくつ分とみるか
 PASSES = 3        # 外を動かしたあと、残ったずれをもう一度読む回数
-FADE = 5.0        # 外の続きを動かす長さ。動きの何倍か（短いと、縁の外で線が折れ曲がる）
+FADE = 6.0        # 外の続きを動かす長さ。動きの何倍か（短いと、縁の外で線が折れ曲がる）
+CALM = 200.0      # 縁に沿った動きの曲がりを嫌う重さ
 SAME = 1.2        # これより小さい食い違いは、つながっているとみる
 WIDER = 14        # つながらなかった回のあと、囲みを広げる幅
+ONWARD = 8        # 1 回の描き直しのあと、外の線の続きを先へたどって描き足す回数（私の推測）
+SPREAD = 3        # 囲みの外へ描き足してよい広さ。囲みの何倍か（絵の全体へ広げない）
+WIDEST = 0.15     # 同じく、絵の広さのこの割合までは描き足してよい（小さく囲んだ所の線が長く続くとき）
+SLIT = 12         # 描き足す帯と直した所のあいだの、これの 2 倍より細いすき間は一緒に描く
 SPOT = 26         # 残った切れを描き足す丸の半径
 CORE = 4          # 線を動かすとき、線からこの幅までは同じだけ動かす
 STRAIGHT = 2.5    # まっすぐな線とみる、両端を結ぶ線からの外れの上限
@@ -64,37 +72,99 @@ def raw(drawn):
 def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, still: bool = False) -> dict:
     """描いてつなぎ、つながらなければ手を替えて描き直す。返すのは connect と同じ形で、一番残りの少ない物。
     draw(絵, 囲み, 回) は、その囲みの中を描いた絵を返す。回が替われば、種を替えて描く。
-    1 回ごとに、(1) 囲みを描いてつなぐ (2) 残った切れのまわりだけを描き足して線をつなぐ。それでも残れば、次の回は囲みを広げて描き直す。
-    left が 0 にならなかった物は、呼ぶ側が絵に入れない"""
-    from PIL import Image, ImageChops, ImageDraw
-    from atelier.ai import mend_joins
-    best = None
+    1 回ごとに、(1) 囲みを描いてつなぐ (2) 残った切れから、囲みの外の線の続きを少しずつ先へたどり、その線のまわりだけを描き足す（onward）。
+    食い違いが囲みの外まで続いているとき、同じ縁で何回つないでも、つながる相手の線のほうがずれている。続きの正しい所まで描き足せば止まる。
+    それでも残れば、次の回は囲みを広げて描き直す。left が 0 にならなかった物は、呼ぶ側が絵に入れない"""
+    from PIL import Image, ImageChops
+    best, flat = None, mask.convert("L").point(lambda v: 255 if v > 127 else 0)
+    size = before.size[0] * before.size[1]
+    most = max(flat.histogram()[255] * SPREAD, size * WIDEST)
     for turn in range(turns):
         where = mask if not turn or still else grown(mask, WIDER * turn)
         got = connect(before, raw(draw(before, where if still else ring(where), 2 * turn)), where, recolor, still=still)
-        if best is None or (got["left"] or 0) < best["left"]:
-            best = got
-        if not got["left"]:
-            return got
-        if say:
-            say(f"外の線とつながらない所が {got['left']} か所あるので、そこを描き足しています")
-        spots = Image.new("L", before.size, 0)
-        pen = ImageDraw.Draw(spots)
-        for x, y in got["spots"]:
-            pen.ellipse([x - SPOT, y - SPOT, x + SPOT, y + SPOT], fill=255)
-        if still:
-            spots = ImageChops.multiply(spots, mask.convert("L").point(lambda v: 255 if v > 127 else 0))
-        two = connect(got["image"], raw(draw(got["image"], spots if still else ring(spots), 2 * turn + 1)), spots, still=still)
-        # 元の絵と比べて、初めの縁に切れが残っていないかを、もう一度測る
-        now = mend_joins.measure(before, two["image"], got["seam"], drawn=two["image"])
-        left = two["left"] + len(now["cuts"]) + len(now["steps"]) + len(now["old"])
-        if left < best["left"]:
+        for step in range(ONWARD + 1):
+            if best is None or (got["left"] or 0) < best["left"]:
+                best = got
+            if not got["left"]:
+                return got
+            if step == ONWARD:
+                break
+            spots = onward(got["image"], got["seam"], got["spots"], step)
+            if still:
+                spots = ImageChops.multiply(spots, flat)
+            # 絵の全体へは広げない
+            if not spots.getbbox() or ImageChops.subtract(ImageChops.lighter(got["seam"], spots), flat).histogram()[255] > most:
+                break
+            if say:
+                say(f"外の線とつながらない所が {got['left']} か所あるので、線の続きをたどって描き足しています")
+            two = connect(got["image"], raw(draw(got["image"], spots if still else ring(spots), 2 * turn + 1)), spots, still=still)
+            seam = ImageChops.lighter(got["seam"], two["seam"])
             area = ImageChops.lighter(got["area"], two["area"])
-            best = {**two, "area": area, "seam": ImageChops.lighter(got["seam"], two["seam"]), "left": left,
-                    "outside": ImageChops.subtract(area, got["seam"]).histogram()[255]}
-        if not left:
-            return best
+            # 描き足した所の縁に触れていない前の切れは、まだ残っている
+            left = _still_there(got["spots"], spots) + two["spots"]
+            left += [p for p in _torn(before, two["image"], seam) if all(math.hypot(p[0] - q[0], p[1] - q[1]) > 8 for q in left)]
+            got = {**two, "area": area, "seam": seam, "left": len(left), "spots": left, "moved": max(got["moved"], two["moved"]),
+                   "outside": ImageChops.subtract(area, flat).histogram()[255]}
     return best
+
+
+def _still_there(spots, mended):
+    """描き足した囲みに入らなかった切れ"""
+    w, h = mended.size
+    return [p for p in spots if not mended.getpixel((min(max(int(p[0]), 0), w - 1), min(max(int(p[1]), 0), h - 1)))]
+
+
+def _torn(before, image, seam):
+    """できあがった絵だけを見て、直した所の縁の全部に残った切れと段 [(x, y)]。直す前の絵に同じ形であった物は除く"""
+    from atelier.ai import mend_joins
+    r = mend_joins.measure(before, image, seam)
+    return [((x0 + x1) // 2, (y0 + y1) // 2) for x0, y0, x1, y1 in r["cuts"] + r["steps"]]
+
+
+def onward(image, seam, spots, step: int = 0):
+    """残った切れ spots のそれぞれから、外の線の続きを先へたどった、描き足す囲み（L）。回を重ねるほど先まで、幅も広くたどる"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from atelier.ai import mend_joins
+    out = Image.new("L", image.size, 0)
+    if not spots:
+        return out
+    pen, far, wide = ImageDraw.Draw(out), 36 + 18 * step, SPOT - 6 + 4 * step
+    inside = np.asarray(seam) > 127
+    box = (int(max(0, min(p[0] for p in spots) - far - 30)), int(max(0, min(p[1] for p in spots) - far - 30)),
+           int(min(image.size[0], max(p[0] for p in spots) + far + 30)), int(min(image.size[1], max(p[1] for p in spots) + far + 30)))
+    look = mend_joins._Look(np.asarray(image.crop(box).convert("RGB"), np.float32))
+    depth = _depth(inside[box[1]:box[3], box[0]:box[2]])
+    h, w = depth.shape
+    for x, y in spots:
+        pen.ellipse([x - SPOT, y - SPOT, x + SPOT, y + SPOT], fill=255)
+        x, y = x - box[0], y - box[1]
+        # 切れのまわりで、縁のすぐ外にある一番強い線を外へたどる
+        x0, y0 = int(max(1, x - 14)), int(max(1, y - 14))
+        near = np.s_[y0:int(min(h - 1, y + 15)), x0:int(min(w - 1, x + 15))]
+        slope = np.where((depth[near] < -2) & (depth[near] > -9), look.slope[near], 0)
+        if not slope.size or slope.max() < mend_joins.EDGE:
+            continue
+        j, i = np.unravel_index(int(slope.argmax()), slope.shape)
+        u, v = i + x0, j + y0
+        dx, dy = look.way[v, u]
+        ahead = [depth[min(max(int(v + dy * k), 0), h - 1), min(max(int(u + dx * k), 0), w - 1)] for k in (6, -6)]
+        if ahead[0] > ahead[1]:
+            dx, dy = -dx, -dy
+        path, _end = look.follow(float(u), float(v), float(dx), float(dy), far)
+        for a, b in path[::4] + path[-1:]:
+            a, b = a + box[0], b + box[1]
+            pen.ellipse([a - wide, b - wide, a + wide, b + wide], fill=255)
+    # たどった帯と直した所のあいだの細いすき間も描く。残すと、直す前の線の切れ端が両側から挟まれて、縁が増えるだけになる
+    new = np.asarray(out) > 127
+    ys, xs = np.nonzero(new)
+    y0, x0, y1, x1 = max(0, ys.min() - SLIT), max(0, xs.min() - SLIT), ys.max() + SLIT + 1, xs.max() + SLIT + 1
+    part, done = new[y0:y1, x0:x1], inside[y0:y1, x0:x1]
+    from scipy import ndimage
+    near = np.pad(ndimage.distance_transform_edt(~(part | done)) <= SLIT, 1)
+    closed = ndimage.distance_transform_edt(near)[1:-1, 1:-1] > SLIT
+    new[y0:y1, x0:x1] |= closed & ~done
+    return Image.fromarray((new * 255).astype(np.uint8), "L")
 
 
 def cut(before, drawn, mask, width: int = RING):
@@ -265,6 +335,8 @@ def _even(out, before, solid, depth, recolor):
     奥まで同じ差を足す（縁の近くだけを合わせると、真ん中に色の染みが残った）。色を変える指示（recolor）のときは、縁の近くだけを続ける"""
     import numpy as np
     from scipy import ndimage
+    if float((before.max(axis=2) - before.min(axis=2)).mean()) < 1.0 and float((np.abs(before - np.median(before)).max(axis=2) < 6).mean()) > 0.6:
+        return out   # 紙と線だけの絵には、合わせる面の色が無い。合わせると、紙に灰色の染みが付いた
     soft = ndimage.gaussian_filter(depth, 2.0)
     gy, gx = np.gradient(soft)
     size = np.hypot(gx, gy) + 1e-6
@@ -358,12 +430,16 @@ def _slide(a, d, rim, at):
     if ring:
         path = np.concatenate([path[n:n + n // 2], path[n // 2:n]])
     path = ndimage.gaussian_filter1d(path, 2.0, mode="wrap" if ring else "nearest")
+    edge = np.abs(was - np.roll(was, 1, axis=1)).max(axis=2).max(axis=0)
+    path = _calm(path, ndimage.maximum_filter1d(edge, 5, mode="wrap" if ring else "nearest"), ring)
     i = (k0 + np.rint(path).astype(int)) % n if ring else np.clip(k0 + np.rint(path).astype(int), 0, n - 1)
     return path, np.minimum(np.abs(was - now[:, i]).max(axis=2), 100).mean(axis=0)
 
 
 def _spread(shape, where, points, moves):
-    """縁の点ごとの読み取り先のずれを、離れるほど弱めて広げた場 (x, y)。広げる幅は where の中に収める"""
+    """縁の点ごとの読み取り先のずれを、離れるほど弱めて広げた場 (x, y)。広げる幅は where の中に収める。
+    一番近い縁の点の量をそのまま使うと、隣り合う点の受け持ちの境で量が飛び、つないだ線の縁がざらつき、折れて波打った。
+    どの場所でも縁の全部の点を、近いほど強く混ぜる（離れの 3 乗に反比例）ので、量はなめらかに変わる"""
     import numpy as np
     from scipy import ndimage
     field = np.zeros((*shape, 2), np.float32)
@@ -373,19 +449,49 @@ def _spread(shape, where, points, moves):
     points, moves = np.concatenate(points), np.concatenate(moves).astype(np.float32)
     if wide.max() < 0.3:
         return field
-    iy, ix = (np.clip(np.rint(points[:, k]).astype(int), 0, shape[k] - 1) for k in (0, 1))
-    free, owner = np.ones(shape, bool), np.zeros(shape, np.int32)
-    free[iy, ix], owner[iy, ix] = False, np.arange(len(iy))
-    far, (jy, jx) = ndimage.distance_transform_edt(free, return_indices=True)
-    near = owner[jy, jx]
-    reach = np.maximum(24, FADE * wide)[near]
+    # 4 画素おきに計算して、あいだはなめらかに埋める
+    gy, gx = (np.arange(0, n + 4, 4, np.float32) for n in shape)
+    spots = np.stack(np.meshgrid(gy, gx, indexing="ij"), axis=2).reshape(-1, 2)
+    values = np.concatenate([moves, np.maximum(24, FADE * wide)[:, None], np.zeros((len(moves), 1), np.float32)], axis=1).astype(np.float32)
+    coarse = np.zeros((len(spots), 4), np.float32)
+    for k in range(0, len(spots), 4096):
+        d2 = ((spots[k:k + 4096, None] - points[None].astype(np.float32)) ** 2).sum(axis=2)
+        w = (d2 + 4) ** -1.5
+        coarse[k:k + 4096] = w @ values / w.sum(axis=1, keepdims=True)
+        coarse[k:k + 4096, 3] = np.sqrt(d2.min(axis=1))
+    coarse = coarse.reshape(len(gy), len(gx), 4)
+    at = np.mgrid[:shape[0], :shape[1]].astype(np.float32) / 4
+    dx, dy, reach = (ndimage.map_coordinates(coarse[..., c], at, order=1, mode="nearest") for c in range(3))
+    free = np.ones(shape, bool)
+    free[tuple(np.clip(np.rint(points[:, k]).astype(int), 0, shape[k] - 1) for k in (0, 1))] = False
+    far = ndimage.distance_transform_edt(free).astype(np.float32)
     if where.any():   # 狭い囲みの中では、真ん中までで弱めきる
         reach = np.minimum(reach, max(8.0, float(far[where].max())))
     k = np.clip(1 - far / reach, 0, 1)
-    field = moves[near] * (k * k * (3 - 2 * k))[..., None].astype(np.float32)
-    for c in (0, 1):
-        field[..., c] = ndimage.gaussian_filter(field[..., c], 1.5)
+    fade = k * k * (3 - 2 * k)
+    for c, v in enumerate((dx, dy)):
+        field[..., c] = ndimage.gaussian_filter(v * fade, 1.0)
     return field
+
+
+def _calm(path, weight, ring):
+    """縁に沿った動きを、線のある所の値を通る一番曲がりの少ない並びにする。線の無い地では値に根拠が無いので、両側の線から続ける。
+    点ごとの読みの揺れをそのまま使うと、縁のすぐ外を縁に沿って走る線が波打った"""
+    import numpy as np
+    from scipy.sparse import diags, lil_matrix
+    from scipy.sparse.linalg import spsolve
+    n = len(path)
+    if n < 12 or weight.max() <= 0:
+        return path
+    bow = diags([1.0, -2.0, 1.0], [-1, 0, 1], shape=(n, n)).tolil() if not ring else lil_matrix((n, n))
+    if ring:
+        for i in range(n):
+            bow[i, (i - 1) % n], bow[i, i], bow[i, (i + 1) % n] = 1.0, -2.0, 1.0
+    else:
+        bow[0, :], bow[n - 1, :] = 0, 0
+    bow = bow.tocsr()
+    w = np.minimum(weight / 12.0, 1.0) ** 2 + 1e-4
+    return spsolve((diags(w) + CALM * bow.T @ bow).tocsc(), w * path).astype(np.float32)
 
 
 def _fields(shape, solid, rims, slides, shares):
@@ -527,8 +633,9 @@ def _straight(look, depth, rims, slides, box, size, room):
     return out, bool(cut) and room < FAR
 
 
-def _bends(image, solid, inner, outer) -> list:
-    """つなぐために線を急に動かした所 [(x, y)]。中と外の動きは縁で食い違ってよいので、別々に見る。線の向きに進むあいだの、線をまたぐ向きの動きの変わり方で見る"""
+def _bends(image, solid, inner, outer, rigid=None) -> list:
+    """つなぐために線を急に動かした所と、線を大きく曲げた所 [(x, y)]。まっすぐな柱や床の線は、なだらかでも大きく寄せると曲がって見えるので、
+    動かす量が MOST を超えたら描き足しに回す。rigid は、線の終わりまで同じだけ動かした所（曲がらない）。中と外の動きは縁で食い違ってよいので、別々に見る。線の向きに進むあいだの、線をまたぐ向きの動きの変わり方で見る"""
     import numpy as np
     from scipy import ndimage
     g = ndimage.gaussian_filter(np.asarray(image.convert("L"), np.float32), 1.0)
@@ -540,8 +647,12 @@ def _bends(image, solid, inner, outer) -> list:
         for c, n in ((0, nx), (1, ny)):
             fy, fx = np.gradient(ndimage.gaussian_filter(field[..., c], 1.0))
             slope += side * n * (fx * -ny + fy * nx)
-    hit, count = ndimage.label(ndimage.binary_dilation((np.abs(slope) > BEND) & (size > 6)))
-    return [(int(x), int(y)) for k, (y, x) in enumerate(ndimage.center_of_mass(hit > 0, hit, range(1, count + 1)), 1) if (hit == k).sum() >= 24]
+    far = np.where(solid, *(np.abs(f[..., 0] * nx + f[..., 1] * ny) for f in (inner, outer)))
+    far = (far > MOST) & ndimage.binary_dilation(solid, iterations=3) & ~ndimage.binary_erosion(solid, iterations=3)
+    if rigid is not None:
+        far &= ~(rigid & ~solid)
+    hit, count = ndimage.label(ndimage.binary_dilation(((np.abs(slope) > BEND) | far) & (size > 6)))
+    return [(int(x), int(y)) for k, (y, x) in enumerate(ndimage.center_of_mass(hit > 0, hit, range(1, count + 1)), 1) if (hit == k).sum() >= 12]
 
 
 def connect(before, drawn, mask, recolor: bool = False, room: int = AROUND, still: bool = False, whole: bool = False) -> dict:
@@ -624,6 +735,7 @@ def connect(before, drawn, mask, recolor: bool = False, room: int = AROUND, stil
         if short:
             return connect(before, drawn, mask, recolor, FAR, still, whole)
         outer, inner = _fields(m.shape, solid, rims, slides, shares)
+        rigid = None
         if moves:
             whole, on = -_shift(m.shape, moves), np.zeros(m.shape, np.float32)
             for path, dx, dy, _none in moves:
@@ -636,6 +748,7 @@ def connect(before, drawn, mask, recolor: bool = False, room: int = AROUND, stil
                     wide = CORE + max(10.0, 2.0 * math.hypot(dx, dy))
                     on = np.maximum(on, np.clip(2 - ndimage.distance_transform_edt(line) / wide, 0, 1).astype(np.float32))
             outer = outer * (1 - on[..., None]) + whole
+            rigid = on > 0.9
         drawn_as = d
         for again in range(PASSES):
             near = (np.abs(outer).max(axis=2) > 0.05) & ~solid
@@ -643,7 +756,7 @@ def connect(before, drawn, mask, recolor: bool = False, room: int = AROUND, stil
             d = read(drawn_as, given + inner) if drift is not None or np.abs(inner).max() > 0.05 else drawn_as
             image = painted(solid, around)
             tries.append((told(image, solid, Image.fromarray(np.clip(np.round(d), 0, 255).astype(np.uint8), "RGB"),
-                               (inner, outer)), image, solid, moved))
+                               (inner, outer, rigid)), image, solid, moved))
             if tries[-1][0][:2] == (0, 0.0) or again == PASSES - 1:
                 break
             # 残ったずれだけを読み、動かした量に重ねる（絵を 2 度読み直すと線がぼける）
