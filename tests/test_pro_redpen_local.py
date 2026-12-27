@@ -56,8 +56,8 @@ class Dusty(Rec):
 
 
 class RedPenStaysTest(unittest.TestCase):
-    def draw(self, stage, prompt, redo=False, dot=None, painter=Dusty):
-        """dot は、赤ペンで直す前の絵に置く黒い汚れの四角（元の絵には無い物）。
+    def draw(self, stage, prompt, redo=False, dot=None, painter=Dusty, kind="ゴミ", spoil=None):
+        """kind は直す崩れ。spoil は、赤ペンで直す前の絵を崩す関数。dot は、赤ペンで直す前の絵に置く黒い汚れの四角（元の絵には無い物）。
         stage を描いたあとで止め、赤ペンでゴミを囲んで再開する。返すのは (赤ペンのあとに窓へ届いた絵, 直す前と直した絵, 結果)"""
         at, initial, repair_, redone = phases.NAMES.index(stage), phase_plan.Plan.initial.__func__, redpen_local.repair, []
         shown, pair = [], []
@@ -65,14 +65,16 @@ class RedPenStaysTest(unittest.TestCase):
         def with_ask(cls, *a, **kw):
             plan = initial(cls, *a, **kw)
             k = next(k for k, s in enumerate(plan.steps) if s["phase"] == at and s["kind"] == "draw") + 1
-            plan.steps.insert(k, phase_plan.step("ask", at, "ゴミ", flaws=["ゴミが 1 個"], why="試験"))
+            plan.steps.insert(k, phase_plan.step("ask", at, kind, flaws=[f"{kind}がある"], why="試験"))
             return plan
 
         def fix(cur, *a, **kw):
             if dot:
                 ImageDraw.Draw(cur).rectangle((dot[0], dot[1], dot[2] - 1, dot[3] - 1), fill=20 if cur.mode == "L" else (20, 20, 20))
+            if spoil:
+                spoil(cur, kw["reference"])
             out, name = repair_(cur, *a, **kw)
-            self.assertEqual(name, "ゴミ")
+            self.assertEqual(name, kind)
             pair.append((cur, out))
             return out, name
 
@@ -150,6 +152,20 @@ class RedPenStaysTest(unittest.TestCase):
         changed[10:30, 22:42] = False
         self.assertFalse(changed.any())
 
+    def test_a_paint_fix_leaves_the_lines_as_lines(self):
+        """塗った絵で消したゴミは、清書に同じ点があるときだけ紙の白で消す。通っている線に肌の色を置かない"""
+        after = Image.new("RGB", (60, 40), (240, 200, 185))
+        before = after.copy()
+        before.paste((0, 0, 0), (30, 18, 34, 22))
+        pen = Image.new("L", (60, 40))
+        pen.paste(255, (22, 10, 42, 30))
+        stroke = Image.new("RGB", (60, 40), "white")
+        stroke.paste((20, 20, 20), (0, 19, 60, 21))
+        self.assertIs(redpen_local.carry_source(stroke, before, after, pen), stroke)
+        speck = Image.new("RGB", (60, 40), "white")
+        speck.paste((20, 20, 20), (30, 18, 34, 22))
+        self.assertEqual(redpen_local.carry_source(speck, before, after, pen).getcolors(), [(2400, (255, 255, 255))])
+
     def test_the_fix_is_carried_into_the_source_with_its_own_light(self):
         """元の絵は右ほど暗い。直した所には元の絵の明るさの流れを足し、直す前の黒は残さず、囲みの外は変えない"""
         x = np.linspace(230, 130, 60)
@@ -178,6 +194,33 @@ class RedPenStaysTest(unittest.TestCase):
         before = after.copy()
         before.paste("white", (10, 10, 16, 16))
         self.assertIs(redpen_local.carry(source, before, after, Image.new("L", (40, 40), 255)), source)
+
+    def test_a_half_filled_gap_leaves_no_scrap_in_the_end(self):
+        """細かい模様の上の塗り残しは、道具が一部しか埋められない。残った白と線の黒を元の絵や清書へ写すと、最後の絵に欠片が残る"""
+        class Pattern(Rec):
+            def paint(self, *a, **kw):
+                out = super().paint(*a, **kw).convert("RGB")
+                draw = ImageDraw.Draw(out)
+                draw.rectangle((20, 20, 107, 171), fill=(200, 60, 70), outline=(30, 20, 30), width=2)
+                for k in range(24, 104, 8):
+                    draw.line((k, 24, k + 4, 168), fill=(245, 215, 205), width=3)
+                    draw.line((k + 4, 24, k + 1, 168), fill=(60, 40, 70), width=1)
+                return out
+
+        source = []
+
+        def spoil(cur, reference):
+            source.append(np.asarray(reference.convert("RGB"), int))
+            draw = ImageDraw.Draw(cur)
+            for y in (50, 90, 130):
+                draw.ellipse((50, y, 74, y + 24), fill="white")
+                for k in range(54, 74, 6):
+                    draw.line((k, y + 5, k + 3, y + 19), fill=(20, 20, 20), width=2)
+
+        with patch(f"{__name__}.PEN", (40, 40, 84, 164)):
+            _shown, _pair, got = self.draw("下塗り", "red apple", painter=Pattern, kind="塗り残し", spoil=spoil)
+        far = np.abs(np.asarray(got["image"].convert("RGB"), int) - source[0]).max(axis=2) > 40
+        self.assertLess(int(far.sum()), 20)   # 元の絵へ写していた版では 634 画素。7 画素は、道具が埋めた色のまま残る縁
 
 
 if __name__ == "__main__":
