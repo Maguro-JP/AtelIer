@@ -35,6 +35,9 @@ WHITE_MOST = 0.05     # 明暗の白い膜の濃さの上限。これを超え�
                       # 決めると、元から明るい灯りの色が膜 1 枚で 3 割抜けて白くなった
 LIGHT_SOFT = 6.0      # ハイライトの縁のなだらかさの上限（明るさ 0〜255。白い膜で上げた分より緩くはしない）
 SHADE_LEAST = 64      # 影の斜線を引く絵の短い辺の下限（画素。これより小さい絵には、斜線 1 本の長さも入らない）
+SHARP = 2             # 線の工程の絵を描く紙の倍率。元の大きさの紙では、1 画素前後の線の縁がぎざぎざに見えた
+READ_LEAST = 64       # 網で線を読む絵の短い辺の下限（画素）
+CLOTH = (2, 4, 5, 6, 7, 17)   # 影の斜線を引く、部位分けの服の番号（ink_shadow.plan と同じ）
 W8 = np.array([0.299, 0.587, 0.114], np.float32)
 
 
@@ -44,32 +47,34 @@ class Stage:
     layer: str                # レイヤーの名前
     medium: str               # 画材
     image: Image.Image        # この工程が描いたレイヤー（RGBA。描いていない所は透明）
-    seen: Image.Image         # この工程まで描いたときの見え方（RGB）
+    seen: Image.Image         # この工程まで描いたときの見え方（RGB）。線の工程は、拡大しても縁がなめらかなように SHARP 倍の大きさ
     strokes: list = field(default_factory=list)   # 線の工程と細部のストローク（描く順）
     seconds: float = 0.0
 
 
-def build(picture, *, points=None, labels=None, person=None, boxes=(), scene=None, stop=lambda: None, say=lambda _name: None) -> list:
+def build(picture, *, points=None, labels=None, person=None, boxes=(), scene=None, stop=lambda: None, say=lambda _name: None,
+          lacking=None) -> list:
     """完成した絵 picture から、全工程の Stage を描く順に返す。points（体の 17 点）・labels（部位分け）・boxes（手・足・顔の囲み）は
     先に測った物があれば渡す（read_parts）。person は人物の絵か（None なら、体の点があるか、顔の目が読めるかで決める）。
-    say には作り始める工程の名前を渡す"""
+    say には作り始める工程の名前を渡す。lacking（表）には、網が無いために欠けた物の言葉を足す"""
     from atelier.ai import plus_pipeline, pro_design
+    from atelier.paint import pro_layers
     base = picture.convert("RGB")
     if person is None:
         person = bool(points) or plus_pipeline.figure_seen(base)
     out: list[Stage] = []
     drawn: dict = {}
-    lines = _lines(base, points or {}, labels, person, not person if scene is None else scene, boxes, stop)
+    lines = _lines(base, points or {}, labels, person, not person if scene is None else scene, boxes, stop, lacking)
     for phase in pro_design.LINES:
         stop()
         say(phase.name)
         t = time.perf_counter()
-        image, strokes = next(lines)
-        drawn[phase.layer] = image
-        out.append(Stage(phase.name, phase.layer, phase.medium, image, _seen_lines(drawn, phase.layer, base.size), strokes,
-                         time.perf_counter() - t))
-    clean = np.asarray(drawn["清書"])[..., 3] >= 128   # 線の芯
-    colors = _colors(base, clean, boxes, person, labels, out[-1].seen, stop)
+        strokes, mono = next(lines)
+        drawn[phase.layer] = pro_layers.line_layer(_render(strokes, base.size), mono=mono)
+        out.append(Stage(phase.name, phase.layer, phase.medium, _shrunk(drawn[phase.layer], base.size),
+                         _seen_lines(drawn, phase.layer), strokes, time.perf_counter() - t))
+    clean = np.asarray(out[-1].image)[..., 3] >= 128   # 線の芯
+    colors = _colors(base, clean, boxes, person, labels, _shrunk(out[-1].seen, base.size), stop)
     for phase in pro_design.COLORS:
         stop()
         say(phase.name)
@@ -81,16 +86,23 @@ def build(picture, *, points=None, labels=None, person=None, boxes=(), scene=Non
 
 # ---- 線の工程 ----
 def _render(strokes, size):
+    """元の絵の画素で持つストロークを、SHARP 倍の紙に引いた絵"""
+    from atelier.dev.pro_flow import read_lines
     from atelier.paint.stroke_render import render
-    return render(strokes, size) if strokes else Image.new("RGB", size, "white")
+    big = size[0] * SHARP, size[1] * SHARP
+    return render([read_lines.scaled(s, SHARP) for s in strokes], big) if strokes else Image.new("RGB", big, "white")
 
 
-def _lines(base, points, labels, person, scene, boxes, stop):
-    """線の工程の (レイヤー, ストローク) を順に。どれも Pro の線の部品で、元の絵だけから線を起こす"""
-    from atelier.ai import atari_strokes, border_lines, ink_order, ink_shadow, rough_strokes, scene_strokes
+def _shrunk(image, size):
+    return image.resize(size, Image.Resampling.BOX)
+
+
+def _lines(base, points, labels, person, scene, boxes, stop, lacking):
+    """線の工程の (ストローク, 鉛筆か) を順に。描き込みラフ・線画・清書は、1 回だけ読んだ同じ線（read_lines）を引く。
+    線を読む網が無いときは、元の大きさのまま計算で読む（_traced）"""
+    from atelier.ai import atari_strokes, ink_order, rough_strokes, scene_strokes
     from atelier.ai.phases import ROUGH_DETAIL_ONLY
-    from atelier.dev.pro_flow import fine_lines
-    from atelier.paint import pro_layers
+    from atelier.dev.pro_flow import pencil_tone, read_lines
     from atelier.person import body_frame
     size = base.size
 
@@ -101,40 +113,71 @@ def _lines(base, points, labels, person, scene, boxes, stop):
     if not composition:   # 輪郭の読めない絵は、色の塊の境目から起こす
         paths, _masses, ground = scene_strokes.composition(base)
         composition = scene_strokes.pencil(base, paths, ground)
-    yield pro_layers.line_layer(_render(composition, size), mono=True), composition
+    yield composition, True
 
     stop()
     atari = []
     if _body(points) or not person:   # 体の点の無い人物には引かない（点を見当で置くと、頭の丸が壁に、手足の線が体の外に出た）
         atari, _record = atari_strokes.strokes(base, body_frame.measure(base, points), labels=labels, person=_body(points))
-    yield pro_layers.line_layer(_render(atari, size)), atari
+    yield atari, False
 
     stop()
-    yield pro_layers.line_layer(_render(detail, size), mono=True), detail
+    read = read_lines.read(base, points, person, stop, labels) if min(size) >= READ_LEAST else None
+    if read is None and lacking is not None:
+        lacking.append("拡大して読んだ細かい線")
+    if read is not None:
+        detail = read.rough
+    tones = pencil_tone.strokes(base, [p for p, _b in read.whole], read_lines.ZOOM) if read is not None else pencil_tone.strokes(base, [], 1)
+    detail = [x for x in detail if x.get("what") != "調子"] + tones
+    yield detail, True
 
     stop()
+    if read is not None:
+        paths = [(p, None) for p, _b in read.whole]
+        zoom, pen, ink = read_lines.ZOOM, read.pen, read.clean
+    else:
+        zoom, paths, pen, ink = 1, *_calculated(base, points, labels, person, scene, boxes, stop)
+    pen = ink_order.order(pen, size, labels)
+    yield pen + _shadows(base, paths, zoom, points, labels, person), False   # 影の斜線は、線を全部引いた最後
+
+    stop()
+    yield ink_order.order(ink, size, labels), False
+
+
+def _shadows(base, paths, zoom, points, labels, person):
+    """影の斜線。人物の絵は、服の所だけに引く（色だけで面を分けると、壁と床にも引く）"""
+    from atelier.dev.pro_flow import fine_lines, read_lines, shade_lines
+    if min(base.size) < SHADE_LEAST:
+        return []
+    where = None
+    if person and labels is not None:
+        where = np.isin(np.asarray(Image.fromarray(np.asarray(labels).astype(np.uint8)).resize(base.size, 0)), CLOTH)
+    elif person:
+        where = fine_lines.clothed(base, points)
+        if where is None:
+            return []
+    return [read_lines.scaled(s, 0.5) for s in shade_lines.shadow_lines(base, paths, zoom, where=where)]
+
+
+def _calculated(base, points, labels, person, scene, boxes, stop):
+    """線を読む網が無いときの、(道, 線画のストローク, 清書のストローク)"""
+    from atelier.ai import border_lines, scene_strokes
+    from atelier.dev.pro_flow import fine_lines, line_paths
+    size = base.size
     limbs = [b for b in boxes or () if not _on_face(b, points)] if person else []   # 顔の線は trace_lines.closer が受け持つ
     paths, major, hair, eyes, close = _traced(base, points, labels, person, scene, limbs, stop)
     edges = fine_lines.limb_edges(base, limbs) if person and labels is None else None
     pen = scene_strokes.ink(base, paths, "pen", major_count=major, hair=hair, eyes=eyes, even=True, close=close)
     pen = scene_strokes.fit_close(border_lines.soften(base, pen, size, split=False, keep=edges), close, None)
-    pen = fine_lines.fit_limbs(pen, limbs)
-    pen = fine_lines.with_pupils(pen, eyes, base)
-    pen = ink_order.order(pen, size, labels)
-    plain = _render(pen, size)
-    # 影の斜線は、線を全部引いた最後。部位分けの無い人物の絵は、色だけで面を分けると壁と床にも引くので、服の所だけを渡す
-    shaded = fine_lines.clothed(base, points) if person and labels is None else base
-    hatch = [] if shaded is None or min(size) < SHADE_LEAST else ink_shadow.plan_any(shaded, plain, labels) or []
-    yield pro_layers.line_layer(_render(pen + hatch, size)), pen + hatch
-
+    pen = fine_lines.with_pupils(fine_lines.fit_limbs(pen, limbs), eyes, base)
     stop()
     ink = scene_strokes.ink(base, paths, "gpen", major_count=major, hair=hair, eyes=eyes, close=close,
                             light=_light(base), reference=base)
+    plain = _shrunk(_render(pen, size), size)
     ink = scene_strokes.fit_close(border_lines.soften(base, ink, size, split=True, keep=_near_ink(plain)), close, "gpen")
-    ink = fine_lines.fit_limbs(ink, limbs, "gpen")
-    ink = fine_lines.with_pupils(ink, eyes, base)
-    ink = ink_order.order(ink, size, labels)
-    yield pro_layers.line_layer(_render(ink, size)), ink
+    ink = fine_lines.with_pupils(fine_lines.fit_limbs(ink, limbs, "gpen"), eyes, base)
+    flat = [(line_paths.resample(np.array([q[:2] for q in p], float)[:, ::-1]), None) for p in paths if len(p) > 1]
+    return [q for q in flat if len(q[0]) > 1], pen, ink
 
 
 def _traced(base, points, labels, person, scene, limbs, stop):
@@ -192,10 +235,10 @@ def _near_ink(plain):
     return binary_dilation(ink_source.ink(plain, plain.size), iterations=2)
 
 
-def _seen_lines(drawn, layer, size):
+def _seen_lines(drawn, layer):
     """線の工程の見え方。下の下描きは窓と同じ薄さで重ねる（pro_layers.FADE、HIDE）"""
     from atelier.paint import pro_layers
-    see = Image.new("RGBA", size, "white")
+    see = Image.new("RGBA", drawn[layer].size, "white")
     fade = pro_layers.FADE.get(layer, {})
     for name, image in drawn.items():
         if name in pro_layers.HIDE.get(layer, ()):

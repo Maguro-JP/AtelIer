@@ -27,6 +27,14 @@ def picture():
     return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
 
 
+def setUpModule():
+    """網の重みを取りに行かない。ここで見るのは、網の無いときの読み方（網の読みは test_dev_model_lines と line-models の Actions）"""
+    from atelier.dev.pro_flow import line_net
+    without = mock.patch.object(line_net, "widen", side_effect=OSError("網は使わない"))
+    without.start()
+    unittest.addModuleCleanup(without.stop)
+
+
 class Stages(unittest.TestCase):
     def test_layers_stack_to_the_picture_without_any_model(self):
         """全工程のレイヤーが描く順にそろい、重ねると完成した絵と 1 画素も違わない。測る模型も描く模型も呼ばない"""

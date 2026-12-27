@@ -20,7 +20,9 @@
 | SmilingWolf/wd-vit-tagger-v3 | 絵をタグで読む | Apache-2.0 | 確かめた（HF） |
 | Qwen/Qwen2.5-0.5B・1.5B-Instruct-GGUF | 頼みを描く言葉に直す（手元の言葉の模型） | Apache-2.0 | 確かめた（HF） |
 | Qwen/Qwen2.5-3B-Instruct-GGUF | 同上（大きい方） | Qwen Research License（ライセンスの種類は other。商用の利用に制限がある） | 確かめた（HF の種類）。条文は読んでいない |
-| Real-ESRGAN（x4plus_anime_6B、x4plus） | AI で拡大する | BSD-3-Clause と記憶 | 確かめていない |
+| Real-ESRGAN（x4plus_anime_6B、x4plus） | AI で拡大する | BSD-3-Clause | リポジトリの LICENSE（v0.2.5.0）を確かめた。重みだけの別の条件は、見た範囲の README に無い |
+| Real-ESRGAN の realesr-animevideov3 | 元の絵を 4 倍に広げる（アプリの拡大と、新しい Pro（Dev）の線の読み） | BSD-3-Clause | 同上。重みは作者の v0.2.5.0 の Release |
+| carolineec/informative-drawings（model.pth、17MB） | 塗った絵から線を読む（新しい Pro（Dev）。初めて使うときに作者の Hugging Face の置き場から取る） | MIT | リポジトリの LICENSE（2349aee4）を確かめた |
 | RTMPose（mmpose の rtmpose-m-body7） | 体の関節を読む | Apache-2.0 と記憶 | 確かめていない |
 | onnx-community/dinov2-small（元は facebook/dinov2-small） | 描き直した手を元の手と見比べる | Apache-2.0（元の模型の配布の頁。変換した配布の頁には書かれていない） | 確かめた（HF） |
 | MediaPipe の手の模型 | 手を読む | Apache-2.0 と記憶 | 確かめていない |
