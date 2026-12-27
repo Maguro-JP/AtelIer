@@ -38,6 +38,8 @@ _wl.log_file = lambda: _home() / "draw_log.jsonl"
 _wd.dict_file = lambda: _home() / "words.json"
 # 描く前の固有名詞の調べ物（atelier/words/research.py）を、試験の間はネットに出さない（偽の相手を使う試験は web=True を渡す）
 os.environ.setdefault("ATELIER_NO_WEB", "1")
+# 自動選択の模型も、試験の間は取りに行かない（赤ペンで囲むと裏で対象を選ぶ）
+os.environ.setdefault("ATELIER_AUTOSEL_OFFLINE", "1")
 
 
 

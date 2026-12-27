@@ -1337,7 +1337,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import phase_dirt as pd
     from atelier.ai import phase_items as items
     from atelier.ai import atari_guides as ag
-    from atelier.ai import edge_joins, line_steps, mend_joins
+    from atelier.ai import edge_joins, line_steps, mend_joins, mend_target
     from atelier.ai.phase_plan import Plan, step
     from atelier.files import pause_keep as pausekeep
     from atelier.ai import thinker
@@ -4669,6 +4669,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 spots = [p for _seam, found in seam_slips(img) for p in found]
                 if spots:
                     res = {**res, "flaws": [*(res.get("flaws") or []), f"直しの縁で線がずれている（{len(spots)} か所）"]}
+                if img is st.get("image"):   # 試しの絵（採るかを比べている途中の物）は覚えない
+                    keep_good(img)
                 return res
             return run
         for j in range(LATE_FROM, n):
@@ -5092,7 +5094,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             mask, _ = pt.wear_mask(img, [fb] if fb else [])
         elif kind == "pen":
             try:
-                mask = Image.open(str(how["pen"])).convert("L").resize(img.size)
+                pen_ = Image.open(str(how["pen"]))
+                mask = pen_.convert("L").resize(img.size)
+                mask.ring = pen_.info.get("target") != "1"     # 画面で対象の形を選び終えていなければ、囲みから選ぶ
             except OSError:
                 mask = None
         else:
@@ -5118,6 +5122,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if _share(mask) > GROW_MOST:   # 絵の半分を超える囲みは絵全体の描き直しと同じ。直さずに残った崩れにする
             return None
         return mask
+
+    def mend_target_of(img, how, m):
+        """枠や丸で囲んだ直し（手・足・顔・目・離れた物）の、対象の形。ほかの直し（服の範囲、影の側、背景）は、囲みがもう物の形なので None"""
+        if how.get("mask") not in ("regions", "eyes", "boxes") or not how.get("regions"):
+            return None
+        names_ = {"hand": "手", "foot": "足", "face": "顔", "eye": "目", "eyes": "目"}
+        out = Image.new("L", img.size, 0)
+        from PIL import ImageChops
+        for b, kind in how["regions"]:
+            ring_ = _box_mask(img.size, [tuple(b)]) if how["mask"] == "boxes" else _mask(img.size, [(tuple(b), kind)])
+            out = ImageChops.lighter(out, aimed(img, [ring_], names_.get(kind, ""))[0])
+        return ImageChops.multiply(out, m) if out.getbbox() else None
 
     def _person(img):
         import numpy as np
@@ -5530,25 +5546,46 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
         return any(t[0] == kind and t[2] >= PART_TRIES and _same_place(t[1], share) for t in part_tried)
 
-    def note_seam(seam):
-        """つないで返した直しの縁を覚える。あとの工程の検品（with_seams）が、その縁に食い違いが出ていないかを確かめる"""
-        seam = seam.convert("L")
-        st["seams"] = [*(s for s in st.get("seams") or [] if s.size != seam.size or s.tobytes() != seam.tobytes()), seam][-SEAMS_KEPT:]
+    def note_seam(seam, good):
+        """つないで返した直しの縁と、つないで確かめた絵 good を覚える。あとの工程の検品（with_seams）が、その縁に食い違いが出ていないかを
+        確かめる。1 枚の絵だけでは、1 本だけの食い違いを絵の形と区別できないので、確かめたときの形と比べる"""
+        from PIL import ImageChops
+        seam, good = seam.convert("L"), good.convert("RGB")
+
+        def meets(old):   # 後の直しが前の縁にかかった所では、後の直しの形が正しい
+            return old.size == seam.size and ImageChops.multiply(old, seam).getbbox() is not None
+        st["seams"] = [*((s, good if meets(s) else g) for s, g in st.get("seams") or [] if s.size != seam.size or s.tobytes() != seam.tobytes()),
+                       (seam, good)][-SEAMS_KEPT:]
+
+    def keep_good(img):
+        """食い違いの無かった絵を、縁の正しい形として覚える。線の絵から色の絵へ描き方が変わったあとも、同じ描き方の絵と比べられる"""
+        slipped, new = [seam for seam, _spots in seam_slips(img)], img.convert("RGB")
+        st["seams"] = [(s, g if any(s is x for x in slipped) else new) for s, g in st.get("seams") or []]
+        for s, g in st["seams"]:
+            key = seam_key(img, s, g) if g is new else None
+            if key is not None:   # 自分と比べても食い違いは出ないので、測り直さない
+                memo["seam_slips"][key] = (g, [])
+
+    def seam_key(img, seam, good):
+        """縁のまわりが変わっていない絵は測り直さないための名札。縁が無ければ None"""
+        box = seam.resize(img.size).getbbox()
+        if box is None:
+            return None
+        near = img.crop((max(0, box[0] - 64), max(0, box[1] - 64), min(img.width, box[2] + 64), min(img.height, box[3] + 64)))
+        return img.size, img.mode, seam.tobytes(), near.tobytes(), id(good)
 
     def seam_slips(img):
         """前の直しの縁ごとの、線の食い違い [(縁の囲み, [(x, y)])]。食い違いのある縁だけ"""
         if img is None:
             return []
         seen, now, found = memo.get("seam_slips") or {}, {}, []
-        for seam in st.get("seams") or ():
-            box = seam.resize(img.size).getbbox()
-            if box is None:
+        for seam, good in st.get("seams") or ():
+            key = seam_key(img, seam, good)
+            if key is None:
                 continue
-            near = img.crop((max(0, box[0] - 64), max(0, box[1] - 64), min(img.width, box[2] + 64), min(img.height, box[3] + 64)))
-            key = (img.size, img.mode, seam.tobytes(), near.tobytes())     # 縁のまわりが変わっていない絵は測り直さない
-            now[key] = seen[key] if key in seen else mend_joins.slips(img, seam)
-            if now[key]:
-                found.append((seam, now[key]))
+            now[key] = seen[key] if key in seen else (good, mend_joins.slips(img, seam, good))   # good を持っておく（id を使い回させない）
+            if now[key][1]:
+                found.append((seam, now[key][1]))
         memo["seam_slips"] = now
         return found
 
@@ -5569,12 +5606,42 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if got["left"]:
             say(f"{name}は、直した所と外の線が {got['left']} か所つながらないので、絵に入れません")
             return None
-        note_seam(got["seam"])
+        note_seam(got["seam"], got["image"])
         return got
 
-    def redraw_joined(words, seed, cur, mask, strength, on_step, name, clean=True, tone=None, first=None, still=False):
+    def aimed(img, rings, note, pen=False):
+        """直す所の枠や丸 rings（L の絵の並び）ごとに、対象の形を選ぶ（mend_target）。返すのは (選んだ形を合わせた囲み, 選べなかった数)。
+        枠や丸の中を全部描き直すと、手の隣の服や背景まで描き替わり、丸の縁で絵が切れた。同じ絵の同じ囲みは選び直さない。
+        pen（利用者の赤ペン）でない囲みは、検品が見つけた崩れの場所。物の形がはっきり選べなければ、囲みそのものを直す所にする"""
+        from PIL import ImageChops
+        out, lost = Image.new("L", img.size, 0), 0
+        for ring_ in rings:
+            key = (sha256(img.tobytes() + ring_.tobytes()).hexdigest(), note)
+            seen = memo.setdefault("aimed", {})
+            if key not in seen:
+                if len(seen) > 24:
+                    seen.clear()
+                seen[key] = mend_target.choose(img, ring_, note)
+            got = seen[key]
+            if got is None or (not pen and got.how == "surface"):
+                lost += 1
+                if not pen:
+                    out = ImageChops.lighter(out, ring_.convert("L"))
+            else:
+                out = ImageChops.lighter(out, got.mask)
+        return out, lost
+
+    def pieces_of(mask):
+        """離れた囲みを 1 つずつに分ける"""
+        import numpy as np
+        from scipy import ndimage
+        lab, count = ndimage.label(np.asarray(mask.convert("L")) > 127)
+        return [Image.fromarray(((lab == k) * 255).astype(np.uint8), "L") for k in range(1, count + 1)]
+
+    def redraw_joined(words, seed, cur, mask, strength, on_step, name, clean=True, tone=None, first=None, still=False, target=None):
         """囲みの中を描き直し、外の続きとつないだ絵を返す。つながらない所は、そこだけを描き足してからもう一度つなぎ、
         それでもつながらなければ None（呼ぶ側は、強さと種を替えて描き直す）。
+        target は、mask の中から選んだ対象の形。渡すと、mask は模型に描かせてよい所になり、直すのは対象と、新しく出来た形だけになる。
         tone は描いた絵の色を合わせる関数、first はほかの囲みとまとめて描き直し済みの絵、still は囲みの外を 1 画素も変えないとき"""
         def draw(image, where, turn):
             stop()
@@ -5588,11 +5655,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             out = edge_joins.raw(out)
             out = out if out.size == image.size else out.resize(image.size)
             return tone(out) if tone else out
-        got = edge_joins.settle(cur, mask, draw, say=lambda t: say(f"{name}: {t}"), still=still)
+        aim = {} if target is None or not target.getbbox() else dict(room=mask, fit=lambda out, may: mend_target.fit(cur, out, target, may))
+        got = edge_joins.settle(cur, target if aim else mask, draw, say=lambda t: say(f"{name}: {t}"), still=still, **aim)
         if got["left"]:
             say(f"{name}は、直した所と外の線が {got['left']} か所つながらないので、絵に入れません")
             return None
-        note_seam(got["seam"])
+        note_seam(got["seam"], got["image"])
         return got["image"]
 
     def pen_mend(cur, marked, i, defects, what="赤ペンで囲んだ所", first=0):
@@ -5607,6 +5675,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return fixed, name, marked
         base = (st.get("base") or {}).get("image")
         lines = pt.line_like(cur) and i >= LATE_FROM and base is not None and st.get("line_trace") is not None
+        circle, target = marked, None
+        if getattr(marked, "ring", False):   # 利用者の囲みは目印。直すのは、囲みの中から選んだ対象の形
+            kinds = {items.item_of(str(d)) for d in defects}
+            target, lost = aimed(cur, pieces_of(marked), " ".join(map(str, defects)) if len(kinds) == 1 else "", pen=True)
+            if lost:
+                say(f"赤ペンの囲み {lost} か所は、中から直す物を選べませんでした。直す物に合わせて囲み直してください")
+            if not target.getbbox():
+                return cur, None, marked
+            say(f"囲みの中から直す物を選びました（{target.histogram()[255]:,} 画素）")
+        elif getattr(marked, "ring", None) is False:   # 画面で選び終えた形
+            target = marked
+        if target is not None:
+            marked = target
+            circle = mend_target.room(target, circle)
+
+        def fitted(m, size):
+            return m if m is None or m.size == size else m.resize(size, Image.Resampling.NEAREST)
         words = phase_prompt(i)
         for turn, strength in enumerate(FIXES, 1):
             stop()
@@ -5614,13 +5699,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             tell(words)
             told, seed = tell_steps(f"{what}の {turn}/{len(FIXES)} 回目、強さ {strength}"), st["seed"] + 877 * (turn + first)
             if lines:
-                wide = marked if marked.size == base.size else marked.resize(base.size, Image.Resampling.NEAREST)
-                better = redraw_joined(st["prompt"], seed, base, wide, strength, told, f"{what}の直し")
+                wide = fitted(circle, base.size)
+                better = redraw_joined(st["prompt"], seed, base, wide, strength, told, f"{what}の直し", target=fitted(target, base.size))
                 if better is None or (diff(base, better, wide)["inside"] or 0) < DIFF_MIN:
                     continue
+                if target is not None:   # 形が変わって対象の外へ出来た線も、引き直す
+                    from PIL import ImageChops
+                    new = ImageChops.difference(base.convert("L"), better.convert("L")).point(lambda v: 255 if v > 24 else 0)
+                    marked = ImageChops.lighter(target, fitted(new, cur.size))
                 out, area = reink(better, cur, marked, f"{what}の直しの線")
             else:
-                out, area = redraw_joined(words, seed, cur, marked, strength, told, f"{what}の直し", clean=False), marked
+                out, area = redraw_joined(words, seed, cur, circle, strength, told, f"{what}の直し", clean=False, target=target), circle
             if out is not None and (lines or (diff(cur, out, marked)["inside"] or 0) >= DIFF_MIN):
                 return out, "囲んだ所の描き直し", area
         return cur, None, marked
@@ -5635,7 +5724,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         選べない。元の手よりはっきり良く、今の手よりも良ければ、その段の手を選ぶ（強さの段の中で一番良い手が残る）。
         アタリの直しと、線画の工程で見つけた手の直しが、同じ基準で採る。drawn は、ほかの囲みとまとめて描き直し済みの絵"""
         mask = _mask(raw.size, spots)
-        fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drawn)
+        target, _lost = aimed(raw, [_mask(raw.size, [spot]) for spot in spots], BASE_PARTS[spots[0][1]])
+        fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drawn, target=target)
         if fixed is None:
             return None
         keys = {"hand": "hands", "foot": "feet", "face": "faces"}
@@ -5689,14 +5779,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return []
         return list(got.get("gains") or [])
 
-    def redraw_limb(raw, limb, words, seed, strength, told):
-        """骨の長さが食い違う腕か脚 limb（limb_check.broken の 1 つ）を、土台の、その骨に沿った帯の中だけ裏で描き直す。
+    def redraw_limb(raw, limb, words, seed, strength, told, mask):
+        """骨の長さが食い違う腕か脚 limb（limb_check.broken の 1 つ）を、土台の、その骨に沿った帯 mask の中だけ裏で描き直す。
         体の点を読み直し、骨の比が合い、ほかの腕・脚・手が悪くならないときだけ返す"""
         from atelier.person import limb_check
-        mask = limb_check.mask(raw.size, limb)
-        if _share(mask) > GROW_MOST:
-            return None
-        fixed = redraw_joined(words, seed, raw, mask, strength, told, f"裏で描き直した{limb['name']}")
+        fixed = redraw_joined(words, seed, raw, mask, strength, told, f"裏で描き直した{limb['name']}", target=aimed(raw, [mask], limb["name"])[0])
         if fixed is None:
             return None
         now = points(fixed)
@@ -5725,22 +5812,43 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if limb is None:
                 return took
             fixed = None
-            for strength in FIXES:
+            ways, count = other_ways(limb_check.mask(raw.size, limb))
+            for strength, area, turn in ways:
                 tried += 1
                 say(f"アタリ: 元の絵の{limb['name']}（{limb['why']}）を裏で描き直しています（強さ {strength}）")
                 tell(limb["words"])
                 fixed = redraw_limb(raw, limb, limb["words"], st["seed"] + 911 * tried, strength,
-                                    tell_steps(f"元の絵の{limb['name']}の {FIXES.index(strength) + 1}/{len(FIXES)} 回目、強さ {strength}"))
+                                    tell_steps(f"元の絵の{limb['name']}の {turn}/{count} 回目、強さ {strength}"), area)
                 stop()
                 if fixed is not None:
                     break
             if fixed is None:
                 given_up.add(limb["name"])
                 say(f"アタリ: 元の絵の{limb['name']}は、強さを替えても骨の長さが合いませんでした。残った崩れとして数えます")
+                unsettled(limb["name"], f"{limb['name']}の{limb['why']}")
                 continue
+            unsettled(limb["name"], None)
             took += 1
             put_base(fixed)
             follow_atari()
+
+    def other_ways(mask):
+        """土台の 1 か所を直す手の並び（強さ, 描かせる囲み, 何回目か）。強さを 1 段ずつ上げ、それでも合わなければ、囲みを広げて描き直す。
+        前は強さを替え切った所で「元の絵のまま進みます」と言い、崩れた絵を次の工程へ渡した"""
+        ways = [(strength, mask) for strength in FIXES] if _share(mask) <= GROW_MOST else []
+        for strength in FIXES[1::2]:
+            wide = edge_joins.grown(mask, max(8, round(max(mask.size) / 40)))
+            if _share(mask) <= GROW_MOST and _share(wide) <= GROW_MOST:
+                ways.append((strength, wide))
+        return [(strength, area, k) for k, (strength, area) in enumerate(ways, 1)], len(ways)
+
+    def unsettled(name, why):
+        """土台で直しきれなかった崩れ。why が None なら直った。残った物は最後の検品の「残っている崩れ」に必ず数え、完成として渡さない"""
+        base = st.get("base") or {}
+        kept = {k: v for k, v in (base.get("unsettled") or {}).items() if k != name}
+        if why:
+            kept[name] = why
+        st["base"] = {**base, "unsettled": kept}
 
     def settle_background():
         """アタリの仕事: 床の線と、壁や天井の線の集まる高さが食い違う背景を、裏で元の絵で直す（vanish_point.contradiction）。
@@ -5772,22 +5880,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         mask = Image.fromarray(behind.astype(np.uint8) * 255)
         where = "床" if wrong["side"] == "lower" else "壁と天井"
         words, tags = "background, consistent one-point perspective, straight lines, same vanishing point", st.get("base_tags")
-        for tried, strength in enumerate(FIXES, 1):
+        under, gap = raw, abs(upper - lower)     # under は、まだ合わないが元より合っている直し。次の手の下絵にする（絵には入れない）
+        for tried, strength in enumerate((*FIXES, *FIXES[1::2]), 1):
             stop()
             say(f"アタリ: 背景の遠近が合っていません（上の線は {upper} 行目、床の線は {lower} 行目へ集まる）。元の絵の{where}を裏で描き直しています（強さ {strength}）")
             tell(words)
-            fixed = redraw_joined(words, st["seed"] + 733 * tried, raw, mask, strength,
-                                  tell_steps(f"元の絵の{where}の {tried}/{len(FIXES)} 回目、強さ {strength}"), f"裏で描き直した{where}", still=True)
+            fixed = redraw_joined(words, st["seed"] + 733 * tried, under, mask, strength,
+                                  tell_steps(f"元の絵の{where}の {tried}/{len(FIXES) + len(FIXES[1::2])} 回目、強さ {strength}"), f"裏で描き直した{where}", still=True)
             if fixed is None:
                 continue
-            if vanish_point.contradiction(fixed, pts or None, head) is None and vanish_point.measure(fixed, pts or None, head) is not None \
-                    and _severity(hands_of(fixed, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
-                    and pd.spots_added(raw, fixed) <= SPECKS_MOST and admit(raw, fixed, "「背景の遠近」の土台の直し") is not raw:
+            still_off = vanish_point.contradiction(fixed, pts or None, head)
+            unharmed = _severity(hands_of(fixed, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
+                and pd.spots_added(raw, fixed) <= SPECKS_MOST and admit(raw, fixed, "「背景の遠近」の土台の直し") is not raw
+            if unharmed and still_off is None and vanish_point.measure(fixed, pts or None, head) is not None:
                 put_base(fixed)
+                unsettled("背景の遠近", None)
                 follow_atari()
                 return 1
-            say("裏で描き直した背景は、遠近がまだ合わないか、ほかの所が崩れたので採りません")
-        say("アタリ: 背景の遠近は、強さを替えても合わなかったので、元の絵のまま進みます")
+            if unharmed and still_off is not None and abs(still_off["rows"][0] - still_off["rows"][1]) < gap:
+                under, gap = fixed, abs(still_off["rows"][0] - still_off["rows"][1])
+                say("裏で描き直した背景は、遠近が前より合ってきました。まだ合わないので、これを下絵にして描き直します")
+            else:
+                say("裏で描き直した背景は、遠近がまだ合わないか、ほかの所が崩れたので採りません")
+        say("アタリ: 背景の遠近は、手を替えて描き直しても合いませんでした。残った崩れとして数えます")
+        unsettled("背景の遠近", "背景の遠近が合っていない（床の線と、壁や天井の線の集まる高さが違う）")
         return 0
 
     def eye_row(raw, pts):
@@ -5827,27 +5943,37 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return took
             words, mask = f"normal-sized {thing['label']}, realistic scale", object_scale.mask(raw.size, thing)
             fixed = None
-            for strength in FIXES if _share(mask) <= GROW_MOST else ():
+            ways, count = other_ways(mask)
+            under, gap = raw, abs(math.log(max(thing["ratio"], 1e-3)))     # まだ合わないが元より合っている直しは、次の手の下絵にする
+            for strength, area, turn in ways:
                 tried += 1
                 say(f"アタリ: {thing['why']}。元の絵の{thing['name']}を裏で描き直しています（強さ {strength}）")
                 tell(words)
-                new = redraw_joined(words, st["seed"] + 577 * tried, raw, mask, strength,
-                                    tell_steps(f"元の絵の{thing['name']}の {FIXES.index(strength) + 1}/{len(FIXES)} 回目、強さ {strength}"),
-                                    f"裏で描き直した{thing['name']}")
+                new = redraw_joined(words, st["seed"] + 577 * tried, under, area, strength,
+                                    tell_steps(f"元の絵の{thing['name']}の {turn}/{count} 回目、強さ {strength}"),
+                                    f"裏で描き直した{thing['name']}", target=aimed(raw, [mask], "")[0])
                 if new is None:
                     continue
                 found, still = off(new)
                 there = [b for label, b in found or [] if label == thing["label"] and _same_place(b, mask.getbbox())]
-                if there and not any(t["label"] == thing["label"] and _same_place(t["box"], mask.getbbox()) for t in still) \
-                        and _severity(hands_of(new, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
-                        and pd.spots_added(raw, new) <= SPECKS_MOST and admit(raw, new, f"「{thing['name']}」の土台の直し") is not raw:
+                same = [t for t in still if t["label"] == thing["label"] and _same_place(t["box"], mask.getbbox())]
+                unharmed = bool(there) and _severity(hands_of(new, tags).get("bad", [])) <= _severity(hands_of(raw, tags).get("bad", [])) \
+                        and pd.spots_added(raw, new) <= SPECKS_MOST and admit(raw, new, f"「{thing['name']}」の土台の直し") is not raw
+                if unharmed and not same:
                     fixed = new
                     break
+                left_gap = max((abs(math.log(max(t["ratio"], 1e-3))) for t in same), default=math.inf)
+                if unharmed and left_gap < gap:
+                    under, gap = new, left_gap
+                    say(f"裏で描き直した{thing['name']}は、大きさが前より合ってきました。まだ合わないので、これを下絵にして描き直します")
+                    continue
                 say(f"裏で描き直した{thing['name']}は、大きさがまだ合わないか、ほかの所が崩れたので採りません")
             if fixed is None:
                 given_up.append(thing)
-                say(f"アタリ: {thing['why']}。描き直しても合わなかったので、元の絵のまま進みます")
+                say(f"アタリ: {thing['why']}。手を替えて描き直しても合いませんでした。残った崩れとして数えます")
+                unsettled(thing["name"], thing["why"])
                 continue
+            unsettled(thing["name"], None)
             took += 1
             put_base(fixed)
             follow_atari()
@@ -5953,7 +6079,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             tell(st["prompt"])
             new = redraw_joined(st["prompt"], st["seed"] + 389 + 101 * k, raw, mask, LIFT,
                                 tell_steps(f"小さく写った顔と髪の {k + 1}/{LIFT_TRIES} 回目、強さ {LIFT}"), "裏で描き込んだ顔",
-                                tone=lambda out: keep_base_color(raw, out))
+                                tone=lambda out: keep_base_color(raw, out), target=aimed(raw, [mask], "顔と髪")[0])
             if new is None:
                 continue
             parts, request = hands_of(new, tags), checks.request(new, st["prompt"])
@@ -7175,6 +7301,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     and da["sharp"] < db["sharp"] * FORM_CRUSH and da["density"] < db["density"] * FORM_CRUSH):
                 not_better = "最初の絵より形が潰れている（塗りつぶされて原型が残っていない）"
                 say("最後の絵は最初の絵より形が潰れています（塗りつぶされて原型が残っていない）。崩れの数が減っても、完成にはしません")
+        for why in (base_rec.get("unsettled") or {}).values():   # 土台で直しきれなかった崩れ。仕上げからは直せないので、続けて直す崩れには入れない
+            if why not in passed_over:
+                passed_over.append(why)
         unresolved = (list(asked["left"]) if asked else []) + passed_over + [f for fl in remaining.values() for f in fl] + ([not_better] if not_better else [])
         unresolved += [f for f in final_check["flaws"] if f not in unresolved]
         if st.get("added_during_pro"):
@@ -8337,7 +8466,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 if how.get("mask") == "regions" and i >= LATE_FROM:
                                     note_part_try(cur.size, how["regions"])
                                 tried = redraw_joined(sent, mseed, cur, m, strength, tell_steps(f"「{names[i]}」の{item}の囲みの中、強さ {strength}"),
-                                                      f"「{item}」の描き直し", clean=clean,
+                                                      f"「{item}」の描き直し", clean=clean, target=mend_target_of(cur, how, m),
                                                       tone=(lambda out: keep_tone(out, cur, "服・髪・持ち物", m)) if how.get("mask") == "wear" else None)
                                 if tried is None:   # つながらない直しは絵に入れない。確かめ直しが、囲みと強さを替えた次の手を差し込む
                                     tried, clean = cur, False

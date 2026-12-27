@@ -3211,8 +3211,9 @@ class Studio:
                                          on_step=lambda i, n: say(f"描いています（{i}/{n}・{k}/{count} か所目の継ぎ目）"))
         return result
 
-    def _fix_joined(self, before, mask, prompt, seed, strength, k, count, say, reference, ref_scale, recolor):
+    def _fix_joined(self, before, mask, prompt, seed, strength, k, count, say, reference, ref_scale, recolor, target=None, circle=None):
         """1 か所を直し、囲みの外の続きとつないだ物を返す（edge_joins.settle の辞書）。left が 0 でなければ、絵に入れない。
+        target は囲み circle から選んだ対象（mend_target.Target）。渡すと、描けた形に合わせて直す所を決め、対象でない所は変えない。
         前は囲みの外を 1 画素も変えず、縁に出た段を元の絵に戻していたので、線が正しい所へ動いた直しは、どれも縁で切れた"""
         from PIL import Image
         from atelier.ai import edge_joins, mend_joins, seam_fix
@@ -3227,7 +3228,13 @@ class Studio:
             extra = dict(reference=reference, ref_scale=ref_scale) if turn % 2 == 0 else {}
             return self.painter.redraw(prompt, seed + 100 * turn, image, where, strength=strength if turn % 2 == 0 else JOIN_STRENGTH,
                                        on_step=lambda i, n: say(f"描いています（{i}/{n}・{k}/{count} {what}）"), **extra)
-        got = edge_joins.settle(before, mask, draw, recolor, turns=JOIN_TURNS, say=lambda t: say(f"{t}（{k} か所目）"))
+        extra = {}
+        if target is not None:
+            from atelier.ai import mend_target
+            add = target.how == "add"
+            extra = dict(room=mask if add else mend_target.room(mask, circle),
+                         fit=lambda drawn, may: mend_target.fit(before, drawn, mask, may, add))
+        got = edge_joins.settle(before, mask, draw, recolor, turns=JOIN_TURNS, say=lambda t: say(f"{t}（{k} か所目）"), **extra)
         return {**got, "numbers": dict(**seam_fix.measure(before, got["image"], got["area"]), left=got["left"], outside=got["outside"])}
 
     def source_words(self, source: str | None, image, say=None) -> str:
@@ -3288,7 +3295,25 @@ class Studio:
             say(f"頼みを描く言葉に直しています（{k}/{len(regions)} か所目）")
             if k == 1 and check:
                 source = self.source_words(source, image, say)
-            box = mask.convert("L").getbbox()
+            target = None
+            if check and getattr(mask, "ring", False):   # 赤ペンの囲みは目印。直す所は、囲みの中から選んだ対象の形
+                from atelier.ai import mend_target
+                say(f"囲みの中から直す物を選んでいます（{k}/{len(regions)} か所目）")
+                target = mend_target.choose(result, accepted, note)
+                if target is None:
+                    said = f"{k} か所目: 囲みの中から直す物を選べなかったので、直していません。直す物に合わせて囲み直してください"
+                    say(said)
+                    self.last_flaws.append(said)
+                    prompts.append("")
+                    continue
+                say(f"{target.told}（{k} か所目）")
+            elif check and getattr(mask, "ring", None) is False:   # 画面で選び終えた対象
+                from atelier.ai import mend_target
+                target = mend_target.Target(accepted, "picked")
+            circle = selection
+            if target is not None:
+                accepted = target.mask
+            box = accepted.getbbox()
             if box:
                 say(f"直す所: {k} か所目（左 {box[0]}・上 {box[1]}・右 {box[2]}・下 {box[3]}）／指示: {note or '（なし）'}")
             from atelier.ai.fix_requests import lookup as _fixreq
@@ -3323,7 +3348,7 @@ class Studio:
             def attempt(turn):
                 # 種は囲みごとの種（seed + k）と重ならないよう 1000 ずつ離す（私の推測）
                 got = self._fix_joined(before, accepted, prompt, seed + k + 1000 * turn, power, k, len(regions), say, reference, ref_scale,
-                                       recolor=power != strength)
+                                       recolor=power != strength, target=target, circle=circle)
                 bad = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, got["image"], got["seam"])]
                 return got, bad
 

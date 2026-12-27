@@ -41,6 +41,7 @@ GRAIN_LEAST = 150 # 模様の消えた面として数える画素の数
 TRACE_LEAST = 3.0 # 消した線の薄い跡とみる、色の段の下限
 TRACE = 14        # 消した線の薄い跡は、これだけ続くときに数える
 SIDE_LEAST = 200  # 短い辺がこれより小さい絵は測らない（線 1 本が数画素の絵では、線と切れ端の区別が付かない。phase_dirt と同じ）
+SAME_AS = 12.0    # 縁の片側が、つないで確かめたときの絵のまま変わっていないとみる、色の差の上限
 SLIP = 14.0       # 前の直しの縁で、内と外が重ならないとみる色の差
 SLIP_MORE = 2.0   # 縁の上の食い違いが、縁でない平行な線の上の数のこの倍（に 2 を足した数）以上なら、直しの食い違い
 SLIP_FLAT = 0.35  # 縁に触れるだけの線とみる、縁をまたぐ向きの割合
@@ -491,12 +492,15 @@ def measure(before, after, mask=None, drawn=None) -> dict:
             "scraps": _boxes(_scraps(a, b, old, new, depth, solid), x0, y0)}
 
 
-def slips(image, seam) -> list:
+def slips(image, seam, good=None) -> list:
     """前の直しの縁 seam に沿って、できあがった絵 image だけを見て、横へずれて食い違った線と境目 [(x, y)]。
     直す前の絵が無くても測れるので、あとの工程が、前の工程の直しの縁を確かめるのに使う。
     縁の外で見えている線が、縁のすぐ内では無くなり、少し離れた所に同じ線がある所を数える。1 枚の絵だけでは、線の終わりや斜線の束も
     同じ形に見えることがあるので、縁と平行な、縁でない線の上でも同じように数え、縁の上にだけ多いときに食い違いとする。
-    食い違いが 1 本だけの所は、絵の形と区別できないので数えない（線の絵の 1 本の段差は line_steps が見る）"""
+    食い違いが 1 本だけの所は、絵の形と区別できないので数えない（線の絵の 1 本の段差は line_steps が見る）。
+    good は、その縁をつないで確かめたときの絵。渡すと、そこに同じ形であった線の終わりと角は絵の形と分かるので除き、縁の片側が good のまま
+    変わっていない所では、1 本だけの食い違いも数える。描き直した絵や、線の絵と色の絵のように描き方の違う絵では、good に無い線の終わりや
+    影があるので、1 本だけでは数えない"""
     import numpy as np
     from scipy import ndimage
     if min(image.size) < SIDE_LEAST:
@@ -506,6 +510,7 @@ def slips(image, seam) -> list:
         return []
     x0, y0, x1, y1 = _window(solid, image.size)
     a, solid = _rgb(image.crop((x0, y0, x1, y1))), solid[y0:y1, x0:x1]
+    known = None if good is None else _rgb((good if good.size == image.size else good.resize(image.size)).crop((x0, y0, x1, y1)))
     h, w = solid.shape
     out, look = [], None
     for rim in _rim(solid):
@@ -518,6 +523,17 @@ def slips(image, seam) -> list:
             continue     # 縁の上に食い違いが 1 つも無ければ、平行な線と比べるまでもない（ほとんどの直しはここで終わる）
         beside.update({at: _fault(a, rim, at) for at in (-20.0, -16.0, -12.0, -8.0, 8.0, 12.0, 16.0, 20.0)})
         look = look or _Look(a)
+        # あとの工程は線を引き直すので、同じ形でも縁からの離れが 2 画素ほど違う
+        shape, kept = 0.0, np.zeros(n, bool)
+        if known is not None:
+            shape = ndimage.maximum_filter1d(np.max([_fault(known, rim, at) for at in (-2.0, 0.0, 2.0)], axis=0), 9, mode="wrap")
+            # 縁の片側が good のまま変わっていない所では、good に無い食い違いはどれも新しい。絵の形かどうかを、ほかの線と比べるまでもない
+            for t in ((-8, -6, -4, -2), (2, 4, 6, 8)):
+                t = np.array(t, np.float32)[:, None]
+                off = [np.stack([ndimage.map_coordinates(v[..., c], [y + ny * t, x + nx * t], order=1, mode="nearest") for c in range(3)]) for v in (a, known)]
+                drawn = np.max([ndimage.maximum_filter1d(v, 17, mode="wrap") - ndimage.minimum_filter1d(v, 17, mode="wrap") for v in off[0].min(axis=1)], axis=0)
+                # 何も描いていない紙が同じなだけの所は、変わっていない証拠にならない
+                kept |= (ndimage.maximum_filter1d(np.abs(off[0] - off[1]).max(axis=(0, 1)), 17, mode="wrap") < SAME_AS) & (drawn > SLIP_INK)
 
         def along(at):
             """縁のその所の近くを、縁に沿って走る線が通っているか（点ごと）。縁に触れるだけの線は、少し進むだけで大きく横へ動いて見える"""
@@ -531,24 +547,30 @@ def slips(image, seam) -> list:
             plain = ndimage.maximum_filter1d(np.max([beside[at] for at in beside if abs(at) != 2 and 6 < abs(at - level) < 14], axis=0), 25, mode="wrap")
             hits = []
             for at in (level, level - 2.0, level + 2.0):     # あとの工程は絵を引き直すので、縁は 2 画素ほど動く
-                now = (beside[at] if at in beside else _fault(a, rim, at)) - np.maximum(plain, 0)
+                now = beside[at] if at in beside else _fault(a, rim, at)
+                here = kept if level == 0 else np.zeros(n, bool)
+                now = now - np.where(here, 0, np.maximum(plain, 0)) - (np.maximum(shape, 0) if level == 0 else 0)
                 rows = [np.stack([ndimage.map_coordinates(a[..., c], [y + ny * t, x + nx * t], order=1, mode="nearest") for c in range(3)], axis=1)
                         for t in (at - 1.5, at + 1.5)]
-                hit = (now > SLIP) & ~edge & ~(along(at - 3.5) & along(at + 3.5))
+                hit = (now > SLIP) & ~edge & (here | ~(along(at - 3.5) & along(at + 3.5)))
                 for k in np.argsort(-now):
                     if now[k] <= SLIP:
                         break
                     if hit[k]:
                         near = np.abs(np.arange(n) - k)
                         hit &= np.minimum(near, n - near) > 9
-                        if all(min(abs(k - q), n - abs(k - q)) > 12 for q in hits) and _slipped(rows, int(k), n):
+                        if all(min(abs(k - q), n - abs(k - q)) > 12 for q in hits) and (here[k] or _slipped(rows, int(k), n)):
                             hits.append(int(k))
             return hits
         found = count(0.0)
-        if len(found) < 2:
+        certain = [k for k in found if kept[k]]
+        if len(found) - len(certain) < 2:
+            out += [(float(x[k]) + x0, float(y[k]) + y0) for k in certain]
             continue
         usual = float(np.mean([len(count(v)) for v in (-12.0, 12.0)]))
-        if len(found) >= SLIP_MORE * usual + 2:
+        if len(found) - len(certain) < SLIP_MORE * usual + 2:
+            found = certain
+        if found:
             out += [(float(x[k]) + x0, float(y[k]) + y0) for k in found]
     return out
 

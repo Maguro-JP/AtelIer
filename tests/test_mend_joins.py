@@ -341,7 +341,7 @@ class ProRedPen(unittest.TestCase):
             return plan
         with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
                 patch.object(phase_plan.Plan, "initial", classmethod(with_ask)), \
-                patch.object(mend_joins, "slips", lambda img, seam: real(img, old)):
+                patch.object(mend_joins, "slips", lambda img, seam, good=None: real(img, old)):
             pen = Image.new("L", self.SIZE)
             ImageDraw.Draw(pen).ellipse((40, 135, 80, 165), fill=255)
             broken.paste((236, 214, 190), (50, 145, 70, 156))   # 赤ペンで囲む、切れた線

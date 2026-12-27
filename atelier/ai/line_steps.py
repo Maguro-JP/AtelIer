@@ -117,8 +117,27 @@ def _joint(bone, forks, m) -> bool:
     return False
 
 
+def _layers(rgb):
+    """紙と下描きの色の絵、線の墨の色、墨の濃さ（0〜1）に分ける。線画の下には青い下描きや淡い影の色が残っていて、線と一緒に動かすと、
+    下描きの線が切れて水色ににじんだ。動かすのは墨だけにする"""
+    import numpy as np
+    from scipy import ndimage
+    dark = float(np.median(rgb)) < 128
+    lum = 255 - rgb.mean(2) if dark else rgb.mean(2)
+    ink = lum < LINE
+    # 線のにじみの幅の外の、一番近い色を、線の下の色とみる
+    clear = ~ndimage.binary_dilation(ink, iterations=2)
+    if not ink.any() or not clear.any():
+        return None
+    j, i = ndimage.distance_transform_edt(~clear, return_distances=False, return_indices=True)
+    under, pen = rgb[j, i], np.median(rgb[lum <= np.percentile(lum[ink], 40)], axis=0)
+    base = lum[j, i]
+    much = np.clip((base - lum) / np.maximum(base - float(255 - pen.mean() if dark else pen.mean()), 1.0), 0, 1)
+    return under, pen, np.where(clear, 0, much).astype(np.float32)
+
+
 def mend(image):
-    """段差の両側の線を真ん中へ寄せて、1 本の線につなぐ。返すのは (絵, つないだ数)。線の太さと濃さは変えない。
+    """段差の両側の線を真ん中へ寄せて、1 本の線につなぐ。返すのは (絵, つないだ数)。線の太さと濃さは変えず、下描きの色は動かさない。
     別の線が出会う所は寄せない。つないだあとにまわりを測り直し、段差が減った所だけを採る。紙と線の 2 つの明るさしか無い絵（線画・清書）だけに使う"""
     found = find(image)
     if not found:
@@ -129,6 +148,10 @@ def mend(image):
     from skimage.morphology import skeletonize
     out, done = np.asarray(image.convert("RGB"), np.float32), 0
     h, w = out.shape[:2]
+    split = _layers(out)
+    if split is None:
+        return image, 0
+    under, pen, ink = split
 
     def around(a, y0, y1, x0, x1):
         """まわりの (段差の数, 離れた線と切れ端の数)"""
@@ -149,39 +172,40 @@ def mend(image):
         a = (xx - m[0]) * t[0] + (yy - m[1]) * t[1]     # 線に沿った位置
         b = (xx - m[0]) * v[0] + (yy - m[1]) * v[1]     # 線から横の位置
         move = np.where(a < 0, -half, half) * _ease(1 - np.abs(a) / reach) * _ease((abs(half) + 8 - np.abs(b)) / 3)
-        old = out[y0:y1, x0:x1]
-        new = np.stack([ndimage.map_coordinates(old[..., c], [yy - y0 + move * v[1], xx - x0 + move * v[0]], order=1, mode="nearest")
-                        for c in range(3)], 2)
+        old = ink[y0:y1, x0:x1]
+        new = ndimage.map_coordinates(old, [yy - y0 + move * v[1], xx - x0 + move * v[0]], order=1, mode="nearest")
         # 2 つの終わりの間を、両側の線の断面で埋める
         gap = 8 + .6 * abs(side)
         cuts = []
         for s in (-1, 1):
             strip = (np.abs(a - s * gap) < 1.5) & (np.abs(b) < 8)
             k = np.rint(b[strip]).astype(int) + 8
-            cuts.append(np.array([new[strip][k == i].mean(0) if (k == i).any() else old.reshape(-1, 3).max(0) for i in range(17)]))
+            cuts.append(np.array([new[strip][k == i].mean() if (k == i).any() else 0.0 for i in range(17)]))
         near = (np.abs(a) <= gap) & (np.abs(b) < 7)
-        along = ((a[near] / gap + 1) / 2)[:, None]
+        along = (a[near] / gap + 1) / 2
         pos = b[near] + 8
         low = pos.astype(int)
-        part = (pos - low)[:, None]
+        part = pos - low
         fill = sum(q * (g[low] * (1 - part) + g[low + 1] * part) for q, g in ((1 - along, cuts[0]), (along, cuts[1])))
         # 横から線へ届く別の線（柱の足元）は残す
-        ring = (np.abs(b) >= 7) & (np.abs(b) < 9) & (np.abs(a) <= gap) & (_ink(new.mean(2)) < LINE)
+        ring = (np.abs(b) >= 7) & (np.abs(b) < 9) & (np.abs(a) <= gap) & (new > .5)
         keep = np.zeros(len(fill), bool)
         for s in (-1, 1):   # 線の同じ側から届く所だけ。反対側に残した線の端は、紙の上の点になる
             feet = np.unique(np.rint(a[ring & (b * s > 0)]).astype(int))
             if len(feet):
                 keep |= (b[near] * s > 0) & np.isin(np.rint(a[near]).astype(int), np.concatenate([feet + k for k in (-1, 0, 1)]))
-        dark = float(np.median(out)) >= 128
-        new[near] = np.where(keep[:, None], np.minimum(fill, new[near]) if dark else np.maximum(fill, new[near]), fill)
+        new[near] = np.where(keep, np.maximum(fill, new[near]), fill)
         # 動かした所は、画素の間を読んだ分だけ薄くにじむ。線と紙の境をはっきりさせる
-        lo, hi = old.reshape(-1, 3).min(0), old.reshape(-1, 3).max(0)
         soft = (np.abs(move) > .05) | near
-        new[soft] = np.clip((new[soft] - (lo + hi) / 2) * 1.8 + (lo + hi) / 2, lo, hi)
+        new[soft] = np.clip((new[soft] - .5) * 1.8 + .5, 0, 1)
+        new = np.where(soft, new, old)
+        moved = np.abs(new - old) > .02     # 墨の変わらない所は、元の画素のまま
         trial = out.copy()
-        trial[y0:y1, x0:x1] = np.where((soft | (np.abs(move) > 0))[..., None], new, old)
+        shown = under[y0:y1, x0:x1] * (1 - new[..., None]) + pen * new[..., None]
+        trial[y0:y1, x0:x1] = np.where(moved[..., None], shown, trial[y0:y1, x0:x1])
         (steps, loose), (had, was) = around(trial, y0, y1, x0, x1), around(out, y0, y1, x0, x1)
         if steps < had and loose <= was:   # 横から付いていた線（膝の裏のしわ、指）を離したり、切れ端を残したりしない
+            ink[y0:y1, x0:x1] = new
             out, done = trial, done + 1
     if not done:
         return image, 0

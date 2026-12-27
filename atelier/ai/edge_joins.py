@@ -28,6 +28,8 @@ REACH = 22        # 縁の上で読む、線の動きの上限
 TURN = 3.0        # 縁に沿って動きを 1 画素変えるときの、色の差に直した重さ
 LEAN = 0.3        # 動き 1 画素ごとの重さ。平行な線が並ぶ所で、隣の線まで動かさない
 BEND = 0.4        # 1 画素進むごとに、線を横へこれより大きく動かしたら、つながっても折れて見えるので、残った崩れに数える
+BEND_OUT = 0.25   # 同じく、囲みの外。外の線は直しで動かした線のほかは正しいので、車の屋根のように縁のそばを通る線に出来るふくらみも数える（私の推測）
+WORSE = 2         # 描き足しても切れが減らない回が、これだけ続いたら、その回をやめて、囲みを広げて描き直す
 MOST = 4.5        # 縁の線を、曲げてつなぐ量の上限（画素）。これより大きい食い違いは、線の続きを描き足す
 ROUGH = 60.0      # 切れ 1 か所を、縁の小さい食い違いいくつ分とみるか
 PASSES = 3        # 外を動かしたあと、残ったずれをもう一度読む回数
@@ -69,11 +71,13 @@ def raw(drawn):
     return getattr(drawn, "unpasted", None) or drawn
 
 
-def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, still: bool = False) -> dict:
+def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, still: bool = False, room=None, fit=None) -> dict:
     """描いてつなぎ、つながらなければ手を替えて描き直す。返すのは connect と同じ形で、一番残りの少ない物。
     draw(絵, 囲み, 回) は、その囲みの中を描いた絵を返す。回が替われば、種を替えて描く。
     1 回ごとに、(1) 囲みを描いてつなぐ (2) 残った切れから、囲みの外の線の続きを少しずつ先へたどり、その線のまわりだけを描き足す（onward）。
     食い違いが囲みの外まで続いているとき、同じ縁で何回つないでも、つながる相手の線のほうがずれている。続きの正しい所まで描き足せば止まる。
+    room は、模型に描かせてよい所（mask より広い）。fit(描いた絵, 描かせた所) は、(描けた形に合わせた直す所, 地を戻した絵) を返す（mend_target.fit）。
+    渡したときは、囲みそのものは広げず、描かせる所だけを広げる（対象でない所を直す所に入れない）。
     それでも残れば、次の回は囲みを広げて描き直す。left が 0 にならなかった物は、呼ぶ側が絵に入れない"""
     from PIL import ImageChops
     best, flat = None, mask.convert("L").point(lambda v: 255 if v > 127 else 0)
@@ -81,13 +85,25 @@ def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, 
     most = max(flat.histogram()[255] * SPREAD, size * WIDEST)
     for turn in range(turns):
         where = mask if not turn or still else grown(mask, WIDER * turn)
-        got = connect(before, raw(draw(before, where if still else ring(where), 2 * turn)), where, recolor, still=still)
+        if fit is None:
+            drawn = raw(draw(before, where if still else ring(where), 2 * turn))
+        else:
+            may = room if not turn else grown(room, WIDER * turn)
+            drawn = raw(draw(before, ring(may), 2 * turn))
+            full = drawn if drawn.size == before.size else drawn.resize(before.size)
+            where, drawn = fit(drawn, may)
+        # 対象の形で直すときは、対象でない物（後ろの柱、隣の服）を動かさずにつなぐ。描けた側を外の線へ寄せるだけで足りなければ、外の続きも動かす
+        got = connect(before, drawn, where, recolor, still=still or fit is not None, model=full if fit is not None else None)
+        seams = [(got["seam"], full if fit is not None else drawn)]
+        least, since = None, 0
         for step in range(ONWARD + 1):
             if best is None or (got["left"] or 0) < best["left"]:
                 best = got
+            since = 0 if least is None or (got["left"] or 0) < least else since + 1
+            least = min(got["left"] or 0, got["left"] or 0 if least is None else least)
             if not got["left"]:
                 return got
-            if step == ONWARD:
+            if step == ONWARD or since >= WORSE:
                 break
             spots = onward(got["image"], got["seam"], got["spots"], step)
             if still:
@@ -97,14 +113,25 @@ def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, 
                 break
             if say:
                 say(f"外の線とつながらない所が {got['left']} か所あるので、線の続きをたどって描き足しています")
-            two = connect(got["image"], raw(draw(got["image"], spots if still else ring(spots), 2 * turn + 1)), spots, still=still)
+            drawn = raw(draw(got["image"], spots if still else ring(spots), 2 * turn + 1))
+            two = connect(got["image"], drawn, spots, still=still)
+            seams.append((two["seam"], drawn))
             seam = ImageChops.lighter(got["seam"], two["seam"])
             area = ImageChops.lighter(got["area"], two["area"])
             # 描き足した所の縁に触れていない前の切れは、まだ残っている
             left = _still_there(got["spots"], spots) + two["spots"]
-            left += [p for p in _torn(before, two["image"], seam) if all(math.hypot(p[0] - q[0], p[1] - q[1]) > 8 for q in left)]
+            # 描き足しは、前につないだ縁の上の正しい線も描き替える。つなぐたびの測りは直前の絵と比べるので、前の回に入った折れを
+            # 「前からある形」とみて見逃す。これまでの縁の全部を、できあがった絵で、直す前の絵と比べて測り直す
+            for line, by in seams:
+                left += [p for p in _torn(before, two["image"], line, by) if all(math.hypot(p[0] - q[0], p[1] - q[1]) > 8 for q in left)]
             got = {**two, "area": area, "seam": seam, "left": len(left), "spots": left, "moved": max(got["moved"], two["moved"]),
                    "outside": ImageChops.subtract(area, flat).histogram()[255]}
+        if fit is not None and not still:      # 地を元のままにするとどうしてもつながらない。描けた地も使って、外の続きと寄せ合う
+            got = connect(before, full, where, recolor)
+            if (got["left"] or 0) < best["left"]:
+                best = got
+            if not got["left"]:
+                return got
     return best
 
 
@@ -114,10 +141,10 @@ def _still_there(spots, mended):
     return [p for p in spots if not mended.getpixel((min(max(int(p[0]), 0), w - 1), min(max(int(p[1]), 0), h - 1)))]
 
 
-def _torn(before, image, seam):
-    """できあがった絵だけを見て、直した所の縁の全部に残った切れと段 [(x, y)]。直す前の絵に同じ形であった物は除く"""
+def _torn(before, image, seam, drawn):
+    """できあがった絵だけを見て、直した所の縁 seam の全部に残った切れと段 [(x, y)]。直す前の絵と模型の絵 drawn に同じ形であった物は除く"""
     from atelier.ai import mend_joins
-    r = mend_joins.measure(before, image, seam)
+    r = mend_joins.measure(before, image, seam, drawn=drawn if drawn.size == before.size else None)
     return [((x0 + x1) // 2, (y0 + y1) // 2) for x0, y0, x1, y1 in r["cuts"] + r["steps"]]
 
 
@@ -651,16 +678,17 @@ def _bends(image, solid, inner, outer, rigid=None) -> list:
     far = (far > MOST) & ndimage.binary_dilation(solid, iterations=3) & ~ndimage.binary_erosion(solid, iterations=3)
     if rigid is not None:
         far &= ~(rigid & ~solid)
-    hit, count = ndimage.label(ndimage.binary_dilation(((np.abs(slope) > BEND) | far) & (size > 6)))
+    hit, count = ndimage.label(ndimage.binary_dilation(((np.abs(slope) > np.where(solid, BEND, BEND_OUT)) | far) & (size > 6)))
     return [(int(x), int(y)) for k, (y, x) in enumerate(ndimage.center_of_mass(hit > 0, hit, range(1, count + 1)), 1) if (hit == k).sum() >= 12]
 
 
-def connect(before, drawn, mask, recolor: bool = False, room: int = AROUND, still: bool = False, whole: bool = False) -> dict:
+def connect(before, drawn, mask, recolor: bool = False, room: int = AROUND, still: bool = False, whole: bool = False, model=None) -> dict:
     """直した絵 drawn（before と同じ大きさ。囲みの外側の RING 画素まで描いてあるとよい）を、囲みの外の続きとつないで返す。
     {"image": つないだ絵, "area": 変えた所の囲み（L）, "seam": 直した絵と元の絵を切り替えた面（L）, "outside": 囲みの外で変わった画素の数,
      "moved": 縁の上の食い違いの一番大きい物（画素）, "left": つないだあとに残った切れ・段・折れの数（測れない小さい絵では None）, "spots": その所 [(x, y)]}
     recolor は、色を変える指示のとき真にする。still は、囲みの外を 1 画素も変えないとき（背景だけの直しの、外の人物）。
-    whole は、drawn が囲みの外も全部描いてある絵のとき（土台から引き直した線画）。切り替える所を、囲みから遠くまで探す"""
+    whole は、drawn が囲みの外も全部描いてある絵のとき（土台から引き直した線画）。切り替える所を、囲みから遠くまで探す。
+    model は、drawn の地を直す前の絵に置き替えてあるときの、置き替える前の絵。切れの読みで、置き替えて出来た切れを見逃さない"""
     import numpy as np
     from PIL import Image
     from atelier.ai import mend_joins
@@ -688,7 +716,7 @@ def connect(before, drawn, mask, recolor: bool = False, room: int = AROUND, stil
     m = hard[box[1]:box[3], box[0]:box[2]]
 
     def told(image, solid, other=cut_d, field=None):
-        r = mend_joins.measure(cut_b, image, Image.fromarray((solid * 255).astype(np.uint8), "L"), drawn=other)
+        r = mend_joins.measure(cut_b, image, Image.fromarray((solid * 255).astype(np.uint8), "L"), drawn=other if model is None else model.crop(box))
         spots = [((x0 + x1) // 2, (y0 + y1) // 2) for x0, y0, x1, y1 in r["cuts"] + r["steps"]]
         spots += [] if field is None else _bends(image, solid, *field)
         return len(spots), r["rough"], spots
@@ -733,7 +761,7 @@ def connect(before, drawn, mask, recolor: bool = False, room: int = AROUND, stil
             slides = [_slide(b, read(d, given), r, at)[0] for r in rims]
         moves, short = _straight(look, depth, rims, [p * w for p, w in zip(slides, shares)], box, size, room)
         if short:
-            return connect(before, drawn, mask, recolor, FAR, still, whole)
+            return connect(before, drawn, mask, recolor, FAR, still, whole, model)
         outer, inner = _fields(m.shape, solid, rims, slides, shares)
         rigid = None
         if moves:
