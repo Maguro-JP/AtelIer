@@ -96,6 +96,7 @@ class RedPenStaysTest(unittest.TestCase):
             kw = dict(checks=Clean, prefer_quality=True, pause_key="pen", on_preview=seen, confirm=confirm)
             self.assertTrue(pro_stop.draw(painter(), prompt, 7, SIZE, Path(d) / "k", **kw)["asked"])
             got = pro_stop.draw(painter(), prompt, 7, SIZE, Path(d) / "k", resume=True, answer=(phases.REDPEN, str(Path(d) / "pen.png")), **kw)
+            self.under = Image.open(next((Path(d) / "k").glob("layer-*-下塗り.png"))).convert("RGB")   # 作業の置き場の下塗りのレイヤー
         self.assertEqual(redone, [at] if redo else [])
         self.assertEqual(len(pair), 1)
         return shown, pair[0], got
@@ -221,6 +222,37 @@ class RedPenStaysTest(unittest.TestCase):
             _shown, _pair, got = self.draw("下塗り", "red apple", painter=Pattern, kind="塗り残し", spoil=spoil)
         far = np.abs(np.asarray(got["image"].convert("RGB"), int) - source[0]).max(axis=2) > 40
         self.assertLess(int(far.sum()), 20)   # 元の絵へ写していた版では 634 画素。7 画素は、道具が埋めた色のまま残る縁
+
+    def test_a_gap_made_while_shading_leaves_no_scrap_in_the_flat_paint(self):
+        """影で出来た塗り残しは、下塗りのレイヤーには無い。塗り残しの隣の淡い色まで道具が埋めても、レイヤーへ白や線の黒を写さない"""
+        pale, disc = (228, 236, 240), (44, 60, 80, 96)
+
+        class Pale(Rec):
+            def paint(self, *a, **kw):
+                out = super().paint(*a, **kw).convert("RGB")
+                draw = ImageDraw.Draw(out)
+                draw.rectangle((20, 20, 107, 171), fill=(200, 60, 70))
+                for x in range(24, 104, 12):
+                    draw.rectangle((x, 24, x + 4, 167), fill=pale)
+                return out
+
+        source = []
+
+        def spoil(cur, reference):
+            source.append(np.asarray(reference.convert("RGB"), int))
+            a = np.asarray(cur.convert("RGB"), int)
+            light = np.abs(a - pale).max(axis=2) < 16
+            cur.paste((246, 246, 246), (0, 0), Image.fromarray(light))   # 紙に近い淡い色は、道具が塗り残しとみて埋める
+            draw = ImageDraw.Draw(cur)
+            draw.ellipse(disc, fill="white")
+            for k in range(50, 76, 6):
+                draw.line((k, 66, k + 3, 90), fill=(20, 20, 20), width=2)
+
+        with patch(f"{__name__}.PEN", (36, 52, 88, 104)):
+            _shown, (before, after), _got = self.draw("影", "red apple", painter=Pale, kind="塗り残し", spoil=spoil)
+        moved = redpen_local.moved(before, after)
+        far = np.abs(np.asarray(self.under, int) - source[0]).max(axis=2) > 40
+        self.assertEqual(int((far & ~moved).sum()), 0)   # 道具が変えていない画素へ、残った線の黒を写さない
 
 
 if __name__ == "__main__":

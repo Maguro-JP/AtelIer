@@ -3724,14 +3724,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         検品が見つけた崩れの自動の直しは、前のまま（note_mend だけ）。
         i は直した工程。白い紙の線の絵と色の付いた絵は地の色が違うので、直した絵と違う種類の絵には carry_source で入れる
         （線の絵の白を色の絵へ、肌や服の色を線の絵へ置かない）。
-        name は直した崩れ。塗り残しは、元の絵には色があるのに今の絵だけが紙の色の所（coverage_mask）なので、元の絵と線の絵には入れない"""
+        name は直した崩れ。塗り残しは、元の絵には色があるのに今の絵だけが紙の色の所（coverage_mask）なので、元の絵と線の絵には入れない。
+        塗りのレイヤーと控えには、同じ塗り残しのある画素だけに入れる（carry_fill）"""
         from atelier.ai import redpen_local
         note_mend(before, after)
         colors = NAMES.index("下塗り")
 
         def fix(im, line=False):
+            if name == "塗り残し":
+                return im if line else redpen_local.carry_fill(im, before, after, marked)
             put = redpen_local.carry if line == (i < colors) else redpen_local.carry_source
-            return im if line and name == "塗り残し" else put(im, before, after, marked)
+            return put(im, before, after, marked)
 
         def fix_source(im):
             return im if name == "塗り残し" else fix(im)

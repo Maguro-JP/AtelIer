@@ -81,6 +81,21 @@ def carry(picture, before, after, selection):
     return Image.fromarray(out.astype(np.uint8), "RGB")
 
 
+def carry_fill(picture, before, after, selection):
+    """塗り残しを埋めた直しを、同じ塗り残しのある別の塗りの絵 picture にも入れる。変えるのは、直した画素のうち picture でも直す前と同じ色の所だけ。
+    まわりへ広げないのは、道具が埋めきれなかった紙の白と線の黒がすぐ隣に残り、carry のようににじみまで直すと、それが塗り残しの無い絵へ写るため（B-839）。
+    直す所が無ければ picture そのものを返す"""
+    import numpy as np
+
+    if picture is None or selection is None or not before.size == after.size == selection.size == picture.size:
+        return picture
+    p, a, b = (np.asarray(im.convert("RGB"), np.int16) for im in (picture, before, after))
+    area = moved(before, after) & (np.asarray(selection.convert("L")) >= 128) & (np.abs(p - a).max(axis=2) <= FAR)
+    if not area.any():
+        return picture
+    return Image.fromarray(np.where(area[..., None], b, p).astype(np.uint8), "RGB")
+
+
 SAME = 0.6   # carry_source: 直した塊の画素のうち、この割合以上が相手の絵でも同じ物（1 画素のずれは許す）なら、相手の絵にもある物とみる（私の推測）
 
 
