@@ -109,6 +109,23 @@ def area(base, hand: Hand, size, labels=None, things=()):
     return np.clip(np.asarray(m.resize(size, Image.Resampling.BICUBIC)), 0, 1), np.asarray(mine.resize(size, Image.Resampling.NEAREST))
 
 
+PALM_KEEP = 0.5   # 指だけが崩れた手の、手のひらに掛ける強さの割合。同じ強さで描くと、親指の付け根の線と陰が消えて平らになった（私の推測）
+
+
+def spare_palm(grid, points, k: float):
+    """囲みのうち、手のひらの強さを下げた物。points は元の絵の関節、k は広げた倍率"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy import ndimage
+    p = np.asarray(points, float)[:, :2] * k
+    ring = [p[0] + (p[i] - p[0]) * v for i, v in ((0, 1), (1, 1), (2, 0.9), (5, 0.8), (9, 0.8), (13, 0.8), (17, 0.8))]
+    m = Image.new("L", (grid.shape[1], grid.shape[0]))
+    ImageDraw.Draw(m).polygon([tuple(v) for v in ring], fill=255)
+    soft = 0.08 * float(np.linalg.norm(p[9] - p[0]))
+    inner = ndimage.gaussian_filter((np.asarray(m) > 0).astype(np.float32), soft)
+    return grid * (1 - (1 - PALM_KEEP) * inner)
+
+
 def asked(words: str, prompt: str) -> str:
     """手だけを描く回に渡す言葉"""
     from atelier.dev import base_quality as bq
@@ -166,6 +183,7 @@ GONE = 0.35       # これより低い指は、ほとんど地の色
 SOUND = 3.0       # 描き直した手を使うのに要る見た目の点
 CLEAN = -2.0      # 検品の指摘が 1 つも無い手は、点がこれより高ければ使う（曲げた手の点は、正しくても低い。指摘の無い 20 手に、崩れは 1 つで、点は -2 より下）
 TORN = 0.35       # 縁の食い違いの上限。目で見て良かった手は 0.24 と 0.30、切れた手は 0.39 より上（12 枚）
+MELTED_WHY = "指が地の色に溶けている"      # 手のひらは読めている手
 FINGERS = ("index", "middle", "ring", "pinky")
 
 
@@ -193,7 +211,7 @@ def broken(hand: Hand) -> str:
         return "手の形が読めない"
     rows = sorted(fingers.get("rows") or [])
     if len(rows) >= 3 and rows[0] >= 3 and rows[2] >= 4 and melted >= 2 and min(colors) < GONE and hand.score < SPREAD_POOR:
-        return "指が地の色に溶けている"
+        return MELTED_WHY
     return ""
 
 
@@ -340,7 +358,8 @@ ROUGH_TRIES = ((0.6, 0), (0.6, 1), (0.65, 2), (0.45, 3))      # 下描きの上�
 def paint(big, grid, mine, strength: float, words: str, seed: int, draw, start=None):
     """囲みの中を 1 回描いた絵と、手の変わった所だけを載せた絵。start は土台（無ければ広げた絵）"""
     from atelier.dev import base_quality as bq
-    raw = bq.inside(draw(words, seed, start or big, grid * strength), big, grid * strength)
+    big = start or big      # 下描きのときは、古い手を消した絵を元にする。古い手の跡まで手とみなすと、そこの地の色のずれが残った
+    raw = bq.inside(draw(words, seed, big, grid * strength), big, grid * strength)
     return raw, only_hand(raw, big, grid * strength, mine)
 
 
@@ -383,18 +402,22 @@ def mend(base, big, prompt: str, seed: int, draw, note=print, limit: float = 540
         if words == "lowered" and not things:
             rough = rough_of(base, big, hand, hands, points, labels)
         if rough:
-            grid, mine = rough.grid(), rough.old | rough.whole
+            grid, mine = rough.grid(), rough.whole
         else:
             grid, mine = area(base, hand, big.size, labels, things)
+            if why == MELTED_WHY:
+                grid = spare_palm(grid, hand.points, k)
         now = same(look(big), hand.grown(k)) or hand
         for strength, more in ROUGH_TRIES if rough else TRIES:
             if row["tries"] and time.monotonic() - began > limit:
                 break
             raw, made = paint(big, grid, mine, strength, asked(words, prompt), seed + more, draw, rough and rough.image)
-            tear = torn(raw, big, grid, k * math.dist(hand.points[9][:2], hand.points[0][:2]))
+            palm = k * math.dist(hand.points[9][:2], hand.points[0][:2])
+            tear = 0.0 if rough else torn(raw, big, grid, palm)
             after, shape = same(look(made), hand.grown(k)), None
             made, rim = finish(made, big, hand, after, rough, labels, k)
             if rough:
+                tear = torn(made, rough.image, grid, palm)      # 手の外は地に戻してあるので、縁で食い違うのは手が囲みで切れた所
                 shape = hand_rough.follows(made, rough.put, rough.length, rough.whole)
                 no = better_rough(now, after, shape, tear, rim)
             else:

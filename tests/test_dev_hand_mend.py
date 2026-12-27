@@ -163,6 +163,32 @@ class Lowered(unittest.TestCase):
         self.assertLess(np.abs(np.asarray(done).astype(int) - a)[inner].mean(), 1.0)
         self.assertGreater(whole[inner].mean(), 0.95)
 
+    def test_line_behind_the_old_hand_goes_on_and_shifted_ground_is_not_used(self):
+        """手の後ろの戸の線は、手を消しても続く。模型が塗り替えた地の色は、手の跡の形に残さない"""
+        im, broken, points, labels = self.setting()
+        a = np.asarray(im).copy()
+        ground = (a == (150, 170, 175)).all(2)
+        line = np.zeros(ground.shape, bool)
+        line[188:192] = True
+        a[ground & line] = (100, 115, 120)
+        im = Image.fromarray(a)
+        got = hm.rough_of(im, im.resize((450, 600), Image.Resampling.BICUBIC), broken, [broken], points, labels)
+        back = np.asarray(got.back).astype(int)
+        self.assertLess(back[285, 190:260].mean(), back[315, 190:260].mean() - 30)
+        self.assertLess(np.abs(back[315, 190:260] - (150, 170, 175)).max(), 6)
+        off = np.asarray(got.image).astype(int)
+        around = (got.grid() > 0) & ~got.whole
+        off[around] += (14, -8, -16)
+        _whole, done, _left = hand_rough.drawn(Image.fromarray(np.uint8(np.clip(off, 0, 255))), got)
+        away = around & (ndimage.distance_transform_edt(~got.whole) > 5)
+        self.assertLess(np.abs(np.asarray(done).astype(int) - np.asarray(got.back))[away].max(), 3)
+
+    def test_palm_is_drawn_more_lightly_than_the_fingers(self):
+        one = hand(TORN, UNCOUNTED, 4.5)
+        got = hm.spare_palm(np.ones((200, 200), np.float32), one.points, 1.0)
+        self.assertLess(got[118, 98], 0.65)
+        self.assertGreater(got[80, 100], 0.95)
+
     def test_raised_arm_gets_no_rough(self):
         im, broken, points, labels = self.setting()
         points["left_elbow"] = (150, 300)

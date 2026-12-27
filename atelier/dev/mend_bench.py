@@ -34,7 +34,7 @@ def tries(kit, base, big, prompt, seed, asked: str, out: Path) -> int:
                 if rough is None:
                     raise ValueError("下描きを置けません")
                 rough.image.save(out / f"rough-{number}.png")
-                grid, mine, words = rough.grid(), rough.old | rough.whole, "lowered"
+                grid, mine, words = rough.grid(), rough.whole, "lowered"
             else:
                 grid, mine = hand_mend.area(base, hand, big.size, labels)
             with base_bench.Peak() as took:
