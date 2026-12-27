@@ -868,14 +868,15 @@ class AiResultsMixin:
             return
         if self._phases_asked():   # 聞いて止まった回の途中の絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
             return
-        saved_first = getattr(getattr(self, "job", None), "plus_first_preview", None)
-        if saved_first == (path, self.canvas.document_epoch) and self.work_key is None:
-            # Restore the first sheet with its own editable layers, not the
-            # last sheet's canvas under the first sheet's history selection.
-            carried = self._carry_added(self.job)
-            self.show_history_image(path)
-            if self.work_key == path:   # 出せなかったときは、今のキャンバスのまま
-                self._put_carried(carried)
+        if getattr(getattr(self, "_worker", None), "sheets_kept", False):
+            # 最後の枚も作業として残してから、1 枚目をその工程のレイヤーごと出す。最後の枚に利用者が足した物があれば、
+            # その枚を出したままにする（1 枚目に替えると、足した物が消えたように見える。B-710）
+            added = self._pro_added(self._pro_live())
+            self._keep_sheet()
+            if added:
+                path = self.batch[-1]
+            else:
+                self.show_history_image(path)
         elif getattr(self, "_placed", None) != path:
             self.place(path)
         for row in range(self.history.count()):

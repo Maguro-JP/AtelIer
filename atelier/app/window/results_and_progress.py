@@ -132,6 +132,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src, self._pro_lost = {}, {}, []
+        self._sheet_at = None   # 今キャンバスに描いている枚の位置（_next_sheet）
         self._pro_drawn = set()   # 今の絵で描いた工程（レイヤーの種類）。隠した工程のレイヤーが、この絵の物か前の絵の物かの見分け（B-696）
         self._pro_made = set()   # この回に道具が立てたレイヤーの番号（Layer.uid）の全部。消えた物も忘れない（_pro_added で利用者の物と見分ける）
         self._pro_left = {}   # 見張りが捨てて、まだ上から塗っていない工程（種類 → 工程の入り口の絵。pro_tool_draw）
@@ -149,6 +150,35 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self._pro_prior_at = getattr(canvas, "document_epoch", None)   # 覚えたときの作品の番号。初めの 1 枚を置くまで持つ（_pro_put）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
         self._pro_last_kind = None   # この回で最後に届いた工程のレイヤーの種類。清書に入った移り目を見分ける（_retire_sketches）
+
+    def _sheet_changed(self) -> bool:
+        """届いた工程の絵が、キャンバスに描いてある絵の次の枚の物か"""
+        at, drawn = getattr(getattr(self, "_worker", None), "at", 0), getattr(self, "_sheet_at", None)
+        return drawn is not None and at != drawn
+
+    def _keep_sheet(self):
+        """描き終えた今の枚を、工程のレイヤーごとその絵の作業として残す（履歴から出すと、そのまま続きを直せる）"""
+        if self.batch and len(self.batch) > getattr(self, "_sheet_batch", 0) and self.batch[-1] in self.images \
+                and self.mode.currentIndex() == 0 and self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
+            if self.work_key != self.batch[-1]:
+                self.work_opened(self.batch[-1])
+            self.work_save()
+
+    def _next_sheet(self):
+        """何枚か描く回で次の枚に移ったら、新しい紙から描く。前は、前の枚の工程のレイヤーを使い回し、見えている前の絵の線と色の
+        上に次の絵を描いた（B-880）。前の枚は _keep_sheet で残す。キャンバスを元に描く回は、元の絵と前の枚を残し、上に新しい紙を重ねる"""
+        job = getattr(self, "_worker", None)
+        if self._sheet_changed():
+            self._keep_sheet()
+            if self.mode.currentIndex() == 0:
+                self.blank_for_new_drawing(self.canvas.size_px())
+            self._pro_reset()
+            self._pro_watch()
+            job.sheets_kept = True
+            if getattr(job, "phase_document_epoch", None) is not None:
+                job.phase_document_epoch = self.canvas.document_epoch
+        if getattr(self, "_sheet_at", None) != getattr(job, "at", 0):
+            self._sheet_at, self._sheet_batch = getattr(job, "at", 0), len(getattr(self, "batch", None) or [])
 
     def _pro_watch(self, again: bool = False):
         """描く前からあるレイヤーに、利用者が描き足した画素を覚え始める。描き終わりに前の絵を外すとき、描き足した分だけを残す
@@ -550,6 +580,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             drawn.set()
             return
 
+        if self._sheet_changed() and self._tool_drawing():
+            # 前の枚の残り（名前を足すなど）を終えてから紙を替える。先に替えると、残りが次の枚の紙に描かれる
+            QTimer.singleShot(50, self, lambda: self.show_draft_preview(job, img, drawn))
+            return
         rollback = ownership = installed = None
         if mandatory:
             self._mandatory_pro_ack = drawn
@@ -739,6 +773,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
         kind = pro.kind_of(tag)
+        self._next_sheet()
         if pro.known_kind(tag) is None:
             self._tell_unknown_phase((tag or {}).get("phase") or (tag or {}).get("layer") or "名前の無い工程", kind)
         live = self._pro_live()
@@ -754,18 +789,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if not plus:
             # 筆の出発点（before）と下の見え方（flatten）を測る前に隠す。見えているラフ画とアタリを清書の下地に入れない
             self._retire_sketches(kind, live)
-        job = getattr(self, "job", None)
-        batch = getattr(self, "batch", None)
-        if (plus and job is not None and job is getattr(self, "_worker", None)
-                and self.job_kind == "draw" and len(job.seeds) > 1 and batch
-                and self.work_key == batch[0] and not self.pin_action.isChecked()
-                and not hasattr(job, "plus_first_preview")):
-            # A later sheet reuses the live layers. Stop them from becoming
-            # edits to the first file, which has just been placed and selected.
-            self.work_save()
-            job.plus_first_preview = (batch[0], canvas.document_epoch)
-            job.plus_first_layers = {layer.uid: i for i, layer in enumerate(canvas.layers)}   # 1 枚目と一緒に残した並び（_carry_added）
-            self.work_key = None
         if tag.get("_plus_receipt") is not None:
             return self._show_guarded_plus_stage(img, tag, kind, live)
         direct = bool((tag or {}).get("draw_on_layer"))
@@ -1677,56 +1700,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 layer = mine
             out.append((layer, under))
         return out
-
-    def _carry_added(self, job) -> list:
-        """1 枚目の描き終わりに戻る前に、2 枚目からを描いている間に利用者が足した・描き足したレイヤーを控える。
-        返りは（1 枚目と一緒に残した並びでの番号。足した物は None、レイヤー）。戻したあとに _put_carried で置く"""
-        known = getattr(job, "plus_first_layers", None) or {}
-        self._pro_live()
-        tools = {*self._pro_made, *(layer.uid for layer in getattr(self.canvas, "_phase_layers", []))}
-        return [(known.get(layer.uid), layer) for layer in self.canvas.layers if layer.uid not in tools]
-
-    def _put_carried(self, carried: list):
-        """1 枚目の絵に戻したキャンバスへ、_carry_added で控えたレイヤーを置く。1 枚ずつ描く回と同じく仕上げの下に入れ、
-        見える絵は 1 枚目の絵のままにする。元に戻す 1 回で、持ってくる前の並びに戻る。
-        控えずに戻すと、2 枚目の間に足したレイヤーと加工の結果がレイヤーの欄から消えた（B-710）"""
-        from atelier.app.window.image_convert import qimage_to_pil
-        from atelier.paint import pro_layers as pro
-        canvas = self.canvas
-
-        def state(layer):
-            return layer.name, layer.image, layer.visible, layer.opacity, layer.mask, layer.mask_on
-        size = canvas.size_px()
-        news = []
-        for i, layer in carried:
-            old = (layer.image.width(), layer.image.height())
-            if old != size:
-                self._refit_added(layer, old, size)
-            if layer.hid_for_result:   # 加工が結果を見せるために隠した物
-                layer.visible, layer.hid_for_result = True, False
-            if i is None or i >= len(canvas.layers):
-                news.append((None, layer))
-            elif state(canvas.layers[i]) != state(layer):
-                news.append((i, layer))
-        if not news:
-            return
-        canvas.snapshot_all()
-        stages = [i for i, x in enumerate(canvas.layers) if x.name.partition("（")[0] in pro.KINDS and x.visible]
-        at = stages[-1] if stages else len(canvas.layers)   # 見えている一番上の工程のレイヤー（仕上げ）のすぐ下に入れる
-        top = canvas.layers[at] if stages else None
-        fits = top is not None and top.name.partition("（")[0] in pro.COLOR_KINDS and top.opacity == 1.0 and top.mask is None
-        look = qimage_to_pil(canvas.flatten(without=canvas.layers[at + 1:])) if fits else None
-        chosen = canvas.layers[canvas.current]
-        for i, layer in (x for x in news if x[0] is not None):   # 1 枚目にもあり、描き足した物は、その場所で置き換える
-            chosen = layer if canvas.layers[i] is chosen else chosen
-            canvas.layers[i] = layer
-        canvas.layers[at:at] = [layer for i, layer in news if i is None]
-        canvas.current = next(i for i, x in enumerate(canvas.layers) if x is chosen)
-        if fits:   # 仕上げは下の見え方と違う所だけを持つので、下に物が入った分を作り直す
-            over = canvas.layers[next(i for i, x in enumerate(canvas.layers) if x is top):]
-            self._set_layer_image(top, pro.paint_layer(look, qimage_to_pil(canvas.flatten(without=over)), exact=True))
-        canvas.rebuild()
-        self._refresh_layers()
 
     @staticmethod
     def _refit_added(layer, old: tuple, new: tuple):
