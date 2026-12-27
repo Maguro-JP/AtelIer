@@ -37,6 +37,9 @@ h1 b { color:var(--accent); font-weight:700; }
 #settingsPanel[hidden] { display:none; }
 .settingsSheet { width:min(280px,100%); padding:14px; border:1px solid var(--line); border-radius:14px; background:var(--card); box-shadow:0 12px 36px rgba(0,0,0,.25); }
 .settingsTitle { font-weight:700; margin:2px 4px 8px; }
+.systemInfo { margin:10px 2px; padding:10px; border:1px solid var(--line); border-radius:9px; color:var(--fg); font-size:12px; line-height:1.65; overflow-wrap:anywhere; }
+.systemInfo strong { display:block; margin-bottom:4px; }
+.systemInfo small { color:var(--sub); }
 .settingsSheet button { margin-top:6px; padding:11px; font-size:14px; background:var(--bg); color:var(--fg); border:1px solid var(--line); }
 #settingsClose { background:var(--accent); color:#fff; border-color:var(--accent); }
 #updated { font-size:12px; color:var(--sub); margin-top:4px; }
@@ -112,6 +115,7 @@ button:disabled { opacity:.5; }
   <div class="settingsSheet"><div class="settingsTitle">Remote 設定</div>
     <button id="refresh" type="button" title="PC の AtelIer から、今の進み具合と絵を取り直します（画面を下に引いても更新できます）">更新</button>
     <button id="theme" type="button">テーマ: 自動</button>
+    <section class="systemInfo" aria-label="接続先PCのシステム情報"><strong>接続先PC（実測）</strong><div id="pcSystemInfo">情報を取得しています…</div><small>GPU情報は現在取得していません。</small></section>
     <button id="settingsClose" type="button">閉じる</button>
   </div>
 </div>
@@ -405,6 +409,14 @@ function showControls(s) {
 }
 function show(s, force) {
     busy = !!s.busy;
+    const info = s.system_info || {};
+    const infoRows = [
+      ["OS", info.os], ["CPU", info.cpu], ["論理コア", info.cpu_count], ["メモリ", info.memory],
+      ["CPUアーキテクチャ", info.architecture], ["Python", info.python]
+    ].filter(([,v]) => v !== null && v !== undefined && String(v).length);
+    document.getElementById("pcSystemInfo").textContent = infoRows.length
+      ? infoRows.map(([k,v]) => k + ": " + v).join("\\n")
+      : "取得できるシステム情報がありません";
     showControls(s);
     document.getElementById("title").textContent = s.title || (busy ? "描いています" : "待っています");
     document.getElementById("text").textContent = s.text || "";
