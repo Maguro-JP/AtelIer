@@ -43,7 +43,7 @@ def moved(before, after):
 
 
 def carry(picture, before, after, selection):
-    """赤ペンの直し（before から after）を、同じ構図の別の絵 picture（元の絵、清書の線、工程の入り口の絵）にも入れる。
+    """赤ペンの直し（before から after）を、同じ構図の、地の色も同じ別の絵 picture（塗りの工程の直しなら、元の絵や工程の入り口の絵）にも入れる。
     塗りの工程は元の絵の色へ寄せ、やり直しは入り口の絵から始まるので、直した絵だけを持つと、直す前の物が戻った（B-839）。
     変えるのは、直した画素のうち picture がまだ直す前の色に近い所と、その縁のにじみだけで、囲み（selection）の外は 1 画素も変えない。
     置く色は、直した色に、すぐ外の picture と直した絵の差を足した色。影や光の付いた絵では、その影や光も乗る。
@@ -57,10 +57,17 @@ def carry(picture, before, after, selection):
         before, after, selection = (im.resize(picture.size, Image.Resampling.NEAREST) for im in (before, after, selection))
     p, a, b = (np.asarray(im.convert("RGB"), np.int16) for im in (picture, before, after))
     marked = np.asarray(selection.convert("L")) >= 128
-    old = moved(before, after) & marked & (np.abs(p - a).sum(axis=2) < np.abs(p - b).sum(axis=2))
+    change = moved(before, after) & marked
+    old = change & (np.abs(p - a).sum(axis=2) < np.abs(p - b).sum(axis=2))
+    # picture に無い物の直しでは、色がたまたま近い画素を置き換えない。塊の半分より多くが直す前の色に近いか、直す前とほぼ同じ色の画素だけにする
+    lab, count = ndimage.label(change, structure=np.ones((3, 3), bool))
+    share = np.bincount(lab[old], minlength=count + 1) / np.maximum(np.bincount(lab.ravel(), minlength=count + 1), 1)
+    old &= (share[lab] > 0.5) | (np.abs(p - a).max(axis=2) <= FAR)
     if not old.any():
         return picture
-    edge = marked & (np.abs(p - b).max(axis=2) > FAR)
+    # にじみは、消した色のほうへ外れた画素だけ。直した絵に残る別の荒れ（塗り残しの白や線の黒）を、picture へ写さない
+    oy, ox = ndimage.distance_transform_edt(~old, return_distances=False, return_indices=True)
+    edge = marked & (np.abs(p - b).max(axis=2) > FAR) & (((p - b).astype(np.int64) * (a - b)[oy, ox]).sum(axis=2) > 0)
     area = ndimage.binary_dilation(old, structure=np.ones((3, 3), bool), iterations=HALO, mask=edge | old)
     if area.all():
         return picture
@@ -74,13 +81,14 @@ def carry(picture, before, after, selection):
     return Image.fromarray(out.astype(np.uint8), "RGB")
 
 
-SAME = 0.6   # carry_source: 直した塊の画素のうち、この割合以上が元の絵でも同じ物（1 画素のずれは許す）なら、元の絵にもある物とみる（私の推測）
+SAME = 0.6   # carry_source: 直した塊の画素のうち、この割合以上が相手の絵でも同じ物（1 画素のずれは許す）なら、相手の絵にもある物とみる（私の推測）
 
 
 def carry_source(picture, before, after, selection):
-    """線の工程（清書まで）の赤ペンの直しを、色の付いた元の絵 picture に入れる。
-    線の絵の紙は白く、元の絵とは地の色が違うので、色どうしを比べる carry では、髪や影の暗い色を消した黒い点と読み違え、
-    紙の白を置いて傷を残した。ここでは、元の絵のすぐ外の色から見て、直す前と同じ向きに外れた塊だけを、元の絵にもある物とみる。
+    """赤ペンの直しを、地の色の違う絵 picture に入れる。線の工程（清書まで）の直しは色の付いた元の絵へ、塗りの工程の直しは線画・清書へ。
+    線の絵の紙は白く、色の絵とは地の色が違うので、色どうしを比べる carry では、髪や影の暗い色を消した黒い点と読み違えて紙の白を置き、
+    逆の向きでは線の上に肌や服の色を置いた。ここでは、picture のすぐ外の色から見て、直す前と同じ向きに外れた塊だけを、picture にもある物とみる
+    （下の「元の絵」は picture のこと）。
     まわりへ続く物は、元の絵の髪や線なので触らない。置くのは、元の絵のすぐ外の色（直しが足した色があれば、その差も足す）。元の絵に無い物の直しでは picture そのものを返す"""
     import numpy as np
     from scipy import ndimage
