@@ -346,13 +346,15 @@ COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
 FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 PEN_LEFT = "赤ペンで囲んだ所は、強さと種を替えて描き直しても、外の線とつながる形になりませんでした。残った崩れとして数えます。囲みを広げると直せることがあります"
 JOIN_STRENGTH = 0.5   # 直した所と外の線がつながらない所だけを描き足す強さ（私の推測）
+SEAMS_KEPT = 12       # 縁を確かめ続ける、前の直しの数
+REJOIN_TRIES = 3      # 前の直しの縁の食い違いを、1 つの工程の中で手を替えて直す回数
 LATE_FROM = 4   # 線画の番号（目的 0、構図ラフ 1、アタリ 2、描き込みラフ 3、線画 4）
 # Pro の線画で確かめて直しきる形・数の項目。位置ずれ（体から離れた物）と画角（地平線）は画素から測る物差しで、線だけの絵では
 # 服のしわや背景の線を離れた物・地平線と数える（m_thumbs の注と同じ）。この 2 つは色の絵のアタリで直しきり、線画では直さない
 LINE_SHAPE_ITEMS = tuple(it for it in _items.SHAPE_ITEMS if it not in ("位置ずれ", "画角"))
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost", "join_lines", "level_lines",
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost", "join_lines", "level_lines", "rejoin",
             "flip_face", "region_reference")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
@@ -1335,7 +1337,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import phase_dirt as pd
     from atelier.ai import phase_items as items
     from atelier.ai import atari_guides as ag
-    from atelier.ai import edge_joins, line_steps
+    from atelier.ai import edge_joins, line_steps, mend_joins
     from atelier.ai.phase_plan import Plan, step
     from atelier.files import pause_keep as pausekeep
     from atelier.ai import thinker
@@ -4659,6 +4661,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             measurer[j] = with_parts(measurer[j], own=j < names.index("下塗り"))
             covers[j] = list(dict.fromkeys([*covers[j], *PARTS]))
 
+        def with_seams(m):
+            """前の直しの囲みの縁に、線の食い違いが残っていないかも測る。直したときに確かめても、線を引き直す工程や塗りの工程が
+            別の形で続けると食い違いが出る。工程ごとの検品は絵全体の数なので、一か所の食い違いが埋もれた"""
+            def run(img):
+                res = m(img)
+                spots = [p for _seam, found in seam_slips(img) for p in found]
+                if spots:
+                    res = {**res, "flaws": [*(res.get("flaws") or []), f"直しの縁で線がずれている（{len(spots)} か所）"]}
+                return res
+            return run
+        for j in range(LATE_FROM, n):
+            measurer[j] = with_seams(measurer[j])
+            covers[j] = [*covers[j], "直しの縁"]
+
     def measure(i, fresh=False):
         """工程 i の見る物を今の絵で測る。同じ絵・同じ言葉なら測り直さない（確かめる工程が項目ごとに同じ結果を読む）"""
         img = st.get("image")
@@ -5286,6 +5302,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "posterize"})]
         if item == "線の強弱":
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "thicken"})]
+        if item == "直しの縁":
+            # 食い違った線の続きを囲みの外へたどり、そのまわりだけを描き足してつなぐ。回ごとに種と強さを替える
+            return [] if k >= REJOIN_TRIES else [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "rejoin"})]
         if item == "線の段差":
             # 食い違った線の両側を真ん中へ寄せる（純粋な操作）。数えるのは、つなげると分かっている段差だけなので 1 段で済む
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "level_lines"})]
@@ -5511,6 +5530,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
         return any(t[0] == kind and t[2] >= PART_TRIES and _same_place(t[1], share) for t in part_tried)
 
+    def note_seam(seam):
+        """つないで返した直しの縁を覚える。あとの工程の検品（with_seams）が、その縁に食い違いが出ていないかを確かめる"""
+        st["seams"] = [*(st.get("seams") or []), seam.convert("L")][-SEAMS_KEPT:]
+
+    def seam_slips(img):
+        """前の直しの縁ごとの、線の食い違い [(縁の囲み, [(x, y)])]。食い違いのある縁だけ"""
+        if img is None:
+            return []
+        found = [(seam, mend_joins.slips(img, seam)) for seam in st.get("seams") or ()]
+        return [(seam, spots) for seam, spots in found if spots]
+
+    def rejoin_mask(img, k):
+        """食い違いの残った直しの縁から、線の続きをたどった囲み。無ければ None"""
+        from PIL import ImageChops
+        out = Image.new("L", img.size, 0)
+        for seam, spots in seam_slips(img):
+            out = ImageChops.lighter(out, edge_joins.onward(img, seam.resize(img.size), spots, k))
+        return out if out.getbbox() else None
+
     def joined(cur, tried, mask, name, whole=False):
         """囲みの中だけを差し替える直しを、外の続きとつなぐ（atelier/ai/edge_joins.py）。返すのは connect の辞書か、つながらなければ None。
         つながらない直しを絵に入れると、線と塗りが囲みの縁で分断されたまま、あとの工程が全部それをなぞる"""
@@ -5520,6 +5558,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if got["left"]:
             say(f"{name}は、直した所と外の線が {got['left']} か所つながらないので、絵に入れません")
             return None
+        note_seam(got["seam"])
         return got
 
     def redraw_joined(words, seed, cur, mask, strength, on_step, name, clean=True, tone=None, first=None, still=False):
@@ -5542,14 +5581,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if got["left"]:
             say(f"{name}は、直した所と外の線が {got['left']} か所つながらないので、絵に入れません")
             return None
+        note_seam(got["seam"])
         return got["image"]
 
-    def pen_mend(cur, marked, i, defects):
+    def pen_mend(cur, marked, i, defects, what="赤ペンで囲んだ所", first=0):
         """赤ペンで囲んだ所を、崩れの種類によらず直す。返すのは (直した絵, 直した物の名前か None, 変えた所の囲み)。
         まずゴミと塗り残しだけを道具で直し（redpen_local.repair）、それで直らない線の切れ・手・形は、囲みの中を模型で描き直して
         外の続きとつなぐ。前は道具で直せない物を囲んでも何も変わらず、「元の絵を残します」で終わった。
         線の工程では色の元の絵を直してから線を引き直す（線の絵を直に描かせると、線でない塗りの塊が混じる）。
-        強さと種を替え、つながった物だけを返す"""
+        強さと種を替え、つながった物だけを返す。what は知らせに出す所の名前、first は前の回までに試した種の数（同じ種を繰り返さない）"""
         from atelier.ai import redpen_local
         fixed, name = redpen_local.repair(cur, marked, reference=(st.get("base") or {}).get("image"), defects=defects)
         if name or not can_fix or not hasattr(painter, "redraw") or cur is None or marked is None or not marked.getbbox():
@@ -5559,17 +5599,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words = phase_prompt(i)
         for turn, strength in enumerate(FIXES, 1):
             stop()
-            say(f"赤ペンで囲んだ所を描き直しています（{turn}/{len(FIXES)} 回目、強さ {strength}）")
+            say(f"{what}を描き直しています（{turn}/{len(FIXES)} 回目、強さ {strength}）")
             tell(words)
-            told, seed = tell_steps(f"赤ペンの囲みの {turn}/{len(FIXES)} 回目、強さ {strength}"), st["seed"] + 877 * turn
+            told, seed = tell_steps(f"{what}の {turn}/{len(FIXES)} 回目、強さ {strength}"), st["seed"] + 877 * (turn + first)
             if lines:
                 wide = marked if marked.size == base.size else marked.resize(base.size, Image.Resampling.NEAREST)
-                better = redraw_joined(st["prompt"], seed, base, wide, strength, told, "赤ペンの直し")
+                better = redraw_joined(st["prompt"], seed, base, wide, strength, told, f"{what}の直し")
                 if better is None or (diff(base, better, wide)["inside"] or 0) < DIFF_MIN:
                     continue
-                out, area = reink(better, cur, marked, "赤ペンの直しの線")
+                out, area = reink(better, cur, marked, f"{what}の直しの線")
             else:
-                out, area = redraw_joined(words, seed, cur, marked, strength, told, "赤ペンの直し", clean=False), marked
+                out, area = redraw_joined(words, seed, cur, marked, strength, told, f"{what}の直し", clean=False), marked
             if out is not None and (lines or (diff(cur, out, marked)["inside"] or 0) >= DIFF_MIN):
                 return out, "囲んだ所の描き直し", area
         return cur, None, marked
@@ -7826,7 +7866,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say("消せる欠片は無いので、離れた物の囲みを描き直します")
                         how = {"mask": "boxes", "regions": how["regions"]}
                         op = None
-                    if prefer_quality and how.get("mask") == "pen":
+                    if op == "rejoin":
+                        marked = rejoin_mask(cur, k) if cur is not None else None
+                        fixed, name, area = (cur, None, None) if marked is None else pen_mend(
+                            cur, marked, i, (), what="直しの縁の食い違った線", first=len(FIXES) * (k + 1))
+                        better = len([p for _m, found in seam_slips(fixed) for p in found]) < len([p for _m, found in seam_slips(cur) for p in found]) \
+                            if name else False
+                        if better:   # 食い違いが減った物だけを入れ、この先の工程が元にする絵にも入れる
+                            st["image"] = fixed
+                            note_pen(cur, fixed, pen_area(cur, fixed, area), i, name)
+                            s.update(status="done", changed=True)
+                            fixes += 1
+                            s["image"] = row["image"] = save_img(st["image"], i, f"{names[i]}-縁の直し")
+                            say("前の直しの縁で食い違っていた線をつなぎました")
+                        else:
+                            s["status"] = "unchanged"
+                            say("前の直しの縁で食い違っている線は、この描き直しではつながらなかったので、絵に入れず、手を替えます")
+                    elif prefer_quality and how.get("mask") == "pen":
                         marked=mend_mask(cur,how) if cur is not None else None
                         fixed, name, area = pen_mend(cur, marked, i, s.get("flaws", []))
                         if name:   # 囲みは利用者の指示なので、描き直した物を汚れの数で捨てない

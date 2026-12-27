@@ -41,6 +41,12 @@ GRAIN_LEAST = 150 # 模様の消えた面として数える画素の数
 TRACE_LEAST = 3.0 # 消した線の薄い跡とみる、色の段の下限
 TRACE = 14        # 消した線の薄い跡は、これだけ続くときに数える
 SIDE_LEAST = 200  # 短い辺がこれより小さい絵は測らない（線 1 本が数画素の絵では、線と切れ端の区別が付かない。phase_dirt と同じ）
+SLIP = 14.0       # 前の直しの縁で、内と外が重ならないとみる色の差
+SLIP_MORE = 2.0   # 縁の上の食い違いが、縁でない平行な線の上の数のこの倍（に 2 を足した数）以上なら、直しの食い違い
+SLIP_FLAT = 0.35  # 縁に触れるだけの線とみる、縁をまたぐ向きの割合
+SLIP_FAR = 18     # 食い違った相手の線を探す、縁に沿った幅
+SLIP_INK = 40.0   # 食い違いを数える線・境目の、まわりとの色の差の下限
+SLIP_SAME = 0.4   # ずらして重ねた残りが、ずらさないときのこの割合より小さければ、同じ線が横へずれている
 KINDS = {"cuts": "切れた線", "steps": "色の段", "plain": "消えた模様", "scraps": "古い線の残り"}
 
 
@@ -483,6 +489,81 @@ def measure(before, after, mask=None, drawn=None) -> dict:
     return {"readable": True, "rough": rough, "cuts": spans(fresh), "old": spans(stale),
             "steps": _boxes(_steps(a, b, depth, solid), x0, y0), "plain": _boxes(_plain(b, depth, new), x0, y0),
             "scraps": _boxes(_scraps(a, b, old, new, depth, solid), x0, y0)}
+
+
+def slips(image, seam) -> list:
+    """前の直しの縁 seam に沿って、できあがった絵 image だけを見て、横へずれて食い違った線と境目 [(x, y)]。
+    直す前の絵が無くても測れるので、あとの工程が、前の工程の直しの縁を確かめるのに使う。
+    縁の外で見えている線が、縁のすぐ内では無くなり、少し離れた所に同じ線がある所を数える。1 枚の絵だけでは、線の終わりや斜線の束も
+    同じ形に見えることがあるので、縁と平行な、縁でない線の上でも同じように数え、縁の上にだけ多いときに食い違いとする。
+    食い違いが 1 本だけの所は、絵の形と区別できないので数えない（線の絵の 1 本の段差は line_steps が見る）"""
+    import numpy as np
+    from scipy import ndimage
+    if min(image.size) < SIDE_LEAST:
+        return []
+    solid = np.asarray(seam.convert("L").resize(image.size)) > 127
+    if not solid.any() or solid.all():
+        return []
+    x0, y0, x1, y1 = _window(solid, image.size)
+    a, solid = _rgb(image.crop((x0, y0, x1, y1))), solid[y0:y1, x0:x1]
+    h, w = solid.shape
+    out, look = [], _Look(a)
+    for rim in _rim(solid):
+        y, x, ny, nx = rim
+
+        def along(at):
+            """縁のその所の近くを、縁に沿って走る線が通っているか（点ごと）。縁に触れるだけの線は、少し進むだけで大きく横へ動いて見える"""
+            iy, ix = np.clip(np.rint(y + ny * at), 0, h - 1).astype(int), np.clip(np.rint(x + nx * at), 0, w - 1).astype(int)
+            flat = np.abs(look.way[iy, ix, 0] * nx + look.way[iy, ix, 1] * ny) < SLIP_FLAT
+            return ndimage.maximum_filter1d((flat & (look.slope[iy, ix] > EDGE)).astype(np.uint8), 11, mode="wrap") > 0
+        n = len(y)
+        if n < 4 * SLIP_FAR:
+            continue
+        edge = (x < 4) | (y < 4) | (x > w - 5) | (y > h - 5)      # 絵の端
+        beside = {at: _fault(a, rim, at) for at in (-20.0, -16.0, -12.0, -8.0, 0.0, 8.0, 12.0, 16.0, 20.0)}
+
+        def count(level):
+            """縁から level だけ離れた線の上の、食い違いの所 [k]。縁のまわり 12 画素の平行な線でも同じだけ重ならない所は除く"""
+            plain = ndimage.maximum_filter1d(np.max([beside[at] for at in beside if 6 < abs(at - level) < 14], axis=0), 25, mode="wrap")
+            hits = []
+            for at in (level, level - 2.0, level + 2.0):     # あとの工程は絵を引き直すので、縁は 2 画素ほど動く
+                now = (beside[at] if at in beside else _fault(a, rim, at)) - np.maximum(plain, 0)
+                rows = [np.stack([ndimage.map_coordinates(a[..., c], [y + ny * t, x + nx * t], order=1, mode="nearest") for c in range(3)], axis=1)
+                        for t in (at - 1.5, at + 1.5)]
+                hit = (now > SLIP) & ~edge & ~(along(at - 3.5) & along(at + 3.5))
+                for k in np.argsort(-now):
+                    if now[k] <= SLIP:
+                        break
+                    if hit[k]:
+                        near = np.abs(np.arange(n) - k)
+                        hit &= np.minimum(near, n - near) > 9
+                        if all(min(abs(k - q), n - abs(k - q)) > 12 for q in hits) and _slipped(rows, int(k), n):
+                            hits.append(int(k))
+            return hits
+        found = count(0.0)
+        if len(found) < 2:
+            continue
+        usual = float(np.mean([len(count(v)) for v in (-12.0, 12.0)]))
+        if len(found) >= SLIP_MORE * usual + 2:
+            out += [(float(x[k]) + x0, float(y[k]) + y0) for k in found]
+    return out
+
+
+def _slipped(rows, k, n) -> bool:
+    """縁の片側の、k のまわりの線の断面が、反対側では SLIP_FAR 画素までの別の所にそのままあるか"""
+    import numpy as np
+    span = np.arange(-6, 7)
+    for p, q in (rows, rows[::-1]):
+        for j in (-6, -3, 0, 3, 6):     # 食い違いの点は、線の中心から外れていることがある
+            mine = p[(k + j + span) % n]
+            if np.abs(mine - np.median(mine, axis=0)).max() < SLIP_INK:
+                continue
+            miss = np.array([np.abs(mine - q[(k + j + s + span) % n]).max(axis=1).mean() for s in range(-SLIP_FAR, SLIP_FAR + 1)])
+            here = miss[SLIP_FAR - 1:SLIP_FAR + 2].min()
+            s = int(miss.argmin()) - SLIP_FAR
+            if abs(s) >= 2 and miss.min() < SLIP_SAME * here and here > SLIP_INK / 4:
+                return True
+    return False
 
 
 def told(got) -> str:

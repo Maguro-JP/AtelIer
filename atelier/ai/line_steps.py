@@ -13,6 +13,7 @@ BACK = 9              # 線の向きを取る長さの半分（画素）
 AHEAD = 20            # 線の上の点から、まっすぐ先を見る長さ（画素）
 SHIFT = (2.0, 5.0)    # 段差に数える横のずれ（画素）。これより大きいずれは、別の線の終わりが並んだだけの所と見分けられない
 TURN = 0.14           # 1 本の線とみる 2 つの向きの差の上限（rad）
+JOINT = 14            # 段差からこの近さで 3 本以上の線が出会う所は、寄せてつながない（画素）
 SHORT = 25            # これより短い線の終わりは見ない（画素）
 
 
@@ -99,9 +100,26 @@ def _ease(x):
     return x * x * (3 - 2 * x)
 
 
+def _joint(bone, forks, m) -> bool:
+    """m の近くに、3 本以上の線が出会う所があるか。段差そのものの小さい角と、線の太さの出っ張りは数えない（どの枝も長い所だけ）"""
+    import numpy as np
+    from scipy import ndimage
+    near = forks[np.hypot(forks[:, 1] - m[0], forks[:, 0] - m[1]) < JOINT]
+    for y, x in near:
+        y0, x0 = max(0, y - 12), max(0, x - 12)
+        part = bone[y0:y + 13, x0:x + 13].copy()
+        cy, cx = y - y0, x - x0
+        part[max(0, cy - 2):cy + 3, max(0, cx - 2):cx + 3] = False
+        lab, n = ndimage.label(part, np.ones((3, 3)))
+        touch = np.unique(lab[max(0, cy - 3):cy + 4, max(0, cx - 3):cx + 4])
+        if sum((lab == k).sum() >= 6 for k in touch if k) >= 3:
+            return True
+    return False
+
+
 def mend(image):
     """段差の両側の線を真ん中へ寄せて、1 本の線につなぐ。返すのは (絵, つないだ数)。線の太さと濃さは変えない。
-    つないだあとにまわりを測り直し、段差が減った所だけを採る。紙と線の 2 つの明るさしか無い絵（線画・清書）だけに使う"""
+    別の線が出会う所は寄せない。つないだあとにまわりを測り直し、段差が減った所だけを採る。紙と線の 2 つの明るさしか無い絵（線画・清書）だけに使う"""
     found = find(image)
     if not found:
         return image, 0
@@ -118,7 +136,12 @@ def mend(image):
         bone = skeletonize(_ink(np.asarray(part.convert("L"), np.float32)) < LINE)
         ends = bone & (ndimage.convolve(bone.astype(np.uint8), np.ones((3, 3), np.uint8), mode="constant") == 2)
         return len(find(part)), int(ends.sum()) + ndimage.label(bone, np.ones((3, 3)))[1]
+    whole = skeletonize(_ink(out.mean(2)) < LINE)
+    forks = np.argwhere(whole & (ndimage.convolve(whole.astype(np.uint8), np.ones((3, 3), np.uint8), mode="constant") >= 4))
     for m, t, side in found:
+        # 別の線が集まる所（髪と襟、輪郭に付くしわ）は、1 本の線の食い違いではない。まとめて寄せると、黒い塊になるか、付いていた線が離れる
+        if len(forks) and _joint(whole, forks, m):
+            continue
         v, half, reach = np.array([-t[1], t[0]]), side / 2, int(max(24, 9 * abs(side)))
         x0, x1 = max(0, int(m[0]) - reach - 4), min(w, int(m[0]) + reach + 5)
         y0, y1 = max(0, int(m[1]) - reach - 4), min(h, int(m[1]) + reach + 5)

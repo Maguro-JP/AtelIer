@@ -69,6 +69,18 @@ class Measure(unittest.TestCase):
         ImageDraw.Draw(more).ellipse([270, 220, 330, 270], fill=(200, 60, 60), outline=(40, 30, 30), width=4)
         self.assertFalse(any(mend_joins.measure(im, more, ring())[k] for k in ("cuts", "steps")))
 
+    def test_a_step_along_an_old_mend_is_found_without_the_picture_before_it(self):
+        """あとの工程には直す前の絵が無い。前の直しの縁に沿って、できあがった絵だけから食い違いを見つける"""
+        im = Image.new("RGB", SIZE, (240, 230, 214))
+        d = ImageDraw.Draw(im)
+        for k in range(6):
+            d.line([0, 130 + 28 * k, 600, 110 + 28 * k + 6 * (k % 3)], fill=(60, 40, 40), width=4)
+        for dx, dy in ((0, 5), (0, 9), (6, 11)):
+            pasted = Image.composite(slid(im, dx, dy), im, ring())
+            self.assertGreater(len(mend_joins.slips(pasted, ring())), 1, (dx, dy))
+        self.assertEqual(mend_joins.slips(im, ring()), [])
+        self.assertEqual(mend_joins.slips(room(), ring()), [])
+
     def test_a_small_picture_is_told_unreadable(self):
         small = room().resize((150, 115))
         self.assertFalse(mend_joins.measure(small, small, ring().resize(small.size))["readable"])
@@ -171,6 +183,18 @@ class LineSteps(unittest.TestCase):
         d.line([520, 104, 590, 104], fill="black", width=3)
         self.assertEqual(line_steps.find(im), [])
         self.assertIs(line_steps.mend(im)[0], im)
+
+
+    def test_lines_that_meet_are_not_pulled_together(self):
+        """3 本の線が出会う所（髪と襟、棚の角）を寄せると、付いていた線が離れるか、黒い塊になった"""
+        im = Image.new("RGB", SIZE, "white")
+        d = ImageDraw.Draw(im)
+        d.line([300, 60, 300, 200], fill="black", width=4)
+        d.line([304, 200, 304, 380], fill="black", width=4)
+        self.assertEqual(line_steps.mend(im)[1], 1)
+        d.line([160, 198, 300, 198], fill="black", width=4)
+        d.line([304, 204, 440, 214], fill="black", width=4)
+        self.assertEqual(line_steps.mend(im)[1], 0)
 
 
 class RedPen(unittest.TestCase):
@@ -277,6 +301,58 @@ class ProRedPen(unittest.TestCase):
         a = np.asarray(got["image"].convert("L"), int)[150:220]
         middle = [float(np.average(np.arange(len(a)), weights=np.clip(a[:, x].max() - 40 - a[:, x], 0, None) + 1e-9)) + 150 for x in range(4, 316, 4)]
         self.assertLess(max(middle) - min(middle), 4, [round(m) for m in middle])
+
+    def test_a_step_along_an_old_mend_is_mended_in_the_color_stages(self):
+        """前の直しの縁に残った食い違いを、塗りの工程の検品が見つけ、線の続きを描き足してつなぐ"""
+        from unittest.mock import patch
+        from atelier.ai import phase_plan, phases
+        from atelier.ai.engine import hires_inpaint
+        from atelier.files import pause_keep
+        from tests import pro_stop
+        from tests.test_phase_tools import Clean, Rec
+        right = Image.new("RGB", self.SIZE, (236, 214, 190))
+        d = ImageDraw.Draw(right)
+        for y in (150, 180, 210, 240):
+            d.line([0, y, 320, y], fill=(50, 34, 34), width=5)
+        d.rectangle([0, 360, 320, 448], fill=(150, 110, 90))
+        old = Image.new("L", self.SIZE)
+        ImageDraw.Draw(old).ellipse((90, 125, 230, 265), fill=255)
+        broken, said, real = Image.composite(slid(right, 0, 8), right, old), [], mend_joins.slips
+
+        class Draws(Rec):
+            def paint(self, *a, **kw):
+                super().paint(*a, **kw)
+                return broken.copy()
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+
+                def run(base, _mask):
+                    out = base.copy()
+                    out.paste(right, (0, 0))
+                    return out
+                return hires_inpaint(image, mask, run, 1)
+        first, at = phase_plan.Plan.initial.__func__, phases.NAMES.index("下塗り")
+
+        def with_ask(cls, *a, **kw):   # 赤ペンで床の隅を直させて、縁の覚えを 1 つ作る
+            plan = first(cls, *a, **kw)
+            k = next(k for k, s in enumerate(plan.steps) if s["phase"] == at and s["kind"] == "draw") + 1
+            plan.steps.insert(k, phase_plan.step("ask", at, "線の切れ", flaws=["線が切れている"], why="試験"))
+            return plan
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                patch.object(phase_plan.Plan, "initial", classmethod(with_ask)), \
+                patch.object(mend_joins, "slips", lambda img, seam: real(img, old)):
+            pen = Image.new("L", self.SIZE)
+            ImageDraw.Draw(pen).ellipse((40, 135, 80, 165), fill=255)
+            broken.paste((236, 214, 190), (50, 145, 70, 156))   # 赤ペンで囲む、切れた線
+            pen.save(Path(d) / "pen.png")
+            kw = dict(checks=Clean, prefer_quality=True, pause_key="pen", say=said.append)
+            pro_stop.draw(Draws(), "red apple on a shelf", 7, self.SIZE, Path(d) / "k", **kw)
+            got = pro_stop.draw(Draws(), "red apple on a shelf", 7, self.SIZE, Path(d) / "k", resume=True,
+                                answer=(phases.REDPEN, str(Path(d) / "pen.png")), **kw)
+        self.assertTrue(any("直しの縁で線がずれている" in m for m in said), said[-12:])
+        self.assertTrue(any("縁で食い違っていた線をつなぎました" in m for m in said), said[-12:])
+        self.assertEqual(real(got["image"], old), [])
 
     def test_a_step_in_the_line_art_is_mended_before_the_paint(self):
         """元の絵にある 4 画素の段差を、線画と清書の検品が見つけ、線の絵の中でつなぐ"""

@@ -75,7 +75,7 @@ def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, 
     1 回ごとに、(1) 囲みを描いてつなぐ (2) 残った切れから、囲みの外の線の続きを少しずつ先へたどり、その線のまわりだけを描き足す（onward）。
     食い違いが囲みの外まで続いているとき、同じ縁で何回つないでも、つながる相手の線のほうがずれている。続きの正しい所まで描き足せば止まる。
     それでも残れば、次の回は囲みを広げて描き直す。left が 0 にならなかった物は、呼ぶ側が絵に入れない"""
-    from PIL import Image, ImageChops
+    from PIL import ImageChops
     best, flat = None, mask.convert("L").point(lambda v: 255 if v > 127 else 0)
     size = before.size[0] * before.size[1]
     most = max(flat.histogram()[255] * SPREAD, size * WIDEST)
