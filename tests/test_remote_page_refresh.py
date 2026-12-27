@@ -51,7 +51,16 @@ class RemotePageRefresh(unittest.TestCase):
     def dom(self, seconds: int) -> str:
         args = [CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", f"--user-data-dir={self.tmp.name}/chrome",
                 f"--virtual-time-budget={seconds * 1000}", "--dump-dom", self.url]
-        return subprocess.run(args, capture_output=True, text=True, timeout=120).stdout
+        result = subprocess.run(args + ["--enable-logging=stderr", "--log-level=0"], capture_output=True, text=True, timeout=120)
+        # / の応答自体が無い場合は JavaScript の問題ではなく Chrome→HTTP の接続段階で止まっている。
+        # 失敗時に Chrome の終了コード・標準エラーを残し、原因不明のまま hits=0 だけを出さない。
+        if not self.server.seen:
+            raise AssertionError(
+                "Chrome が Remote ページを取得できていません。"
+                f" returncode={result.returncode}; stderr={result.stderr[-5000:]}; "
+                f"stdout={result.stdout[-2000:]}"
+            )
+        return result.stdout + "\\n<!-- Chrome stderr: " + result.stderr[-5000:] + " -->"
 
     def test_busy_polls_every_second_and_shows_the_picture_once(self):
         self.server.put_status("描いています", "", True, [], now=str(self.pic), current="海", now_rev=1)
