@@ -13,6 +13,7 @@ FLAT = 1.2            # 縁の無い所とみる、色の変わり方の上限�
 STEP_SOFT = 2.0       # 物の境を測るときのぼかし（元の絵の画素）
 STEP_SEEN = (0.9, 2.0)   # 物の境とみる色の段の傾き（Lab／画素）。濃い方がどこかにあり、薄い方まで続く所
 FOLD = 0.25           # 折り返している道とみる、弦からのふくらみ（長さの倍）
+SHARP, FULL_STEP = 28.0, 35.0   # 物の縁とみる、すぐ脇の色の違いと、ぼやけた縁の両脇の色の違い（Lab）
 STEP_CLEAR = 4.5      # もう線のある所とみる距離（元の絵の画素）
 
 
@@ -100,6 +101,18 @@ def _is_border(p, soft, wide, skin):
             or (turned > 4.5 and step > 20) or (size > 90 and bow < 0.08 * size and step + hue > 10))
 
 
+def _is_outline(p, fine):
+    """色の段の道 p が、まわりとはっきり違う物の縁か。白い鳥と緑の葉のように片方に色みが無くても、胴のように大きく曲がっていても、
+    すぐ脇で色が大きく変わる所は物の縁。ぼやけた縁は、長くなだらかに続く所だけを物の縁とみる（ぼけた光の玉は丸い）。
+    fine は `line_support.softened` の色"""
+    from atelier.dev.pro_flow import line_support
+    seen = line_support.across(p, fine, 8.0)
+    far = float(np.linalg.norm(np.median(seen[:, :5].mean(1) - seen[:, -5:].mean(1), 0)))
+    size = length_of(p)
+    near = far * min(1.0, float(np.median(line_support.crisp(p, fine))))   # 両脇が同じ色の線の肩は、段ではない
+    return near > SHARP or (far > FULL_STEP and size > 45 and bow_of(p) < 0.08 * size)
+
+
 def _unfold(q):
     """折り返す道（台の手前と奥の縁など）を、折り返しで分けた道。まるごと測ると、曲がりすぎた線にみえて物の境から落ちる"""
     if len(q) < 60 or bow_of(q) < FOLD * length_of(q):
@@ -125,12 +138,13 @@ def with_borders(paths, picture, person=False, face=None):
     wide = broad_plain(lab).astype(np.float32) if person else np.ones((h, w), np.float32)   # 人物の無い絵は、物が大きく映るので見分けない
     skin = skin_share(picture) if person else np.zeros((h, w), np.float32)
     have = cKDTree((np.concatenate([p for p, _b in paths]) + 0.5) / 4 - 0.5) if paths else None
-    added = []
+    added, fine = [], line_support.softened(lab)   # 人物の外の輪郭は `figure_edge.with_rim` が引く
     for q in _step_lines(lab):
         clear = (q > 2).all(1) & (q < (h - 3, w - 3)).all(1)
         if have is not None:
             clear &= have.query(q)[0] > STEP_CLEAR
-        added += [part for s, e in spans(steady(clear, 2)) for part in _unfold(q[s:e]) if length_of(part) > 28 and _is_border(part, soft, wide, skin)]
+        added += [part for s, e in spans(steady(clear, 2)) for part in _unfold(q[s:e])
+                  if length_of(part) > 28 and (_is_border(part, soft, wide, skin) or not person and _is_outline(part, fine))]
     if not added:
         return paths
     usual = np.median(np.concatenate([b for _p, b in paths]), 0) if paths else np.array([0.6, 5.0])
@@ -139,7 +153,7 @@ def with_borders(paths, picture, person=False, face=None):
     points, bands = (np.concatenate([x[k] for x in (*paths, *every)]) for k in (0, 1))
     blank = np.zeros((h * 4, w * 4), np.float32)
     mouth = [is_mouth(p, face) for p, _b in paths]
-    check = line_support.same_line(line_support.softened(lab), 4)
+    check = line_support.same_line(fine, 4)
     lines = reach_out(bridge([p for p, _b in (*[q for q, m in zip(paths, mouth) if not m], *every)], blank, 28.0, 0.0, check=check), blank.shape, 28.0, check)
     near = cKDTree(points)
     out = [q for q, m in zip(paths, mouth) if m]   # 鼻と口は、足した線とつながない

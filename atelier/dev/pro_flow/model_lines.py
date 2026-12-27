@@ -279,4 +279,23 @@ def _whole_mouth(paths, bare, face):
             p = q if end else q[::-1]
             band = np.tile(np.median(band, 0), (len(p), 1))
         out.append((p, band))
-    return out
+    return _shut_corners(out, face)
+
+
+def _shut_corners(paths, face):
+    """開いた口の上と下の線が、端で少しだけ離れて終わる所を閉じる。口の端は色が薄れて、筋が先に切れる"""
+    (y, x), r = face
+    mouth = [i for i, (p, _b) in enumerate(paths) if length_of(p) > 0.3 * r and np.hypot(*(p - (y, x)).T).max() < r]
+    ends = [(i, k) for i in mouth for k in (0, -1)]
+    tip = {e: paths[e[0]][0][e[1]].copy() for e in ends}
+    used = set()
+    for gap, a, b in sorted((float(np.hypot(*(tip[a] - tip[b]))), a, b) for n, a in enumerate(ends) for b in ends[n + 1:]):
+        if gap > 0.16 * r or used & {a, b}:
+            continue
+        used |= {a, b}
+        if gap > 1:
+            p, band = paths[a[0]]
+            way = resample(np.stack([tip[a], tip[b]]))[1:]
+            more = np.repeat(band[a[1]][None], len(way), 0)
+            paths[a[0]] = (np.concatenate([p, way]), np.concatenate([band, more])) if a[1] else (np.concatenate([way[::-1], p]), np.concatenate([more, band]))
+    return paths

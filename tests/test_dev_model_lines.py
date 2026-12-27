@@ -190,22 +190,78 @@ class FinishedLines(unittest.TestCase):
         self.assertGreater(np.ptp(more[0][0][:, 0]) / 4, 55)
         self.assertEqual(len(figure_edge.with_rim(paths, body, 0 * lab)), 1)   # 色の変わらない所には足さない
 
-    def test_a_brow_is_cut_where_hair_lies_over_it_and_scraps_in_the_eye_go(self):
-        picture = np.full((200, 200, 3), (250, 225, 205), np.uint8)
-        picture[:80, 118:] = (120, 90, 70)   # 右の前髪
-        points = {"right_eye": (70, 100), "left_eye": (130, 100)}
-        brow, scrap, lid = path((290, 220), (290, 580)), path((400, 270), (400, 284)), path((370, 240), (360, 320))
-        got = line_eyes.calm_eyes([brow, scrap, lid], Image.fromarray(picture), points, 4)
-        self.assertEqual(len(got), 2)
-        self.assertLess(got[0][0][:, 1].max(), 500)
-        self.assertGreater(got[0][0][:, 1].max(), 440)
+    @staticmethod
+    def brow_face():
+        """肌の上の 2 つの眉と目。右の眉の外側の半分には、前髪の縦の筋がかかる"""
+        from PIL import ImageDraw
+        sheet = Image.new("RGB", (800, 800), (250, 225, 205))
+        pen = ImageDraw.Draw(sheet)
+        for x in (280, 520):
+            pen.arc((x - 90, 290, x + 90, 410), 215, 325, fill=(110, 70, 55), width=12)
+            pen.arc((x - 45, 370, x + 45, 450), 190, 350, fill=(20, 15, 20), width=10)
+        for x in range(540, 640, 20):
+            pen.line((x, 100, x + 12, 420), fill=(150, 110, 90), width=4)
+        return sheet.resize((200, 200), 4), {"right_eye": (70, 103), "left_eye": (130, 103)}
 
-    def test_a_brow_wholly_under_the_hair_is_not_lost(self):
-        picture = np.full((200, 200, 3), (250, 225, 205), np.uint8)
-        picture[:80, 100:] = (120, 90, 70)
+    def test_a_brow_is_read_as_one_smooth_line_even_under_the_hair(self):
+        from atelier.dev.pro_flow import brow_lines, eye_shape
+        picture, points = self.brow_face()
+        black = np.asarray(picture.convert("L")) < 60
+        got = brow_lines.read(picture, eye_shape.eyes_of(points), black)
+        self.assertEqual(len(got), 2)
+        for q, wide in got:
+            self.assertGreater(np.ptp(q[:, 1]), 12)
+            self.assertLess(np.abs(np.hypot((q[:, 0] - 87.5) / 14.0, (q[:, 1] - (70 if q[:, 1].mean() < 100 else 130)) / 21.5) - 1).max(), 0.35)
+            self.assertLess(np.median(wide), 8)
+        plain = Image.new("RGB", (200, 200), (250, 225, 205))
+        self.assertEqual(brow_lines.read(plain, eye_shape.eyes_of(points), black), [])   # 眉の無い所には引かない
+
+    def test_the_old_edges_of_a_read_brow_go_and_the_hair_across_it_stays(self):
+        q = np.stack([np.full(60, 72.0), np.linspace(50, 90, 60)], 1)
+        edge, hair = path((282, 210), (282, 350)), path((180, 300), (400, 300))
+        got = line_eyes.without_brows([edge, hair], [(q, np.full(60, 3.0))], 4)
+        self.assertEqual(len(got), 1)
+        self.assertGreater(np.ptp(got[0][0][:, 0]), 200)
+        stroke = line_eyes.brow_strokes([(q, np.full(60, 3.0))], 60)[0]
+        press = [p[2] for p in stroke["points"]]
+        self.assertLess(max(press[0], press[-1]), 0.4)
+        self.assertGreater(stroke["width"], 2)
+
+    def test_small_scraps_in_the_eye_go(self):
+        picture = Image.new("RGB", (200, 200), (250, 225, 205))
         points = {"right_eye": (70, 100), "left_eye": (130, 100)}
-        got = line_eyes.calm_eyes([path((290, 220), (290, 340)), path((290, 470), (290, 580))], Image.fromarray(picture), points, 4)
-        self.assertGreater(max(p[:, 1].max() for p, _b in got), 560)
+        self.assertEqual(len(line_eyes.calm_eyes([path((400, 270), (400, 284)), path((370, 240), (360, 320))], picture, points, 4)), 1)
+
+    def test_dots_of_a_nose_and_mouth_come_back_but_the_edge_of_a_shine_does_not(self):
+        from PIL import ImageDraw
+        sheet = Image.new("RGB", (800, 800), (250, 225, 205))
+        pen = ImageDraw.Draw(sheet)
+        for x in (385, 415):
+            pen.ellipse((x - 6, 560, x + 6, 572), fill=(190, 140, 125))
+        pen.ellipse((385, 470, 405, 510), fill=(255, 252, 248))   # 鼻の光。縁の片側だけが明るい
+        picture, points = sheet.resize((200, 200), 4), {"right_eye": (70, 100), "left_eye": (130, 100)}
+        got = line_eyes.lost_marks(picture, points, [], 4)
+        self.assertEqual(len(got), 2)
+        for q, _wide in got:
+            self.assertLess(abs(q[:, 0].mean() - 141), 1.5)
+        self.assertEqual(line_eyes.lost_marks(picture, points, [path((566, 360), (566, 440))], 4), [])   # もう線のある所には足さない
+
+    def test_the_corner_of_an_open_mouth_is_closed(self):
+        from atelier.dev.pro_flow import model_lines
+        up, low = path((500, 340), (500, 460)), path((530, 350), (508, 456))
+        got = model_lines._shut_corners([up, low], (np.array([500.0, 400.0]), 100.0))
+        ends = [p[k] for p, _b in got for k in (0, -1)]
+        self.assertLess(min(np.hypot(*(ends[i] - ends[j])) for i in (0, 1) for j in (2, 3)), 0.5)
+        self.assertGreater(min(np.hypot(*(ends[i] - ends[j])) for i, j in ((0, 2),)), 20)   # 大きく離れた端は閉じない
+
+    def test_the_back_of_a_white_bird_before_green_leaves_gets_an_outline(self):
+        from atelier.dev.pro_flow import line_borders
+        y, x = np.mgrid[:800, :800]
+        sheet = np.where((np.hypot(y - 420, x - 400) < 230)[..., None], (250, 248, 246), (150, 185, 90)).astype(np.uint8)
+        got = line_borders.with_borders([], Image.fromarray(sheet))
+        every = np.concatenate([p for p, _b in got])
+        self.assertLess(np.abs(np.hypot(*(every - (420, 400)).T) - 230).max(), 12)
+        self.assertGreater(len(every), 900)
 
     def test_an_outlined_ornament_in_the_hair_stays_and_the_shine_goes(self):
         from scipy import ndimage as nd
