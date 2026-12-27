@@ -407,7 +407,7 @@ def black_dots(big, z):
     sure, loose = [], []
     for dark in DOT_DARK:   # 濃い茶の目は、黒い目の境では読めない
         for d in _dots(light, dark) + _dots(nd.grey_dilation(light, 3), dark):   # 細い明るい縁だけで、まわりの黒と分かれる目もある
-            if d["round"] >= 0.72 and d["shine"] >= 4 and d["alone"] >= 0.7 and d["whole"] >= 0.4 and not any(_same(d, e) for e in sure):
+            if d["round"] >= 0.72 and d["shine"] >= 4 and d["alone"] >= 0.65 and d["whole"] >= 0.4 and not any(_same(d, e) for e in sure):
                 sure.append(d)
         loose += [d for d in _dots(light, dark, True) if d["glint"] and d["round"] >= 0.45 and d["alone"] >= 0.7 and d["whole"] >= 0.4]
     tiny = [d for d in loose if d["dark"] == DOT_DARK[0] and 3.2 * d["r"] ** 2 < 0.0008 * light.size]
