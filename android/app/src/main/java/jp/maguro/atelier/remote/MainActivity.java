@@ -534,15 +534,17 @@ public class MainActivity extends Activity {
         content.addView(keepOnSwitch());
         Button changeUrl = new Button(this);
         changeUrl.setText("接続先 URL を変更");
-        changeUrl.setOnClickListener(v -> {
-            showSetup(prefs().getString(KEY_URL, ""));
-        });
         content.addView(changeUrl);
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("AtelIer Remote の設定")
                 .setView(content)
                 .setPositiveButton("閉じる", null)
-                .show();
+                .create();
+        changeUrl.setOnClickListener(v -> {
+            dialog.dismiss();
+            showSetup(prefs().getString(KEY_URL, ""));
+        });
+        dialog.show();
     }
 
     /**
