@@ -12,6 +12,7 @@ from atelier.dev.pro_flow.line_paths import (bow_of, bridge, chains, crests, hea
 FLAT = 1.2            # 縁の無い所とみる、色の変わり方の上限（Lab／画素）
 STEP_SOFT = 2.0       # 物の境を測るときのぼかし（元の絵の画素）
 STEP_SEEN = (0.9, 2.0)   # 物の境とみる色の段の傾き（Lab／画素）。濃い方がどこかにあり、薄い方まで続く所
+FOLD = 0.25           # 折り返している道とみる、弦からのふくらみ（長さの倍）
 STEP_CLEAR = 4.5      # もう線のある所とみる距離（元の絵の画素）
 
 
@@ -76,6 +77,9 @@ def _is_border(p, soft, wide, skin):
     wide は壁や床のように広く続く所。どちらの脇もそうでなければ、服や足の中の影とみて、はっきり違う色だけを境とする。
     skin は肌の割合。両脇とも肌の長い段は、ももや腕の影"""
     from scipy import ndimage as nd
+    size, bow = length_of(p), bow_of(p)
+    inner = ((p > 6) & (p < np.array(wide.shape) - 7)).all(1)   # 絵の縁のきわは、外側の色を測れない
+    p = p[inner] if inner.sum() > 20 else p
     head = headings(p)
     side = np.stack([-head[:, 1], head[:, 0]], 1)
 
@@ -84,7 +88,6 @@ def _is_border(p, soft, wide, skin):
     one, two = (np.array([np.median(at(c, r)) for c in soft]) for r in (6.0, -6.0))
     step, hue = abs(one[0] - two[0]), float(np.hypot(*(one[1:] - two[1:])))
     turned = float(hue_turn(one[1:], two[1:]))
-    size, bow = length_of(p), bow_of(p)
     if max(np.median(at(wide, 6.0)), np.median(at(wide, -6.0))) < 0.5:
         limb = min(np.median(at(skin, 6.0)), np.median(at(skin, -6.0))) > 0.5
         if limb and not (bow < 0.012 * size and size > 0.3 * min(wide.shape)):   # まっすぐで長い段は、肌に近い色の柱と壁
@@ -95,6 +98,17 @@ def _is_border(p, soft, wide, skin):
         return True
     return ((size > 45 and turned > 6 and step + hue > 20)
             or (turned > 4.5 and step > 20) or (size > 90 and bow < 0.08 * size and step + hue > 10))
+
+
+def _unfold(q):
+    """折り返す道（台の手前と奥の縁など）を、折り返しで分けた道。まるごと測ると、曲がりすぎた線にみえて物の境から落ちる"""
+    if len(q) < 60 or bow_of(q) < FOLD * length_of(q):
+        return [q]
+    way = q[-1] - q[0]
+    size = float(np.hypot(*way))
+    far = np.abs((q - q[0]) @ np.array([-way[1], way[0]])) / size if size > 4 else np.hypot(*(q - q[0]).T)
+    k = int(far.argmax())
+    return [*_unfold(q[:k + 1]), *_unfold(q[k:])] if 0 < k < len(q) - 1 else [q]
 
 
 def with_borders(paths, picture, person=False, face=None):
@@ -112,10 +126,10 @@ def with_borders(paths, picture, person=False, face=None):
     have = cKDTree((np.concatenate([p for p, _b in paths]) + 0.5) / 4 - 0.5) if paths else None
     added = []
     for q in _step_lines(lab):
-        clear = (q > 5).all(1) & (q < (h - 6, w - 6)).all(1)
+        clear = (q > 2).all(1) & (q < (h - 3, w - 3)).all(1)
         if have is not None:
             clear &= have.query(q)[0] > STEP_CLEAR
-        added += [q[s:e] for s, e in spans(steady(clear, 2)) if length_of(q[s:e]) > 28 and _is_border(q[s:e], soft, wide, skin)]
+        added += [part for s, e in spans(steady(clear, 2)) for part in _unfold(q[s:e]) if length_of(part) > 28 and _is_border(part, soft, wide, skin)]
     if not added:
         return paths
     usual = np.median(np.concatenate([b for _p, b in paths]), 0) if paths else np.array([0.6, 5.0])

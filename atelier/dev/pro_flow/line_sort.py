@@ -19,13 +19,16 @@ CRUMB = (24.0, 36.0)  # 何にもつながらない切れ端とみる長さ（�
 WHITE = 91.0          # 明るい髪の中の、白く光ったつやとみる明るさの下限
 PALE_HAIR = 70.0      # 金髪や白髪のように明るい髪とみる、まわりの明るさの真ん中の下限
 DARK_HAIR = 40.0      # 黒い髪とみる明るさの上限
+OUTLINED = 8.5        # 髪飾りとみる、縁のまわりがまわりの髪より暗い度合い（明るさ）。飾りには描かれた輪郭か落ちた影があり、つやには無い
+RIND = 3.0            # 人物の外の輪郭とみる、縁からの深さ（元の絵の画素）
 DASH = 0.075          # 宙に浮いた切れ端とみる、縦横のまっすぐな線の長さの上限（絵の短い辺の倍）
 SKIN_ALIKE, SKIN_STEP, SKIN_TURN = 28.0, 38.0, 10.0   # 両脇とも肌の色で、色の濃さ・明るさ・色みの差がこれより小さい段は影の境とみる
                       # （ももと首の影は、色の濃さも変わる。手と、肌に近い色の壁との境は、色みが変わる）
 
 
-def no_shine(paths, picture, face, unit):
-    """髪のつや（まわりが暗い、髪の中の小さい明るい所）の縁を引いた、筋の無い線を外す。つやの帯が、れんがや小さな輪の並びになった"""
+def no_shine(paths, picture, face, unit, body=None):
+    """髪のつや（まわりが暗い、髪の中の小さい明るい所）の縁を引いた、筋の無い線を外す。つやの帯が、れんがや小さな輪の並びになった。
+    body は人物の画素。頭の外の輪郭と、輪郭から出た飾りは、つやの縁ではない"""
     from scipy import ndimage as nd
     from atelier.ai import subject_shape
     lab = at_size_lab(picture)
@@ -53,6 +56,8 @@ def no_shine(paths, picture, face, unit):
             one = marks[box] == i
             ring = nd.binary_dilation(one, iterations=2) & ~one
             at_edge = where[0].start == 0 or where[1].start == 0 or where[1].stop == part.shape[1] or where[0].stop == part.shape[0]
+            if np.percentile(part[box][ring], 20) < np.median(around[box][one]) - OUTLINED:
+                continue
             if not at_edge and bare[i] < 0.4 and one.sum() < most * gap * gap and np.mean(part[box][ring] < lit[box][ring]) > 0.8:
                 shine[top:low, left:right][box] |= one
     if not shine.any():
@@ -62,8 +67,9 @@ def no_shine(paths, picture, face, unit):
         at = p / 4
         inside = (at[:, 0] > top) & (at[:, 0] < low) & (at[:, 1] > left) & (at[:, 1] < right)
         size = length_of(p)
-        return size < 4 * gap and np.hypot(*(p[0] - p[-1])) < 0.7 * size and inside.all() and nd.map_coordinates(near, at.T, order=1).min() < 6
+        return np.median(_at_points(deep, at)) > RIND and size < 4 * gap and np.hypot(*(p[0] - p[-1])) < 0.7 * size and inside.all() and nd.map_coordinates(near, at.T, order=1).min() < 6
     near = nd.distance_transform_edt(~shine)
+    deep = nd.distance_transform_edt(body) if body is not None else np.full(light.shape, 99.0)
     kept = []
     for p, band in paths:
         if drop(p):
@@ -72,13 +78,18 @@ def no_shine(paths, picture, face, unit):
         head = headings(p)
         side = np.stack([-head[:, 1], head[:, 0]], 1)
         a, b, mid = (nd.map_coordinates(light, (q + k * side).T, order=1, mode="nearest") for k in (2.5, -2.5, 0))
-        rim = (nd.map_coordinates(near, q.T, order=1, mode="nearest") < 2.5) & (np.minimum(a, b) - mid < 2)
+        rim = (_at_points(near, q) < 2.5) & (_at_points(deep, q) > RIND) & (np.minimum(a, b) - mid < 2)
         rim = steady(rim, 3 * unit)
         way = np.abs(p[-1] - p[0])
         if length_of(p) > 1.5 * r and rim.mean() < 0.3 or length_of(p) > 0.8 * r and way[0] > max(way[1], 0.75 * length_of(p)):   # つやのそばを通るだけの頭の輪郭と、光の当たった長い毛束の縁。つやの帯は頭を横切り、毛束は縦に流れる
             rim[:] = False
         kept += [(p[s:e], band[s:e]) for s, e in spans(~rim) if length_of(p[s:e]) > (SHORT * unit if rim.any() else 0)]
     return kept
+
+
+def _at_points(a, q):
+    from scipy import ndimage as nd
+    return nd.map_coordinates(a, q.T, order=1, mode="nearest")
 
 
 def no_dashes(paths, size, face, unit):

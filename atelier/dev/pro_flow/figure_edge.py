@@ -17,7 +17,7 @@ HEAD = 1.15      # 頭とみる丸の半径（2 つの目の間の倍。目の�
 FAR = 1.1        # 骨からこれより遠い所は後ろとみる（肩の幅の倍）
 NOTCH = 0.45     # 頭の縁に食い込んだ所を埋める半径（2 つの目の間の倍）
 SNAP = 4         # 縁を、色が一番急に変わる所へ寄せる幅（元の絵の画素）
-STEEP = 0.8      # 縁に線を引いてよい、色の変わり方の下限（Lab／画素）
+STEEP = 2.0      # 縁に線を引いてよい、色の変わり方の下限（Lab／画素）
 COVERED = (2.6, 9.0)   # もう線のある所とみる距離と、線の抜けた所とみる距離（元の絵の画素。間の所は、縁の読みがずれただけのことがある）
 LONGEST = 640    # 分けるときの絵の長い辺
 
@@ -94,9 +94,10 @@ def figure(picture, points, labels=None):
     return np.asarray(Image.fromarray(got.astype(np.uint8) * 255).resize(size, 2)) > 127   # 2 = BILINEAR
 
 
-def with_rim(paths, body, lab, unit=4.0):
+def with_rim(paths, body, lab, unit=4.0, skin=None):
     """人物の外の輪郭のうち、線の抜けている所に線を足す。背景と明るさの近い髪の縁は、筋も網の図も薄く、途中で切れていた。
-    paths は [(点 (y, x), 濃さと太さ)]（元の絵の unit 倍）、body は人物の画素、lab は元の絵の色。色の変わらない縁には足さない"""
+    paths は [(点 (y, x), 濃さと太さ)]（元の絵の unit 倍）、body は人物の画素、lab は元の絵の色。色の変わらない縁には足さない。
+    skin は肌の割合。両脇とも肌の縁は、手のひらの途中などで人物を分け損ねた所なので、足さない"""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
     from skimage.measure import find_contours
@@ -120,6 +121,9 @@ def with_rim(paths, body, lab, unit=4.0):
         move = nd.gaussian_filter1d(nd.median_filter(slip[best.argmax(1)], 11, mode="nearest"), 3, mode="nearest")
         q = q + move[:, None] * side
         clear = (nd.gaussian_filter1d(seen.max(1), 3) > STEEP) & (q > 3).all(1) & (q < (h - 4, w - 4)).all(1)
+        if skin is not None:
+            beside = [nd.map_coordinates(skin, (q + r * side).T, order=1, mode="nearest") for r in (6.0, -6.0)]
+            clear &= nd.gaussian_filter1d(np.minimum(*beside), 3) < 0.5
         far = have.query(q)[0] if have is not None else np.full(len(q), 99.0)
         clear &= far > COVERED[0]
         for s, e in spans(steady(clear, 2)):
