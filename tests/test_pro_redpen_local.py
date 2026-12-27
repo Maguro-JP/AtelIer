@@ -1,7 +1,22 @@
+"""Pro の途中の赤ペンの直し。囲みの中の見つけた崩れだけを道具で直し、直した所はそのあとの工程でも残る（B-839）。
+
+塗り以降の計算は絵の全体を元の絵へ寄せる。前は今の絵だけを直していたので、元の絵にある黒いゴミを下塗りで消しても、影の工程で戻った。
+"""
+import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
+os.environ.setdefault("ATELIER_CHECK", "off")
+
+import numpy as np
 from PIL import Image,ImageDraw
+from atelier.ai import phase_plan, phases, redpen_local
 from atelier.ai.redpen_local import repair
+from atelier.files import pause_keep
+from tests import pro_stop
+from tests.test_phase_tools import Clean, Rec
 
 class ProRedPenLocalTest(unittest.TestCase):
     def test_edit_intersects_detected_dark_mark_and_aperture(self):
@@ -25,3 +40,109 @@ class ProRedPenLocalTest(unittest.TestCase):
         fixed,label=repair(canvas,Image.new("L",canvas.size,255),defects=["指が多い"])
         self.assertIs(fixed,canvas)
         self.assertIsNone(label)
+
+
+SIZE, DUST, PEN = (128, 192), (8, 8, 11, 11), (3, 3, 20, 20)
+COLOR = phases.NAMES[phases.NAMES.index("下塗り"):]
+
+
+class Dusty(Rec):
+    """隅に黒いゴミのある元の絵を返す描き手"""
+
+    def paint(self, *a, **kw):
+        out = super().paint(*a, **kw).convert("RGB")
+        ImageDraw.Draw(out).rectangle((DUST[0], DUST[1], DUST[2] - 1, DUST[3] - 1), fill="black")
+        return out
+
+
+class RedPenStaysTest(unittest.TestCase):
+    def draw(self, stage, prompt, redo=False):
+        """stage を描いたあとで止め、赤ペンでゴミを囲んで再開する。返すのは (赤ペンのあとに窓へ届いた絵, 直す前と直した絵, 結果)"""
+        at, initial, repair_, redone = phases.NAMES.index(stage), phase_plan.Plan.initial.__func__, redpen_local.repair, []
+        shown, pair = [], []
+
+        def with_ask(cls, *a, **kw):
+            plan = initial(cls, *a, **kw)
+            k = next(k for k, s in enumerate(plan.steps) if s["phase"] == at and s["kind"] == "draw") + 1
+            plan.steps.insert(k, phase_plan.step("ask", at, "ゴミ", flaws=["ゴミが 1 個"], why="試験"))
+            return plan
+
+        def fix(cur, *a, **kw):
+            out, name = repair_(cur, *a, **kw)
+            self.assertEqual(name, "ゴミ")
+            pair.append((cur, out))
+            return out, name
+
+        def seen(im):
+            if pair and phases.PHASE_TAG in im.info:
+                shown.append((im.info[phases.PHASE_TAG]["phase"], im.convert("RGB").copy()))
+
+        def confirm(i, *_a):   # 直したあとに、その工程を初めから描き直す
+            if redo and i == at and not redone:
+                redone.append(i)
+                return phases.REDO
+            return None
+
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                patch.object(phase_plan.Plan, "initial", classmethod(with_ask)), patch.object(redpen_local, "repair", fix):
+            pen = Image.new("L", SIZE)
+            ImageDraw.Draw(pen).rectangle((PEN[0], PEN[1], PEN[2] - 1, PEN[3] - 1), fill=255)
+            pen.save(Path(d) / "pen.png")
+            kw = dict(checks=Clean, prefer_quality=True, pause_key="pen", on_preview=seen, confirm=confirm)
+            self.assertTrue(pro_stop.draw(Dusty(), prompt, 7, SIZE, Path(d) / "k", **kw)["asked"])
+            got = pro_stop.draw(Dusty(), prompt, 7, SIZE, Path(d) / "k", resume=True, answer=(phases.REDPEN, str(Path(d) / "pen.png")), **kw)
+        self.assertEqual(redone, [at] if redo else [])
+        self.assertEqual(len(pair), 1)
+        return shown, pair[0], got
+
+    def assert_gone(self, picture, where):
+        """消した所が、すぐ外の色と同じか（紙の粒の揺れは許す）"""
+        a = np.asarray(picture.convert("RGB"), int)
+        x0, y0, x1, y1 = DUST
+        around = a[y0:y1, PEN[2] + 2:PEN[2] + 5].reshape(-1, 3).mean(axis=0)
+        self.assertLess(np.abs(a[y0:y1, x0:x1] - around).max(), 24, where)
+
+    def test_a_mark_removed_while_painting_never_comes_back(self):
+        for stage, prompt, redo in (("下塗り", "1girl, waving, red scarf", False), ("影", "red apple", True),
+                                    ("仕上げ", "1girl, waving, red scarf, cel shading", False)):
+            with self.subTest(stage=stage):
+                shown, (before, after), got = self.draw(stage, prompt, redo)
+                self.assertTrue(set(COLOR[COLOR.index(stage):]) - {"光源"} <= {name for name, _im in shown}, [n for n, _im in shown])
+                for name, picture in [*shown, ("最後", got["image"])]:
+                    self.assert_gone(picture, name)
+                moved = (np.asarray(before.convert("RGB")) != np.asarray(after)).any(axis=2)
+                moved[PEN[1]:PEN[3], PEN[0]:PEN[2]] = False
+                self.assertFalse(moved.any())   # 囲みの外は 1 画素も変えない
+
+    def test_the_fix_is_carried_into_the_source_with_its_own_light(self):
+        """元の絵は右ほど暗い。直した所には元の絵の明るさの流れを足し、直す前の黒は残さず、囲みの外は変えない"""
+        x = np.linspace(230, 130, 60)
+        src = np.repeat(np.tile(x, (40, 1))[..., None], 3, axis=2).astype(np.uint8)
+        src[10:16, 30:36] = 0
+        src[9, 30:36] = 70   # ゴミの縁のにじみ（塗った絵には無い）
+        source = Image.fromarray(src)
+        after = Image.new("RGB", (60, 40), (200, 200, 200))
+        before = after.copy()
+        before.paste((0, 0, 0), (30, 10, 36, 16))
+        pen = Image.new("L", (60, 40))
+        pen.paste(255, (26, 5, 42, 20))
+        out = np.asarray(redpen_local.carry(source, before, after, pen), int)
+        self.assertLess(np.abs(out[9:16, 30:36, 0] - x[30:36]).max(), 14)
+        changed = (out != src).any(axis=2)
+        changed[5:20, 26:42] = False
+        self.assertFalse(changed.any())
+        self.assertIs(redpen_local.carry(after, before, after, pen), after)   # もう直っている絵は、そのまま
+        half = source.resize((30, 20), Image.Resampling.NEAREST)   # 大きさの違う元の絵にも、同じ所に入る
+        self.assertGreater(np.asarray(redpen_local.carry(half, before, after, pen))[5:8, 15:18].min(), 100)
+
+    def test_filling_an_unpainted_spot_keeps_the_source(self):
+        """塗り残しを埋めた直しでは、元の絵はもともとその色なので変えない"""
+        source = Image.new("RGB", (40, 40), (190, 60, 60))
+        after = Image.new("RGB", (40, 40), (200, 70, 70))
+        before = after.copy()
+        before.paste("white", (10, 10, 16, 16))
+        self.assertIs(redpen_local.carry(source, before, after, Image.new("L", (40, 40), 255)), source)
+
+
+if __name__ == "__main__":
+    unittest.main()
