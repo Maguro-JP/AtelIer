@@ -115,6 +115,7 @@ button:disabled { opacity:.5; }
   <div class="settingsSheet"><div class="settingsTitle">Remote 設定</div>
     <button id="refresh" type="button" title="PC の AtelIer から、今の進み具合と絵を取り直します（画面を下に引いても更新できます）">更新</button>
     <button id="theme" type="button">テーマ: 自動</button>
+    <button id="androidSettings" type="button" hidden>Androidアプリ設定</button>
     <section class="systemInfo" aria-label="接続先PCのシステム情報"><strong>接続先PC（PC側で取得）</strong><div id="pcSystemInfo">情報を取得しています…</div></section>
     <section class="systemInfo" aria-label="接続端末のシステム情報"><strong>接続端末（端末側で取得）</strong><div id="clientSystemInfo">情報を取得しています…</div><small>AndroidアプリではOS APIの値、iOS等のブラウザでは公開されるブラウザ情報のみ表示します。GPU情報は未取得です。</small></section>
     <button id="settingsClose" type="button">閉じる</button>
@@ -577,6 +578,11 @@ const settingsPanel = document.getElementById("settingsPanel");
 document.getElementById("settingsOpen").onclick = () => { settingsPanel.hidden = false; };
 document.getElementById("settingsClose").onclick = () => { settingsPanel.hidden = true; };
 settingsPanel.addEventListener("click", (e) => { if (e.target === settingsPanel) settingsPanel.hidden = true; });
+const androidSettings = document.getElementById("androidSettings");
+if (window.AtelIerRemoteDevice && window.AtelIerRemoteDevice.openSettings) {
+  androidSettings.hidden = false;
+  androidSettings.onclick = () => window.AtelIerRemoteDevice.openSettings();
+}
 const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const pull = document.getElementById("pull");
 const PULL_PX = 70;
