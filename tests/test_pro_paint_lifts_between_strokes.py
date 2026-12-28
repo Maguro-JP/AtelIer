@@ -41,7 +41,7 @@ class ProPaintLiftsBetweenStrokesTest(unittest.TestCase):
 
     def _phase(self, target, kind, previous=None):
         """1 つの工程を描き、(ストロークの数, 上げずに始めたストロークの数, 上げている間に変わった画素, 筆の丸の外で変わった画素)"""
-        from atelier.app.window.image_convert import qimage_to_pil
+        from PySide6.QtGui import QImage
         from atelier.paint.tool_player import ToolPlayer
         w = self.w
         index, job = w._tool_prepare(target, kind, "brush", previous=previous)
@@ -52,7 +52,10 @@ class ProPaintLiftsBetweenStrokesTest(unittest.TestCase):
         yy, xx = np.mgrid[0:height, 0:width]
 
         def shown():
-            return np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
+            # 1 画素を 4 バイトの 1 つの数として読む（色と濃さのどれが変わっても違う数になる）。RGB の絵に作り直して比べると、
+            # この試験の時間の 8 割が変換と比べに掛かり、Actions の 1500 秒で終わらなかった
+            q = w.canvas.flatten().convertToFormat(QImage.Format.Format_ARGB32)
+            return np.frombuffer(q.constBits(), np.uint32).reshape(q.height(), q.bytesPerLine() // 4)[:, :q.width()].copy()
         prev = shown()
         lifted_paint = outside = 0
         was_up = True
@@ -63,7 +66,7 @@ class ProPaintLiftsBetweenStrokesTest(unittest.TestCase):
                 time.sleep(0.01)   # 裏の計算を待つコマ。絵は次に進んだコマで、前に見たコマと比べる
                 continue
             now = shown()
-            changed = (now != prev).any(axis=2)
+            changed = now != prev
             st = p.tip_state() if p.active() else None
             up = st is None or not st[5]
             if was_up and up and job.strokes == strokes:
