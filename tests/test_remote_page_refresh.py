@@ -96,6 +96,8 @@ window.addEventListener("unhandledrejection", e => recordRemoteError(e.reason));
         self.assertIn('id="nowViewer"', d)
         self.assertIn('id="pcSystemInfo"', d)
         self.assertIn('id="clientSystemInfo"', d)
+        self.assertIn("history.pushState({atelierRemoteNowViewer:true}", d)
+        self.assertIn("nextWorkKey", d)
 
     def test_stuck_picture_is_given_up_and_the_newest_one_is_shown(self):
         """今の絵の 1 枚の応答が来ないままでも、しばらくで見切って一番新しい絵を読む（#640）。見切るまでは最後の絵を
