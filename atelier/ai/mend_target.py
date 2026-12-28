@@ -53,6 +53,11 @@ class Target:
     why: str = ""       # 模型を使えなかった理由
 
     @property
+    def plain(self) -> bool:
+        """物の輪郭を持たない、面の一部か。物の形への切り抜き（fit）をせず、縁に色の境が残っても直しを捨てない"""
+        return self.how in ("surface", "ring")
+
+    @property
     def told(self) -> str:
         if self.how == "ring":
             return "直す物の形を選びきれなかったので、囲みの中を直し、外の線とつなぎます" + (f"。{self.why}" if self.why else "")

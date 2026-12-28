@@ -5661,7 +5661,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         枠や丸の中を全部描き直すと、手の隣の服や背景まで描き替わり、丸の縁で絵が切れた。同じ絵の同じ囲みは選び直さない。
         pen（利用者の赤ペン）でない囲みは、検品が見つけた崩れの場所。物の形がはっきり選べなければ、囲みそのものを直す所にする"""
         from PIL import ImageChops
-        out, lost = Image.new("L", img.size, 0), 0
+        out, lost, plain = Image.new("L", img.size, 0), 0, []
         for ring_ in rings:
             key = (sha256(img.tobytes() + ring_.tobytes()).hexdigest(), note)
             seen = memo.setdefault("aimed", {})
@@ -5670,12 +5670,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     seen.clear()
                 seen[key] = mend_target.choose(img, ring_, note)
             got = seen[key]
-            if got is None or (not pen and got.how in ("surface", "ring")):
+            if got is None or (not pen and got.plain):
                 lost += 1
                 if not pen:
                     out = ImageChops.lighter(out, ring_.convert("L"))
             else:
                 out = ImageChops.lighter(out, got.mask)
+                plain.append(got.plain)
+        out.plain = bool(plain) and all(plain)   # 物の輪郭を持たない面だけ（切り抜かない）
         return out, lost
 
     def pieces_of(mask):
@@ -5703,6 +5705,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             out = edge_joins.raw(out)
             out = out if out.size == image.size else out.resize(image.size)
             return tone(out) if tone else out
+        if min(cur.size) < mend_joins.SIDE_LEAST:   # 線 1 本が数画素の小さい絵では、対象の新しい形と地を見分けられず、直した所をほとんど戻してしまう
+            target = None
         aim = {} if target is None or not target.getbbox() else dict(room=mask, fit=lambda out, may: mend_target.fit(cur, out, target, may))
         got = edge_joins.settle(cur, target if aim else mask, draw, say=lambda t: say(f"{name}: {t}"), still=still, **aim)
         if got["left"] and strict:
@@ -5725,7 +5729,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return fixed, name, marked
         base = (st.get("base") or {}).get("image")
         lines = pt.line_like(cur) and i >= LATE_FROM and base is not None and st.get("line_trace") is not None
-        circle, target = marked, None
+        circle, target, loose = marked, None, False     # loose は、面の一部だけの直し。縁に色の境が残っても捨てない
         if getattr(marked, "ring", False):   # 利用者の囲みは目印。直すのは、囲みの中から選んだ対象の形
             kinds = {items.item_of(str(d)) for d in defects}
             target, lost = aimed(cur, pieces_of(marked), " ".join(map(str, defects)) if len(kinds) == 1 else "", pen=True)
@@ -5738,7 +5742,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             target = marked
         if target is not None:
             marked = target
-            circle = mend_target.room(target, circle)
+            if getattr(target, "plain", False):
+                circle, target, loose = target, None, True
+            else:
+                circle = mend_target.room(target, circle)
 
         def fitted(m, size):
             return m if m is None or m.size == size else m.resize(size, Image.Resampling.NEAREST)
@@ -5750,7 +5757,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             told, seed = tell_steps(f"{what}の {turn}/{len(FIXES)} 回目、強さ {strength}"), st["seed"] + 877 * (turn + first)
             if lines:
                 wide = fitted(circle, base.size)
-                better = redraw_joined(st["prompt"], seed, base, wide, strength, told, f"{what}の直し", target=fitted(target, base.size), strict=True)
+                better = redraw_joined(st["prompt"], seed, base, wide, strength, told, f"{what}の直し", target=fitted(target, base.size), strict=not loose)
                 if better is None or (diff(base, better, wide)["inside"] or 0) < DIFF_MIN:
                     continue
                 if target is not None:   # 形が変わって対象の外へ出来た線も、引き直す
@@ -5759,7 +5766,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     marked = ImageChops.lighter(target, fitted(new, cur.size))
                 out, area = reink(better, cur, marked, f"{what}の直しの線")
             else:
-                out, area = redraw_joined(words, seed, cur, circle, strength, told, f"{what}の直し", clean=False, target=target, strict=True), circle
+                out, area = redraw_joined(words, seed, cur, circle, strength, told, f"{what}の直し", clean=False, target=target, strict=not loose), circle
             if out is not None and (lines or (diff(cur, out, marked)["inside"] or 0) >= DIFF_MIN):
                 return out, "囲んだ所の描き直し", area
         return cur, None, marked

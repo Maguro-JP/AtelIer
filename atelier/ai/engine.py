@@ -3229,12 +3229,15 @@ class Studio:
             return self.painter.redraw(prompt, seed + 100 * turn, image, where, strength=strength if turn % 2 == 0 else JOIN_STRENGTH,
                                        on_step=lambda i, n: say(f"描いています（{i}/{n}・{k}/{count} {what}）"), **extra)
         extra = {}
-        if target is not None:
+        # 広い面の一部（surface）と形を選べなかった囲み（ring）には、物の輪郭が無い。描けた絵を物の形に切り抜くと、切り抜いた縁が段になり、
+        # 自分で作った段を「つながらない」と数えて、何枚も描いたあと直しを捨てた
+        plain = target is not None and target.plain
+        if target is not None and not plain:
             from atelier.ai import mend_target
             add = target.how == "add"
             extra = dict(room=mask if add else mend_target.room(mask, circle),
                          fit=lambda drawn, may: mend_target.fit(before, drawn, mask, may, add))
-        got = edge_joins.settle(before, mask, draw, recolor, turns=JOIN_TURNS, say=lambda t: say(f"{t}（{k} か所目）"), **extra)
+        got = edge_joins.settle(before, mask, draw, recolor, turns=1 if plain else JOIN_TURNS, say=lambda t: say(f"{t}（{k} か所目）"), **extra)
         return {**got, "numbers": dict(**seam_fix.measure(before, got["image"], got["area"]), left=got["left"], outside=got["outside"])}
 
     def source_words(self, source: str | None, image, say=None) -> str:
@@ -3350,6 +3353,10 @@ class Studio:
                 got = self._fix_joined(before, accepted, prompt, seed + k + 1000 * turn, power, k, len(regions), say, reference, ref_scale,
                                        recolor=power != strength, target=target, circle=circle)
                 bad = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, got["image"], got["seam"])]
+                if got["left"] and target is not None and target.plain:
+                    # 面の一部の色を変える直しでは、縁に色の境が出来るのが頼みどおりのことがある。捨てると、頼んだ直しが何も入らない
+                    bad.append(f"{k} か所目: 直した所の縁に、まわりとの差が {got['left']} か所残っています")
+                    got = {**got, "left": 0}
                 return got, bad
 
             def weight(got, bad):   # 外の線とつながらない直しは、ほかの崩れがいくつ少なくても採らない

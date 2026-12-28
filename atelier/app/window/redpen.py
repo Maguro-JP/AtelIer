@@ -91,7 +91,8 @@ class RedpenMixin:
                 pen.set_target(pts, None)
                 self.statusBar().showMessage(f"赤ペン {n}: 囲みの中から直す物を選べませんでした。直す物に合わせて囲み直してください", 8000)
                 return
-            pen.set_target(pts, v[1])
+            # 面の一部を選んだときは、囲みのまま渡す（形だけを渡すと、直す側が物の輪郭とみて切り抜き、縁に段を作る）
+            pen.set_target(pts, None if v[0].plain else v[1])
             self.statusBar().showMessage(f"赤ペン {n}: {v[0].told}", 8000)
         self.in_background(work, done, "直す物を選んでいます")
 
