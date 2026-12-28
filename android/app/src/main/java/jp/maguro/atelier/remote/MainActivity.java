@@ -1,6 +1,7 @@
 package jp.maguro.atelier.remote;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -12,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.StatFs;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.text.InputType;
@@ -19,6 +21,7 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -39,6 +42,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import org.json.JSONObject;
 
 /**
  * PC の AtelIer（「ファイル」→「スマホから頼む」）か Company（「スマホをつなぐ」）に出た URL を 1 度だけ打ち、
@@ -393,6 +397,8 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);    // PC のページは進み具合を JavaScript で読み直す
         s.setDomStorageEnabled(true);
+        // PC 側の Remote ページに、Android 端末から実際に取得できた情報だけを渡す。
+        web.addJavascriptInterface(new RemoteDeviceInfoBridge(), "AtelIerRemoteDevice");
         s.setSupportMultipleWindows(false);   // 絵を押したときの別の窓は、同じ画面で開く（戻るで戻れる）
         CookieManager.getInstance().setAcceptCookie(true);   // Company はスマホの登録を cookie で覚える
         web.setWebViewClient(new WebViewClient() {
@@ -526,6 +532,37 @@ public class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    /** Android 端末の実測情報。取得できない項目は JSON に含めず、推定値を返さない。 */
+    private final class RemoteDeviceInfoBridge {
+        @JavascriptInterface
+        public String getInfo() {
+            JSONObject info = new JSONObject();
+            try {
+                info.put("source", "Android native API");
+                info.put("manufacturer", Build.MANUFACTURER);
+                info.put("model", Build.MODEL);
+                info.put("android", Build.VERSION.RELEASE);
+                info.put("sdk", Build.VERSION.SDK_INT);
+                info.put("abis", String.join(", ", Build.SUPPORTED_ABIS));
+                info.put("hardware", Build.HARDWARE);
+                info.put("logical_cpus", Runtime.getRuntime().availableProcessors());
+                ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                if (manager != null) {
+                    ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+                    manager.getMemoryInfo(memory);
+                    info.put("ram_total", memory.totalMem);
+                    info.put("ram_available", memory.availMem);
+                }
+                StatFs storage = new StatFs(Environment.getDataDirectory().getAbsolutePath());
+                info.put("storage_total", storage.getTotalBytes());
+                info.put("storage_available", storage.getAvailableBytes());
+            } catch (Exception e) {
+                try { info.put("read_error", e.getClass().getSimpleName()); } catch (Exception ignored) { }
+            }
+            return info.toString();
+        }
     }
 
     /** Remote の設定は接続画面から分離し、必要なときだけ開く。 */
