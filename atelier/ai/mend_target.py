@@ -9,7 +9,9 @@
 3. 自動選択の模型（auto_select）で囲みの中を何か所も押し、出た候補から、囲みに一番合う 1 つ。囲みの外へ続く物は続きまで選ぶ
 4. 模型が無ければ、部位分けの部位と、色の続きのまとまりから同じ基準で選ぶ
 5. まとまった物が無ければ、広い物（服の布など）の一部を囲んだとみて、真ん中にある物の、囲みの中の分だけ
-どれでも選べなければ None を返す。呼ぶ側は、選べなかったことを知らせる（囲みの丸塗りには戻さない）。
+6. それも無ければ、囲みの中をそのまま直す所にし、対象を選べなかったことを知らせる（how は "ring"）。前は直さずに終えたので、
+   囲みが 1 画素ずれただけで、赤ペンの直しが何も描かないことがあった
+囲みがほとんど空のときだけ None を返す。
 
 描き直すと形が変わる（曲がった指を伸ばすなど）ので、模型には対象の少し外まで描かせ、描けた絵から、対象につながって新しく出来た形だけを足す（shape）。
 """
@@ -47,11 +49,13 @@ PARTS = [("手|指|腕|ひじ|肘|手首", ("left_arm", "right_arm")), ("足|脚
 @dataclass
 class Target:
     mask: object        # 直す所（L の絵、白が対象）
-    how: str            # "dust"・"line"・"sam"・"parts"・"color"・"surface"・"add"
+    how: str            # "dust"・"line"・"sam"・"parts"・"color"・"surface"・"add"・"ring"（選べなかった）
     why: str = ""       # 模型を使えなかった理由
 
     @property
     def told(self) -> str:
+        if self.how == "ring":
+            return "直す物の形を選びきれなかったので、囲みの中を直し、外の線とつなぎます" + (f"。{self.why}" if self.why else "")
         name = {"dust": "ゴミ", "line": "線", "add": "描き足す所"}.get(self.how, "対象")
         return f"囲みの中から{name}を選びました（{self.mask.histogram()[255]:,} 画素）" + (f"。{self.why}" if self.why else "")
 
@@ -86,7 +90,7 @@ def choose(image, circle, note: str = "", lines: bool | None = None, use_model: 
         how, got = _by_parts(image, ring, note)
     if got is None:     # まとまった物が無い。広い物（服の布、壁）の一部を囲んでいるので、その物の、囲みの中の分だけを直す
         got = _surface(image, ring)
-        return None if got is None else Target(_white(got), "surface", why)
+        return Target(_white(ring), "ring", why) if got is None else Target(_white(got), "surface", why)
     return Target(_white(_with_edge(got, image.size)), how, why)
 
 

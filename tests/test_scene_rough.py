@@ -287,8 +287,13 @@ class SceneRoughTest(unittest.TestCase):
         ImageDraw.Draw(reference).line((100, 100, 660, 100), fill=trail)
         painting, _ = scene_strokes.flat_color(reference, reference.size, stop=lambda: None)
 
-        self.assertGreaterEqual(painting.getpixel((300, 100))[0] - ground[0], 0.9 * (trail[0] - ground[0]))
+        # 細い明るい筋は、下塗りでなければハイライトまでの工程が描く。どの工程も描かなければ、仕上がりから消える
+        from atelier.paint import undercoat
+        done = undercoat.stages(reference)[0]["ハイライト"]
+        kept = max(im.getpixel((300, 100))[0] for im in (painting, done))
+        self.assertGreaterEqual(kept - ground[0], 0.9 * (trail[0] - ground[0]))
         self.assertEqual(painting.getpixel((300, 103)), ground)
+        self.assertEqual(done.getpixel((300, 103)), ground)
 
     def test_focal_outline_keeps_two_pigments_inside_it(self):
         import numpy as np

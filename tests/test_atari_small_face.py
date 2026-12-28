@@ -88,7 +88,7 @@ def run(spoil=None, points=FACE):
             painter.stop = True   # 見たいのは描き込みまで
 
     with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
-        pro_stop.draw(painter, "1girl, solo, red scarf", 7, SIZE, Path(d) / "s", checks=Checks, prefer_quality=True,
+        pro_stop.draw(painter, "1girl, solo, red scarf, lineart", 7, SIZE, Path(d) / "s", checks=Checks, prefer_quality=True,
                       say=say, on_base=bases.append)
     return bases, masks, said
 

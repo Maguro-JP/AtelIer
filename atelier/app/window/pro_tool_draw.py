@@ -484,29 +484,20 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             changed = self._line_mend_area(kind, previous, sample, existing) if not fresh and added is None else None
             gone = None
             if changed is not None:
-                from atelier.paint.line_mend_job import COVER_DONE, to_cover
-                from atelier.paint.refine_ops import target_ink
-                from atelier.paint.stroke_marks import dilate
-                # 覆うのは、直した所の中で今のレイヤーに描いてある線（前の直しのレイヤーの線も）のうち、今の手本の線でない所。
-                # 手本の線の差（target_ink）だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた
-                drawn = existing[..., 3] > 0
-                under = existing[..., 3].copy()   # 直しのレイヤーの下に見えている線の濃さ（工程のレイヤーと前の直しのレイヤー）
-                for name in [k for k in live if k.startswith(f"{kind}（直し")]:
-                    px = np.asarray(qimage_to_pil_rgba(live[name].image))
-                    ink, white = px[..., 3] > 0, px[..., :3].min(axis=2) >= 250
-                    drawn = (drawn | (ink & ~white)) & ~(ink & white)
-                    under = np.where(ink & white, np.where(px[..., 3] >= COVER_DONE, 0, under),
-                                     np.maximum(under, px[..., 3])).astype(np.uint8)
-                # 今の手本の線の隣 1 画素は、今の線の縁のにじみと見分けられないので、消えた線とみない（直しのレイヤーを立てるかは
-                # これで決める。線が 1 画素揺れただけの描き直しでレイヤーを増やさない）
-                now = target_ink(sample)
-                far = drawn & changed & ~dilate(now, 1)
-                gone = to_cover(far)
+                from atelier.paint.line_aim import lum, seen
+                from atelier.paint.line_mend_job import COVER_TOL, to_cover
+                # 今見えている線（工程のレイヤーと前の直しのレイヤー）の明るさ。直しのレイヤーの下に見える物
+                under = seen(existing)
+                for name in sorted((k for k in live if k.startswith(f"{kind}（直し") and live[k].visible), key=pro.rank):
+                    under = seen(np.asarray(qimage_to_pil_rgba(live[name].image)), under)
+                # 覆うのは、直した所の中で今見えている線が今の手本より暗い所のうち、手本の方が明るくなった所と、手本に線の無い所
+                # （手本の差だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた）。手本が変わらない線の、筆の
+                # 縁の太りだけの所は直しではないので入れない（線を足しただけの直しで、直しのレイヤーを増やさない）
+                goal, was = lum(sample), lum(pro.fit(previous, sample.size).convert("RGB"))
+                dark = changed & (goal - under > COVER_TOL)
+                gone = to_cover(dark & (goal - was > COVER_TOL))
                 if gone.any():
-                    # 直しのレイヤーを立てる回は、前の手本にだけ線があった画素を、今の線の隣でも覆う。消えた線そのものなので、
-                    # 覆わないと、消えた線・動いた線の縁が今の線の脇に残った（832×1216 の清書で、手本に無い暗い画素が 300。B-475）
-                    was = target_ink(pro.fit(previous, sample.size))
-                    gone = to_cover(far | (drawn & changed & was & ~now))
+                    gone = to_cover(dark)
             if gone is not None and gone.any():
                 # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの画素には
                 # 触らない（消しゴムが消してよいのは同じ工程がいま置いた誤りだけ。前の回の線を消すと出来ていた絵を壊した）。
@@ -544,25 +535,21 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         #   「線の重ね」が線を受け持つ。0.1.306 から色の工程のたびに清書を一番上の色のレイヤーの上へ動かしていたため、
         #   影・明暗・ハイライトを立てるたびに清書が色のレイヤーの間を行き来し、レイヤーの順が工程ごとに入れ替わった
         # - 色のレイヤーは線の下も面として塗り、線の形の穴を開けない
-        # - 色の手本の線の芯は、周りの面の色で埋める（pro.fill_under_lines）。色の筆が線をなぞって線を消しに行く動きを無くす
-        # - 描いた線は最後まで隠さない（0.1.308）。最後の色の工程（仕上げ）だけは、線の芯を埋めずに模型の絵のままの手本で塗る
-        #   （清書は不透明な塗りの下で見えないので、絵の線は仕上げが描く。B-401）
-        # 線の芯を求める計算（1024×1536 で CPU 0.1 秒。工程の用意の半分）も、手本と同じく裏のスレッドで行う。ここでは線の
-        # レイヤーの画素を写すだけにする（B-552）
-        from functools import cache
-        line_px = self._ink_pixels()
-        ink_of = cache(lambda: None if line_px is None else pro.ink_core(line_px, self.INK_KEEP))
+        # - 塗りの手本からは絵の線を抜き、近くの面の色で埋める（undercoat.without_lines）。線は細部が 1 色のストロークで描く。
+        #   塗りの筆が線を描くと、線の工程の物が塗りで現れて見えた
+        # - 描いた線は最後まで隠さない（0.1.308）
         # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーと上のレイヤー（工程を戻ったときの上の色のレイヤー）を除いて
         # 重ねて計算する。塗りの運びが見る「今の見え方」も上のレイヤーを除く（清書の線の下も、このレイヤーの面として塗る）
         above = canvas.layers[index + 1:]
         hide = list(above)
         below = qimage_to_pil(canvas.flatten(without=[layer, *hide]))
-        # 塗りは固有色だけ、影は暗い所だけ、明暗は塗りの工程の絵のハイライトを除いた所を手本にする（pro.layer_target）。
-        # 固有色を求めるのは重い（832×1216 で 1 秒ほど）ので、画面のスレッドでなく、塗りの運びを作る裏のスレッドで行う
-        # （replay_job.ReplayJob は手本を返す関数を受け取る）。前はここで計算し、工程の移り目に窓が 1 秒ほど止まった
+        # 工程の絵は、もう受け持ちだけに分けてある。すぐ前の工程の絵からの変わり方を、下の見え方に重ねた物を手本にする（pro.layer_target）。
+        # 手本を求める計算は、画面のスレッドでなく、塗りの運びを作る裏のスレッドで行う
+        # （PatchJob は手本を返す関数を受け取る）。前はここで計算し、工程の移り目に窓が 1 秒ほど止まった
         src = getattr(self, "_pro_src", None) or {}
-        fill = pro.fit(src["塗り"], canvas.size_px()) if src.get("塗り") is not None else None
-        from atelier.paint.replay_job import ReplayJob
+        prior = pro.prior_of(kind, src)
+        prior = None if prior is None else pro.fit(prior, canvas.size_px())
+        from atelier.paint.patch_job import PatchJob
         below_rgb = below.convert("RGB")
         sample_rgb = sample.convert("RGB")
 
@@ -579,24 +566,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             own = [x for x in canvas.layers if any(x is v for k, v in live.items() if k == kind or k.startswith(f"{kind}（直し"))]
             base_below = qimage_to_pil(canvas.flatten(without=[layer, *hide, *own])).convert("RGB")
 
-        # 影から後の明度の膜（影・明暗）とハイライトは、線の芯を、下の見え方が同じ面の色の隣からだけ埋める（pro.fill_under_lines の
-        # under）。工程の絵が人物の外の紙を灰色に暗くした所から埋めると、外の線の所に白い膜が乗り、白い線になった（B-457）
-        face_under = np.asarray(base_below) if kind in pro.SHADE_KINDS else None
-
         def target():
-            got = pro.layer_target(kind, sample_rgb, base_below, fill).convert("RGB")
-            ink = ink_of()
-            # 仕上げは描き終わりの絵（模型の絵）に見分けられない所まで合わせるので、線の芯を面の色で埋めない。清書の線は不透明な
-            # 塗りの下にあり見えないので、仕上げの手本で線の芯を埋めると、清書の線と重なる所だけ絵の外の線が消え、描き終わりで
-            # 外の線が途切れた（剣士 570×700 で、仕上げの絵と 60 より違う画素 159）
-            if kind != "仕上げ" and ink is not None and ink[0].shape == (got.height, got.width):
-                kept = (np.asarray(got) == np.asarray(base_below)).all(axis=2) if kind == "細部" else None
-                got = pro.fill_under_lines(got, *ink, under=face_under)
-                if kept is not None and kept.any():
-                    # 細部は描き足した所だけを持つ（pro.layer_target）。描き足していない所（下の見え方のまま残した所）の線の芯まで
-                    # 面の色で埋めると、細部の工程が 1 画素も変えていない回でも、細部のレイヤーが線の上に面の色を置いた
-                    # （試験の流れの 64×96 で 49 画素。B-413）
-                    got = Image.fromarray(np.where(kept[..., None], np.asarray(base_below), np.asarray(got)).astype(np.uint8))
+            got = pro.layer_target(kind, sample_rgb, base_below, prior=prior).convert("RGB")
             if mend and base_below is not below_rgb:
                 # 初めの塗りなら塗らずに下の見え方のまま残す画素（手本が線と紙の見え方と同じ所）は、直しでも今の見え方のまま残す
                 # （下塗りが塗った色の上に、線や紙の色を置かない）
@@ -610,37 +581,16 @@ class ProToolDrawMixin(ProAtariLinesMixin):
                 keep = np.asarray(before) if box is None else np.where(box[..., None], np.asarray(got), np.asarray(before))
                 got = Image.fromarray(keep.astype(np.uint8))
             return got
-        # 塗り（下塗り）は不透明な固有色、影から後は下の見え方を残す半透明の画素で重ねる（replay_job._layer_values）。
-        # 影と明暗は明度の効果だけ（黒か白の膜の濃さ。#449）。どの工程も筆は 1 本のストロークに 1 色だけを置く（#432）。
-        # 紙の白を色の上に置けるのは、ハイライトの白い光と、最後の仕上げだけ（ほかの工程で白を置くと、描いた色を消すのと同じになる）。
-        # 仕上げは手本と見分けられない所まで合わせる工程で、白い紙の上にはみ出した清書の線の外側の縁（人物の輪郭の外の灰色の縁）を
-        # 白で塗って手本に戻す。前は仕上げでも白を置かず、白い背景の絵では輪郭の外に線の縁が残った（160×240 の試験で 592 画素）
-        # 線の下と縁のにじみ（線の芯を UNDER_GROW 画素広げた所）は、隣の面を塗る筆が一緒に塗る（human_paint.plan の under）
-        def under():
-            ink = ink_of()
-            if ink is None:
-                return None
-            got = ink[0].copy()
-            for _ in range(self.UNDER_GROW):
-                g = got.copy()
-                g[1:] |= got[:-1]
-                g[:-1] |= got[1:]
-                g[:, 1:] |= got[:, :-1]
-                g[:, :-1] |= got[:, 1:]
-                got = g
-            return got
-        job = ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り" and not mend),
-                        allow_white=(kind in ("ハイライト", "仕上げ")), under=under,
-                        exact=(kind == "仕上げ"), light=(kind in ("影", "落ち影", "明暗")), pace_x=pace_x,
-                        broad=(kind in ("影", "落ち影", "明暗")))
+        # 筆は 1 本に 1 色で、太さと濃さは筆圧で変える（coats）。塗り（下塗り）は下を覆う絵の具、影と明暗は黒と白の膜（#449）、ほかは
+        # 色のある薄い膜。直しは、どの工程でも、色も戻せる薄い膜で重ねる
+        way = "film" if mend and kind in ("塗り", "仕上げ") else pro.WAYS[kind]
+        job = PatchJob(below_rgb, target, existing, way, pace_x=pace_x)
         job.round_x = tool_motion.round_ratio(speed_round)
         stage_jobs = getattr(self, "_pro_stage_jobs", None)
         if stage_jobs is None:
             stage_jobs = self._pro_stage_jobs = {}
         stage_jobs[kind] = job   # 描き終えたあとの確かめ（_tool_confirm）が、この筆の目指した見え方（job.after）と比べる
         return index, job
-
-    UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）
 
     def _seen_under(self, index: int):
         """index のレイヤーから上を除いた見え方（RGB の絵）。確かめと捨てた工程の上の塗りは、直しのレイヤーを、同じ工程から分けた
@@ -690,14 +640,14 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         return self._tool_over_paint(top, sample, over[top], live)
 
     def _tool_over_paint(self, kind: str, picture, pace_x, live: dict, seen: bool = False):
-        """工程 kind のすぐ上の直しのレイヤーに、picture と今の見え方の違う所だけを塗る頼み（レイヤーの番号, ReplayJob）。
+        """工程 kind のすぐ上の直しのレイヤーに、picture と今の見え方の違う所だけを塗る頼み（レイヤーの番号, PatchJob）。
         seen は、見て分かる違い（_mend_box と、1 画素で SHADE_EDGE より離れた所）の所だけを塗る"""
         import numpy as np
         from PIL import Image
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint import pro_layers as pro
         from atelier.paint import tool_motion
-        from atelier.paint.replay_job import ReplayJob
+        from atelier.paint.patch_job import PatchJob
         canvas = self.canvas
         size = canvas.size_px()
 
@@ -719,8 +669,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             self._refresh_layers()
         existing = np.asarray(qimage_to_pil_rgba(layer.image))
         # 色味も戻せる半透明の画素で塗る（明るさの膜だけでは下の色が違う所を戻せない）。白も置いてよい（_tool_confirm と同じ筆）
-        job = ReplayJob(flat, target, existing, below=flat, tool="brush", allow_white=True, light=False, pace_x=pace_x,
-                        edge=True)
+        job = PatchJob(flat, target, existing, "film", pace_x=pace_x)
         if pace_x is not None:
             job.round_x = max(1.0, pace_x / tool_motion.first_speed(kind))   # 直しの回の速さが、初回の何倍か
         stage_jobs = getattr(self, "_pro_stage_jobs", None)
@@ -775,7 +724,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
     def _tool_confirm(self, kind: str, sample, last=None, aimed=None):
         """ToolQueue の prepare。筆が kind の工程を描き終えたキャンバスの見え方を、工程の手本と塊ごとに比べ（canvas_confirm.inspect）、
         違う塊だけを手本の見え方へ塗り直す筆の頼みを返す。比べるのは重い（1024×1536 で 3 秒ほど）ので、画面のスレッドでは比べず、
-        塗りの頼み（ReplayJob）の手本を作る裏のスレッドで比べる。違う塊が無ければ手本は今の見え方そのままで、筆は何も置かない。
+        塗りの頼み（PatchJob）の手本を作る裏のスレッドで比べる。違う塊が無ければ手本は今の見え方そのままで、筆は何も置かない。
         塗り終えたら _tool_confirm_next が結果を読み、直しが進んでいれば（canvas_confirm.progressed）同じ基準でもう一度確かめる。
         回数や秒では切らない。塗り直しても違う画素が減らなくなったら（進みが止まったら）、残った所を知らせて次の工程へ進む"""
         import numpy as np
@@ -784,7 +733,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         from atelier.paint import canvas_confirm
         from atelier.paint import pro_layers as pro
         from atelier.paint import tool_motion
-        from atelier.paint.replay_job import ReplayJob
+        from atelier.paint.patch_job import PatchJob
         # 直す所の無かった直しの絵が立てたレイヤーを先に外す。live を読んだあとに外すと、_run_layers が新しい dict に替わり、
         # このあと立てる直しのレイヤーが追跡に入らない
         self._drop_empty_mends(kind)
@@ -821,8 +770,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         # （違う塊の外は今の見え方のままなので、筆は何も置かない）
         # 何回目でも同じ速さだと、同じ所の塗り直しがいつまでも続いて見えた（F216）
         turn = self._mend_round(kind)
-        job = ReplayJob(flat, target, existing, below=flat, tool="brush", allow_white=True, light=False,
-                        pace_x=tool_motion.stage_speed(kind, turn))
+        job = PatchJob(flat, target, existing, "film", pace_x=tool_motion.stage_speed(kind, turn))
         job.round_x = tool_motion.round_ratio(turn)
         self._tool_queue().items.appendleft((f"{kind}の確かめ", lambda: self._tool_confirm_next(kind, sample, holder, layer, last, aimed)))
         return index, job

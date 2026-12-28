@@ -217,7 +217,7 @@ class UnreadableIsNotCleanTest(unittest.TestCase):
         self.assertTrue(row["unread"])
 
     def test_bleed_unreadable_is_not_clean(self):
-        with mock.patch.object(pt, "bleed", lambda _im: {"readable": False, "boxes": [], "count": 0, "share": 0.0}):
+        with mock.patch.object(pt, "bleed", lambda _im, _aim=None: {"readable": False, "boxes": [], "count": 0, "share": 0.0}):
             got, said = run(Painter(), make_checks())
         checks = [s for s in said if s.startswith("「下塗り／確かめる 色のにじみ」")]
         self.assertTrue(checks)

@@ -129,6 +129,15 @@ class RedPenTargetTest(unittest.TestCase):
         self.assertTrue([s for s in said if "選べなかった" in s], said)
         self.assertTrue(studio.last_flaws)      # 直していないことを隠さない
 
+    def test_a_flat_picture_is_still_mended(self):
+        """形を選べない所を囲んでも、囲みの中を直す。前は囲みが 1 画素ずれただけで、何も描かずに終わることがあった"""
+        im = Image.new("RGB", (320, 320), (200, 180, 160))
+        with patch.object(mend_target, "_surface", lambda *a: None):
+            got = mend_target.choose(im, circle(im.size, 160, 160, 60), "直して", use_model=False)
+        self.assertEqual(got.how, "ring")
+        self.assertIn("選びきれなかった", got.told)
+        self.assertGreater(got.mask.histogram()[255], 10000)
+
 
 if __name__ == "__main__":
     unittest.main()
