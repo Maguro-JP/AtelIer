@@ -198,39 +198,30 @@ class PlusKeepsAddedLayersTest(Flow):
         self.assertEqual(self.seen().tobytes(), guide.tobytes())
 
     def test_layers_added_on_the_second_picture_stay(self):
-        """描き終わりに 1 枚目の絵へ戻るとき、2 枚目を描いている間に足した物も持っていく"""
+        """2 枚目を描いている間に足した物は 2 枚目に残り、その絵を出したまま終わる。1 枚目には混ざらない"""
         def act():
             self.take_background_out()
             self.add_user_layer()
         guide = self.draw_and(act, count=2, sheet=2)
+        self.assertEqual(self.w.work_key, self.w.batch[-1])
         self.assertEqual(self.names().count("背景を消した絵"), 1, self.names())
         self.assertEqual(self.layer("USER").image.pixelColor(10, 10), QColor(10, 200, 30))
         self.assertOnePerStage()
-        self.assertEqual(self.seen().tobytes(), guide.tobytes())
-        self.w.canvas.undo()   # 持ってきた物だけを外す 1 手
+        self.w.show_history_image(self.w.batch[0])
         self.assertNotIn("USER", self.names())
         self.assertIn("仕上げ", [name.split("（")[0] for name in self.names()])
+        self.assertEqual(self.seen().tobytes(), guide.tobytes())
 
-    def test_paint_added_on_the_second_picture_stays(self):
-        """1 枚目で足したレイヤーに、2 枚目の間に描き足した線。1 枚目の間にレイヤーを隠しても、2 枚目を描く
+    def test_a_layer_added_on_the_first_picture_stays_with_it(self):
+        """1 枚目に足したレイヤーは 1 枚目に残り、2 枚目の紙には出ない。1 枚目の間にレイヤーを隠しても、2 枚目を描く
         （別の作品に替わったとみて、2 枚目が描けずに終わった）"""
         def first():
             self.add_user_layer()
             self.w.canvas.set_visible(self.names().index("構図ラフ"), False, record=True)
-
-        def more():
-            canvas = self.w.canvas
-            canvas.current = self.names().index("USER")
-            canvas.snapshot()
-            q = QPainter(canvas.layers[canvas.current].image)
-            q.fillRect(30, 4, 20, 20, QColor(200, 10, 30))
-            q.end()
-            canvas.rebuild()
-        guide = self.draw_with({(1, "線画"): first, (2, "塗り"): more}, 2)
+        self.draw_with({(1, "線画"): first, (2, "塗り"): lambda: self.assertNotIn("USER", self.names())}, 2)
+        self.assertEqual(self.w.work_key, self.w.batch[0])
         self.assertEqual(self.names().count("USER"), 1, self.names())
-        self.assertEqual(self.layer("USER").image.pixelColor(40, 10), QColor(200, 10, 30))
         self.assertEqual(self.layer("USER").image.pixelColor(10, 10), QColor(10, 200, 30))
-        self.assertEqual(self.seen().tobytes(), guide.tobytes())
 
     def paint_on(self, layer, box, color=(200, 10, 30)):
         """利用者がレイヤーを選んで四角を描く（道具と同じ順。選ぶ、控えを積む、選んでいるレイヤーに描く）"""
