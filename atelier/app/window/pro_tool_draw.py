@@ -484,29 +484,20 @@ class ProToolDrawMixin(ProAtariLinesMixin):
             changed = self._line_mend_area(kind, previous, sample, existing) if not fresh and added is None else None
             gone = None
             if changed is not None:
-                from atelier.paint.line_mend_job import COVER_DONE, to_cover
-                from atelier.paint.refine_ops import target_ink
-                from atelier.paint.stroke_marks import dilate
-                # 覆うのは、直した所の中で今のレイヤーに描いてある線（前の直しのレイヤーの線も）のうち、今の手本の線でない所。
-                # 手本の線の差（target_ink）だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた
-                drawn = existing[..., 3] > 0
-                under = existing[..., 3].copy()   # 直しのレイヤーの下に見えている線の濃さ（工程のレイヤーと前の直しのレイヤー）
-                for name in [k for k in live if k.startswith(f"{kind}（直し")]:
-                    px = np.asarray(qimage_to_pil_rgba(live[name].image))
-                    ink, white = px[..., 3] > 0, px[..., :3].min(axis=2) >= 250
-                    drawn = (drawn | (ink & ~white)) & ~(ink & white)
-                    under = np.where(ink & white, np.where(px[..., 3] >= COVER_DONE, 0, under),
-                                     np.maximum(under, px[..., 3])).astype(np.uint8)
-                # 今の手本の線の隣 1 画素は、今の線の縁のにじみと見分けられないので、消えた線とみない（直しのレイヤーを立てるかは
-                # これで決める。線が 1 画素揺れただけの描き直しでレイヤーを増やさない）
-                now = target_ink(sample)
-                far = drawn & changed & ~dilate(now, 1)
-                gone = to_cover(far)
+                from atelier.paint.line_aim import lum, seen
+                from atelier.paint.line_mend_job import COVER_TOL, to_cover
+                # 今見えている線（工程のレイヤーと前の直しのレイヤー）の明るさ。直しのレイヤーの下に見える物
+                under = seen(existing)
+                for name in sorted((k for k in live if k.startswith(f"{kind}（直し") and live[k].visible), key=pro.rank):
+                    under = seen(np.asarray(qimage_to_pil_rgba(live[name].image)), under)
+                # 覆うのは、直した所の中で今見えている線が今の手本より暗い所のうち、手本の方が明るくなった所と、手本に線の無い所
+                # （手本の差だけで覆うと、筆の線の縁と端の 1〜2 画素が手本より太く、覆い残しが見えた）。手本が変わらない線の、筆の
+                # 縁の太りだけの所は直しではないので入れない（線を足しただけの直しで、直しのレイヤーを増やさない）
+                goal, was = lum(sample), lum(pro.fit(previous, sample.size).convert("RGB"))
+                dark = changed & (goal - under > COVER_TOL)
+                gone = to_cover(dark & (goal - was > COVER_TOL))
                 if gone.any():
-                    # 直しのレイヤーを立てる回は、前の手本にだけ線があった画素を、今の線の隣でも覆う。消えた線そのものなので、
-                    # 覆わないと、消えた線・動いた線の縁が今の線の脇に残った（832×1216 の清書で、手本に無い暗い画素が 300。B-475）
-                    was = target_ink(pro.fit(previous, sample.size))
-                    gone = to_cover(far | (drawn & changed & was & ~now))
+                    gone = to_cover(dark)
             if gone is not None and gone.any():
                 # 線画・清書の直しの絵（崩れた手の囲みを描き直した線画、線画の形へ戻した清書）が届いた。描いたレイヤーの画素には
                 # 触らない（消しゴムが消してよいのは同じ工程がいま置いた誤りだけ。前の回の線を消すと出来ていた絵を壊した）。
