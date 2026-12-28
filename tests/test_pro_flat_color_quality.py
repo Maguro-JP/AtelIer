@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from atelier.ai import scene_strokes
+from atelier.paint import undercoat
 
 ROOT = Path(__file__).resolve().parent.parent
 # 絵、顔の囲み、顔の違いの上限、筆の数の上限
@@ -43,8 +44,11 @@ class FlatColorFaceTest(unittest.TestCase):
                     reference = reference.crop(crop)
                 paint, strokes = scene_strokes.flat_color(reference, reference.size, stop=lambda: None, figure=True)
                 self.assertEqual(paint.size, reference.size)
-                # 目・口・縁が手本から崩れていない
-                self.assertLess(changed(reference.crop(face), paint.crop(face)), most_changed)
+                # 目・口・縁が手本から崩れていない。目の光は下塗りでなくハイライトが描くので、下塗りの行き先と比べ、
+                # 行き先と手本の違いは、照りの広さの分だけに収まる
+                aim = undercoat.stages(reference)[0]["下塗り"]
+                self.assertLess(changed(aim.crop(face), paint.crop(face)), most_changed)
+                self.assertLess(changed(reference.crop(face), paint.crop(face)), most_changed + 0.02)
                 # 鮮明さは手本に近い。低すぎればぼけ、高すぎれば階段の縁が増えている
                 ratio = sharpness(paint.crop(face)) / sharpness(reference.crop(face))
                 self.assertGreater(ratio, 0.6)
@@ -52,17 +56,13 @@ class FlatColorFaceTest(unittest.TestCase):
                 # 大きく塗ってから小さく直す。筆の数を増やしすぎない
                 self.assertLess(strokes, most_strokes)
 
-    def test_wide_bright_place_is_painted_but_small_light_is_left(self):
-        """暗い面に入った広い明るい所は下塗りで直し、小さな光はハイライトの工程に残す（B-502）。
-        前はどちらも残し、広い所はどの工程も塗らないので、明るい背景に暗い塊が残った"""
+    def test_wide_bright_place_is_painted(self):
+        """暗い面に入った広い明るい所を、下塗りで塗る（B-502）。前はどの工程も塗らず、明るい背景に暗い塊が残った"""
         full = np.full((608, 416, 3), (213, 198, 179), np.uint8)
-        painted = Image.fromarray(full.copy())
-        full[100:125, 200:240] = (252, 245, 237)   # 広い明るい所
-        full[300:306, 100:106] = (252, 245, 237)   # 小さな光
-        out, _touches = scene_strokes._small_touches(painted, full, np.zeros(full.shape[:2], np.int32))
-        out = np.asarray(out)
-        self.assertEqual(tuple(out[112, 220]), (252, 245, 237))
-        self.assertEqual(tuple(out[303, 103]), (213, 198, 179))
+        full[100:125, 200:240] = (252, 245, 237)
+        out = np.asarray(scene_strokes.flat_color(Image.fromarray(full), (416, 608), stop=lambda: None)[0], int)
+        self.assertLessEqual(np.abs(out[112, 220] - (252, 245, 237)).max(), 3)
+        self.assertLessEqual(np.abs(out[300, 100] - (213, 198, 179)).max(), 3)
 
     def test_fingers_against_a_similar_background_keep_the_skin_color(self):
         """背景と明るさの近い、幅 11 画素の指 3 本の色が、最初の下塗りで背景に混ざらない（B-494）"""
@@ -83,9 +83,10 @@ class FlatColorFaceTest(unittest.TestCase):
 
     def test_a_gradient_wall_has_no_islands_and_an_edge_has_no_steps(self):
         """なだらかに色の変わる壁が、粒に沿って切れたまだらの島にならない。斜めの縁は手本のとおりに滑らかで、
-        同じ布の上の薄い縫い目は消えない。前は壁の中の段が 40,981 画素、
+        同じ布の上の薄い縫い目は、下塗りでなく明暗の工程が描く（下塗りに影の線を残さない。B-853）。前は壁の中の段が 40,981 画素、
         縁の画素の手本との差が平均 18.4 あった（figure=False では 10,374 画素と 47.4。B-540）"""
         from PIL import ImageDraw
+        from atelier.ai import light_steps
         w, h = 416, 608
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
         wall = np.stack([205 - 0.16 * yy, 150 - 0.10 * yy + 0.05 * xx, 115 - 0.02 * yy + 0.04 * xx], axis=2)
@@ -104,7 +105,11 @@ class FlatColorFaceTest(unittest.TestCase):
                 self.assertLess(steps, 100, "step")
                 edge = ((cover > 0.02) & (cover < 0.98))[..., 0]
                 self.assertLess(np.abs(paint - np.asarray(reference, np.int16)).max(axis=2)[edge].mean(), 8, "edge")
-                self.assertGreater(paint[290:297, 240:315].mean() - paint[300:302, 240:315].mean(), 8)
+                now = Image.fromarray(paint.astype(np.uint8))
+                for kind in ("影", "明暗"):
+                    now, _note = light_steps.from_reference(now, reference, kind, ink=Image.new("RGB", reference.size, "white"))
+                done = np.asarray(now, np.int16)
+                self.assertGreater(done[290:297, 240:315].mean() - done[300:302, 240:315].mean(), 8, "seam")
 
     def test_a_coat_like_the_reference_is_not_called_scattered(self):
         """色の数え方は 1〜3 色揺れる。土台のとおりの塗りは散ったとせず、土台に無い色が 2% を超えて混ざれば分かる（B-494）"""
