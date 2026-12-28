@@ -374,6 +374,14 @@ def _swept(v: np.ndarray, keep: np.ndarray):
     return both[..., :3], both[..., 3:]
 
 
+def drawn_lines(rgb: np.ndarray) -> np.ndarray:
+    """rgb（uint8）の、線だけでできた面の画素（bool）。髪の細い房は入らない（_lines）"""
+    from skimage.color import rgb2lab
+    a = np.asarray(rgb).astype(np.float32)
+    lab3 = rgb2lab(a / 255.0).astype(np.float32)
+    return _lines(a, lab3, regions(a, lab3, np.zeros(a.shape[:2], bool)))
+
+
 def _line_width(shape) -> int:
     """線とみる太さの上限（画素。pro_layers.without_lines と同じ）"""
     return 2 * max(2, round(max(shape) / 600)) + 1

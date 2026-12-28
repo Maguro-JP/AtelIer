@@ -110,7 +110,7 @@ class ProPaintWindowResponsiveTest(unittest.TestCase):
         self.assertEqual("塗り（直し）", got.get("name"))
         self.assertTrue(got["job"]._started, "120 秒で塗り始めなかった")
         self.assertIsNone(player.error)
-        self.assertEqual([False], cores, "線の芯を画面のスレッドで求めた（または 1 回でない）")
+        self.assertNotIn(True, cores, "線の芯を画面のスレッドで求めた")   # 塗りの行き先は線を除いた絵なので、芯を求めない回もある
         worst = max(gaps)
         print(f"\n画面のスレッドが止まった一番長い秒: {worst:.2f}（時計 {len(gaps)} 回）", file=sys.stderr)
         self.assertLessEqual(worst, MOST, f"画面のスレッドが {worst:.2f} 秒止まった（Windows では「応答なし」になる）")

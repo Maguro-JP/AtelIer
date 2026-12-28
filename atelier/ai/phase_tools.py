@@ -1391,10 +1391,10 @@ def new_blotch_mask(image, ref, protect_boxes=(), known=None):
     見る）と重なるかで決める。土台の同じ所と色が同じ塊（鎧の光、ベルト）も、土台に描かれている物なので外す（B-495）。
     known は、もう測ってある土台の斑点の囲み（(囲み,) の組）。ref が無い・大きさが違うときは、絵の斑点を全部返す"""
     mask, n = blotch_mask(image, protect_boxes)
-    if mask is None or ref is None or ref.size != image.size:
+    if ref is None or ref.size != image.size:
         return mask, n
     return _without_known(mask, n, known[0] if known else blotch_mask(ref, protect_boxes)[0],
-                          None if _colorless_base(image, ref) else (image, ref))
+                          None if _colorless_base(image, ref) else (image, ref), protect_boxes)
 
 
 BLOTCH_LIKE = 30          # 塊の中の色の差（チャンネルの最大の平均）が土台とこれ以内なら、土台に描かれている物とみる。
@@ -1403,10 +1403,32 @@ BLOTCH_LIKE = 30          # 塊の中の色の差（チャンネルの最大の�
 BLOTCH_OFF = 36           # 土台と違う色とみる差。blotch_mask が面の色との違いを見る境と同じ
 
 
-def _without_known(mask, n, rmask, pair=None):
+def _stray(gap, image, protect_boxes):
+    """行き先と違う色の、小さな塊（bool）。色の変わり目に乗った斑点は、まわりの面の色と比べても見つからないので、行き先と直に比べる。
+    広さ・太さ・色の絞りは blotch_mask と同じ"""
+    import numpy as np
+    from scipy import ndimage
+    off = ndimage.binary_opening(gap > BLOTCH_OFF, np.ones((3, 3)))
+    for x0, y0, x1, y1 in protect_boxes:
+        off[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = False
+    lab, n = ndimage.label(off)
+    if not n:
+        return off
+    at = np.arange(1, n + 1)
+    size = np.bincount(lab.ravel(), minlength=n + 1)[1:]
+    deep = ndimage.maximum(ndimage.distance_transform_edt(np.pad(off, 1))[1:-1, 1:-1], lab, at)
+    white = ndimage.mean(image.min(axis=2), lab, at) > 240
+    dark = ndimage.mean(image @ np.array([0.299, 0.587, 0.114]), lab, at) < 50
+    good = (size >= 9) & (size <= 1024) & (np.asarray(deep) >= 3) & ~white & ~dark
+    return np.r_[False, good][lab]
+
+
+def _without_known(mask, n, rmask, pair=None, stray=None):
     """斑点の囲み（mask、n 個）から、土台の斑点の囲み（rmask）と半分以上重なる物と、土台の同じ所と色が同じ物を外す
-    （new_blotch_mask の後半）。pair は（絵、土台）。土台が色を持たないときは None"""
-    if mask is None or (rmask is None and pair is None):
+    （new_blotch_mask の後半）。pair は（絵、土台）。土台が色を持たないときは None。
+    stray は目の囲み。渡すと、行き先と直に比べて見つけた塊（_stray）も足す"""
+    stray = stray if pair is not None else None
+    if (mask is None and stray is None) or (rmask is None and pair is None):
         return mask, n
     import numpy as np
     from PIL import Image
@@ -1414,11 +1436,17 @@ def _without_known(mask, n, rmask, pair=None):
         from scipy import ndimage
     except Exception:   # noqa: BLE001  scipy が無ければ分けられない（全部を返す）
         return mask, n
-    m = np.asarray(mask) > 0
+    m = np.zeros(pair[0].size[::-1], bool) if mask is None else np.asarray(mask) > 0
     gap = None
     if pair is not None:
         a, b = (np.asarray(im.convert("RGB"), np.int16) for im in pair)
         gap = np.abs(a - b).max(axis=2)
+        if n or stray is not None:   # 下塗りは、影と照りを抜いた絵を行き先に塗る（影と照りは後の工程が描く）。行き先のとおりに塗れた所は斑点とみない
+            from atelier.paint import undercoat
+            bare = np.asarray(undercoat.stages(pair[1])[0]["下塗り"].convert("RGB"), np.int16)
+            gap = np.minimum(gap, np.abs(a - bare).max(axis=2))
+        if stray is not None:
+            m |= _stray(gap, a, stray)
     known = np.zeros(m.shape, bool) if rmask is None else ndimage.binary_dilation(np.asarray(rmask) > 0, iterations=3)   # 描き重ねで数画素ずれた同じ斑点を、同じ物とみる
     lab, _total = ndimage.label(m)
     keep = np.zeros(m.shape, bool)
@@ -1559,14 +1587,14 @@ def mend_blotches(image, ref=None, protect_boxes=(), stop=None):
     from PIL import Image, ImageChops
     flat = _mode_flat(image, stop)
     mask, n = blotch_mask(image, protect_boxes, stop, flat)
-    if mask is None:
-        return image, None
     same = ref is not None and ref.size == image.size
     known = blotch_mask(ref, protect_boxes, stop)[0] if same else None
     colored = same and not _colorless_base(image, ref)
+    if mask is None and not colored:
+        return image, None
 
     def new(found, have, im):
-        return _without_known(found, have, known, (im, ref) if colored else None)
+        return _without_known(found, have, known, (im, ref) if colored else None, protect_boxes)
 
     mask, left = new(mask, n, image)
     if mask is None:

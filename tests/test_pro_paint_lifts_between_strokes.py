@@ -10,6 +10,7 @@
 """
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -56,8 +57,11 @@ class ProPaintLiftsBetweenStrokesTest(unittest.TestCase):
         lifted_paint = outside = 0
         was_up = True
         while p.active():
-            strokes = job.strokes
+            strokes, waited, begun = job.strokes, job.wait_frames, job._started
             p.step(0.05)
+            if p.active() and not job.dabs and (job.wait_frames > waited or not begun):
+                time.sleep(0.01)   # 裏の計算を待つコマ。絵は次に進んだコマで、前に見たコマと比べる
+                continue
             now = shown()
             changed = (now != prev).any(axis=2)
             st = p.tip_state() if p.active() else None

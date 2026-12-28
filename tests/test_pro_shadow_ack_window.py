@@ -12,7 +12,7 @@ from PIL import ImageDraw
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtTest import QTest
 
-from atelier.ai import light_steps, phase_dirt, phase_tools as pt, phases, progress_watch
+from atelier.ai import base_paint, light_steps, phase_dirt, phase_tools as pt, phases, progress_watch
 from atelier.app.settings import PRECISE
 from atelier.app.window.image_convert import qimage_to_pil_rgba
 from atelier.files import pause_keep
@@ -84,6 +84,9 @@ class ProShadowAckWindow(Flow):
             d = ImageDraw.Draw(out)
             d.rectangle((3, 3, 17, 20), fill="#360e6f")
             d.rectangle((47, 69, 60, 92), fill="#294f34")
+            # 影は 1 つのまとまりを 1〜2 本で描き切る。描いている途中で操作できるように、離れたまとまりを足す
+            for box in ((47, 3, 60, 18), (3, 69, 17, 92), (3, 34, 14, 52), (49, 34, 60, 52), (26, 78, 38, 92)):
+                d.rectangle(box, fill="#2a2030")
             return out, 606
 
         def user_layers():
@@ -158,6 +161,8 @@ class ProShadowAckWindow(Flow):
                 # Pro の影は手本の明るさの形から描く（light_steps.from_reference）。この試験が見るのは操作の扱いなので、影の中身は同じ偽物にする
                 (light_steps, "from_reference", {"side_effect": lambda img, ref, kind, hold=None, keep_lines=True, ink=None: (
                     generated_shadow(img, None) if kind == "影" else real_from_reference(img, ref, kind, hold, keep_lines))}),
+                # 偽物の影は手本に無い色なので、手本から遠ざかった所として塗り戻される。影の工程に届くよう、この見張りだけ外す
+                (base_paint, "pushed_away", {"return_value": None}),
             ):
                 patches.enter_context(mock.patch.object(obj, name, **kw))
             pro_guard.VIOLATIONS.clear()

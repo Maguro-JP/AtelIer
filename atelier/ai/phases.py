@@ -1782,6 +1782,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         gate_log.append({"where": "手・足・顔の読み", "why": [f for f in hr.get("bad", []) if f not in out["bad"]][:5], "same_as_base": True})
         return out
 
+    def stage_aim():
+        """今の工程の行き先の絵。下塗りからハイライトまでは元の絵を分けた絵、仕上げは元の絵そのもの。元の絵の色をそのまま
+        下塗りへ塗り重ねると、影と照りまで塗りのレイヤーに入り、影の工程に描く物が残らなかった（B-853）"""
+        ref = shade_reference()
+        name = names[plan.current()["phase"]] if not plan.done() else names[n - 1]
+        if ref is None or name not in ("下塗り", "細部", "影", "明暗", "ハイライト"):
+            return ref
+        from atelier.paint import undercoat
+        return undercoat.stages(ref)[0][name]
+
     def keep_base_shape(img):
         """塗り以降の絵で、工程の計算で消えた形（指、目、小物。base_paint.lost_places）と、元の絵には無い（元の絵より重い）
         手・足・顔の崩れの囲みを、元の絵の色で細かく塗り重ねて直す。返すのは (絵, 塗り重ねた画素の数)。消えた形は検品の読みを待たずに
@@ -1806,7 +1816,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if m is not None:
                     skip |= m
             parts = [p["box"] for key in ("hands", "feet", "faces") for p in was.get(key) or [] if p.get("box")]
-            area = base_paint.lost_places(img, ref, parts, skip, everywhere=names[i] == "下塗り")
+            area = base_paint.lost_places(img, stage_aim(), parts, skip, everywhere=names[i] == "下塗り")
             if area is not None:
                 img, found = paint_over(img, None, area)
         if not figure or not was.get("readable"):
@@ -1891,7 +1901,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """元の絵の色で塗り重ねる（base_paint.repaint）。下塗りのレイヤーにも同じ所を塗る。boxes も area も None なら、
         絵の全体から崩れた所を拾う"""
         from atelier.ai import base_paint
-        ref, (hold, ink) = shade_reference(), kept_pixels(img, mended, before)
+        ref, (hold, ink) = stage_aim(), kept_pixels(img, mended, before)
         dots = tone_dots(img) if area is None else None   # 囲みや絵の全体を塗るときは、頼みの網点を消さない（B-842）
         if dots is not None:
             # 点の下の絵も同じ所を塗り直す。壊れたまま持つと、点を除いて読むたびに、直した手が壊れて見える
@@ -3460,7 +3470,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return ref if ref is not None else (st.get("pro_foundation") or (None, None))[1]
 
     def shade_from_reference(img, kind, skip=()):
-        """手本の明るさの形から kind（影・明暗・ハイライト）を描く。返すのは (絵, 変えた画素の数)。
+        """手本の絵を分けた kind（細部・影・明暗・ハイライト）を描く。返すのは (絵, 変えた画素の数)。
         アタリで消した物の囲みには、手本の色を写さない（下塗りと同じく、消した物を塗り戻さない）"""
         from numpy import asarray
         from atelier.ai import base_paint, light_steps
@@ -3479,7 +3489,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return laid, px, 0
             # 手本へ寄せるだけの計算が手本から遠ざけた所は、その場で塗り重ねて直す。手・足・顔の囲みの外（小物、囲みを取れない顔）は
             # 検品も工程の出口も見ないので、潰れた物が知らせも無く仕上がりまで残った（B-836）
-            area = base_paint.pushed_away(im, laid, ref)
+            # この工程の行き先（元の絵を分けた絵）のとおりに塗れた所は、壊れた所ではない（残りは後の工程が重ねる）
+            from atelier.paint import undercoat
+            area = base_paint.pushed_away(im, laid, undercoat.stages(ref)[0][k])
+            if area is not None:
+                area = base_paint.pushed_away(im, laid, ref)
             laid, back = paint_over(laid, None, area, mended="mended_shape", before=im) if area is not None else (laid, 0)
             if k == kind == "ハイライト":   # 影と明暗で残った所は、次の計算が元の絵の色へ寄せる
                 note_crushed(kind, "手本から遠ざかった所", base_paint.pushed_away(im, laid, ref), laid)
@@ -3492,9 +3506,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ref_at = ref.convert("RGB").resize(img.size) if ref.size != img.size else ref.convert("RGB")
         out_try = out
         out, why, _numbers = pd.admit_toward(img, out, ref_at, skip=skip, memo=dirt_memo)
-        later = ("影", "明暗", "ハイライト")[("影", "明暗", "ハイライト").index(kind) + 1:]
+        order = ("細部", "影", "明暗", "ハイライト")
+        later = order[order.index(kind) + 1:]
         if why and later:
-            # 影・明暗・ハイライトは 3 つで手本の明るさになる。途中の 1 つだけを掛けた絵には、まだ寄せていない所との境が斑点や
+            # 細部・影・明暗・ハイライトは、全部で手本の絵になる。途中の 1 つだけを掛けた絵には、まだ寄せていない所との境が斑点や
             # 二重の輪郭に見えることがあり、風景（空と草のグラデーション）では影と明暗を門が見送って、平らな塗りのまま描き終えた
             # （B-419。256×320 の風景で、描き終わりの手本と 24 より違う画素 14,617）。残りの工程まで掛けた絵が門を通るなら採る
             rest = out_try
@@ -3824,7 +3839,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.paint import stroke_render
 
             raw = (st.get("base") or {}).get("image")
-            strokes = []
+            strokes, entry_img, thin = [], img, 0
+            if shade_reference() is not None:
+                # 線・毛束・折り目のような細い形を、ここで描き切る（前は仕上げが絵の全体を元の絵に寄せて、はじめて出ていた）
+                img, thin = shade_from_reference(img, "細部", skip=LINE_SKIP)
             labels = pt.parts(raw) if raw is not None else None
             if raw is not None:
                 allowed = None if scene_tools else figure_ink.detail_area(labels)
@@ -3851,10 +3869,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # Retry with fewer strokes before committing any of them.
                 strokes = strokes[:len(strokes) // 2]
             drawn = out is not img
-            st["detail_entry"] = img   # 汚れの見張りの基準は、この工程の入り口の絵
+            st["detail_entry"] = entry_img   # 汚れの見張りの基準は、この工程の入り口の絵
             return {"image": out, "shown": out, "strokes": strokes if drawn else [],
-                    "numbers": {"detail_strokes": len(strokes) if drawn else 0}, "gate": False,
-                    "idle": None if drawn else "形に沿って描き足せる細部が見つかりませんでした"}
+                    "numbers": {"detail_strokes": len(strokes) if drawn else 0, "pixels": thin}, "gate": False,
+                    "idle": None if drawn or thin else "形に沿って描き足せる細部が見つかりませんでした"}
         out, why = detail_pass(img, st["seed"] + v * 1000)
         drawn = out is not None
         if not drawn:

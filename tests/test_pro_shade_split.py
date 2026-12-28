@@ -1,7 +1,8 @@
 """Pro の色・影のレイヤーの試験（#406 トーン、#407 落ち影、#438 影とハイライトの色、#440 縦の線の縁）。
 
 確かめること:
-- 影とハイライトのレイヤーの手本は、手本の色そのもの（成分ごとに切り詰めた、手本にも下塗りにも無い色にしない）
+- 影のレイヤーの手本は、下の色みのまま手本の明るさまで暗くした色（影は明るさだけの膜。B-376）、ハイライトは手本の色そのもの
+  （成分ごとに切り詰めた、手本にも下塗りにも無い色にしない）
 - 線の芯の色を縁へ引き継ぐのは、横の線でも縦の線でも同じ（縦の線の左右の縁が色の手本に残らない）
 - 影の工程の、主役の外へ落ちた影は「落ち影」の別のレイヤー、頼みのトーンは「トーン」の別のレイヤーに分かれる
 - トーンを入れたかは、絵が変わったかで決める（見張りが柄を戻したら入れていない）
@@ -22,11 +23,15 @@ def _flat(rgb, size=(40, 30)):
 
 
 class ShadeColorTest(unittest.TestCase):
-    """#438: 下地 (200,120,40) に青い影・黄の光を置くと、手本の色のまま届く"""
+    """#438: 下地 (200,120,40) に影・黄の光を置く。影は下の色みのまま、光は手本の色のまま届く"""
 
-    def test_shadow_keeps_reference_hue(self):
-        got = np.asarray(pro.layer_target("影", _flat((60, 110, 170)), _flat((200, 120, 40))))
-        self.assertEqual(tuple(got[15, 20]), (60, 110, 170))
+    def test_shadow_is_dark_only_and_keeps_the_hue_below(self):
+        """影は黒い膜 1 枚。明るさは手本と同じになり、3 色の比は下の色と同じまま（影のレイヤーに色を描かない）"""
+        below, w8 = np.array([200, 120, 40], float), np.array([0.299, 0.587, 0.114])
+        for shadow in ((60, 110, 170), (60, 60, 60)):
+            got = np.asarray(pro.layer_target("影", _flat(shadow), _flat((200, 120, 40))))[15, 20].astype(float)
+            self.assertLess(abs(got @ w8 - np.array(shadow) @ w8), 1)
+            self.assertLessEqual(np.abs(got - below * (got @ w8) / (below @ w8)).max(), 1)
 
     def test_highlight_keeps_reference_hue(self):
         got = np.asarray(pro.layer_target("ハイライト", _flat((240, 220, 15)), _flat((200, 120, 40))))
@@ -38,7 +43,7 @@ class ShadeColorTest(unittest.TestCase):
         pic[15, 20] = (250, 250, 250)
         got = np.asarray(pro.layer_target("影", Image.fromarray(pic), _flat((200, 120, 40))))
         self.assertEqual(tuple(got[15, 20]), (200, 120, 40))
-        self.assertEqual(tuple(got[5, 5]), (60, 60, 60))
+        self.assertLess(abs(got[5, 5] @ np.array([0.299, 0.587, 0.114]) - 60), 1)
 
 
 class InkCoreEdgeTest(unittest.TestCase):
