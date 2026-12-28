@@ -144,6 +144,8 @@ class PhoneServer:
         with self._lock:
             if extra is not None:
                 self._extra = dict(extra)
+            if busy and (not self._status.get("busy") or str(current or "") != self._current):
+                self._work_id += 1
             self._status = {"title": title, "text": text, "busy": bool(busy)}
             self._images = [str(p) for p in images]
             self._now = str(now) if now else None
@@ -248,7 +250,8 @@ class PhoneServer:
             out["control"] = self.on_command is not None
             out.update(self._status, images=list(range(len(names))), names=names,
                        ids=[picture_id(p) for p in self._images],
-                       queue=list(self._queue), current=self._current)
+                       queue=list(self._queue), current=self._current,
+                       work_id=f"{self._work_session}:{self._work_id}")
             now, rev = self._now, self._now_rev
         picture = _picture(now)
         out["now"] = picture is not None
