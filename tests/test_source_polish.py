@@ -144,6 +144,24 @@ class SourcePolishTest(unittest.TestCase):
         run(before_polish=slow, stop_at="「下塗り")
         self.assertFalse([t for t in threading.enumerate() if t.name == "source-polish"])
 
+    def test_the_outline_of_a_kept_part_is_not_cut(self):
+        """元の絵のまま残す手の輪郭線は、描き込んだ絵の輪郭が 2 画素ずれていても、半分だけ消えない"""
+        def hand(shift, inner):
+            im = Image.new("RGB", (160, 160), (200, 160, 130))
+            box = [50 - shift, 50 - shift, 110 + shift, 110 + shift]
+            ImageDraw.Draw(im).ellipse(box, fill=SKIN, outline=(60, 30, 30), width=3)
+            if inner:
+                ImageDraw.Draw(im).line([65, 80, 95, 80], fill=(60, 30, 30), width=3)
+            return im
+        old, new = hand(0, True), hand(2, False)
+        labels = np.zeros((160, 160), np.int32)
+        labels[(np.hypot(*(np.mgrid[:160, :160] - 80)) < 29)] = 1   # 部位分けの境は輪郭線の真ん中
+        take, coarser = source_polish.finer_area(old, new, labels)
+        self.assertEqual([1], coarser)
+        got = np.asarray(source_polish.compose(old, new, take), int)
+        rim = np.hypot(*(np.mgrid[:160, :160] - 80)) < 33
+        self.assertLessEqual(np.abs(got - np.asarray(old, int))[rim].max(), 8)
+
     def test_a_part_that_lost_fineness_keeps_the_source(self):
         rng = np.random.default_rng(1)
         a = Image.fromarray(rng.integers(0, 255, (64, 64, 3), dtype=np.uint8))

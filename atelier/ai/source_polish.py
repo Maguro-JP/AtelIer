@@ -7,6 +7,7 @@ import threading
 import time
 
 FINER_LEAST = 0.97   # 部位ごとの細かさ（明るさの勾配の平均）が元の絵のこれより下がった所は、元の絵のままにする（私の推測）
+RIM = 6              # 残す部位の外側で、元の絵のままにする幅（画素。輪郭線の太さと、描き込みでずれる分。私の推測）
 SOFT = 1.5           # 採る所と残す所の境のぼかし（画素。私の推測）
 
 
@@ -91,7 +92,13 @@ def finer_area(source, drawn, labels=None):
             take |= here
         else:
             coarser.append(int(k))
-    return take, coarser
+    return apart(take), coarser
+
+
+def apart(take):
+    """採る所を、残す所の縁から離す。境が輪郭線の上に乗ると、線の片側だけが描き直した絵になり、手の輪郭が欠けた"""
+    from scipy import ndimage as nd
+    return take if take.all() else nd.distance_transform_edt(take) > RIM   # 斜めの縁でも同じ幅だけ離す
 
 
 def compose(source, drawn, take):

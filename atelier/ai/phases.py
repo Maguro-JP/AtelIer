@@ -5987,7 +5987,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if not fresh:
                 break
             left += fresh
-            take &= np.asarray(_mask(old.size, fresh)) == 0
+            take = source_polish.apart(take & (np.asarray(_mask(old.size, fresh)) == 0))
         why = ("手・足・顔を読めない" if bad is None else "手・足・顔が崩れた" if bad else "" if take.any() else "細かくならない")
         if not why and not asked_for(pic):
             why = "頼んだ物が変わった"
