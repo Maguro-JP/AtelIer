@@ -336,7 +336,7 @@ function loadNow(rev, force) {
       img.hidden = !busy;
       nowImg.replaceWith(img); nowImg = img;   // 読み終えた絵と入れ替える（読みかけの絵や壊れた絵の印を出さない）
       nowRev = want.split("#")[0];
-      if (!nowViewer.hidden) { nowViewerImage.src = img.src; restoreNowView(nowRev); }
+      if (!nowViewer.hidden) nowViewerImage.src = img.src;  // 同じ作品のコマ更新では倍率・位置を保持する
       document.getElementById("nowCap").hidden = !busy;
     }
     if (nowWant !== want) loadNow(nowWant.split("#")[0], nowWant.includes("#"));
@@ -468,6 +468,11 @@ function show(s, force) {
     for (const t of queue) { const li = document.createElement("li"); li.textContent = t; qList.appendChild(li); }
     const nowCap = document.getElementById("nowCap");
     if (busy && s.now) {   // 描いている最中の絵そのもの（PC のキャンバスに今見えている絵）。替わったときだけ読み直す
+      const nextWorkKey = String(s.work_id || s.current || "");
+      if (nextWorkKey !== nowWorkKey) {
+        nowWorkKey = nextWorkKey;
+        if (!nowViewer.hidden) restoreNowView(nowWorkKey);  // 別作品に切り替わったときだけ倍率と位置を初期化
+      }
       nowImg.hidden = !nowFresh; nowCap.hidden = !nowFresh;   // 今の作品の絵が 1 枚も届いていない間は出さない
       loadNow(String(s.now_rev || ""), force);
     } else {
@@ -499,7 +504,7 @@ function show(s, force) {
 const nowPreview = document.getElementById("nowPreview");
 const nowViewer = document.getElementById("nowViewer");
 const nowViewerImage = document.getElementById("nowViewerImage");
-let nowViewScale = 1, nowViewX = 0, nowViewY = 0, nowViewPointers = new Map(), nowPinchDistance = 0, nowViewRevision = "";
+let nowViewScale = 1, nowViewX = 0, nowViewY = 0, nowViewPointers = new Map(), nowPinchDistance = 0, nowViewRevision = "", nowViewerHistory = false, nowWorkKey = "";
 function applyNowView() { nowViewerImage.style.transform = "translate(" + nowViewX + "px," + nowViewY + "px) scale(" + nowViewScale + ")"; }
 function saveNowView() {
   try { localStorage.setItem("atelier-remote-now-view", JSON.stringify({revision:nowViewRevision,scale:nowViewScale,x:nowViewX,y:nowViewY})); } catch (e) {}
@@ -516,10 +521,20 @@ function restoreNowView(revision) {
 function openNowViewer() {
   if (!nowImg.src || nowImg.hidden) return;
   nowViewerImage.src = nowImg.currentSrc || nowImg.src;
-  restoreNowView(nowRev);
+  restoreNowView(nowWorkKey);
   nowViewer.hidden = false;
+  if (!nowViewerHistory) {
+    history.pushState({atelierRemoteNowViewer:true}, "", "#now-canvas");
+    nowViewerHistory = true;
+  }
 }
-function closeNowViewer() { nowViewer.hidden = true; nowViewPointers.clear(); nowPinchDistance = 0; saveNowView(); }
+function closeNowViewer(fromHistory) {
+  const hadHistory = nowViewerHistory;
+  nowViewerHistory = false;
+  nowViewer.hidden = true; nowViewPointers.clear(); nowPinchDistance = 0; saveNowView();
+  if (hadHistory && !fromHistory) history.back();
+}
+window.addEventListener("popstate", () => { if (!nowViewer.hidden) closeNowViewer(true); });
 nowPreview.addEventListener("click", openNowViewer);
 document.getElementById("nowViewerClose").onclick = closeNowViewer;
 nowViewer.addEventListener("click", (e) => { if (e.target === nowViewer) closeNowViewer(); });
