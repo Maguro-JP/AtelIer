@@ -303,6 +303,7 @@ LIFT = 0.3            # 小さい顔の描き込み: 顔と髪の囲みの中を
 LIFT_LEAST = 256      # 小さい顔の描き込み: 短い辺がこれより小さい絵には掛けない（模型の升目が 32 個に満たず、描き込む細部が入らない。私の推測）
 LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
+POLISH_TRIES = 1      # 仕上げの前の高画質の描き込みの回数。種を替えて 3 回描いた本物の模型の回は、約 38 分かけて絵が見て分かるほど変わらなかった
 TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
 FACE_MOVED = 0.25     # 小さい顔の描き込み: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
 SHINE = 0.35          # 目の光の直し: 目の囲みの中だけを描き直す強さ
@@ -5913,7 +5914,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 polished["done"] = True
                 return
             polish_take(behind.image)
-            if polished["left"] and polished["tries"] < LIFT_TRIES:
+            if polished["left"] and polished["tries"] < POLISH_TRIES:
                 polish_paint()
             else:
                 polished["done"] = True

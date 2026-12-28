@@ -112,9 +112,20 @@ class SourcePolishTest(unittest.TestCase):
             self.assertTrue(marked(bases[-1], at), (at, polish_of(out)))
         self.assertTrue(polish_of(out)["taken"])
 
+    def test_the_timed_painter_of_the_bench_gets_the_standard_size_too(self):
+        """本物の模型の台が包んだ描き手にも、標準の画質の指定が届く（届かないと、アプリと違う時間を測る）"""
+        from atelier.bench.continued import Timed
+
+        class Painter:
+            def redraw(self, image, on_step=None, max_scale=None):
+                return max_scale
+        wrapped = phases._Replayed(Timed(Painter()))
+        wrapped.draft_scale()
+        self.assertEqual(wrapped.redraw("絵"), 1.0)
+
     def test_a_hand_the_enlarged_pass_broke_keeps_its_repaired_shape(self):
         calls, bases, _said, out = run("hand")
-        self.assertEqual(len([c for c in calls if c[0] is None]), phases.LIFT_TRIES, "崩れた手だけを種を替えて描き直す")
+        self.assertEqual(len([c for c in calls if c[0] is None]), phases.POLISH_TRIES, "広げて描くのは決めた回数だけ")
         self.assertFalse(marked(bases[-1], (210, 80)), "崩れた手を採った")
         self.assertTrue(marked(bases[-1], (128, 90)), polish_of(out))
         self.assertEqual(bases[-1].getpixel((210, 80)), SKIN, "残すと決めた手を変えた")
