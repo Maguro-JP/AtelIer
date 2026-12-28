@@ -46,6 +46,7 @@ HORIZON_SIDE = 0.6         # 画角: 地平線の候補は、左右の 3 分の 
 HORIZON_SPAN = 20.0        # 画角: 測る傾きの範囲（度）
 HORIZON_STEP = 0.5         # 画角: 傾きを振る刻み（度）
 BLEED_SAT = 60             # 色のにじみ: 紙の上の画素の彩度がこれ以上なら色がはみ出している（私の推測）
+BLEED_SAME = 24           # 色のにじみ: 行き先との色の差（0〜255 の最大のチャンネルの平均）がこれ以下なら、行き先のとおりの色とみる（私の推測）
 BLEED_MOST = 0.005         # 色のにじみ: はみ出した色の画素が絵全体のこの割合を超えたらにじんでいる（私の推測）
 LINE_FROM_LOW = 2.0       # 線を抜く: 周りより暗い分（0〜255）がこれ以下なら紙（色のむらを線にしない。私の推測）
 LINE_FROM_HIGH = 10.0     # 線を抜く: 周りより暗い分がこれ以上なら線の黒（832x1216 の色の絵で、外の輪郭の途切れ 0.195・一番長い途切れ 0.007）
@@ -1403,9 +1404,10 @@ BLOTCH_LIKE = 30          # 塊の中の色の差（チャンネルの最大の�
 BLOTCH_OFF = 36           # 土台と違う色とみる差。blotch_mask が面の色との違いを見る境と同じ
 
 
-def _stray(gap, image, protect_boxes):
+def _stray(gap, image, aim, protect_boxes):
     """行き先と違う色の、小さな塊（bool）。色の変わり目に乗った斑点は、まわりの面の色と比べても見つからないので、行き先と直に比べる。
-    広さ・太さ・色の絞りは blotch_mask と同じ"""
+    広さ・太さ・色の絞りは blotch_mask と同じ。行き先が黒い線の所は、まだ引いていない線で、斑点ではない
+    （塗り残しを埋めた絵を、斑点が増えたと読んで元へ戻した）"""
     import numpy as np
     from scipy import ndimage
     off = ndimage.binary_opening(gap > BLOTCH_OFF, np.ones((3, 3)))
@@ -1418,8 +1420,11 @@ def _stray(gap, image, protect_boxes):
     size = np.bincount(lab.ravel(), minlength=n + 1)[1:]
     deep = ndimage.maximum(ndimage.distance_transform_edt(np.pad(off, 1))[1:-1, 1:-1], lab, at)
     white = ndimage.mean(image.min(axis=2), lab, at) > 240
-    dark = ndimage.mean(image @ np.array([0.299, 0.587, 0.114]), lab, at) < 50
-    good = (size >= 9) & (size <= 1024) & (np.asarray(deep) >= 3) & ~white & ~dark
+    light = np.array([0.299, 0.587, 0.114])
+    dark = ndimage.mean(image @ light, lab, at) < 50
+    ink = aim @ light < 50
+    line = ndimage.mean(ink & ~ndimage.binary_opening(ink, np.ones((9, 9))), lab, at) > 0.5   # 黒い服のような広い黒は線ではない
+    good = (size >= 9) & (size <= 1024) & (np.asarray(deep) >= 3) & ~white & ~dark & ~line
     return np.r_[False, good][lab]
 
 
@@ -1446,7 +1451,7 @@ def _without_known(mask, n, rmask, pair=None, stray=None):
             bare = np.asarray(undercoat.stages(pair[1])[0]["下塗り"].convert("RGB"), np.int16)
             gap = np.minimum(gap, np.abs(a - bare).max(axis=2))
         if stray is not None:
-            m |= _stray(gap, a, stray)
+            m |= _stray(gap, a, b, stray)
     known = np.zeros(m.shape, bool) if rmask is None else ndimage.binary_dilation(np.asarray(rmask) > 0, iterations=3)   # 描き重ねで数画素ずれた同じ斑点を、同じ物とみる
     lab, _total = ndimage.label(m)
     keep = np.zeros(m.shape, bool)
@@ -2099,9 +2104,11 @@ def horizon(image) -> dict:
     return {"readable": True, "tilt": round(tilt, 2), "row": row}
 
 
-def bleed(image) -> dict:
+def bleed(image, aim=None) -> dict:
     """色のにじみ: 主役から離れた所に、彩度の高い色の小さな塊がある所（色が紙にはみ出している）。
     主役の近くの小さな色の塊だけを数える（遠くの赤い花など、別の物をにじみとしない）。主役が無ければ読めない。
+    aim は、この工程で塗る行き先の絵。行き先と同じ色の塊は、はみ出しではない（紙の見えない室内の絵で、本の背を
+    はみ出しとみて消し、隣の色で扇の形に埋めた）。
     返すのは {"readable", "boxes", "count", "share"}"""
     import numpy as np
     a = np.asarray(image.convert("RGB"), dtype=np.float32)
@@ -2121,8 +2128,11 @@ def bleed(image) -> dict:
     by0, by1 = big_sl[0].start, big_sl[0].stop
     near = min(h, w) * DETACH_MOST
     boxes = []
+    meant = np.asarray(aim.convert("RGB"), np.float32) if aim is not None and aim.size == image.size else None
     for k, sl in enumerate(ndimage.find_objects(lab), 1):
         if k == big or sl is None:
+            continue
+        if meant is not None and np.abs(a[sl] - meant[sl]).max(axis=2)[lab[sl] == k].mean() <= BLEED_SAME:
             continue
         # その塊の中に、彩度の高い画素があるか
         part_sat = sat[sl][lab[sl] == k]   # 塊の枠の中だけを見る（絵全体の配列を塊ごとに作らない）
@@ -2816,11 +2826,13 @@ def prominence_fix(image, dark: float = PROMINENCE_DARK):
     """主役を際立たせる（「縮めると主役が目立たない」の直し）。主役（紙でない所）の画素だけを
     少し暗くし、紙との明るさの差を付ける。新しい物は描かない決まった操作。
     検証 #44 では模型の全体描き直しが 2 回とも差 0.0（絵が変わらない）で終わり、直しが無かった。
+    背景を塗った絵では何もしない（主役の形に背景の濃い所まで入り、背景と服をまだらに暗くした。B-853）。
     返す: (絵, 変えた画素があったか)"""
     import numpy as np
     from PIL import Image
     m = silhouette(image)
-    if m.sum() < 50:
+    uneven = np.abs(_np(image).astype(np.int16) - paper_color(image)).max(axis=2) > EDGE_SAME
+    if m.sum() < 50 or background_painted(m | uneven):
         return image, False
     a = np.asarray(image.convert("RGB"), dtype=np.float32)
     b = a.copy()
@@ -2833,7 +2845,17 @@ COLOR_SAT = 50            # 色が付いた画素とする彩度の下限（HSV 
 COLOR_SHARE_LEAST = 0.25  # 主役のうち色の付いた所がこの割合未満なら、色が付いていない（私の推測）
 
 
+EDGE_SAME = 12            # 絵の縁の色が四隅の色とこれを超えて違えば、むらのある背景（0〜255。私の推測）
 PAPER_EDGE_LEAST = 0.75   # 絵の縁の帯のうち、紙の色のままの所がこの割合に届かなければ、背景は塗ってある（私の推測）
+
+
+def background_painted(m) -> bool:
+    """紙でない所（m）から、背景を塗った絵かを返す。紙に描いた絵は、絵の縁がほとんど紙の色のまま"""
+    import numpy as np
+    k = max(2, min(m.shape) // 20)
+    edge = np.ones(m.shape, dtype=bool)
+    edge[k:-k, k:-k] = False
+    return float((~m[edge]).mean()) < PAPER_EDGE_LEAST
 
 
 def colored_subject(image):
@@ -2846,10 +2868,7 @@ def colored_subject(image):
       外れるのと同じく外す。部位分けが無ければ主役を取れない（測れなかったことを測れたことにしない）"""
     import numpy as np
     m = silhouette(image)
-    k = max(2, min(m.shape) // 20)
-    edge = np.ones(m.shape, dtype=bool)
-    edge[k:-k, k:-k] = False
-    painted = float((~m[edge]).mean()) < PAPER_EDGE_LEAST
+    painted = background_painted(m)
     p = parts(image)
     who = None if p is None else np.asarray(p) != 0
     if who is not None and who.shape == m.shape:

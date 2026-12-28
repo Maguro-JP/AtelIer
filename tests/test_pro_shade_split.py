@@ -186,6 +186,43 @@ class ToneFlagTest(unittest.TestCase):
         img = Image.new("RGB", (64, 64), (200, 200, 200))
         self.assertEqual(phases.tone_onto(img, "girl", self._lit()), (img, False))
 
+    def test_light_ground_in_a_narrow_gap_is_not_a_shine(self):
+        """暗い物の間に細く入った背景を、小さな照りとみて暗い色で埋めない。暗い物の中の照りは、照りとみる"""
+        from atelier.paint import undercoat
+        rgb = np.full((240, 240, 3), 230, np.uint8)
+        rgb[100:, 60:110] = rgb[100:, 118:170] = (20, 24, 40)   # 間の 8 画素は背景の続き
+        rgb[150:156, 80:88] = 250
+        mark = undercoat._marks(rgb)
+        self.assertFalse(mark[90:, 112:116].any(), "背景の切れ込みを照りとみた")
+        self.assertTrue(mark[152, 84], "暗い物の中の照りを見つけない")
+
+    def test_color_that_the_stage_aims_at_is_not_a_bleed(self):
+        """行き先のとおりに塗った小さな色を、はみ出しとみて消さない。行き先に無い色は、はみ出しとみる"""
+        from atelier.ai import phase_tools as pt
+        aim = np.full((200, 200, 3), 255, np.uint8)
+        aim[60:140, 60:140] = (90, 60, 50)
+        aim[40:50, 150:160] = (200, 60, 40)
+        got = aim.copy()
+        got[150:160, 40:50] = (200, 60, 40)
+        boxes = pt.bleed(Image.fromarray(got), Image.fromarray(aim))["boxes"]
+        self.assertEqual([(40, 150, 50, 160)], [tuple(b) for b in boxes])
+
+    def test_ear_between_dark_hair_is_not_a_shine(self):
+        """髪の間の耳を照りとみて、下塗りを髪の色で埋めない。同じ所の白い照りは、下塗りでは描かない"""
+        from atelier.paint import undercoat
+        for color, kept in (((238, 201, 197), True), ((250, 250, 252), False)):
+            im = np.full((700, 700, 3), (52, 40, 58), np.uint8)
+            im[240:254, 240:248] = color
+            mark = undercoat._marks(im)[244:252, 242:246]
+            self.assertEqual(kept, not mark.any(), color)
+
+    def test_painted_background_is_not_darkened(self):
+        """背景を塗った絵では、主役を際立たせる直しが背景と服をまだらに暗くしない"""
+        from atelier.ai import phase_tools as pt
+        im = np.zeros((160, 120, 3), np.uint8) + np.linspace(190, 130, 160, dtype=np.uint8)[:, None, None]
+        im[30:140, 40:80] = (150, 120, 105)
+        self.assertFalse(pt.prominence_fix(Image.fromarray(im))[1])
+
 
 if __name__ == "__main__":
     unittest.main()

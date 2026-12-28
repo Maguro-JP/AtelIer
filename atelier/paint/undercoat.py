@@ -43,6 +43,8 @@ SHINE_REACH = 6.0     # 照りのまわりで、ハイライトを消してい�
 SPARK, SPARK_SEEN = 24, 40.0   # ハイライトの点とみない、広さ（画素）と明るさの差の下限
 MARK_LUM, MARK_OVER = 188, 38   # 小さな照り（目の光、球の光の点）とみる、明るさの下限と、まわりより明るい幅（0〜255）
 MARK_LEAST, MARK_SHARE = 64, 0.0003   # 小さな照りの広さの上限（画素か、絵の広さの割合の大きい方。これより広い明るい所は物の面）
+GAP_NEAR, GAP_LEAST, GAP_SHARE = 12, 128, 0.1   # 物の間から見える背景とみる、色の差の上限（0〜255）、広さの下限（画素）、同じ色が絵に占める割合の下限（11 枚の照りは 0.07 以下）
+OWN_LEAST, OWN_TINT = 40, 9.0   # 別の色の物とみる、広さの下限（画素）と、まわりの色みからの離れ（Lab。11 枚の照りはほぼ 7.6 以下、髪の間の耳は 10.0）
 W8 = np.array([0.299, 0.587, 0.114], np.float32)
 LAYERS = ("下塗り", "細部", "影", "明暗", "ハイライト")   # split の返す並び
 
@@ -228,14 +230,45 @@ def undercoat(rgb, ink, stop=lambda: None):
 def _marks(rgb):
     """小さな照りと、そのにじみ（bool）。まわりよりはっきり明るい、小さなまとまり"""
     from scipy import ndimage
+    from skimage.morphology import area_opening
     lum = rgb.astype(np.float32) @ W8
     most = max(MARK_LEAST, MARK_SHARE * lum.size)
-    r = int(np.ceil(np.sqrt(most / np.pi)))
-    over = lum - ndimage.grey_opening(lum, size=(2 * r + 1, 2 * r + 1))
+    # つながりで見る。丸の入らない狭い所を小さな照りとみると、広い背景が物の間に入った切れ込みまで、暗い物の色で埋まった
+    over = lum - area_opening(_u8(lum), int(most) + 1, connectivity=2)
     lab, n = ndimage.label((over >= MARK_OVER) & (lum >= MARK_LUM), np.ones((3, 3)))
     small = np.bincount(lab.ravel(), minlength=n + 1) <= most
     small[0] = False
+    small &= ~_surfaces(rgb, lab, np.flatnonzero(small))
     return ndimage.binary_dilation(small[lab], np.ones((3, 3)), iterations=2) & (over > LINE_BLEED)
+
+
+def _surfaces(rgb, lab, picks):
+    """小さな明るい塊のうち、照りではなく面の続きの物（番号ごとの bool）。照りは、白いか、まわりと同じ色み。
+    - 物の間から見える背景: 絵の広い所と同じ色（目の光のような小さな白は、背景と同じ白でも照り）
+    - 髪の間から見える耳のような、別の色の物: 色みがまわりと違う"""
+    from scipy import ndimage
+    found = np.zeros(int(lab.max()) + 1, bool)
+    if not len(picks):
+        return found
+    colors, tint, places = rgb.astype(np.float32), _lab(rgb)[..., 1:], ndimage.find_objects(lab)
+    for k in picks:
+        ys, xs = places[k - 1]
+        box = slice(max(0, ys.start - 9), ys.stop + 9), slice(max(0, xs.start - 9), xs.stop + 9)
+        own = lab[box] == k
+        if own.sum() > GAP_LEAST:   # 縁はにじんで暗いので、明るい側の色で比べる
+            same = np.abs(colors - np.percentile(colors[box][own], 75, axis=0)).max(axis=2) <= GAP_NEAR
+            if same.mean() > GAP_SHARE:
+                found[k] = True
+                continue
+        ring = ndimage.binary_dilation(own, iterations=9) & ~ndimage.binary_dilation(own, iterations=4)
+        if own.sum() < OWN_LEAST or not ring.any():
+            continue
+        mine, near = np.median(tint[box][own], axis=0), np.median(tint[box][ring], axis=0)
+        far = float(np.hypot(*near))
+        if far > 2:
+            mine = mine - max(0.0, float(mine @ near) / far) * near / far
+        found[k] = np.hypot(*mine) > OWN_TINT
+    return found
 
 
 def _lab(rgb):
