@@ -96,11 +96,14 @@ def run_stages(picture: str, prompt: str, out: str) -> None:
         pose = staticmethod(lambda image: {"readable": True, "bad": [], "map": image})
         hands = staticmethod(lambda image, prompt: {"readable": True, "bad": [], "hands": [], "feet": [], "faces": []})
 
-    phases.draw(Still(), prompt, 7, base.size, place / "raw", checks=Clean, prefer_quality=True, say=lambda m: print(m[:200], flush=True))
+    got = phases.draw(Still(), prompt, 7, base.size, place / "raw", checks=Clean, prefer_quality=True, say=lambda m: print(m[:200], flush=True))
     last = {}
     for f in sorted((place / "raw").glob("[0-9][0-9][0-9]-*.png")):
         m = re.match(r"\d+-\d+-([^-.]+)", f.name)
         last[m[1]] = f
+    # 仕上げは、渡す絵で比べる。保存した絵には採らなかった直しの途中の絵が混ざり、直す所の無い仕上げは絵を保存しない
+    last["仕上げ"] = place / "raw" / "last.png"
+    got["image"].convert("RGB").save(last["仕上げ"])
     if "下塗り" in last and "清書" in last:
         read = lambda name: Image.open(last[name]).convert("RGB").resize(base.size)   # noqa: E731
         fill, below = read("下塗り"), read("清書")

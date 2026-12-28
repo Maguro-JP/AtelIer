@@ -4271,7 +4271,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             many = off >= pt.COLOR_KIND_SHARE   # 土台のとおりの色なら、数え方の揺れで数が増えても散っていない
         flaws = [f"色が散っている（{colors} 色）"] if many else []
         regions = []
-        b = pt.bleed(img)
+        b = pt.bleed(img, stage_aim())
         unread = {} if b.get("readable") else {"色のにじみ": "主役の形が読めず、にじみを測れません"}
         if b.get("readable") and b["share"] > pt.BLEED_MOST:
             flaws.append(f"色が紙にはみ出している（にじみ {b['share']}）")
