@@ -421,7 +421,7 @@ function show(s, force) {
       ["GPU", info.gpu || "未取得（取得処理なし）"],
       ["Python", info.python || "取得できませんでした"]
     ];
-    document.getElementById("pcSystemInfo").textContent = pcRows.map(([k,v]) => k + ": " + v).join("\\n");
+    document.getElementById("pcSystemInfo").textContent = pcRows.map(([k,v]) => k + ": " + v).join("\n");
     const bytesText = (n) => {
       const value = Number(n);
       return Number.isFinite(value) && value >= 0 ? (value / (1024 ** 3)).toFixed(1) + " GB" : "取得できませんでした";
@@ -452,7 +452,7 @@ function show(s, force) {
         ["RAM / GPU / ストレージ", "ブラウザから取得できません"]
       ];
     }
-    document.getElementById("clientSystemInfo").textContent = clientRows.map(([k,v]) => k + ": " + v).join("\\n");
+    document.getElementById("clientSystemInfo").textContent = clientRows.map(([k,v]) => k + ": " + v).join("\n");
     showControls(s);
     document.getElementById("title").textContent = s.title || (busy ? "描いています" : "待っています");
     document.getElementById("text").textContent = s.text || "";
