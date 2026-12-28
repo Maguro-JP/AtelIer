@@ -81,16 +81,34 @@ def mark(line, box, soft=True, dark=None):
     return one, weight, seg[first]
 
 
+def blur(field, s, truncate=4.0):
+    """縦と横のぼかし（(h, w) か (h, w, c)）。幅の広いぼかしは、縮めた絵で掛けて戻す（元の大きさのままでは、計算の半分がここに掛かった）"""
+    from scipy.ndimage import gaussian_filter
+    field = np.asarray(field, np.float32)
+    k = int(s // 3)
+    if k < 2 or min(field.shape[:2]) < 4 * k:
+        return gaussian_filter(field, (s, s, 0)[:field.ndim], truncate=truncate)
+    h, w = field.shape[:2]
+    small = np.pad(field, ((0, -h % k), (0, -w % k)) + ((0, 0),) * (field.ndim - 2), mode="edge")
+    small = small.reshape(small.shape[0] // k, k, small.shape[1] // k, k, *field.shape[2:]).mean((1, 3))
+    small = gaussian_filter(small, (s / k, s / k, 0)[:field.ndim], truncate=truncate)
+    for axis, n in ((0, h), (1, w)):
+        at_ = np.clip((np.arange(n) + 0.5) / k - 0.5, 0, small.shape[axis] - 1)
+        lo = np.minimum(at_.astype(np.int64), max(small.shape[axis] - 2, 0))
+        t = (at_ - lo).astype(np.float32).reshape([-1 if a == axis else 1 for a in range(field.ndim)])
+        small = np.take(small, lo, axis) * (1 - t) + np.take(small, np.minimum(lo + 1, small.shape[axis] - 1), axis) * t
+    return small
+
+
 def grain(fields, r, goal=None):
     """形の向き（単位の向き (fx, fy)）。色の変わらない方へ。fields は (h, w, c)"""
-    from scipy.ndimage import gaussian_filter
     out = 0.0
     for f, s, much in ((fields, max(1.0, r), 1.0), (goal, max(1.0, r), 0.3)):
         if f is None:
             continue
         gy, gx = np.gradient(f, axis=(0, 1)) if min(f.shape[:2]) > 1 else (np.zeros_like(f), np.zeros_like(f))
         j = np.stack([(gx * gx).sum(2), (gx * gy).sum(2), (gy * gy).sum(2)], 2)
-        j = gaussian_filter(j, (s, s, 0), truncate=2.5)
+        j = blur(j, s, 2.5)
         size = j[..., 0] + j[..., 2]
         out = out + much * j / (size + 0.02 * float(size.max()) + 1e-6)[..., None]
     a = 0.5 * np.arctan2(2 * out[..., 1], out[..., 0] - out[..., 2]) + math.pi / 2

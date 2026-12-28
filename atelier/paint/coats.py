@@ -155,7 +155,8 @@ def plan(way: str, below, layer, goal, stop=lambda: None):
             for r in brushes:
                 for _ in range(TIMES[way] if r <= FREE else 1):
                     stop()
-                    yield from _glide(paper, whole, box, r, way, least, pos)
+                    if not (yield from _glide(paper, whole, box, r, way, least, pos)):
+                        break
     if way == "glaze":
         for _ in range(3):   # 隣の残りの色がまだ違う所は、1 回では合いきらない
             yield from _last(paper, brushes, pos, stop)
@@ -228,7 +229,8 @@ def _face(paper, faces, i, box, way, need, brushes, least, pos, stop):
     for r in brushes:
         for _ in range(AGAIN if FREE < r <= 1.5 * room else 0):
             stop()
-            yield from _glide(paper, face, box, r, way, least, pos)
+            if not (yield from _glide(paper, face, box, r, way, least, pos)):
+                break   # 引く物が無ければ、同じ太さをもう一度測っても同じ
 
 
 class _Face:
@@ -245,7 +247,7 @@ class _Face:
 
 # ---- 薄いストロークを重ねる ----
 def _glide(paper, face, box, r, way, least, pos):
-    """inside（四角 box の中の bool）の足りない色を、半径 r の筆の薄いストロークで重ねる"""
+    """inside（四角 box の中の bool）の足りない色を、半径 r の筆の薄いストロークで重ねる。返すのは引いた数"""
     from scipy import ndimage
     from atelier.paint import brushwork
     top, left = box[0].start, box[1].start
@@ -253,15 +255,17 @@ def _glide(paper, face, box, r, way, least, pos):
     miss = (paper.goal[box] - paper.now[box]) * inner[..., None]
     if way == "light":
         miss = np.repeat((miss @ W8)[..., None], 3, 2)
+    if float((miss * miss).sum(2).max()) <= least * least:   # ならした値は、いちばん大きい違いを超えない
+        return 0
     s = (BLUR if r > FREE else BLUR_FINE) * r
-    whole = np.maximum(ndimage.gaussian_filter(inner.astype(np.float32), s), 0.05)
-    want = ndimage.gaussian_filter(miss, (s, s, 0)) / whole[..., None] * inside[..., None]
+    whole = np.maximum(brushwork.blur(inner.astype(np.float32), s), 0.05)
+    want = brushwork.blur(miss, s) / whole[..., None] * inside[..., None]
     size = np.sqrt((want * want).sum(2))
     if r <= FREE:   # 細い筆は、見分けられる違いのある所だけに入れる。ほかの所で追うと、値の丸めの粒を塗り重ねるだけになる
         size = size * (ndimage.maximum_filter(np.abs(miss).max(2), 3) >= SEEN[way])
     ys, xs = np.nonzero(size > least)
     if not len(ys):
-        return
+        return 0
     cell = max(1.0, 0.8 * r)
     key = (ys // cell).astype(np.int64) * int(inside.shape[1] // cell + 2) + (xs // cell).astype(np.int64)
     order = np.lexsort((-size[ys, xs], key))
@@ -274,12 +278,15 @@ def _glide(paper, face, box, r, way, least, pos):
         goal = paper.goal[box]
         even = (ndimage.maximum_filter(goal, (5, 5, 1)) - ndimage.minimum_filter(goal, (5, 5, 1))).max(2) <= EVEN_RANGE
         some += _sparks(paths, size, way_, np.where(even, SPARK_EVEN, SPARK))
+    drawn = 0
     for line, dark in _near_first(some, r, pos, (left, top)):
         patch = _stroke(paper, line, dark, face, box, way, least)
         if patch is not None:
             paper.put(patch)
             pos[0] = tuple(patch.lines[0][0][-1, :2])
+            drawn += 1
             yield patch
+    return drawn
 
 
 def _sparks(paths, size, way, least):
@@ -338,7 +345,8 @@ def _near_first(some, r, pos, off):
         if turn:
             pts, wide = pts[::-1], wide[::-1]
         radii, dark = brushwork.press(pts, np.maximum(wide, 0.6), r)
-        yield np.column_stack([pts + off, radii]), dark
+        line = _closer(np.column_stack([pts + off, radii, dark]))
+        yield line[:, :3], line[:, 3]
 
 
 def _stroke(paper, line, dark, face, box, way, least):
@@ -454,7 +462,7 @@ def _flat(paper, face, box, way, need, broad, pos):
     area = power > 0
     if not area.any():
         return None
-    lines = _rows(area, goal, broad, None if pos[0] is None else (pos[0][0] - x0, pos[0][1] - y0))
+    lines = map(_closer, _rows(area, goal, broad, None if pos[0] is None else (pos[0][0] - x0, pos[0][1] - y0)))
     out = []
     left = area.copy()
     hh, ww = area.shape
@@ -473,6 +481,15 @@ def _flat(paper, face, box, way, need, broad, pos):
         return None
     pos[0] = tuple(out[-1][0][-1, :2])
     return Patch(tuple(int(v) for v in color), y0, x0, power, out)
+
+
+def _closer(line):
+    """通り道（x・y・半径と、あれば濃さ）の点の間を、筆の半径の 0.8 倍までに詰める。離れた点のままたどると、1 コマに筆の丸より大きな塊が現れる"""
+    out = [line[:1]]
+    for a, b in zip(line, line[1:]):
+        n = int(np.ceil(np.hypot(b[0] - a[0], b[1] - a[1]) / max(0.8 * min(a[2], b[2]), 0.5)))
+        out.append(a + (b - a) * (np.arange(1, max(n, 1) + 1) / max(n, 1))[:, None])
+    return np.concatenate(out)
 
 
 def _rows(area, goal, broad, pos):
