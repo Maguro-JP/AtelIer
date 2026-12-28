@@ -427,11 +427,7 @@ public class MainActivity extends Activity {
         // 「スマホに受け取る」「保存」のリンク。WebView は自分では落とさないので、ここで受けて端末に残す
         web.setDownloadListener((dlUrl, userAgent, disposition, mimetype, length) -> saveDownload(dlUrl, disposition, mimetype));
         box.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        // 接続中の画面には設定ボタンだけを置き、常時表示・接続先変更は設定内に集約する。
-        Button settings = new Button(this);
-        settings.setText("設定");
-        settings.setOnClickListener(v -> showRemoteSettings());
-        box.addView(settings, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 接続中の設定入口は Remote ページ内の設定メニューに集約し、WebView の表示領域を確保する。
         setContentView(box);
         web.loadUrl(url);
         watch.opened();
@@ -536,6 +532,11 @@ public class MainActivity extends Activity {
 
     /** Android 端末の実測情報。取得できない項目は JSON に含めず、推定値を返さない。 */
     private final class RemoteDeviceInfoBridge {
+        @JavascriptInterface
+        public void openSettings() {
+            runOnUiThread(() -> showRemoteSettings());
+        }
+
         @JavascriptInterface
         public String getInfo() {
             JSONObject info = new JSONObject();
