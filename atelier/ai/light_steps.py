@@ -470,7 +470,7 @@ def base_colors(picture, *, with_parts: bool = False, ink=None):
         c = e - s
         lo = s + int(c * BASE_MID[0])
         hi = max(lo + 1, s + int(np.ceil(c * BASE_MID[1])))
-        colors[gs[s]] = np.clip(np.round(rgb[order[lo:hi]].mean(axis=0)), 0, 255).astype(np.uint8)
+        colors[gs[s]] = np.clip(np.round(rgb[order[lo:hi]].mean(axis=0, dtype=np.float64)), 0, 255).astype(np.uint8)
     flat[face] = colors[glab[face]]
     if band.any():
         settled = face | (~paint & ~core & ~ndimage.binary_dilation(paint, iterations=1))

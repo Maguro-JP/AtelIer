@@ -72,6 +72,8 @@ FINE = 1.0         # 一番細い筆の半径（画素。縁のぼけを除い�
 FREE = 2.6         # これより細い筆は、面をまたぐ細い形（線・縁）もたどる。太い筆は 1 つの面の中だけを塗る
 LEAST = {"cover": 2.6, "light": 3.0, "film": 3.0, "glaze": 4.5}   # 足りない色とみる差（3 色を合わせた大きさ。0〜255）
 SEEN = {"cover": 6.0, "light": 1.5, "film": 2.5, "glaze": 2.5}   # 細い筆で直す、1 色の値の違い（0〜255）
+CORE = 0.9         # 先に 1 色で引く形の、筆の色を決める画素の選び方（違いの大きい順の上から 1 割の値を基準にする）
+GRAIN = 0.6        # 影・明暗で、3×3 にならした違いを SEEN と比べるときに掛ける割合（ならして 2.5 未満の違いは粒とみる）
 AGAIN = 4          # 太い筆で、面の中のなだらかな変化を重ねる回数
 TIMES = {"cover": 1, "light": 2, "film": 2, "glaze": 2}   # 細い筆で、同じ太さのまま残りを塗る回数（下塗りは広い面が受け持ち。
                    # 5 回重ねると道のりの 7 割を細い筆が使った。残りの細い形は細部が引く）
@@ -191,9 +193,15 @@ def _masses(paper):
     d = (paper.goal - paper.now) @ W8
     out, n = np.full(d.shape, -1, np.int32), 0
     for side in (-d, d):
-        lab, k = ndimage.label(ndimage.uniform_filter(np.maximum(side, 0), 3) > MASS)
-        out[lab > 0] = lab[lab > 0] - 1 + n
-        n += k
+        # 明るい粒と暗い粒が混ざっただけの所は、広めにならすと打ち消し合う。暗い側だけをならすと、影の無い所まで
+        # 穴だらけの 1 つのまとまりになり、点のような短い線を何万本も並べる
+        lab, k = ndimage.label((ndimage.uniform_filter(np.maximum(side, 0), 3) > MASS) & (ndimage.uniform_filter(side, 5) > MASS))
+        big = np.bincount(lab.ravel(), minlength=k + 1) >= DRAW_LEAST   # 点のような物は、上に重ねる細い筆が受け持つ
+        big[0] = False
+        new = np.cumsum(big) - 1 + n
+        on = big[lab]
+        out[on] = new[lab[on]]
+        n += int(big.sum())
     return out
 
 
@@ -262,7 +270,10 @@ def _glide(paper, face, box, r, way, least, pos):
     want = brushwork.blur(miss, s) / whole[..., None] * inside[..., None]
     size = np.sqrt((want * want).sum(2))
     if r <= FREE:   # 細い筆は、見分けられる違いのある所だけに入れる。ほかの所で追うと、値の丸めの粒を塗り重ねるだけになる
-        size = size * (ndimage.maximum_filter(np.abs(miss).max(2), 3) >= SEEN[way])
+        off = np.abs(miss).max(2)
+        if way == "light":   # 影・明暗は、画素ごとの明るさの粒を追わない（粒を 1 つずつ拾うと、影の工程が何万本にもなって終わらない）
+            off = np.minimum(off, np.abs(ndimage.uniform_filter(miss[..., 0], 3)) * GRAIN)
+        size = size * (ndimage.maximum_filter(off, 3) >= SEEN[way])
     ys, xs = np.nonzero(size > least)
     if not len(ys):
         return 0
@@ -448,8 +459,9 @@ def _flat(paper, face, box, way, need, broad, pos):
             return None
         if way != "cover":   # 線の芯の色。縁の混ざった画素の平均では、線が薄くなる
             far = np.abs(goal - have).sum(2) * mine
-            core = far >= 0.7 * far.max()
-        color = np.clip(np.round(goal[core].mean(0)), 0, 255)
+            # 一番違う画素を基準にすると、広い面の縁にわずかに混ざった隣の色だけで筆の色が決まり、面の全体を違う色で塗る
+            core = mine & (far >= 0.7 * np.quantile(far[mine], CORE))
+        color = np.clip(np.round(goal[core].mean(0, dtype=np.float64)), 0, 255)   # float32 で足すと、広い面では色が数段ずれる
         area = ndimage.binary_dilation(mine, np.ones((2 * RIM + 1,) * 2))
         d, to = goal - have, color - have
         mixed = np.clip((d * to).sum(2) / np.maximum((to * to).sum(2), 1.0), 0, 1)
@@ -519,12 +531,12 @@ def _rows(area, goal, broad, pos):
             cy, cx = slice(max(0, ys.start - 1), ys.stop + 1), slice(max(0, xs.start - 1), xs.stop + 1)
             # 筆の丸と同じくらいの丸い面を 1 度押して済ませず、細い筆で並べて塗る
             mine = float(np.clip(LEAN * math.hypot(ys.stop - ys.start, xs.stop - xs.start), THINNEST, r))
+            part = left[cy, cx] & (lab[cy, cx] == i + 1)
+            deep = ndimage.distance_transform_edt(np.pad(part, 1))[1:-1, 1:-1]
             while True:
-                part = left[cy, cx] & (lab[cy, cx] == i + 1)
-                if not part.any():
-                    break
-                deep = ndimage.distance_transform_edt(np.pad(part, 1))[1:-1, 1:-1]
                 most = float(deep.max())
+                if not most:
+                    break
                 if most < 0.42 * mine and r > THINNEST:
                     break   # 残りは、強く押すか、細い筆で
                 line = _row(left, way, deep, most, mine, (cx.start, cy.start), pos)
@@ -535,11 +547,36 @@ def _rows(area, goal, broad, pos):
                     line = _dash(x + cx.start, y + cy.start, way[y + cy.start, x + cx.start], THINNEST)
                     idx = np.array([(y + cy.start) * area.shape[1] + x + cx.start])
                 left.reshape(-1)[idx] = False
+                _shallower(part, deep, most, idx // area.shape[1] - cy.start, idx % area.shape[1] - cx.start)
                 lines.append(line)
                 pos = tuple(line[-1, :2])
         if len(lines) > fresh:
             _pressed_wider(left, lines[fresh:], r)
         r = max(THINNEST, r * 0.6)
+
+
+def _shallower(part, deep, most, ys, xs):
+    """part から画素（ys, xs）を抜き、縁までの深さ deep を、変わる所だけ測り直す（どちらも書き換える）。
+    深さは most を超えないので、抜いた所から most より遠い画素の深さは変わらない。1 本ごとに面の全体を測ると、
+    画面の大半を占める影のまとまりで計算が終わらず、影の工程が止まって見えた"""
+    from scipy import ndimage
+    h, w = part.shape
+    on = (ys >= 0) & (ys < h) & (xs >= 0) & (xs < w)
+    ys, xs = ys[on], xs[on]
+    if not len(ys):
+        return
+    part[ys, xs] = False
+    k = math.ceil(most) + 1
+    y0, y1, x0, x1 = max(0, ys.min() - k), min(h, ys.max() + k + 1), max(0, xs.min() - k), min(w, xs.max() + k + 1)
+    Y0, Y1, X0, X1 = max(0, y0 - k), min(h, y1 + k), max(0, x0 - k), min(w, x1 + k)
+    # 窓の外は面の外とみない（面の四角の縁では外とみる）。窓の縁の画素は、縁までの距離が足りないので捨てる
+    side = ((int(Y0 == 0), int(Y1 == h)), (int(X0 == 0), int(X1 == w)))
+    near = part[Y0:Y1, X0:X1]
+    if near.all() and not any(map(any, side)):
+        return
+    fresh = ndimage.distance_transform_edt(np.pad(near, side))
+    top, lead = y0 - Y0 + side[0][0], x0 - X0 + side[1][0]
+    deep[y0:y1, x0:x1] = fresh[top:top + y1 - y0, lead:lead + x1 - x0]
 
 
 def _pressed_wider(left, lines, r):

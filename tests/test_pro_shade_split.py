@@ -223,6 +223,44 @@ class ToneFlagTest(unittest.TestCase):
         im[30:140, 40:80] = (150, 120, 105)
         self.assertFalse(pt.prominence_fix(Image.fromarray(im))[1])
 
+    def test_wide_face_gets_its_own_color(self):
+        """広い面の筆の色は、縁にわずかに混ざった隣の色にも、足し算の桁にも引かれない（1 本目から行き先の色で塗る）"""
+        from atelier.paint import coats
+        goal = np.full((1000, 1200, 3), (190, 215, 240), np.uint8)
+        goal[400:600, 400:800] = (220, 60, 60)
+        goal[398:400, 398:802] = goal[600:602, 398:802] = (211, 107, 115)
+        now = np.where((goal == (220, 60, 60)).all(2)[..., None], goal, 255).astype(np.uint8)
+        first = next(coats.plan("film", now, np.zeros((1000, 1200, 4), np.uint8), goal))
+        self.assertEqual((190, 215, 240), first.color)
+
+    def test_shade_does_not_chase_grain(self):
+        """影の工程は、目に見えない明るさの粒を 1 つずつ拾わない（影の無い所に筆を入れず、影の面は長いストロークで塗る）"""
+        from atelier.paint import coats
+        rng = np.random.default_rng(1)
+        base = np.full((300, 400, 3), 200.0)
+        now = np.clip(base + rng.integers(-3, 4, base.shape), 0, 255).astype(np.uint8)
+        base[:, 200:] *= 0.7
+        goal = np.clip(base + rng.integers(-5, 6, base.shape), 0, 255).astype(np.uint8)
+        layer = np.zeros((300, 400, 4), np.uint8)
+        lines = [q for p in coats.plan("light", now, layer, goal) for q in p.lines]
+        self.assertLess(len(lines), 700)   # 粒を追うと、この大きさで数千本になる
+        self.assertLess(np.count_nonzero(layer[:, :190, 3]), 0.06 * 190 * 300)
+        got = coats.seen(now.astype(np.float32), layer)[:, 210:].mean()
+        self.assertLess(abs(got - 140), 2)
+
+    def test_depth_is_the_same_as_measuring_the_whole_face(self):
+        """1 列引くたびに変わった所だけを測り直す深さは、面の全体を測り直した深さと同じ"""
+        from scipy import ndimage
+        from atelier.paint import coats
+        rng = np.random.default_rng(2)
+        part = ndimage.gaussian_filter(rng.normal(size=(120, 150)), 8) > -0.02
+        deep = ndimage.distance_transform_edt(np.pad(part, 1))[1:-1, 1:-1]
+        for _ in range(25):
+            y, x = rng.integers(0, 120), rng.integers(0, 150)
+            yy, xx = np.mgrid[y - 5:y + 6, x - 5:x + 6]
+            coats._shallower(part, deep, float(deep.max()), yy.ravel(), xx.ravel())
+            np.testing.assert_array_equal(ndimage.distance_transform_edt(np.pad(part, 1))[1:-1, 1:-1], deep)
+
 
 if __name__ == "__main__":
     unittest.main()
