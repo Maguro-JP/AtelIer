@@ -47,11 +47,14 @@ class KeepScreenOnTest(unittest.TestCase):
         page = body(self.src, "private void showPage(")
         settings = body(self.src, "private void showRemoteSettings(")
         self.assertIn("showRemoteSettings()", setup)
-        self.assertIn("showRemoteSettings()", page)
+        self.assertNotIn("showRemoteSettings()", page)
         self.assertNotIn("keepOnSwitch()", setup)
         self.assertNotIn("keepOnSwitch()", page)
         self.assertIn("keepOnSwitch()", settings)
         self.assertIn("接続先 URL を変更", settings)
+        bridge = body(self.src, "private final class RemoteDeviceInfoBridge")
+        self.assertIn("public void openSettings()", bridge)
+        self.assertIn("showRemoteSettings()", bridge)
 
     def test_android_device_info_uses_native_measured_apis(self):
         self.assertIn('addJavascriptInterface(new RemoteDeviceInfoBridge(), "AtelIerRemoteDevice")', self.src)
