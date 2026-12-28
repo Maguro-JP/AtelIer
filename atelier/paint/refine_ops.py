@@ -14,6 +14,7 @@ import numpy as np
 from atelier.paint import tool_motion
 from atelier.paint.fill_ops import fill_ops
 from atelier.paint.line_ops import line_ops
+from atelier.paint.mend_order import beside
 from atelier.paint.stroke_marks import channel_max, dilate, label
 from atelier.paint.stroke_paths import cell_size, pieces, trace
 from atelier.paint.tool_ops import ink_mask, rgb_on_white, stroke_to_op
@@ -196,7 +197,8 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
             wide = tool_motion.size_range_px(tool, tool_motion.px_per_mm((w, h)))[1]
             at = tuple(float(v) for v in ops[-1].points[-1][:2]) if ops else start
             ops += line_ops(sample, tool, color=color, start=at, size_cap=wide, only=inner, press=True)
-    return ops
+    # はみ出しは先に全部消さず、近くの線を描き足す直前に 1 本ずつ消す
+    return beside([op for op in ops if op.kind == "erase"], [op for op in ops if op.kind != "erase"])
 
 
 INNER_BESIDE = 0.25   # 内側の足りない塊の画素のうち、描いた線の脇（INNER_NEAR 画素まで）にある割合が、これより小さい塊は
