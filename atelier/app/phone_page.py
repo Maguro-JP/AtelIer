@@ -115,7 +115,8 @@ button:disabled { opacity:.5; }
   <div class="settingsSheet"><div class="settingsTitle">Remote 設定</div>
     <button id="refresh" type="button" title="PC の AtelIer から、今の進み具合と絵を取り直します（画面を下に引いても更新できます）">更新</button>
     <button id="theme" type="button">テーマ: 自動</button>
-    <section class="systemInfo" aria-label="接続先PCのシステム情報"><strong>接続先PC（実測）</strong><div id="pcSystemInfo">情報を取得しています…</div><small>GPU情報は現在取得していません。</small></section>
+    <section class="systemInfo" aria-label="接続先PCのシステム情報"><strong>接続先PC（PC側で取得）</strong><div id="pcSystemInfo">情報を取得しています…</div></section>
+    <section class="systemInfo" aria-label="接続端末のシステム情報"><strong>接続端末（端末側で取得）</strong><div id="clientSystemInfo">情報を取得しています…</div><small>AndroidアプリではOS APIの値、iOS等のブラウザでは公開されるブラウザ情報のみ表示します。GPU情報は未取得です。</small></section>
     <button id="settingsClose" type="button">閉じる</button>
   </div>
 </div>
@@ -410,13 +411,48 @@ function showControls(s) {
 function show(s, force) {
     busy = !!s.busy;
     const info = s.system_info || {};
-    const infoRows = [
-      ["OS", info.os], ["CPU", info.cpu], ["論理コア", info.cpu_count], ["メモリ", info.memory],
-      ["CPUアーキテクチャ", info.architecture], ["Python", info.python]
-    ].filter(([,v]) => v !== null && v !== undefined && String(v).length);
-    document.getElementById("pcSystemInfo").textContent = infoRows.length
-      ? infoRows.map(([k,v]) => k + ": " + v).join("\n")
-      : "取得できるシステム情報がありません";
+    const pcRows = [
+      ["OS", info.os || "取得できませんでした"],
+      ["CPU", info.cpu || "取得できませんでした"],
+      ["論理コア数", info.cpu_count == null ? "取得できませんでした" : info.cpu_count],
+      ["CPUアーキテクチャ", info.architecture || "取得できませんでした"],
+      ["RAM", info.memory || info.memory_status || "未取得"],
+      ["ストレージ", info.storage || info.storage_status || "未取得"],
+      ["GPU", info.gpu || "未取得（取得処理なし）"],
+      ["Python", info.python || "取得できませんでした"]
+    ];
+    document.getElementById("pcSystemInfo").textContent = pcRows.map(([k,v]) => k + ": " + v).join("\\n");
+    const bytesText = (n) => {
+      const value = Number(n);
+      return Number.isFinite(value) && value >= 0 ? (value / (1024 ** 3)).toFixed(1) + " GB" : "取得できませんでした";
+    };
+    let clientRows = [];
+    try {
+      if (window.AtelIerRemoteDevice && window.AtelIerRemoteDevice.getInfo) {
+        const device = JSON.parse(window.AtelIerRemoteDevice.getInfo());
+        clientRows = [
+          ["メーカー / 機種", [device.manufacturer, device.model].filter(Boolean).join(" ") || "取得できませんでした"],
+          ["OS", device.android ? "Android " + device.android + " (API " + device.sdk + ")" : "取得できませんでした"],
+          ["CPUアーキテクチャ", device.abis || "取得できませんでした"],
+          ["論理コア数", device.logical_cpus == null ? "取得できませんでした" : device.logical_cpus],
+          ["RAM 空き / 合計", device.ram_available == null ? "取得できませんでした" : bytesText(device.ram_available) + " / " + bytesText(device.ram_total)],
+          ["内部ストレージ空き / 合計", device.storage_available == null ? "取得できませんでした" : bytesText(device.storage_available) + " / " + bytesText(device.storage_total)],
+          ["SoC/ハードウェア識別子", device.hardware || "取得できませんでした"],
+          ["GPU", "未取得（取得処理なし）"]
+        ];
+        if (device.read_error) clientRows.push(["取得時エラー", device.read_error]);
+      }
+    } catch (e) { clientRows = [["Android端末情報", "取得失敗（" + e.name + "）"]]; }
+    if (!clientRows.length) {
+      clientRows = [
+        ["プラットフォーム", navigator.platform || "ブラウザから取得できません"],
+        ["ブラウザ", navigator.userAgent || "取得できません"],
+        ["論理コア数", navigator.hardwareConcurrency || "ブラウザから取得できません"],
+        ["画面解像度", screen.width && screen.height ? screen.width + " × " + screen.height : "取得できません"],
+        ["RAM / GPU / ストレージ", "ブラウザから取得できません"]
+      ];
+    }
+    document.getElementById("clientSystemInfo").textContent = clientRows.map(([k,v]) => k + ": " + v).join("\\n");
     showControls(s);
     document.getElementById("title").textContent = s.title || (busy ? "描いています" : "待っています");
     document.getElementById("text").textContent = s.text || "";
