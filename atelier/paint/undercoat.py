@@ -60,13 +60,13 @@ def over(below, layer):
 
 def split(rgb, ink=None, stop=lambda: None):
     """完成した絵 rgb（uint8 の RGB）を分けた {工程の名前: レイヤー（RGBA の uint8）} と、下塗りの面の数。順に重ねると完成した絵になる。
-    ink は清書の線の画素（bool）。
+    ink は清書の線の画素（bool）。無ければ、絵の中の線を使う（線が無いとみると、線で囲まれた物の影の側が別の面になり、下塗りに残った）。
     先に影・明暗の膜とハイライトを、形に沿った大きなまとまりとして決める。下塗りと細部は「上の膜を重ねたら完成した絵になる色」
     （膜を逆に解いた絵）を分け合う。広く続く色と柔らかい変化は下塗り、線・毛束・折り目は細部が持つので、仕上げに残るのは丸めの差と、
     膜の下で 255 を超える色だけになる。前は粒をならした明るさに合わせるだけで、線と色みの残りの全部を仕上げが塗り直した"""
     from scipy import ndimage
     rgb = np.asarray(rgb)
-    ink = np.zeros(rgb.shape[:2], bool) if ink is None else ink
+    ink = _drawn(rgb) if ink is None else ink
     even, faces = undercoat(rgb, ink, stop)
     stop()
     shade, tone, light = _films(rgb, even)
@@ -120,6 +120,12 @@ def without_lines(rgb, strands=True):
     ink = ((line | ~blank) & ~outer)[..., None].astype(np.float32)
     even = ndimage.gaussian_filter(full * ink, (1.0, 1.0, 0)) / np.maximum(ndimage.gaussian_filter(ink, (1.0, 1.0, 0)), 1e-3)
     return np.where(outer[..., None], np.uint8(paper), np.where(line[..., None], _u8(even), rgb))
+
+
+def _drawn(rgb):
+    """絵の中の、まわりより暗い細い線の芯（bool）"""
+    from atelier.ai import flat_shapes
+    return (flat_shapes._deep(np.asarray(rgb).astype(np.float32)) > 0) & (np.asarray(rgb) @ W8 < LINE_DARK)
 
 
 def _paper(rgb):

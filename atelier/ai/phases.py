@@ -1758,6 +1758,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         gate_log.append({"where": "手・足・顔の読み", "why": [f for f in hr.get("bad", []) if f not in out["bad"]][:5], "same_as_base": True})
         return out
 
+    def stage_aim():
+        """今の工程の行き先の絵。下塗りからハイライトまでは元の絵を分けた絵、仕上げは元の絵そのもの。元の絵の色をそのまま
+        下塗りへ塗り重ねると、影と照りまで塗りのレイヤーに入り、影の工程に描く物が残らなかった（B-853）"""
+        ref = shade_reference()
+        name = names[plan.current()["phase"]] if not plan.done() else names[n - 1]
+        if ref is None or name not in ("下塗り", "細部", "影", "明暗", "ハイライト"):
+            return ref
+        from atelier.paint import undercoat
+        return undercoat.stages(ref)[0][name]
+
     def keep_base_shape(img):
         """塗り以降の絵で、工程の計算で消えた形（指、目、小物。base_paint.lost_places）と、元の絵には無い（元の絵より重い）
         手・足・顔の崩れの囲みを、元の絵の色で細かく塗り重ねて直す。返すのは (絵, 塗り重ねた画素の数)。消えた形は検品の読みを待たずに
@@ -1782,7 +1792,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if m is not None:
                     skip |= m
             parts = [p["box"] for key in ("hands", "feet", "faces") for p in was.get(key) or [] if p.get("box")]
-            area = base_paint.lost_places(img, ref, parts, skip, everywhere=names[i] == "下塗り")
+            area = base_paint.lost_places(img, stage_aim(), parts, skip, everywhere=names[i] == "下塗り")
             if area is not None:
                 img, found = paint_over(img, None, area)
         if not figure or not was.get("readable"):
@@ -1867,7 +1877,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """元の絵の色で塗り重ねる（base_paint.repaint）。下塗りのレイヤーにも同じ所を塗る。boxes も area も None なら、
         絵の全体から崩れた所を拾う"""
         from atelier.ai import base_paint
-        ref, (hold, ink) = shade_reference(), kept_pixels(img, mended, before)
+        ref, (hold, ink) = stage_aim(), kept_pixels(img, mended, before)
         dots = tone_dots(img) if area is None else None   # 囲みや絵の全体を塗るときは、頼みの網点を消さない（B-842）
         if dots is not None:
             # 点の下の絵も同じ所を塗り直す。壊れたまま持つと、点を除いて読むたびに、直した手が壊れて見える
