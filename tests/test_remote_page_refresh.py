@@ -51,7 +51,21 @@ class RemotePageRefresh(unittest.TestCase):
     def dom(self, seconds: int) -> str:
         args = [CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", f"--user-data-dir={self.tmp.name}/chrome",
                 f"--virtual-time-budget={seconds * 1000}", "--dump-dom", self.url]
-        result = subprocess.run(args + ["--enable-logging=stderr", "--log-level=0"], capture_output=True, text=True, timeout=120)
+        from atelier.app import phone_server
+        error_probe = """<script>
+window.__remoteJsErrors = [];
+window.addEventListener("error", e => window.__remoteJsErrors.push(String(e.message || e.error || "script error")));
+window.addEventListener("unhandledrejection", e => window.__remoteJsErrors.push(String(e.reason)));
+new MutationObserver(() => {
+  document.documentElement.dataset.remoteJsErrors = window.__remoteJsErrors.join(" | ");
+}).observe(document.documentElement, {attributes:true, childList:true, subtree:true});
+</script>"""
+        original_page = phone_server.PAGE
+        phone_server.PAGE = original_page.replace("<head>", "<head>" + error_probe, 1)
+        try:
+            result = subprocess.run(args + ["--enable-logging=stderr", "--log-level=0"], capture_output=True, text=True, timeout=120)
+        finally:
+            phone_server.PAGE = original_page
         # / の応答自体が無い場合は JavaScript の問題ではなく Chrome→HTTP の接続段階で止まっている。
         # 失敗時に Chrome の終了コード・標準エラーを残し、原因不明のまま hits=0 だけを出さない。
         if not self.server.seen:
@@ -59,6 +73,14 @@ class RemotePageRefresh(unittest.TestCase):
                 "Chrome が Remote ページを取得できていません。"
                 f" returncode={result.returncode}; stderr={result.stderr[-5000:]}; "
                 f"stdout={result.stdout[-2000:]}"
+            )
+        # ページ取得後に JavaScript が停止している場合、例外を DOM に残して原因を明示する。
+        if self.hits["status"] == 0:
+            errors = re.findall(r'data-remote-js-errors="([^"]*)"', result.stdout)
+            raise AssertionError(
+                "Remote ページは取得できましたが /status が一度も呼ばれていません。"
+                f" js_errors={errors}; returncode={result.returncode}; "
+                f"stderr={result.stderr[-5000:]}; dom={result.stdout[-4000:]}"
             )
         return result.stdout + "\\n<!-- Chrome stderr: " + result.stderr[-5000:] + " -->"
 
