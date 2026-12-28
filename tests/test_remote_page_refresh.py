@@ -54,11 +54,12 @@ class RemotePageRefresh(unittest.TestCase):
         from atelier.app import phone_server
         error_probe = """<script>
 window.__remoteJsErrors = [];
-window.addEventListener("error", e => window.__remoteJsErrors.push(String(e.message || e.error || "script error")));
-window.addEventListener("unhandledrejection", e => window.__remoteJsErrors.push(String(e.reason)));
-new MutationObserver(() => {
+function recordRemoteError(value) {
+  window.__remoteJsErrors.push(String(value));
   document.documentElement.dataset.remoteJsErrors = window.__remoteJsErrors.join(" | ");
-}).observe(document.documentElement, {attributes:true, childList:true, subtree:true});
+}
+window.addEventListener("error", e => recordRemoteError(e.message || e.error || "script error"));
+window.addEventListener("unhandledrejection", e => recordRemoteError(e.reason));
 </script>"""
         original_page = phone_server.PAGE
         phone_server.PAGE = original_page.replace("<head>", "<head>" + error_probe, 1)
