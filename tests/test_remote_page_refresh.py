@@ -96,6 +96,7 @@ window.addEventListener("unhandledrejection", e => recordRemoteError(e.reason));
         self.assertIn('id="nowViewer"', d)
         self.assertIn('id="pcSystemInfo"', d)
         self.assertIn('id="clientSystemInfo"', d)
+        self.assertIn('id="androidSettings"', d)
         self.assertIn("history.pushState({atelierRemoteNowViewer:true}", d)
         self.assertIn("nextWorkKey", d)
 
