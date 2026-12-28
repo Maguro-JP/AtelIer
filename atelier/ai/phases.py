@@ -5571,6 +5571,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not chosen and (judged or not lighter):
             say(f"裏で描き直した{name}は、崩れが軽くならなかったので採りません")
             return None
+        if any(kind == "hand" for _box, kind in spots) and hand_lost_skin(raw, fixed, spots):
+            say(f"裏で描き直した{name}は、頼んでいない手袋のように肌の色が消えたので採りません")
+            return None
         # 判定で良くなった手そのものは、指の点の重さでもう一度落とさない。ほかの手・足・顔は、今まで通り 1 つも悪くさせない
         better = [_nearest_box(old.get("hands"), box) for box, _kind in spots] if chosen else []
         if any(kind != "hand" or box not in better for box, kind in broken_parts(old, new, mask)):
@@ -5581,6 +5584,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if chosen:
             judged_hands.extend(shares)
         return fixed
+
+    def hand_lost_skin(raw, fixed, spots) -> bool:
+        """手の描き直しで、肌の手が手袋などの別の色に変わったか（ai/hand_color.py）。指の点を読む部品が無ければ、比べずに偽"""
+        from atelier.ai import hand_color
+        old, new = finger_bones(raw), finger_bones(fixed)
+        return any(hand_color.skin_lost(raw, fixed, old, new, box, st["prompt"]) for box, kind in spots if kind == "hand")
 
     hand_change_told = []
 
