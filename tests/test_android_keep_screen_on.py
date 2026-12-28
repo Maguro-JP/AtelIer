@@ -53,6 +53,15 @@ class KeepScreenOnTest(unittest.TestCase):
         self.assertIn("keepOnSwitch()", settings)
         self.assertIn("接続先 URL を変更", settings)
 
+    def test_android_device_info_uses_native_measured_apis(self):
+        self.assertIn('addJavascriptInterface(new RemoteDeviceInfoBridge(), "AtelIerRemoteDevice")', self.src)
+        bridge = body(self.src, "private final class RemoteDeviceInfoBridge")
+        for field in ("Build.MANUFACTURER", "Build.MODEL", "Build.VERSION.RELEASE",
+                      "Build.SUPPORTED_ABIS", "Runtime.getRuntime().availableProcessors()",
+                      "memory.totalMem", "memory.availMem", "storage.getTotalBytes()", "storage.getAvailableBytes()"):
+            self.assertIn(field, bridge)
+        self.assertNotIn("GPU", bridge)  # GPU は取得していない値を表示しない
+
     def test_no_wake_lock_permission(self):
         self.assertNotIn("WAKE_LOCK", MANIFEST.read_text(encoding="utf-8"))
         self.assertIsNone(re.search(r"newWakeLock|PowerManager", self.src))
