@@ -3455,7 +3455,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return laid, px, 0
             # 手本へ寄せるだけの計算が手本から遠ざけた所は、その場で塗り重ねて直す。手・足・顔の囲みの外（小物、囲みを取れない顔）は
             # 検品も工程の出口も見ないので、潰れた物が知らせも無く仕上がりまで残った（B-836）
-            area = base_paint.pushed_away(im, laid, ref)
+            # この工程の行き先（元の絵を分けた絵）のとおりに塗れた所は、壊れた所ではない（残りは後の工程が重ねる）
+            from atelier.paint import undercoat
+            area = base_paint.pushed_away(im, laid, undercoat.stages(ref)[0][k])
+            if area is not None:
+                area = base_paint.pushed_away(im, laid, ref)
             laid, back = paint_over(laid, None, area, mended="mended_shape", before=im) if area is not None else (laid, 0)
             if k == kind == "ハイライト":   # 影と明暗で残った所は、次の計算が元の絵の色へ寄せる
                 note_crushed(kind, "手本から遠ざかった所", base_paint.pushed_away(im, laid, ref), laid)

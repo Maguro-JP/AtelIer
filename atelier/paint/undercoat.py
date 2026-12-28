@@ -30,6 +30,7 @@ SOFT_EVEN = 100.0     # 細い物をならす広さ（隣とそろえる強さ�
 LINE_PER = 600        # 線とみる太さの上限は、絵の長い辺のこの画素ごとに 2 画素（832×1216 で 5 画素の窓）
 LINE_DEEP, LINE_DARK, LINE_BLEED = 34.0, 120.0, 3.0   # 線とみる、まわりより暗い幅、明るさの上限、縁のにじみとみる幅（0〜255）
 PAPER, LINE_REACH = 250, 6.0   # 紙とみる明るさの下限（0〜255）と、線を挟んで紙の反対の面の色を取る、余分な遠さ（画素）
+PAPER_LIGHT, PAPER_NEAR = 235, 3   # 四隅の色を紙とみる明るさの下限と、紙と同じ色とみる幅（0〜255）
 GRAIN_EVEN = 2.0      # 下塗りから粒を抜くときに、隣とそろえる強さ
 FINE = (1.5, 1.5)     # 細部が受け持つ所: ならした色との差（0〜255。まわり 3 画素の平均）がこれを超える所から、次の幅で全部を受け持つ
 WHITE_MOST = 0.05     # 明暗の白い膜の濃さの上限。これを超えて明るい所はハイライト。白い膜は濃さの分だけ色を抜くので、明るさの差（14）で
@@ -102,8 +103,11 @@ def without_lines(rgb, strands=True):
     if not line.any() or line.all():
         return rgb
     # 紙との境の線は、紙でなく描いた物の側の色で埋める（紙の白で埋めると、物の外の縁に白い筋が残った）
-    sheet = rgb.min(axis=2) >= PAPER
+    paper = _paper(rgb)
+    sheet = (rgb.min(axis=2) >= PAPER) | (np.abs(rgb.astype(np.int16) - paper).max(axis=2) <= PAPER_NEAR)
     blank = line | sheet
+    # 紙のすぐそばの細い残り（線の外のぼけと、縮めたときの明るいにじみ）は、物の面とみない。物とみると、紙に近い色で線を埋めた
+    blank |= ndimage.binary_dilation(sheet, np.ones((5, 5))) & ~ndimage.binary_opening(~blank, np.ones((3, 3)))
     off, near = ndimage.distance_transform_edt(line, return_indices=True)
     by_paper = ndimage.binary_dilation(sheet, np.ones((5, 5)))
     if not blank.all():
@@ -112,10 +116,17 @@ def without_lines(rgb, strands=True):
     full = rgb[near[0], near[1]].astype(np.float32)
     # 紙との境の明るいぼけで、面の色より紙の白に近い画素は紙にする（暗い髪の外の紙に、黒い点を置かない。B-407）
     old = rgb.astype(np.float32)
-    outer = line & by_paper & (np.abs(255 - old).max(axis=2) < np.abs(full - old).max(axis=2))
+    outer = line & by_paper & (np.abs(paper - old).max(axis=2) < np.abs(full - old).max(axis=2))
     ink = ((line | ~blank) & ~outer)[..., None].astype(np.float32)
     even = ndimage.gaussian_filter(full * ink, (1.0, 1.0, 0)) / np.maximum(ndimage.gaussian_filter(ink, (1.0, 1.0, 0)), 1e-3)
-    return np.where(outer[..., None], np.uint8(255), np.where(line[..., None], _u8(even), rgb))
+    return np.where(outer[..., None], np.uint8(paper), np.where(line[..., None], _u8(even), rgb))
+
+
+def _paper(rgb):
+    """紙の色（四隅の真ん中の色）。四隅が明るくなければ、紙は白とみる。生成りの紙を物の面とみると、外の線の半分が紙の色で埋まった"""
+    k = max(2, min(rgb.shape[:2]) // 20)
+    corner = np.median(np.concatenate([rgb[y, x].reshape(-1, 3) for y in (slice(k), slice(-k, None)) for x in (slice(k), slice(-k, None))]), axis=0)
+    return corner if corner.min() >= PAPER_LIGHT else np.full(3, 255.0)
 
 
 def _films(rgb, even):

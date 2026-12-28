@@ -33,6 +33,8 @@ THIN = 1.0         # 面として塗らない細さ（この半径の丸が入�
 PAPER_SAME = 2     # 紙のまま残す、下の見え方と行き先の差の上限（0〜255）
 PAPER_LEAST = 0.0005   # 紙のまま残す所の広さの下限（絵の広さの割合。これより狭い所は、まわりと一緒に塗る）
 DRAW_FROM, DRAW_LEAST = 14, 8   # 細部・仕上げ・直しで、先に 1 色で引く形とみる色の差（0〜255）と、広さの下限（画素）
+LAST_SEEN = 8     # 仕上げの終わりに引き直す、行き先との差（0〜255。refine_ops.FINISH_TOL と同じ、目で見分けにくい差）
+LAST_TONE = 24    # その残りを 1 色で引く、色の幅（0〜255）
 RIM = 1            # まだ塗っていない隣の面へはみ出す幅（画素）。隣の面が上から塗る。面の間に紙の筋を残さない
 
 
@@ -69,9 +71,10 @@ NEXT_BRUSH = 0.65  # 次に細い筆の、太さの割合
 FINE = 1.0         # 一番細い筆の半径（画素。縁のぼけを除いた太さは半分ほど）
 FREE = 2.6         # これより細い筆は、面をまたぐ細い形（線・縁）もたどる。太い筆は 1 つの面の中だけを塗る
 LEAST = {"cover": 2.6, "light": 3.0, "film": 3.0, "glaze": 4.5}   # 足りない色とみる差（3 色を合わせた大きさ。0〜255）
-SEEN = {"cover": 2.5, "light": 1.5, "film": 2.5, "glaze": 2.5}   # 細い筆で直す、1 色の値の違い（0〜255）
+SEEN = {"cover": 6.0, "light": 1.5, "film": 2.5, "glaze": 2.5}   # 細い筆で直す、1 色の値の違い（0〜255）
 AGAIN = 4          # 太い筆で、面の中のなだらかな変化を重ねる回数
-TIMES = {"cover": 5, "light": 2, "film": 2, "glaze": 2}   # 細い筆で、同じ太さのまま残りを塗る回数
+TIMES = {"cover": 1, "light": 2, "film": 2, "glaze": 2}   # 細い筆で、同じ太さのまま残りを塗る回数（下塗りは広い面が受け持ち。
+                   # 5 回重ねると道のりの 7 割を細い筆が使った。残りの細い形は細部が引く）
 BLUR = 0.3         # 足りない色をみるときの、ならす広さ（筆の半径に対する割合）
 BLUR_FINE = 0.15   # 同じく、細い筆のとき
 PAST = 6.0         # 1 本で、行き先から遠ざけてよい幅（0〜255）。まとまりの外の画素に、染みと白い点を残さない
@@ -153,10 +156,13 @@ def plan(way: str, below, layer, goal, stop=lambda: None):
                 for _ in range(TIMES[way] if r <= FREE else 1):
                     stop()
                     yield from _glide(paper, whole, box, r, way, least, pos)
+    if way == "glaze":
+        for _ in range(3):   # 隣の残りの色がまだ違う所は、1 回では合いきらない
+            yield from _last(paper, brushes, pos, stop)
 
 
-def _split(faces):
-    """faces（置かない所は -1）を、つながった切れ端ごとの番号に分ける。DRAW_LEAST 画素より小さい物は、触れている切れ端に入れる
+def _split(faces, least=DRAW_LEAST):
+    """faces（置かない所は -1）を、つながった切れ端ごとの番号に分ける。least 画素より小さい物は、触れている切れ端に入れる
     （どれにも触れていなければ外す）"""
     from scipy import ndimage
     out, n = np.full(faces.shape, -1, np.int32), 0
@@ -164,7 +170,7 @@ def _split(faces):
         if box is None:
             continue
         lab, _k = ndimage.label(faces[box] == i, np.ones((3, 3)))
-        big = np.bincount(lab.ravel()) >= DRAW_LEAST
+        big = np.bincount(lab.ravel()) >= least
         big[0] = False
         new = np.cumsum(big) - 1 + n
         on = big[lab]
@@ -188,6 +194,24 @@ def _masses(paper):
         out[lab > 0] = lab[lab > 0] - 1 + n
         n += k
     return out
+
+
+def _last(paper, brushes, pos, stop):
+    """仕上げの終わり: 薄いストロークの入らない、線のすぐ脇の細い残り（見分けられる差のある所）を、行き先の色で引く"""
+    need = np.abs(paper.goal - paper.now).max(2) > LAST_SEEN
+    if not need.any():
+        return
+    tone = (paper.goal // LAST_TONE).astype(np.int64) @ np.array([10000, 100, 1])   # 隣り合う白と線の黒を 1 色に混ぜない
+    _u, tone = np.unique(tone, return_inverse=True)
+    pieces = _split(np.where(need, tone.reshape(need.shape), -1), 1)
+    for i, box in _turns(pieces):
+        stop()
+        box = np.s_[max(0, box[0].start - RIM):box[0].stop + RIM, max(0, box[1].start - RIM):box[1].stop + RIM]
+        face = _Face(pieces[box] == i, True)
+        patch = _flat(paper, face, box, "glaze", need, brushes[0], pos)
+        if patch is not None:
+            paper.put(patch)
+            yield patch
 
 
 def _face(paper, faces, i, box, way, need, brushes, least, pos, stop):
@@ -410,7 +434,8 @@ def _flat(paper, face, box, way, need, broad, pos):
         face.share = np.where(core, 1.0, np.clip(d / np.where(np.abs(a * to) < 1e-3, 1e-3, a * to), 0, 1) * mine).astype(np.float32)
         power = a * face.share * paper.free[cut]
     else:
-        bare, blank = need[cut] & (paper.layer[cut][..., 3] == 0), paper.layer[cut][..., 3] == 0
+        blank = paper.layer[cut][..., 3] == 0
+        bare = need[cut] & (blank | (way == "glaze"))   # 仕上げの終わりは、もう塗った所の残りも引く
         if not (mine & bare).any():
             return None
         if way != "cover":   # 線の芯の色。縁の混ざった画素の平均では、線が薄くなる

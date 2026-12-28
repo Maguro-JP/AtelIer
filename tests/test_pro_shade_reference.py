@@ -51,7 +51,8 @@ class ProShadeFromReference(unittest.TestCase):
                     self.assertIs(kept, out, (kind, why))
                     after = apart(out, ref)
                     # どの工程も手本との違いを増やさない（画素の差の平均も、大きく違う画素の割合も）
-                    self.assertLessEqual(after[0], before[0], (kind, before, after))
+                    # 影の膜は照りの下にも通る。照りはハイライトが描くので、照りの分（AWAY_SHARE まで）は途中で増えてよい
+                    self.assertLessEqual(after[0], before[0] + (0 if kind == "ハイライト" else AWAY_SHARE), (kind, before, after))
                     self.assertLess(after[1], before[1], (kind, before, after))
                     # 画素ごとにも、見て分かるほど手本から離れた所は無い。影と明暗は明るさだけのなめらかな膜を重ねて手本になるので
                     # （B-376）、1 枚ずつでは 3 色のどれかが 1〜3 離れる画素がある。ハイライトまで重ねると、離れた画素は無い

@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from atelier.ai import scene_strokes
+from atelier.paint import undercoat
 
 ROOT = Path(__file__).resolve().parent.parent
 # 絵、顔の囲み、顔の違いの上限、筆の数の上限
@@ -43,8 +44,11 @@ class FlatColorFaceTest(unittest.TestCase):
                     reference = reference.crop(crop)
                 paint, strokes = scene_strokes.flat_color(reference, reference.size, stop=lambda: None, figure=True)
                 self.assertEqual(paint.size, reference.size)
-                # 目・口・縁が手本から崩れていない
-                self.assertLess(changed(reference.crop(face), paint.crop(face)), most_changed)
+                # 目・口・縁が手本から崩れていない。目の光は下塗りでなくハイライトが描くので、下塗りの行き先と比べ、
+                # 行き先と手本の違いは、照りの広さの分だけに収まる
+                aim = undercoat.stages(reference)[0]["下塗り"]
+                self.assertLess(changed(aim.crop(face), paint.crop(face)), most_changed)
+                self.assertLess(changed(reference.crop(face), paint.crop(face)), most_changed + 0.02)
                 # 鮮明さは手本に近い。低すぎればぼけ、高すぎれば階段の縁が増えている
                 ratio = sharpness(paint.crop(face)) / sharpness(reference.crop(face))
                 self.assertGreater(ratio, 0.6)
