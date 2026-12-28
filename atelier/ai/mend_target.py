@@ -515,6 +515,38 @@ def _nearer(image, mine, other, ground, where):
     return out
 
 
+def _like_thing(a, b, old, ground, where):
+    """where の画素のうち、地よりも、描けた対象の色に似た所。
+    対象が動いたあとの元の場所には地が描かれている。それを対象の色に数えると、似た色の地まで新しい形に入る。
+    描けた地は直す前の地と色が少しずれるので、描けた地の色も地とみる。対象のどの色からも遠い色（袖口に描かれた上着の切れ端）は入れない"""
+    import numpy as np
+    from scipy import ndimage
+    from scipy.spatial import cKDTree
+    gy, gx = np.mgrid[:where.shape[0], :where.shape[1]].astype(np.float32)
+
+    def near(m, img, place=PLACE):
+        v = np.column_stack([img[m], gx[m] * place, gy[m] * place])
+        tree = cKDTree(v[::max(1, len(v) // 8000)])
+        return lambda at: tree.query(np.column_stack([b[at], gx[at] * place, gy[at] * place]))[0]
+    out = np.zeros(where.shape, bool)
+    if not where.any():
+        return out
+    far = ground & ~ndimage.binary_dilation(old, iterations=2 * SLIP)
+    # 描けた地は対象から離れた所だけで読み、伸びた指先は手のひらから離れているので、描けた絵どうしでは離れていることを差に数えすぎない
+    grounds = [near(ground, a)] + ([near(far, b, PLACE / 4)] if far.sum() >= 200 else [])
+
+    def to_ground(m):
+        return np.min([g(m) for g in grounds], 0)
+    mine = ndimage.binary_erosion(old, iterations=2)
+    mine = mine if mine.sum() >= 16 else old
+    left = np.zeros(old.shape, bool)
+    left[mine] = to_ground(mine) > FAINT
+    mine = left if left.sum() >= .3 * mine.sum() else mine
+    to_mine = near(mine, b, PLACE / 2)(where)
+    out[where] = (to_mine < to_ground(where)) & (to_mine < CHANGED)
+    return out
+
+
 def fit(before, drawn, target, allowed, add: bool = False):
     """描けた絵から、(直す所, 地を直す前の絵に置き替えた描けた絵) を決める。edge_joins.settle に渡す。
     模型は対象だけでなく、後ろの柱や隣の服も数画素ずらして描く。その地まで使うと、縁で柱が段になり、つなごうとして柱の全部が動いた。
@@ -708,7 +740,7 @@ def shape(before, drawn, target, allowed, add: bool = False):
     # 描けた色が、直す前の地より、描けた対象の色に近い所だけを、対象の新しい形とみる
     ground = may & ~ndimage.binary_dilation(old, iterations=2)
     if new.any() and ground.any():
-        new &= _nearer_line(a, old) if pt.line_like(before) else _nearer(b, old, a, ground, new)
+        new &= _nearer_line(a, old) if pt.line_like(before) else _like_thing(a, b, old, ground, new)
     lab, n = ndimage.label(new | old)
     keep = np.unique(lab[old])
     got = np.isin(lab, keep[keep > 0]) & new

@@ -4563,7 +4563,8 @@
 - 重さ: 重い / 状態: 修正済み（0.2.32） / 担当: 開発の本体 / 起きた版: 出す前（開発中の版だけ）
 - 原因: 平らな面では、囲みが 1 画素ずれただけで対象の形を選べなくなり、そのときは直さずに終えていた
 - 直し: 選べないときは、囲みの中を直して外の線とつなぎ、形を選びきれなかったことを知らせる（`mend_target.choose` の "ring"）。土台の手や顔の直しも、外の線と食い違いが残っただけでは捨てない。縁を覚えて、線画からの検品でつなぐ
-- 試験: tests/test_mend_target.py の test_a_flat_picture_is_still_mended、tests/test_layout_while_drawing.py の test_redpen_fix
+- 同じ所の直し: 面の一部を囲んだ直しでも、描けた絵を物の形に切り抜き、自分で作った段を「つながらない」と数えて、1 案に 18 枚描いたあと捨てていた。面では切り抜かず、1 枚で採る。描き替わった壁や、袖口に描かれた黒い切れ端まで手の形に入れていたので、地の色と、対象のどの色からも遠い色は入れない（壁の巻き込みは 47% から 2% 未満）
+- 試験: tests/test_mend_target.py の test_a_flat_picture_is_still_mended、test_the_repainted_ground_and_a_scrap_are_not_the_thing、tests/test_layout_while_drawing.py の test_redpen_fix
 
 ## B-881 手の直しで、頼んでいない白い手袋をはめた手に変わる
 - 重さ: 重い / 状態: 修正済み（0.2.31） / 担当: 開発の本体 / 起きた版: 0.2.31 の試し描き（採る決まりは 0.2.30 までも同じ）

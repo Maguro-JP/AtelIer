@@ -82,6 +82,30 @@ class ChooseTest(unittest.TestCase):
             self.assertFalse((mend_target.array(got.mask) & ~mend_target.array(ring)).any())
 
 
+class ShapeTest(unittest.TestCase):
+    """描けた絵から、対象の新しい形だけを足す"""
+
+    def test_the_repainted_ground_and_a_scrap_are_not_the_thing(self):
+        """薄い肌色の指が動き、似た色の壁が少し違う色で描かれ、袖口に黒い切れ端が描かれた。足すのは指だけ"""
+        import numpy as np
+        from PIL import Image, ImageDraw
+        from atelier.ai import mend_target
+        before = Image.new("RGB", (300, 300), (236, 204, 160))
+        drawn = Image.new("RGB", (300, 300), (244, 220, 184))
+        old, may = Image.new("L", (300, 300), 0), Image.new("L", (300, 300), 0)
+        for pic, tone, x in ((before, (240, 190, 175), 120), (drawn, (250, 226, 220), 135), (old, 255, 120)):
+            d = ImageDraw.Draw(pic)
+            d.rectangle((90, 150, 200, 230), fill=tone)       # 手のひら
+            d.rectangle((x, 80, x + 22, 150), fill=tone)      # 指
+        ImageDraw.Draw(drawn).rectangle((201, 200, 215, 225), fill=(20, 22, 40))
+        ImageDraw.Draw(may).rectangle((50, 40, 250, 260), fill=255)
+        got = np.asarray(mend_target.shape(before, drawn, old, may)) > 127
+        new = got & ~(np.asarray(old) > 127)
+        self.assertGreater(new[90:145, 145:155].mean(), .95)     # 動いた先の指
+        self.assertLess(new[90:140, 60:115].mean(), .02)         # 塗り替わった壁
+        self.assertLess(new[203:222, 206:215].mean(), .05)       # 黒い切れ端
+
+
 class Shift:
     """囲みの中の全部（対象も、後ろの柱も）を 6 画素ずらして描く模型の代わり"""
     model = "fake"
