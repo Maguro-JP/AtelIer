@@ -572,6 +572,12 @@ public class MainActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(18);
         content.setPadding(pad, dp(8), pad, 0);
+        TextView currentUrl = new TextView(this);
+        String savedUrl = prefs().getString(KEY_URL, "");
+        currentUrl.setText("現在の接続先\\n" + (savedUrl.isEmpty() ? "未設定" : savedUrl));
+        currentUrl.setTextSize(14);
+        currentUrl.setPadding(0, dp(8), 0, dp(12));
+        content.addView(currentUrl);
         content.addView(keepOnSwitch());
         Button changeUrl = new Button(this);
         changeUrl.setText("接続先 URL を変更");
