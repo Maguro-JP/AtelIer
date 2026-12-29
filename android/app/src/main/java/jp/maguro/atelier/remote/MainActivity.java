@@ -1,6 +1,8 @@
 package jp.maguro.atelier.remote;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -11,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.StatFs;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.text.InputType;
@@ -18,6 +21,7 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -38,6 +42,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import org.json.JSONObject;
 
 /**
  * PC の AtelIer（「ファイル」→「スマホから頼む」）か Company（「スマホをつなぐ」）に出た URL を 1 度だけ打ち、
@@ -367,7 +372,10 @@ public class MainActivity extends Activity {
             connect(url, "");
         });
         box.addView(open);
-        box.addView(keepOnSwitch());
+        Button settings = new Button(this);
+        settings.setText("設定");
+        settings.setOnClickListener(v -> showRemoteSettings());
+        box.addView(settings);
         setContentView(box);
     }
 
@@ -385,16 +393,12 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
 
-        Button change = new Button(this);
-        change.setText("URL を変える");
-        change.setTextSize(13);
-        change.setGravity(Gravity.CENTER);
-        change.setOnClickListener(v -> showSetup(prefs().getString(KEY_URL, "")));
-
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);    // PC のページは進み具合を JavaScript で読み直す
         s.setDomStorageEnabled(true);
+        // PC 側の Remote ページに、Android 端末から実際に取得できた情報だけを渡す。
+        web.addJavascriptInterface(new RemoteDeviceInfoBridge(), "AtelIerRemoteDevice");
         s.setSupportMultipleWindows(false);   // 絵を押したときの別の窓は、同じ画面で開く（戻るで戻れる）
         CookieManager.getInstance().setAcceptCookie(true);   // Company はスマホの登録を cookie で覚える
         web.setWebViewClient(new WebViewClient() {
@@ -423,13 +427,7 @@ public class MainActivity extends Activity {
         // 「スマホに受け取る」「保存」のリンク。WebView は自分では落とさないので、ここで受けて端末に残す
         web.setDownloadListener((dlUrl, userAgent, disposition, mimetype, length) -> saveDownload(dlUrl, disposition, mimetype));
         box.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        // 下の帯に、常時表示の切り替えと URL を変えるボタンを並べる
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(keepOnSwitch(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        bar.addView(change, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 接続中の設定入口は Remote ページ内の設定メニューに集約し、WebView の表示領域を確保する。
         setContentView(box);
         web.loadUrl(url);
         watch.opened();
@@ -530,6 +528,70 @@ public class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    /** Android 端末の実測情報。取得できない項目は JSON に含めず、推定値を返さない。 */
+    private final class RemoteDeviceInfoBridge {
+        @JavascriptInterface
+        public void openSettings() {
+            runOnUiThread(() -> showRemoteSettings());
+        }
+
+        @JavascriptInterface
+        public String getInfo() {
+            JSONObject info = new JSONObject();
+            try {
+                info.put("source", "Android native API");
+                info.put("manufacturer", Build.MANUFACTURER);
+                info.put("model", Build.MODEL);
+                info.put("android", Build.VERSION.RELEASE);
+                info.put("sdk", Build.VERSION.SDK_INT);
+                info.put("abis", String.join(", ", Build.SUPPORTED_ABIS));
+                info.put("hardware", Build.HARDWARE);
+                info.put("logical_cpus", Runtime.getRuntime().availableProcessors());
+                ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                if (manager != null) {
+                    ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+                    manager.getMemoryInfo(memory);
+                    info.put("ram_total", memory.totalMem);
+                    info.put("ram_available", memory.availMem);
+                }
+                StatFs storage = new StatFs(Environment.getDataDirectory().getAbsolutePath());
+                info.put("storage_total", storage.getTotalBytes());
+                info.put("storage_available", storage.getAvailableBytes());
+            } catch (Exception e) {
+                try { info.put("read_error", e.getClass().getSimpleName()); } catch (Exception ignored) { }
+            }
+            return info.toString();
+        }
+    }
+
+    /** Remote の設定は接続画面から分離し、必要なときだけ開く。 */
+    private void showRemoteSettings() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18);
+        content.setPadding(pad, dp(8), pad, 0);
+        TextView currentUrl = new TextView(this);
+        String savedUrl = prefs().getString(KEY_URL, "");
+        currentUrl.setText("現在の接続先\\n" + (savedUrl.isEmpty() ? "未設定" : savedUrl));
+        currentUrl.setTextSize(14);
+        currentUrl.setPadding(0, dp(8), 0, dp(12));
+        content.addView(currentUrl);
+        content.addView(keepOnSwitch());
+        Button changeUrl = new Button(this);
+        changeUrl.setText("接続先 URL を変更");
+        content.addView(changeUrl);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("AtelIer Remote の設定")
+                .setView(content)
+                .setPositiveButton("閉じる", null)
+                .create();
+        changeUrl.setOnClickListener(v -> {
+            dialog.dismiss();
+            showSetup(prefs().getString(KEY_URL, ""));
+        });
+        dialog.show();
     }
 
     /**

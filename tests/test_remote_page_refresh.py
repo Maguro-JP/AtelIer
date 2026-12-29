@@ -51,7 +51,39 @@ class RemotePageRefresh(unittest.TestCase):
     def dom(self, seconds: int) -> str:
         args = [CHROME, "--headless=new", "--no-sandbox", "--disable-gpu", f"--user-data-dir={self.tmp.name}/chrome",
                 f"--virtual-time-budget={seconds * 1000}", "--dump-dom", self.url]
-        return subprocess.run(args, capture_output=True, text=True, timeout=120).stdout
+        from atelier.app import phone_server
+        error_probe = """<script>
+window.__remoteJsErrors = [];
+function recordRemoteError(value) {
+  window.__remoteJsErrors.push(String(value));
+  document.documentElement.dataset.remoteJsErrors = window.__remoteJsErrors.join(" | ");
+}
+window.addEventListener("error", e => recordRemoteError(e.message || e.error || "script error"));
+window.addEventListener("unhandledrejection", e => recordRemoteError(e.reason));
+</script>"""
+        original_page = phone_server.PAGE
+        phone_server.PAGE = original_page.replace("<head>", "<head>" + error_probe, 1)
+        try:
+            result = subprocess.run(args + ["--enable-logging=stderr", "--log-level=0"], capture_output=True, text=True, timeout=120)
+        finally:
+            phone_server.PAGE = original_page
+        # / の応答自体が無い場合は JavaScript の問題ではなく Chrome→HTTP の接続段階で止まっている。
+        # 失敗時に Chrome の終了コード・標準エラーを残し、原因不明のまま hits=0 だけを出さない。
+        if not self.server.seen:
+            raise AssertionError(
+                "Chrome が Remote ページを取得できていません。"
+                f" returncode={result.returncode}; stderr={result.stderr[-5000:]}; "
+                f"stdout={result.stdout[-2000:]}"
+            )
+        # ページ取得後に JavaScript が停止している場合、例外を DOM に残して原因を明示する。
+        if self.hits["status"] == 0:
+            errors = re.findall(r'data-remote-js-errors="([^"]*)"', result.stdout)
+            raise AssertionError(
+                "Remote ページは取得できましたが /status が一度も呼ばれていません。"
+                f" js_errors={errors}; returncode={result.returncode}; "
+                f"stderr={result.stderr[-5000:]}; dom={result.stdout[-4000:]}"
+            )
+        return result.stdout + "\\n<!-- Chrome stderr: " + result.stderr[-5000:] + " -->"
 
     def test_busy_polls_every_second_and_shows_the_picture_once(self):
         self.server.put_status("描いています", "", True, [], now=str(self.pic), current="海", now_rev=1)
@@ -60,6 +92,13 @@ class RemotePageRefresh(unittest.TestCase):
         self.assertRegex(d, r'<img id="now"[^>]*src="/now\?k=tok&amp;rev=1')
         self.assertEqual(self.hits["now"], 1, self.hits)   # 絵が替わっていなければ読み直さない（前は取り直しのたびに読んだ）
         self.assertIn('id="updated">最終更新', d)
+        self.assertIn('id="settingsPanel"', d)
+        self.assertIn('id="nowViewer"', d)
+        self.assertIn('id="pcSystemInfo"', d)
+        self.assertIn('id="clientSystemInfo"', d)
+        self.assertIn('id="androidSettings"', d)
+        self.assertIn("history.pushState({atelierRemoteNowViewer:true}", d)
+        self.assertIn("nextWorkKey", d)
 
     def test_stuck_picture_is_given_up_and_the_newest_one_is_shown(self):
         """今の絵の 1 枚の応答が来ないままでも、しばらくで見切って一番新しい絵を読む（#640）。見切るまでは最後の絵を

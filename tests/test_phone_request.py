@@ -162,6 +162,17 @@ class PhoneServerTest(unittest.TestCase):
         self.assertEqual(server.queued(), [])   # 並べた頼みも取り消される
         self.assertEqual(post_empty(base + "stop?k=wrong")[0], 403)
 
+    def test_work_id_changes_between_tasks_not_between_canvas_frames(self):
+        self.server.put_status("描いています", "", True, [], current="海", now_rev=1)
+        first = json.loads(get(self.base + "status?k=secret-token")[1])["work_id"]
+        self.server.put_status("描いています", "", True, [], current="海", now_rev=2)
+        same_work = json.loads(get(self.base + "status?k=secret-token")[1])["work_id"]
+        self.assertEqual(first, same_work)  # 同じ作品のフレーム更新では ID を変えない
+        self.server.put_status("", "", False, [])
+        self.server.put_status("描いています", "", True, [], current="海", now_rev=1)
+        next_work = json.loads(get(self.base + "status?k=secret-token")[1])["work_id"]
+        self.assertNotEqual(first, next_work)  # 同じ依頼文を再実行しても別作品として扱う
+
     def test_now_image_and_current_ask_are_in_status(self):
         with TemporaryDirectory() as d:
             from PIL import Image

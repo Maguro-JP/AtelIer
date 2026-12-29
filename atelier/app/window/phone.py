@@ -386,6 +386,31 @@ class PhoneMixin:
     def _phone_extra(self) -> dict:
         """スマホに見せる窓の様子。描き方の一覧と今の描き方、頼んだ言葉の履歴、元に戻す・やり直すができるか、進みの割合"""
         out: dict = {"ways": self._phone_ways()}
+        # 接続先は PC。取得できた実測値だけを返し、取得不能な項目は省略する（推定値で埋めない）。
+        import os
+        import platform
+        info = {
+            "os": f"{platform.system()} {platform.release()}".strip() or None,
+            "architecture": platform.machine() or None,
+            "cpu": platform.processor() or None,
+            "cpu_count": os.cpu_count(),
+            "python": platform.python_version(),
+            "gpu": None,       # GPU はまだ実測していない。推定・固定値を表示しない
+            "storage": None,   # ストレージ容量はまだ取得していない
+        }
+        try:
+            import psutil
+            mem = psutil.virtual_memory()
+            info["memory"] = f"{mem.available / (1024 ** 3):.1f} / {mem.total / (1024 ** 3):.1f} GB 空き / 合計"
+            disk = psutil.disk_usage(os.path.abspath(os.sep))
+            info["storage"] = f"{disk.free / (1024 ** 3):.1f} / {disk.total / (1024 ** 3):.1f} GB 空き / 合計（システムドライブ）"
+        except ImportError:
+            info["memory_status"] = "psutil 未導入のため未取得"
+            info["storage_status"] = "psutil 未導入のため未取得"
+        except Exception as exc:  # noqa: BLE001 - optional telemetry must not break Remote
+            info["memory_status"] = f"取得失敗（{type(exc).__name__}）"
+            info["storage_status"] = f"取得失敗（{type(exc).__name__}）"
+        out["system_info"] = info
         pick = getattr(self, "way_pick", None)
         out["way"] = str(pick.currentData()) if pick is not None else ""
         # PC の書く欄の下のボタンと同じ並び（描くワードに登録した言葉、直近の言葉の順）

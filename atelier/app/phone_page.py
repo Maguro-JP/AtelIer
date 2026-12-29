@@ -32,9 +32,16 @@ body { margin:0; padding:16px; padding-top:max(16px, env(safe-area-inset-top)); 
 h1 { font-size:20px; margin:0; letter-spacing:.02em; }
 h1 b { color:var(--accent); font-weight:700; }
 .tools { display:flex; gap:6px; }
-#theme, #refresh { width:auto; margin:0; padding:8px 10px; font-size:13px; border:1px solid var(--line); border-radius:8px;
-         background:var(--card); color:var(--sub); }
-#refresh { color:var(--accent); border-color:var(--accent); font-weight:700; }
+#settingsOpen { width:auto; margin:0; padding:8px 14px; font-size:14px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--sub); }
+#settingsPanel { position:fixed; inset:0; z-index:20; display:flex; align-items:flex-start; justify-content:flex-end; padding:12px; background:rgba(0,0,0,.42); }
+#settingsPanel[hidden] { display:none; }
+.settingsSheet { width:min(280px,100%); padding:14px; border:1px solid var(--line); border-radius:14px; background:var(--card); box-shadow:0 12px 36px rgba(0,0,0,.25); }
+.settingsTitle { font-weight:700; margin:2px 4px 8px; }
+.systemInfo { margin:10px 2px; padding:10px; border:1px solid var(--line); border-radius:9px; color:var(--fg); font-size:12px; line-height:1.65; overflow-wrap:anywhere; }
+.systemInfo strong { display:block; margin-bottom:4px; }
+.systemInfo small { color:var(--sub); }
+.settingsSheet button { margin-top:6px; padding:11px; font-size:14px; background:var(--bg); color:var(--fg); border:1px solid var(--line); }
+#settingsClose { background:var(--accent); color:#fff; border-color:var(--accent); }
 #updated { font-size:12px; color:var(--sub); margin-top:4px; }
 /* 下に引いて更新（ホーム画面から開いたときだけ。ブラウザで開いたときはブラウザ自身の引いて読み直すに任せる） */
 #pull { position:fixed; left:0; right:0; top:0; z-index:5; text-align:center; font-size:13px; color:var(--sub);
@@ -59,6 +66,11 @@ button:disabled { opacity:.5; }
 #now { width:100%; margin-top:8px; border-radius:8px; display:block; }
 #now[hidden] { display:none; }   /* display:block が hidden に勝ち、描いていないときも壊れた絵の印が出ていた */
 #nowCap { font-size:12px; color:var(--sub); margin-top:4px; }
+#nowPreview { cursor:zoom-in; touch-action:pan-y; }
+#nowViewer { position:fixed; inset:0; z-index:30; display:flex; align-items:center; justify-content:center; overflow:hidden; background:rgba(0,0,0,.96); touch-action:none; }
+#nowViewer[hidden] { display:none; }
+#nowViewer img { max-width:100%; max-height:100%; object-fit:contain; transform-origin:center center; user-select:none; -webkit-user-drag:none; }
+#nowViewerClose { position:absolute; z-index:1; top:max(12px,env(safe-area-inset-top)); right:12px; width:auto; margin:0; padding:10px 14px; font-size:14px; background:#292929; color:#fff; }
 #grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; }
 #grid a { display:block; aspect-ratio:1; border-radius:8px; overflow:hidden; background:var(--line); }
 #grid img { width:100%; height:100%; object-fit:cover; display:block; }
@@ -98,7 +110,17 @@ button:disabled { opacity:.5; }
 </head>
 <body>
 <div id="pull" aria-hidden="true">下に引いて更新</div>
-<div class="head"><h1><b>A</b>tel<b>I</b>er-Remote</h1><div class="tools"><button id="refresh" type="button" title="PC の AtelIer から、今の進み具合と絵を取り直します（画面を下に引いても更新できます）">更新</button><button id="theme" type="button">テーマ: 自動</button></div></div>
+<div class="head"><h1><b>A</b>tel<b>I</b>er-Remote</h1><div class="tools"><button id="settingsOpen" type="button" aria-haspopup="dialog">設定</button></div></div>
+<div id="settingsPanel" role="dialog" aria-modal="true" aria-label="Remote 設定" hidden>
+  <div class="settingsSheet"><div class="settingsTitle">Remote 設定</div>
+    <button id="refresh" type="button" title="PC の AtelIer から、今の進み具合と絵を取り直します（画面を下に引いても更新できます）">更新</button>
+    <button id="theme" type="button">テーマ: 自動</button>
+    <button id="androidSettings" type="button" hidden>Androidアプリ設定</button>
+    <section class="systemInfo" aria-label="接続先PCのシステム情報"><strong>接続先PC（PC側で取得）</strong><div id="pcSystemInfo">情報を取得しています…</div></section>
+    <section class="systemInfo" aria-label="接続端末のシステム情報"><strong>接続端末（端末側で取得）</strong><div id="clientSystemInfo">情報を取得しています…</div><small>AndroidアプリではOS APIの値、iOS等のブラウザでは公開されるブラウザ情報のみ表示します。GPU情報は未取得です。</small></section>
+    <button id="settingsClose" type="button">閉じる</button>
+  </div>
+</div>
 <textarea id="ask" placeholder="描いてほしい絵を書きます（例: 海辺で麦わら帽子の女の子）"></textarea>
 <div id="wayRow" hidden><label for="way">描き方</label><select id="way" title="PC の AtelIer の描き方を選びます（PC の窓の描き方の欄も同じに替わります）"></select></div>
 <button id="go">描く</button>
@@ -110,7 +132,8 @@ button:disabled { opacity:.5; }
 <div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div><div id="bar" hidden><div id="barFill"></div></div><div id="eta"></div><div id="updated"></div>
 <div id="current" hidden>今の頼み: <span id="currentText"></span></div>
 <div id="queueBox" hidden><h3>待ちの頼み（終わると順に描きます）</h3><ol id="queue"></ol></div>
-<img id="now" alt="今描いている絵" hidden><div id="nowCap" hidden>今描いている絵（描きかけ）</div></div>
+<div id="nowPreview"><img id="now" alt="今描いている絵" hidden><div id="nowCap" hidden>今描いている絵（描きかけ・タップで全画面）</div></div></div>
+<div id="nowViewer" hidden role="dialog" aria-modal="true" aria-label="描画中キャンバス"><button id="nowViewerClose" type="button">閉じる</button><img id="nowViewerImage" alt="描画中キャンバス"></div>
 <div class="card" id="histCard" hidden><h2>前に頼んだ言葉（押すと書く欄に入ります）</h2><ul id="hist"></ul></div>
 <div class="card"><h2>出来た絵（押すと大きく見られます）</h2><div id="grid"></div><div id="empty">まだありません</div></div>
 <div id="viewer" hidden>
@@ -275,6 +298,9 @@ themeBtn.onclick = () => {
   themeApply();
 };
 themeApply();
+document.getElementById("settingsOpen").setAttribute("aria-expanded", "false");
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+if (systemTheme.addEventListener) systemTheme.addEventListener("change", () => { if (themeNow() === "auto") themeApply(); });
 // ---- 進み具合の取り直し ----
 // 描いている間は詰めて取り直し、描いていない間は前の 3 秒に戻す（スマホの通信と PC の負荷を増やさない）。
 // 前は 3 秒ごとに今の絵の読み込みを始め直し、読み終わる前に次を始めると前の読み込みが打ち切られた（遅い Wi-Fi で、
@@ -311,6 +337,7 @@ function loadNow(rev, force) {
       img.hidden = !busy;
       nowImg.replaceWith(img); nowImg = img;   // 読み終えた絵と入れ替える（読みかけの絵や壊れた絵の印を出さない）
       nowRev = want.split("#")[0];
+      if (!nowViewer.hidden) nowViewerImage.src = img.src;  // 同じ作品のコマ更新では倍率・位置を保持する
       document.getElementById("nowCap").hidden = !busy;
     }
     if (nowWant !== want) loadNow(nowWant.split("#")[0], nowWant.includes("#"));
@@ -384,6 +411,49 @@ function showControls(s) {
 }
 function show(s, force) {
     busy = !!s.busy;
+    const info = s.system_info || {};
+    const pcRows = [
+      ["OS", info.os || "取得できませんでした"],
+      ["CPU", info.cpu || "取得できませんでした"],
+      ["論理コア数", info.cpu_count == null ? "取得できませんでした" : info.cpu_count],
+      ["CPUアーキテクチャ", info.architecture || "取得できませんでした"],
+      ["RAM", info.memory || info.memory_status || "未取得"],
+      ["ストレージ", info.storage || info.storage_status || "未取得"],
+      ["GPU", info.gpu || "未取得（取得処理なし）"],
+      ["Python", info.python || "取得できませんでした"]
+    ];
+    document.getElementById("pcSystemInfo").textContent = pcRows.map(([k,v]) => k + ": " + v).join("\n");
+    const bytesText = (n) => {
+      const value = Number(n);
+      return Number.isFinite(value) && value >= 0 ? (value / (1024 ** 3)).toFixed(1) + " GB" : "取得できませんでした";
+    };
+    let clientRows = [];
+    try {
+      if (window.AtelIerRemoteDevice && window.AtelIerRemoteDevice.getInfo) {
+        const device = JSON.parse(window.AtelIerRemoteDevice.getInfo());
+        clientRows = [
+          ["メーカー / 機種", [device.manufacturer, device.model].filter(Boolean).join(" ") || "取得できませんでした"],
+          ["OS", device.android ? "Android " + device.android + " (API " + device.sdk + ")" : "取得できませんでした"],
+          ["CPUアーキテクチャ", device.abis || "取得できませんでした"],
+          ["論理コア数", device.logical_cpus == null ? "取得できませんでした" : device.logical_cpus],
+          ["RAM 空き / 合計", device.ram_available == null ? "取得できませんでした" : bytesText(device.ram_available) + " / " + bytesText(device.ram_total)],
+          ["内部ストレージ空き / 合計", device.storage_available == null ? "取得できませんでした" : bytesText(device.storage_available) + " / " + bytesText(device.storage_total)],
+          ["SoC/ハードウェア識別子", device.hardware || "取得できませんでした"],
+          ["GPU", "未取得（取得処理なし）"]
+        ];
+        if (device.read_error) clientRows.push(["取得時エラー", device.read_error]);
+      }
+    } catch (e) { clientRows = [["Android端末情報", "取得失敗（" + e.name + "）"]]; }
+    if (!clientRows.length) {
+      clientRows = [
+        ["プラットフォーム", navigator.platform || "ブラウザから取得できません"],
+        ["ブラウザ", navigator.userAgent || "取得できません"],
+        ["論理コア数", navigator.hardwareConcurrency || "ブラウザから取得できません"],
+        ["画面解像度", screen.width && screen.height ? screen.width + " × " + screen.height : "取得できません"],
+        ["RAM / GPU / ストレージ", "ブラウザから取得できません"]
+      ];
+    }
+    document.getElementById("clientSystemInfo").textContent = clientRows.map(([k,v]) => k + ": " + v).join("\n");
     showControls(s);
     document.getElementById("title").textContent = s.title || (busy ? "描いています" : "待っています");
     document.getElementById("text").textContent = s.text || "";
@@ -399,6 +469,11 @@ function show(s, force) {
     for (const t of queue) { const li = document.createElement("li"); li.textContent = t; qList.appendChild(li); }
     const nowCap = document.getElementById("nowCap");
     if (busy && s.now) {   // 描いている最中の絵そのもの（PC のキャンバスに今見えている絵）。替わったときだけ読み直す
+      const nextWorkKey = String(s.work_id || s.current || "");
+      if (nextWorkKey !== nowWorkKey) {
+        nowWorkKey = nextWorkKey;
+        if (!nowViewer.hidden) restoreNowView(nowWorkKey);  // 別作品に切り替わったときだけ倍率と位置を初期化
+      }
       nowImg.hidden = !nowFresh; nowCap.hidden = !nowFresh;   // 今の作品の絵が 1 枚も届いていない間は出さない
       loadNow(String(s.now_rev || ""), force);
     } else {
@@ -426,7 +501,70 @@ function show(s, force) {
       if (!viewer.hidden && cur) showCur(true);   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない。外れたら知らせる）
     }
 }
-// ---- 手で更新する。「更新」のボタンと、画面を下に引く操作 ----
+// ---- 描画中キャンバスの全画面表示・ピンチ拡大 ----
+const nowPreview = document.getElementById("nowPreview");
+const nowViewer = document.getElementById("nowViewer");
+const nowViewerImage = document.getElementById("nowViewerImage");
+let nowViewScale = 1, nowViewX = 0, nowViewY = 0, nowViewPointers = new Map(), nowPinchDistance = 0, nowViewRevision = "", nowViewerHistory = false, nowWorkKey = "";
+function applyNowView() { nowViewerImage.style.transform = "translate(" + nowViewX + "px," + nowViewY + "px) scale(" + nowViewScale + ")"; }
+function saveNowView() {
+  try { localStorage.setItem("atelier-remote-now-view", JSON.stringify({revision:nowViewRevision,scale:nowViewScale,x:nowViewX,y:nowViewY})); } catch (e) {}
+}
+function restoreNowView(revision) {
+  nowViewRevision = revision || "";
+  nowViewScale = 1; nowViewX = 0; nowViewY = 0;
+  try {
+    const saved = JSON.parse(localStorage.getItem("atelier-remote-now-view") || "null");
+    if (saved && saved.revision === nowViewRevision) { nowViewScale = Math.max(1,Math.min(5,Number(saved.scale)||1)); nowViewX = Number(saved.x)||0; nowViewY = Number(saved.y)||0; }
+  } catch (e) {}
+  applyNowView();
+}
+function openNowViewer() {
+  if (!nowImg.src || nowImg.hidden) return;
+  nowViewerImage.src = nowImg.currentSrc || nowImg.src;
+  restoreNowView(nowWorkKey);
+  nowViewer.hidden = false;
+  if (!nowViewerHistory) {
+    history.pushState({atelierRemoteNowViewer:true}, "", "#now-canvas");
+    nowViewerHistory = true;
+  }
+}
+function closeNowViewer(fromHistory) {
+  const hadHistory = nowViewerHistory;
+  nowViewerHistory = false;
+  nowViewer.hidden = true; nowViewPointers.clear(); nowPinchDistance = 0; saveNowView();
+  if (hadHistory && !fromHistory) history.back();
+}
+window.addEventListener("popstate", () => { if (!nowViewer.hidden) closeNowViewer(true); });
+nowPreview.addEventListener("click", openNowViewer);
+document.getElementById("nowViewerClose").onclick = closeNowViewer;
+nowViewer.addEventListener("click", (e) => { if (e.target === nowViewer) closeNowViewer(); });
+nowViewer.addEventListener("pointerdown", (e) => {
+  e.preventDefault(); nowViewer.setPointerCapture(e.pointerId);
+  nowViewPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if (nowViewPointers.size === 2) { const a=[...nowViewPointers.values()]; nowPinchDistance=Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y); }
+});
+nowViewer.addEventListener("pointermove", (e) => {
+  if (!nowViewPointers.has(e.pointerId)) return;
+  const prev=nowViewPointers.get(e.pointerId); nowViewPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if (nowViewPointers.size === 2 && nowPinchDistance > 0) {
+    const a=[...nowViewPointers.values()], d=Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y);
+    nowViewScale=Math.max(1,Math.min(5,nowViewScale*d/nowPinchDistance)); nowPinchDistance=d;
+  } else if (nowViewPointers.size === 1 && nowViewScale > 1) {
+    nowViewX += e.clientX-prev.x; nowViewY += e.clientY-prev.y;
+  }
+  applyNowView(); saveNowView();
+});
+function endNowViewPointer(e) {
+  const pinch=nowViewPointers.size===2; nowViewPointers.delete(e.pointerId);
+  if (pinch) nowPinchDistance=0;
+  if (!nowViewPointers.size) saveNowView();
+}
+nowViewer.addEventListener("pointerup",endNowViewPointer);
+nowViewer.addEventListener("pointercancel",endNowViewPointer);
+nowViewer.addEventListener("wheel",(e)=>{e.preventDefault();nowViewScale=Math.max(1,Math.min(5,nowViewScale*(e.deltaY<0?1.1:.9)));applyNowView();saveNowView();},{passive:false});
+document.addEventListener("keydown",(e)=>{if(e.key==="Escape"&&!nowViewer.hidden)closeNowViewer();});
+// ---- 設定メニュー内の手動更新 ----
 const refreshBtn = document.getElementById("refresh");
 async function refreshNow() {
   refreshBtn.disabled = true; refreshBtn.textContent = "更新中";
@@ -436,6 +574,15 @@ async function refreshNow() {
   msg.textContent = lastOk && Date.now() - lastOk < 2000 ? "更新しました（" + hhmmss(lastOk) + "）" : "PC の AtelIer に届きませんでした";
 }
 refreshBtn.onclick = refreshNow;
+const settingsPanel = document.getElementById("settingsPanel");
+document.getElementById("settingsOpen").onclick = () => { settingsPanel.hidden = false; };
+document.getElementById("settingsClose").onclick = () => { settingsPanel.hidden = true; };
+settingsPanel.addEventListener("click", (e) => { if (e.target === settingsPanel) settingsPanel.hidden = true; });
+const androidSettings = document.getElementById("androidSettings");
+if (window.AtelIerRemoteDevice && window.AtelIerRemoteDevice.openSettings) {
+  androidSettings.hidden = false;
+  androidSettings.onclick = () => window.AtelIerRemoteDevice.openSettings();
+}
 const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const pull = document.getElementById("pull");
 const PULL_PX = 70;

@@ -42,9 +42,30 @@ class KeepScreenOnTest(unittest.TestCase):
         create = body(self.src, "protected void onCreate(")
         self.assertRegex(create, r"applyKeepOn\(prefs\(\)\.getBoolean\(KEY_KEEP_ON, false\)\)")
 
-    def test_switch_is_on_both_screens(self):
-        for head in ("private void showSetup(", "private void showPage("):
-            self.assertIn("keepOnSwitch()", body(self.src, head), f"{head} に常時表示の切り替えが無い")
+    def test_switch_is_available_on_both_screens_through_settings(self):
+        setup = body(self.src, "private void showSetup(")
+        page = body(self.src, "private void showPage(")
+        settings = body(self.src, "private void showRemoteSettings(")
+        self.assertIn("showRemoteSettings()", setup)
+        self.assertNotIn("showRemoteSettings()", page)
+        self.assertNotIn("keepOnSwitch()", setup)
+        self.assertNotIn("keepOnSwitch()", page)
+        self.assertIn("keepOnSwitch()", settings)
+        self.assertIn("接続先 URL を変更", settings)
+        self.assertIn("現在の接続先", settings)
+        self.assertIn('prefs().getString(KEY_URL, "")', settings)
+        bridge = body(self.src, "private final class RemoteDeviceInfoBridge")
+        self.assertIn("public void openSettings()", bridge)
+        self.assertIn("showRemoteSettings()", bridge)
+
+    def test_android_device_info_uses_native_measured_apis(self):
+        self.assertIn('addJavascriptInterface(new RemoteDeviceInfoBridge(), "AtelIerRemoteDevice")', self.src)
+        bridge = body(self.src, "private final class RemoteDeviceInfoBridge")
+        for field in ("Build.MANUFACTURER", "Build.MODEL", "Build.VERSION.RELEASE",
+                      "Build.SUPPORTED_ABIS", "Runtime.getRuntime().availableProcessors()",
+                      "memory.totalMem", "memory.availMem", "storage.getTotalBytes()", "storage.getAvailableBytes()"):
+            self.assertIn(field, bridge)
+        self.assertNotIn("GPU", bridge)  # GPU は取得していない値を表示しない
 
     def test_no_wake_lock_permission(self):
         self.assertNotIn("WAKE_LOCK", MANIFEST.read_text(encoding="utf-8"))

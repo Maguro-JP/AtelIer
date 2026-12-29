@@ -134,6 +134,8 @@ class PhoneServer:
         self._now: str | None = None   # 描いている最中の絵（写しのファイル）の置き場所
         self._current = ""   # 今描いている頼みの言葉（PC から入れた頼みでもスマホで追えるように）
         self._now_rev = 0   # 今の絵を書き直した回数。スマホは替わったときだけ絵を読み直す（同じ絵を毎回取り直さない）
+        self._work_id = 0   # 同じ作品のフレーム更新と、新しい作品の開始を区別する
+        self._work_session = secrets.token_urlsafe(8)  # サーバー再起動後のズーム状態衝突を防ぐ
         self._lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -144,6 +146,8 @@ class PhoneServer:
         with self._lock:
             if extra is not None:
                 self._extra = dict(extra)
+            if busy and (not self._status.get("busy") or str(current or "") != self._current):
+                self._work_id += 1
             self._status = {"title": title, "text": text, "busy": bool(busy)}
             self._images = [str(p) for p in images]
             self._now = str(now) if now else None
@@ -248,7 +252,8 @@ class PhoneServer:
             out["control"] = self.on_command is not None
             out.update(self._status, images=list(range(len(names))), names=names,
                        ids=[picture_id(p) for p in self._images],
-                       queue=list(self._queue), current=self._current)
+                       queue=list(self._queue), current=self._current,
+                       work_id=f"{self._work_session}:{self._work_id}")
             now, rev = self._now, self._now_rev
         picture = _picture(now)
         out["now"] = picture is not None
