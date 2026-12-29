@@ -52,6 +52,8 @@ class KeepScreenOnTest(unittest.TestCase):
         self.assertNotIn("keepOnSwitch()", page)
         self.assertIn("keepOnSwitch()", settings)
         self.assertIn("接続先 URL を変更", settings)
+        self.assertIn("現在の接続先", settings)
+        self.assertIn('prefs().getString(KEY_URL, "")', settings)
         bridge = body(self.src, "private final class RemoteDeviceInfoBridge")
         self.assertIn("public void openSettings()", bridge)
         self.assertIn("showRemoteSettings()", bridge)
