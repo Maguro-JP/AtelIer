@@ -728,12 +728,18 @@ class Words:
 
     def ready(self) -> bool:
         try:
-            if not self.path.is_file():   # 「使わない」を選ぶと空の名前になる
-                return False
-            with open(self.path, "rb") as f:   # 中身が GGUF でない（空の、取り損ねた）ファイルを「使える」と言わない
-                return f.read(4) == b"GGUF"
+            return self.path.is_file()   # 「使わない」を選ぶと空の名前になる
         except OSError:
             # 言葉の模型は任意。読めなければ既存の辞書へ回し、描画は取りやめない。
+            return False
+
+    def readable(self) -> bool:
+        """ファイルの頭が GGUF の印か。空のファイルや取り損ねたファイルを、起動のときの確かめ（check）で「使える」と
+        言わないために見る。前は、ファイルがあるだけで使えると出し、描くときに読めずに辞書の訳へ回っていた"""
+        try:
+            with open(self.path, "rb") as f:
+                return f.read(4) == b"GGUF"
+        except OSError:
             return False
 
     def ask(self, system: str, text: str, max_tokens: int = 64, one_line: bool = True) -> str:
@@ -1040,7 +1046,8 @@ def check(painter=None, words=None) -> dict:
     words = words or Words()
     out["image"] = painter.ready()
     try:
-        out["words"] = ("llama_cpp" in sys.modules or importlib.util.find_spec("llama_cpp") is not None) and words.ready()
+        out["words"] = (("llama_cpp" in sys.modules or importlib.util.find_spec("llama_cpp") is not None) and words.ready()
+                        and getattr(words, "readable", lambda: True)())
     except (ImportError, ValueError):
         out["words"] = False
     if not out["image"]:

@@ -43,11 +43,16 @@ class ModelFailuresToldTest(unittest.TestCase):
         self.assertIn("ラフから描く部品", fetcher.qc_failed[0])
 
     def test_a_file_that_is_not_gguf_is_not_a_word_model(self):
-        from atelier.ai.engine import Words
+        import sys
+        from atelier.ai import engine
         p = self.root / "a.gguf"
+        painter = SimpleNamespace(ready=lambda: True, model="試験")
+        parts = {n: sys.modules.get(n) or SimpleNamespace() for n in ("torch", "diffusers", "llama_cpp")}
         for data, ok in ((b"", False), (b"<html>", False), (b"GGUF\x03", True)):
             p.write_bytes(data)
-            self.assertEqual(Words(p).ready(), ok)
+            self.assertEqual(engine.Words(p).readable(), ok)
+            with mock.patch.dict(sys.modules, parts):   # 部品は入っている物として、言葉の模型のファイルだけを見る
+                self.assertEqual(engine.check(painter, engine.Words(p))["words"], ok, data)
 
     def test_stopped_pictures_do_not_replace_each_other(self):
         from atelier.ai import engine
@@ -70,11 +75,10 @@ class ModelFailuresToldTest(unittest.TestCase):
 
     def test_a_stage_that_fails_tells_why(self):
         from atelier.ai import two_stage
-        said = []
         with self.assertRaises(RuntimeError) as e:
-            two_stage._stage("構図", ["compose", "a", "数でない", "m", "8", "8"], said.append)
+            two_stage._stage("構図", ["compose", "a", "数でない", "m", "8", "8", str(self.root / "c.png")])
+        self.assertIn("構図の段が止まりました", str(e.exception))
         self.assertIn("ValueError", str(e.exception))
-        self.assertTrue(said)
 
     def test_the_time_lapse_never_goes_back_to_white_paper(self):
         from atelier.paint import timelapse

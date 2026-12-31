@@ -516,19 +516,27 @@ def run_stages(sentence: str, tags: str, seed: int, compose_model: str, render_m
     return keep / f"3-{variant['name']}-s{seed}.png"
 
 
-def _stage(name: str, args: list, say):
-    """段を別の処理で動かす。出力は say へ流し、落ちたときは最後の行を理由として渡す（前は終了コードだけが残った）"""
+WHY = "ATELIER_STAGE_WHY"   # 段の処理が、落ちた理由を書くファイルの道（親が渡す）
+
+
+def _stage(name: str, args: list):
+    """段を別の処理で動かす。出力は今までどおりそのまま流し、落ちたときは、段が書き残した理由を例外に入れる
+    （前は終了コードだけが残り、窓から動かしたときは、なぜ落ちたかがどこにも残らなかった）"""
+    import os
     import subprocess
     import sys
-    from collections import deque
-    last = deque(maxlen=12)
-    with subprocess.Popen([sys.executable, "-u", "-m", "atelier.ai.two_stage", *args], stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as p:
-        for line in p.stdout:
-            last.append(line.rstrip())
-            say(line.rstrip())
-    if p.returncode:
-        raise RuntimeError(f"{name}の段が止まりました（終了コード {p.returncode}）: " + "\n".join(last))
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        why = Path(d) / "why.txt"
+        try:
+            subprocess.run([sys.executable, "-u", "-m", "atelier.ai.two_stage", *args], check=True,
+                           env={**os.environ, WHY: str(why)})
+        except subprocess.CalledProcessError as e:
+            try:
+                reason = why.read_text(encoding="utf-8").strip()
+            except OSError:
+                reason = "理由は残っていません（処理ごと落ちました）"
+            raise RuntimeError(f"{name}の段が止まりました（終了コード {e.returncode}）: {reason}") from e
 
 
 def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: str, size=(832, 1216), say=print, keep=None,
@@ -547,7 +555,7 @@ def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: 
             shutil.copy(composition, comp)
     elif stage in ("all", "compose"):
         t = time.time()
-        _stage("構図", ["compose", sentence, str(seed), compose_model, str(w), str(h), str(comp), tags], say)
+        _stage("構図", ["compose", sentence, str(seed), compose_model, str(w), str(h), str(comp), tags])
         say(f"構図: {time.time() - t:.0f} 秒")
     if stage == "compose":
         return None
@@ -555,16 +563,32 @@ def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: 
         raise FileNotFoundError(f"構図の絵がありません: {comp}")
     t = time.time()
     _stage("形と仕上げ", ["finish", tags, str(seed), render_model, str(w), str(h), str(comp), str(keep),
-                         json.dumps(variants or VARIANTS), negative], say)
+                         json.dumps(variants or VARIANTS), negative])
     say(f"形と仕上げ: {time.time() - t:.0f} 秒")
     return sorted(keep.glob(f"3-*-s{seed}.png"))
 
 
-if __name__ == "__main__":
-    import sys
-    cmd, text, seed, model, w, h = sys.argv[1:7]
+def _main(argv: list):
+    cmd, text, seed, model, w, h = argv[1:7]
     if cmd == "compose":
-        compose(text, int(seed), model, (int(w), int(h)), sys.argv[7], sys.argv[8] if len(sys.argv) > 8 else "")
+        compose(text, int(seed), model, (int(w), int(h)), argv[7], argv[8] if len(argv) > 8 else "")
     else:
-        finish(text, int(seed), model, (int(w), int(h)), sys.argv[7], Path(sys.argv[8]), json.loads(sys.argv[9]),
-               sys.argv[10] if len(sys.argv) > 10 else "")
+        finish(text, int(seed), model, (int(w), int(h)), argv[7], Path(argv[8]), json.loads(argv[9]),
+               argv[10] if len(argv) > 10 else "")
+
+
+if __name__ == "__main__":
+    import os
+    import sys
+    try:
+        _main(sys.argv)
+    except Exception as e:
+        if os.environ.get(WHY):   # 親（draw）に、落ちた理由を渡す
+            import traceback
+            where = traceback.extract_tb(e.__traceback__)[-1]
+            try:
+                Path(os.environ[WHY]).write_text(f"{type(e).__name__}: {e}（{Path(where.filename).name} の {where.lineno} 行）",
+                                                 encoding="utf-8")
+            except OSError:
+                pass
+        raise
