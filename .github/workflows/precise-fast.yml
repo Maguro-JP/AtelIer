@@ -40,8 +40,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "u0.2-20", strength: "0.2", scale: "1.5", steps: "20", ways: tries}
-          - {name: "u0.3-15", strength: "0.3", scale: "1.5", steps: "15", ways: tries}
+          - {name: "a", source: "01", strength: "0.6", scale: "1.0", sharp: "0", steps: "36", ways: tries}
+          - {name: "b", source: "02", strength: "0.6", scale: "1.0", sharp: "0", steps: "36", ways: tries}
+          - {name: "c", source: "01", strength: "0.6", scale: "1.5", sharp: "1", steps: "36", ways: tries}
+          - {name: "d", source: "02", strength: "0.6", scale: "1.5", sharp: "1", steps: "36", ways: tries}
+          - {name: "e", source: "01", strength: "0.45", scale: "1.0", sharp: "0", steps: "36", ways: tries}
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
@@ -71,6 +74,8 @@ jobs:
           BENCH_PROMPT: ${{ inputs.prompt || '1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer' }}
           TRY_STRENGTH: ${{ matrix.strength }}
           TRY_STEPS: ${{ matrix.steps }}
+          TRY_SOURCE: ${{ matrix.source }}
+          TRY_SHARP: ${{ matrix.sharp }}
           TRY_SCALE: ${{ matrix.scale }}
           BENCH_SEED: ${{ inputs.seed || '7' }}
           BENCH_WAYS: ${{ matrix.ways }}

@@ -149,6 +149,24 @@ class PaleGround(unittest.TestCase):
         got = hands.count_fingers(a, lm, self.PALM)
         self.assertEqual(5, got["count"], got)
 
+    def before_a_skin_wall(self, fingers):
+        """一番外の指の後ろの壁だけが肌とほぼ同じ色で、その指の外側の輪郭線が薄い手"""
+        a, lm = self.fan(fingers)
+        a[(a == self.WALL).all(axis=2)] = (150.0, 100.0, 90.0)
+        a[:260, :118] = (250.0, 228.0, 205.0)
+        a[100:262, 114:120] = (243.0, 212.0, 192.0)
+        return a, lm
+
+    def test_a_faint_outline_before_a_skin_coloured_wall_ends_the_outer_finger(self):
+        a, lm = self.before_a_skin_wall(4)
+        got = hands.count_fingers(a, lm, self.PALM)
+        self.assertEqual(4, got["count"], got)
+
+    def test_a_missing_finger_before_a_skin_coloured_wall_is_still_missing(self):
+        a, lm = self.before_a_skin_wall(3)
+        got = hands.count_fingers(a, lm, self.PALM)
+        self.assertNotEqual(4, got["count"], got)
+
 
 if __name__ == "__main__":
     unittest.main()

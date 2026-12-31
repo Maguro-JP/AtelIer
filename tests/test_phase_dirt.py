@@ -182,6 +182,25 @@ class DirtMeasureTest(unittest.TestCase):
         self.assertEqual(pd.spots_added(before, cleaned), 0)
         self.assertEqual(cleaned.crop((0, 0, 256, 210)).tobytes(), moved.crop((0, 0, 256, 210)).tobytes())   # 線は 1 画素も戻さない
 
+    def test_a_line_that_got_crisper_is_not_spots_but_added_dots_are(self):
+        """窓枠の線がくっきりして、所々だけ暗さの境目（80）を越えても斑点ではない。同じ絵に足した点は斑点（B-885）"""
+        from PIL import Image, ImageDraw
+
+        def frame(dark, dots=0):
+            img = Image.new("RGB", (256, 256), (170, 150, 140))
+            d = ImageDraw.Draw(img)
+            for x in range(20, 240, 40):
+                for y in range(10, 200, 10):
+                    c = dark if y % 20 == 0 else 92
+                    d.rectangle((x, y, x + 2, y + 9), fill=(c, c, c))
+            for k in range(dots):
+                d.rectangle((20 + 16 * k, 224, 22 + 16 * k, 226), fill=(30, 25, 25))
+            return img
+        before, crisp, dotted = frame(92), frame(70), frame(70, dots=12)
+        self.assertGreater(pd.spots_added(before, crisp), 8)   # 暗さだけで切ると、汚れの無い絵を捨てる
+        self.assertEqual(pd.loose_spots_added(before, crisp), 0)
+        self.assertEqual(pd.loose_spots_added(before, dotted), 12)
+
     def test_small_pictures_are_not_compared(self):
         """短い辺が SIDE_LEAST 未満の絵は比べない（線 1 本が数画素の絵では物差しが絵の中身で揺れる）"""
         small = line_figure((64, 96))

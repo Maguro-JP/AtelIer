@@ -229,6 +229,9 @@ def _sample(a, xy):
             + a[y0 + 1, x0] * (1 - fx) * fy + a[y0 + 1, x0 + 1] * fx * fy)
 
 
+FAINT = 0.03   # 肌と似た色の壁の前の輪郭線とみる、両側より暗い割合（本物の模型の手で 0.03〜0.09。壁と肌のむらは 0.01 まで）
+
+
 def _hue_step(col, palm_col, least):
     """1 本の筋が、手のひらと同じ赤みの側と、赤みの無い側に分かれるなら、その境の位置。分かれなければ None。
     指の影や光では、赤みは筋の中でなだらかに変わる。両側の赤みの差が手のひらの半分を超える境だけで切る"""
@@ -271,6 +274,16 @@ def _strips(a, lm, t, palm_col, tol, ext=1.0, depth=0.07):
         if lum[i] <= lum[i - 1] and lum[i] <= lum[i + 1]:
             if min(lum[max(0, i - w):i].max(), lum[i + 1:i + 1 + w].max()) - lum[i] > depth * lp:
                 cut[i] = True
+    # 肌と似た色の壁の前では、一番外の指の輪郭線が薄く、上の谷に数えられない。筋が線の端まで続いて指が 1 本消え、
+    # きれいに描けた手を「数えられない」と落とした。外側に縁が 1 つも無いときだけ、その側で一番深い薄い谷を縁とする
+    # （足す縁は片側に 1 つなので、指の数は増えない）
+    for lo, hi in ((0, int(L[1])), (int(np.ceil(L[-2])) + 1, n)):
+        if cut[lo:hi].any():
+            continue
+        dips = [(min(lum[max(0, i - w):i].max(), lum[i + 1:i + 1 + w].max()) - lum[i], i) for i in range(max(1, lo), min(n - 1, hi))
+                if lum[i] <= lum[i - 1] and lum[i] <= lum[i + 1]]
+        if dips and max(dips)[0] > FAINT * lp:
+            cut[max(dips)[1]] = True
     out, i = [], 0
     while i < n:
         if cut[i]:
