@@ -5703,7 +5703,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if turn == 0 and first is not None:
                 out = first
             else:
-                out = painter.redraw(words, seed + 100 * turn, image, where, strength=strength if turn == 0 else JOIN_STRENGTH, clean=clean, on_step=on_step)
+                # 模型に渡すのは、直す囲みそのもの。つなぎしろを取って広げると、同じ種でも別の手が描かれ、指の欠けた手になった。つなぐのは描けたあとの縁だけ
+                out = painter.redraw(words, seed + 100 * turn, image, mask if turn == 0 and not aim else where,
+                                     strength=strength if turn == 0 else JOIN_STRENGTH, clean=clean, on_step=on_step)
             stop()
             if out is None:
                 return image
@@ -6105,7 +6107,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say(f"アタリ: 元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{len(FIXES)} 回目、強さ {strength}）")
                 tell(words)
                 seed = st["seed"] + 733 * tried
-                drawn = painter.redraw(words, seed, raw, edge_joins.ring(_mask(raw.size, spots)), strength=strength, clean=True,
+                drawn = painter.redraw(words, seed, raw, _mask(raw.size, spots), strength=strength, clean=True,
                                        on_step=tell_steps(f"元の絵の{name} {len(spots)} か所の {turn}/{len(FIXES)} 回目、強さ {strength}"))
                 stop()
                 note_part_try(raw.size, spots, strength)

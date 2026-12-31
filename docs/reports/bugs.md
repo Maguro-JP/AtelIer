@@ -4565,7 +4565,9 @@
 - 直し: 選べないときは、囲みの中を直して外の線とつなぎ、形を選びきれなかったことを知らせる（`mend_target.choose` の "ring"）。土台の手や顔の直しも、外の線と食い違いが残っただけでは捨てない。縁を覚えて、線画からの検品でつなぐ
 - 同じ所の直し: 面の一部を囲んだ直しでも、描けた絵を物の形に切り抜き、自分で作った段を「つながらない」と数えて、1 案に 18 枚描いたあと捨てていた。面では切り抜かず、1 枚で採る。描き替わった壁や、袖口に描かれた黒い切れ端まで手の形に入れていたので、地の色と、対象のどの色からも遠い色は入れない（壁の巻き込みは 47% から 2% 未満）
 - 実物の絵での直し: 土台の手・足・顔の直しは、物の形に切り抜かない。模型は袖口も手とそろえて描くので、手だけを切り抜くと袖口に欠片が残った。背景の絵の清書は、線画を一部だけ直したとき、直した所だけをなぞる。線を 1 か所つないだだけで全部を引き直し、触っていない細い線が消えた（no-worse の hall）
-- 試験: tests/test_mend_target.py の test_a_flat_picture_is_still_mended、test_the_repainted_ground_and_a_scrap_are_not_the_thing、tests/test_layout_while_drawing.py の test_redpen_fix
+- 模型に渡す囲みは、直す囲みそのものにする。つなぎしろを取って 18 画素広げて渡すと、同じ種でも別の手が描かれ、実物の絵の手に欠片と細い指が残った。つなぐ処理は、描けたあとの縁にだけ掛ける（0.2.31 の手をこの処理に通しても、囲みの中で変わる画素は 1〜3%、つながらない所は 0 か所）
+- 残り: 線画の工程で顔を直すと、模型の絵の画素がそのまま線画に入り、線が点線になる（前の版からある）
+- 試験: tests/test_mend_target.py の test_a_flat_picture_is_still_mended、test_the_repainted_ground_and_a_scrap_are_not_the_thing、tests/test_pro_parts_in_stage.py の test_the_model_is_given_the_hand_region_itself、tests/test_layout_while_drawing.py の test_redpen_fix
 
 ## B-881 手の直しで、頼んでいない白い手袋をはめた手に変わる
 - 重さ: 重い / 状態: 修正済み（0.2.31） / 担当: 開発の本体 / 起きた版: 0.2.31 の試し描き（採る決まりは 0.2.30 までも同じ）
