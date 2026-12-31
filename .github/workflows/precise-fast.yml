@@ -40,9 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "p0.3", strength: "0.3", scale: "1.5", ways: tries}
-          - {name: "p0.4", strength: "0.4", scale: "1.5", ways: tries}
-          - {name: "p0.5", strength: "0.5", scale: "1.5", ways: tries}
+          - {name: "w0.3-15", strength: "0.3", scale: "1.5", steps: "15", ways: tries}
+          - {name: "w0.3-40", strength: "0.3", scale: "1.5", steps: "40", ways: tries}
+          - {name: "w0.4-30", strength: "0.4", scale: "1.5", steps: "30", ways: tries}
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
@@ -71,6 +71,7 @@ jobs:
           BENCH_MODEL: cagliostrolab/animagine-xl-4.0
           BENCH_PROMPT: ${{ inputs.prompt || '1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer' }}
           TRY_STRENGTH: ${{ matrix.strength }}
+          TRY_STEPS: ${{ matrix.steps }}
           TRY_SCALE: ${{ matrix.scale }}
           BENCH_SEED: ${{ inputs.seed || '7' }}
           BENCH_WAYS: ${{ matrix.ways }}
