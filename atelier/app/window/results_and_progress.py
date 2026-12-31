@@ -1876,7 +1876,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
     def _put_fix(self, path: str, name: str) -> bool:
         """囲んだ所の直しは、直した所だけのレイヤーにして置く。絵全体の写しを重ねると、
-        囲みの外まで同じ絵のレイヤーが積み重なり、邪魔で見分けにくかった"""
+        囲みの外まで同じ絵のレイヤーが積み重なり、邪魔で見分けにくかった。
+        Studio.fix は、変えた所（対象と、つないだ外の線の続き）だけを不透明にして返す。囲みで切り抜くと、つないだ外の続きが消え、
+        囲みの縁で線が切れて見えたので、返った透明度のまま置く"""
         import os
         import tempfile
         from PySide6.QtGui import QImage, QPainter
@@ -1889,8 +1891,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         img = QImage(path)
         if not masks or img.isNull():
             return self.put_result(path, name)
-        had_alpha = img.hasAlphaChannel()
-        img = img.convertToFormat(QImage.Format_ARGB32_Premultiplied if had_alpha else QImage.Format_ARGB32)
+        if img.hasAlphaChannel():
+            return self.put_result(path, name)
+        img = img.convertToFormat(QImage.Format_ARGB32)
         alpha = QImage(img.size(), QImage.Format_Grayscale8)
         alpha.fill(0)
         q = QPainter(alpha)
@@ -1898,18 +1901,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         for m in masks:   # 見えている印ごとの直す所を重ねる（白が直す所。隠した印は空なので出ない）
             q.drawImage(0, 0, m.scaled(img.size()))
         q.end()
-        if had_alpha:
-            # Studio.fix は直した所だけを不透明にして返すが、継ぎ目をなじませる縁が囲みの外へ数画素はみ出し、
-            # 囲みの外が変わった（窓で直して 2,114 画素）。返った透明度を囲みの中だけに絞り、囲みの外は 1 画素も変えない
-            cut = QImage(img.size(), QImage.Format_ARGB32)
-            cut.fill(0xFFFFFFFF)
-            cut.setAlphaChannel(alpha)
-            q = QPainter(img)
-            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-            q.drawImage(0, 0, cut)
-            q.end()
-        else:
-            img.setAlphaChannel(alpha)
+        img.setAlphaChannel(alpha)
         fd, tmp = tempfile.mkstemp(suffix=".png")
         os.close(fd)
         try:

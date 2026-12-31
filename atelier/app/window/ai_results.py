@@ -353,7 +353,8 @@ class AiResultsMixin:
     def phase_pen_done(self) -> bool:
         """赤ペンの「確定」で呼ぶ。止めた工程を待っていれば、囲んだ所を白黒の絵にして、その中だけを直して続ける"""
         ask = getattr(self, "_phase_pen", None)
-        masks = self.canvas.redpen.masks() if ask else []
+        areas = self.canvas.redpen.areas() if ask else []
+        masks = [m for m, _ring in areas]
         if not ask or not masks:
             return False
         from atelier.files import pause_keep as pausekeep
@@ -366,6 +367,8 @@ class AiResultsMixin:
         q.end()
         path = pausekeep.root() / f"{ask['key']}-pen.png"
         path.parent.mkdir(parents=True, exist_ok=True)
+        if not any(ring for _m, ring in areas):
+            whole.setText("target", "1")   # 対象の形を選び終えている（工程の側で選び直さない）
         whole.save(str(path))
         self._phase_pen = None
         from atelier.ai.phases import REDPEN

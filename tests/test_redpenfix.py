@@ -93,6 +93,25 @@ class RedPenFixTest(unittest.TestCase):
         self.assertEqual(len(redraws), 1)                    # 1 回で終える
         self.assertFalse([t for t in said if "描けませんでした" in t])
 
+    def test_the_joined_line_outside_the_circle_is_kept(self):
+        """直した所は、つないだ外の線の続きまで含めて 1 つのレイヤーに置く。前は囲みで切り抜いたので、縁で線が切れて見えた"""
+        from atelier.app.main_window import qimage_to_pil
+        from PIL import Image, ImageDraw
+        c = self.w.canvas
+        before = qimage_to_pil(c.flatten()).convert("RGB")
+        self.mark()
+        ring = self.w.fix_regions("")[0][0].resize(before.size).convert("L")
+        x0, y0, x1, y1 = ring.getbbox()
+        fixed = Image.new("RGBA", before.size, (0, 0, 0, 0))
+        ImageDraw.Draw(fixed).line((x0 - 12, (y0 + y1) // 2, x1 + 12, (y0 + y1) // 2), fill=(200, 0, 0, 255), width=3)
+        path = self.d / "fixed.png"
+        fixed.save(path)
+        n = len(c.layers)
+        self.assertTrue(self.w._put_fix(str(path), "赤ペンの直し"))
+        after = qimage_to_pil(c.flatten()).convert("RGB")
+        self.assertEqual(after.getpixel((x0 - 8, (y0 + y1) // 2)), (200, 0, 0))
+        self.assertEqual(len(c.layers), n + 1)
+
     def test_flaws_stop_when_no_progress(self):
         """崩れが残れば直し直すが、崩れが減らなければ（進みが止まれば）止めて、見える形で置く"""
         import atelier.ai.engine as eng

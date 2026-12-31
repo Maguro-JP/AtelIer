@@ -154,6 +154,37 @@ def _run(image, point, box, d, keep):
     return [(b > 0).numpy() for b in big], scores
 
 
+def candidates(image, prompts, d: str | None = None):
+    """印の並び prompts（1 つは (x, y, 種類) の並び。種類は 1 が押した点、2 と 3 が四角の左上と右下）ごとの、SAM 2 の候補。
+    返すのは (候補の濃さの配列 [印の数, 3, 256, 256]、0 より上が物の中, 自信 [印の数, 3])。
+    絵を読むのは 1 回だけなので、囲みの中の何十か所を押しても、1 回押すのとほとんど同じ時間で済む"""
+    import numpy as np
+    from PIL import Image
+    w, h = image.size
+    a = np.asarray(image.convert("RGB").resize((SIDE, SIDE), Image.BILINEAR), np.float32) / 255.0
+    a = ((a - np.array(MEAN, np.float32)) / np.array(STD, np.float32)).transpose(2, 0, 1)[None]
+    most = max(len(p) for p in prompts)
+    pts, kinds = np.zeros((1, len(prompts), most, 2), np.float32), np.full((1, len(prompts), most), -1, np.int64)
+    for i, p in enumerate(prompts):
+        for j, (x, y, kind) in enumerate(p):
+            pts[0, i, j], kinds[0, i, j] = (x * SIDE / w, y * SIDE / h), kind
+    return _predict(a.astype(np.float32), pts, kinds, d or model_dir())
+
+
+def _predict(pixels, pts, kinds, d):
+    """SAM 2 を 1 回動かす。使い終えたら降ろす"""
+    import torch
+    with _LOCK:
+        try:
+            m = _MODEL or _load(d)
+            with torch.no_grad():
+                out = m(pixel_values=torch.from_numpy(pixels), input_points=torch.from_numpy(pts), input_labels=torch.from_numpy(kinds),
+                        multimask_output=True)
+        finally:
+            _unload()
+    return out.pred_masks[0].float().numpy(), out.iou_scores[0].float().numpy()
+
+
 def parts_mask(image, point=None, box=None):
     """部位分けで選ぶ。押した所（四角なら四角の中で一番多い部位）と同じ部位の、押した所につながった続きを返す。
     部位分けが使えなければ (None, "")"""

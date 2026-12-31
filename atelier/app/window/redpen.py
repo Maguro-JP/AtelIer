@@ -66,6 +66,36 @@ class RedpenMixin:
         if picked.how != "sam" and n:
             self.say(msg)
 
+    def pick_target(self, n: int, note: str = ""):
+        """n 番の囲みから、直す対象の形を裏で選び、囲みの代わりにその輪郭を見せる。言葉（手、線など）が入ったら選び直す。
+        選び終える前に直しを始めたときは、直す側（Studio.fix）が同じ選び方をする"""
+        pen = self.canvas.redpen
+        if not pen.is_ring(n) or not self.canvas.layers:
+            return
+        pts, size = pen.marks[n - 1], pen.size
+        ring, image = gray_to_pil(pen.masks()[n - 1]).copy(), qimage_to_pil(self.canvas.flatten())
+        if not ring.getbbox():
+            return
+        turn = self._target_turn = getattr(self, "_target_turn", 0) + 1
+        self._target_turns = {**getattr(self, "_target_turns", {}), id(pts): turn}
+
+        def work():
+            from atelier.ai import auto_select, mend_target
+            got = mend_target.choose(image, ring, note)
+            return got, None if got is None or got.how == "add" else auto_select.to_path(mend_target.array(got.mask))
+
+        def done(v):
+            if self._target_turns.get(id(pts)) != turn or not any(pts is m for m in pen.marks) or pen.size != size:
+                return     # あとから選び直したか、印が消えたか、別の絵になった
+            if isinstance(v, BaseException) or v[0] is None:
+                pen.set_target(pts, None)
+                self.statusBar().showMessage(f"赤ペン {n}: 囲みの中から直す物を選べませんでした。直す物に合わせて囲み直してください", 8000)
+                return
+            # 面の一部を選んだときは、囲みのまま渡す（形だけを渡すと、直す側が物の輪郭とみて切り抜き、縁に段を作る）
+            pen.set_target(pts, None if v[0].plain else v[1])
+            self.statusBar().showMessage(f"赤ペン {n}: {v[0].told}", 8000)
+        self.in_background(work, done, "直す物を選んでいます")
+
     def fix_marked(self):
         """赤ペンで囲んだ所を直す。AI の欄を「直す」にして「描く」と同じ send() を呼ぶ"""
         self.mode.setCurrentIndex(2)
@@ -232,12 +262,17 @@ class RedpenMixin:
         self.note_box.adjustSize()
         self.note_box.show()
         self.note_edit.setFocus()
+        if pen.target_of(n) is None:
+            self.pick_target(n, pen.texts[n - 1])
         self.feature_tour("redpen_note")
 
     def _note_done(self):
         pen = self.canvas.redpen
         if 1 <= self.note_n <= len(pen.texts):
+            changed = pen.texts[self.note_n - 1] != self.note_edit.text().strip()
             pen.set_text(self.note_n, self.note_edit.text())
+            if changed:
+                self.pick_target(self.note_n, pen.texts[self.note_n - 1])   # 「手」「線」などの言葉で選び直す
             if hasattr(self, "layer_panel"):   # 指示はレイヤーの欄の「赤ペン n」の行にも出す
                 self._refresh_layers()
         self.note_box.hide()
@@ -298,9 +333,14 @@ class RedpenMixin:
     def fix_regions(self, text: str):
         """直す所と指示の並び。赤ペンの印は絵の上に書いた指示か番号ごとの指示、四角の選択は文全体を指示にする"""
         from atelier.paint.redpen import merge
-        marks = self.canvas.redpen.masks()
+        marks = self.canvas.redpen.areas()
         shown = self.canvas.redpen.shown()   # 欄で隠した印は直さない
-        regions = [(gray_to_pil(m), n) for i, (m, n) in enumerate(zip(marks, merge(self.canvas.redpen.texts, text)), 1) if i in shown]
+        regions = []
+        for i, ((m, ring), note) in enumerate(zip(marks, merge(self.canvas.redpen.texts, text)), 1):
+            if i in shown:
+                area = gray_to_pil(m)
+                area.ring = ring   # まだ対象を選んでいない囲み。Studio.fix が、描く前に対象の形を選ぶ
+                regions.append((area, note))
         # 印 1 つだけを直すとき（印の右クリックの修正依頼・言葉の指示）は、その印の囲みの中だけを直し、選択は足さない。
         # 選択は赤ペンに持ち替えても残るので、足すと選択の所まで描き直していた（_region_mask と fix_menu._masks と同じ扱い）
         sel = None if getattr(self, "_fix_only", 0) else self.canvas.selection_mask()

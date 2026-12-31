@@ -1,7 +1,9 @@
 """赤ペン先生。絵の上に赤ペンで直してほしい所を囲み、番号ごとに直し方を書くと、AI がその所だけを描き直す。
 
 赤ペンの印は絵とは別に持ち、保存する絵にも AI に渡す絵にも入れない（印ごと描き直されないように）。
-1 本の線が 1 か所で、描いた順に番号が付く。囲んだ線は中まで直す所にする（丸で囲めば中身ごと直す）。
+1 本の線が 1 か所で、描いた順に番号が付く。囲みは「どれを直すか」の目印で、直す所は、囲みから選んだ対象（手、線など）の形にする
+（atelier/ai/mend_target.py）。囲みの中を全部直す所にしていたときは、隣の物や背景まで描き替わり、囲みの縁で絵が切れた。
+選んだ形は targets に持ち、囲みの線の代わりに見せる。
 印の取り方は 5 つ: 手で描く（free）、丸（ellipse）、四角（rect）、全体（all）、AI の自動選択（auto）。手で描く印は線の並びで持ち、
 ほかの印は形（QPainterPath）で持つ。形の印は形の中だけを直す所にし、線の周りを太らせない（囲みの外を変えないため）。
 指示は「1: 手を直して」「2 帽子を青に」のように番号で書き分ける。番号の無い文は、すべての所に効く。
@@ -28,6 +30,8 @@ class RedPen(QGraphicsItem):
         self.marks: list[list[QPointF]] = []
         self.texts: list[str] = []   # 印ごとに絵の上へ直接書いた指示（空ならチャットの文を使う）
         self.shapes: list[QPainterPath | None] = []   # 印ごとの形（手で描いた印は None）
+        self.rings: dict[int, list] = {}      # 丸・四角の印のうち、対象を囲んだ目印の物（全体と自動選択の印は、形そのものが直す所）
+        self.targets: dict[int, tuple] = {}   # 印ごとの (点の並び, 選んだ対象の形)。鍵は点の並びの id（番号は印を消すと変わる）
         self.preview: QPainterPath | None = None   # 丸・四角を引いている間の形
         self.hidden: list[bool] = []   # 印ごとに隠したか（レイヤーの欄の「赤ペン n」の印で切り替える）
         self.focus = 0   # 指示を見せる印の番号（カーソルを合わせた・欄で選んだ印だけ。札を出しっぱなしにすると絵が隠れる）
@@ -89,8 +93,9 @@ class RedPen(QGraphicsItem):
         self.hidden.append(False)
         self.update()
 
-    def add_shape(self, path: QPainterPath) -> int:
-        """形の印を 1 つ足す（丸・四角・全体・自動選択）。番号の丸は形の左上に置く。足した印の番号を返す（空の形は 0）"""
+    def add_shape(self, path: QPainterPath, ring: bool = False) -> int:
+        """形の印を 1 つ足す（丸・四角・全体・自動選択）。番号の丸は形の左上に置く。足した印の番号を返す（空の形は 0）。
+        ring は、形が対象を囲んだ目印のとき（丸・四角）真にする"""
         w, h = self.size
         whole = QPainterPath()
         whole.addRect(QRectF(0, 0, w, h))
@@ -100,6 +105,8 @@ class RedPen(QGraphicsItem):
             return 0
         self.preview = None
         self.marks.append([QPointF(r.left() + 14, r.top() + 14)])
+        if ring:
+            self.rings[id(self.marks[-1])] = self.marks[-1]
         self.texts.append("")
         self.shapes.append(path)
         self.hidden.append(False)
@@ -215,6 +222,8 @@ class RedPen(QGraphicsItem):
         self.marks.clear()
         self.texts.clear()
         self.shapes.clear()
+        self.rings.clear()
+        self.targets.clear()
         self.preview = None
         self.hidden.clear()
         self.focus = 0
@@ -231,6 +240,25 @@ class RedPen(QGraphicsItem):
         """番号 n（1 から）の印の形。手で描いた印は None。
         名前を shape にすると QGraphicsItem.shape()（当たり判定）を上書きし、カーソルを動かすと落ちた"""
         return self.shapes[n - 1] if 1 <= n <= len(self.shapes) else None
+
+    # ---- 囲みから選んだ対象 ----
+    def is_ring(self, n: int) -> bool:
+        """番号 n の印が、対象を囲んだ目印か（手で描いた印・丸・四角）"""
+        return 1 <= n <= len(self.marks) and (self.shape_of(n) is None or id(self.marks[n - 1]) in self.rings)
+
+    def set_target(self, pts: list, path: QPainterPath | None):
+        """印（点の並び pts）の対象の形を置く。None なら外す。選んでいる間に消した印には何もしない"""
+        if not any(pts is m for m in self.marks):
+            return
+        if path is None:
+            self.targets.pop(id(pts), None)
+        else:
+            self.targets[id(pts)] = (pts, path)
+        self.update()
+
+    def target_of(self, n: int) -> QPainterPath | None:
+        got = self.targets.get(id(self.marks[n - 1])) if 1 <= n <= len(self.marks) else None
+        return got[1] if got else None
 
     # ---- 見せる ----
     def paint(self, p: QPainter, option, widget=None):
@@ -254,7 +282,7 @@ class RedPen(QGraphicsItem):
             if n - 1 < len(self.hidden) and self.hidden[n - 1]:
                 continue
             p.setPen(pen)
-            sh = self.shape_of(n)
+            sh = self.target_of(n) or self.shape_of(n)   # 対象を選び終えたら、囲みではなく対象の輪郭を見せる
             p.setBrush(QColor(255, 45, 45, 50) if sh is not None else Qt.NoBrush)
             p.drawPath(sh if sh is not None else _path(pts))
             r = 13 / scale
@@ -286,6 +314,19 @@ class RedPen(QGraphicsItem):
         return 0
 
     # ---- AI に渡す ----
+    def areas(self) -> list[tuple[QImage, bool]]:
+        """印ごとの (直す所, まだ対象を選んでいない囲みか)。対象を選んだ印は、対象の形だけを白にする。加工は囲みの中に掛けるので masks を使う"""
+        out = []
+        for n, m in enumerate(self.masks(), 1):
+            path = self.target_of(n)
+            if path is not None and not (n - 1 < len(self.hidden) and self.hidden[n - 1]):
+                m.fill(0)
+                q = QPainter(m)
+                q.fillPath(path, QColor("white"))
+                q.end()
+            out.append((m, path is None and self.is_ring(n)))
+        return out
+
     def masks(self) -> list[QImage]:
         """印ごとの直す所（白が直す所、絵と同じ大きさ）。囲んだ線は中まで白にする。
         隠した印は空の白黒（直す所なし）にして、texts と番号の並びを崩さない"""
