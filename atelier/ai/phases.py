@@ -5725,11 +5725,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return got["image"]
 
     def pen_over(cur, tried):
-        """線画の囲みの中を模型で描き直した絵 tried の、変わった所だけを線画のペンで引き直す。変わっていない所は 1 画素も変えない。
-        引ける線が無ければ tried のまま返す"""
+        """線画の囲みの中を模型で描き直した絵 tried の、変わった所だけを線画のペンで引き直す。引ける線が無ければ tried のまま返す。
+        変わった所には線 1 本ぶんの余白（MENDED_ROOM）を足す。変わった画素だけに入れると、新しい線の縁が古い白で欠けてぎざぎざになった。
+        太さは線画と同じ決め方にする（薄い線は細く、小さい顔の周りも細く）。同じ太さで引くと、小さい瞳の中が線で埋まった"""
         import numpy
         from PIL import Image as _Image
-        from atelier.ai import figure_ink, scene_strokes
+        from atelier.ai import figure_ink, scene_strokes, trace_lines
+        from scipy import ndimage
         if tried.size != cur.size or min(cur.size) < mend_joins.SIDE_LEAST:   # 線 1 本が数画素の小さい絵では、線をたどれない
             return tried
         moved = (numpy.asarray(tried.convert("RGB")) != numpy.asarray(cur.convert("RGB"))).any(axis=2)
@@ -5737,7 +5739,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not paths:
             return tried
         paper = _Image.new("RGB", cur.size, "white")
-        drawn = pencil_picture(scene_strokes.ink(paper, paths, pen_brush, major_count=len(paths), even=True), cur.size)
+        paths, major = figure_ink.by_weight(tried, paths)
+        raw = (st.get("base") or {}).get("image")
+        close = trace_lines.close_up(base_points(raw), None, raw.size, cur.size) if raw is not None else None
+        strokes = scene_strokes.fit_close(scene_strokes.ink(paper, paths, pen_brush, major_count=major, even=True), close)
+        drawn = pencil_picture(strokes, cur.size)
+        moved = ndimage.binary_dilation(moved, iterations=figure_ink.MENDED_ROOM)
         return tried if drawn is None else _Image.composite(drawn.convert("RGB"), cur.convert("RGB"), _Image.fromarray(moved))
 
     def pen_mend(cur, marked, i, defects, what="赤ペンで囲んだ所", first=0):

@@ -72,6 +72,8 @@ MENDED_SEED = 215     # 模型が描いた線画の、線の芯とみる明る�
 MENDED_FAINT = 238    # 芯から続いていれば線とみる明るさ（点線の切れ目に残った薄い線をたどる。同上）
 MENDED_JOIN = 9       # 点線の端どうしをつなぐ離れ（画素。同上）
 MENDED_LEAST = 9      # ほかの線に触れず、これより短い切れ端は引かない（画素。同上）
+MENDED_MAJOR = 110    # 線の真ん中がこれより暗ければ主の線、明るければ細い補足の線で引く（同上）
+MENDED_ROOM = 4       # 直した所のまわりに足す余白（画素。線 1 本の太さより広く取る）
 EVERY_JOIN = 4        # 描き上げた線画の道をつなぐ端どうしの離れ（画素。私の推測）
 FAINT_SHARE = 0.5    # 短い線は、点のこの割合より多くが濃い線の上に無ければ捨てる
 
@@ -318,6 +320,18 @@ def mended_paths(ink):
             continue
         out.append([(float(x), float(y)) for y, x in chain])
     return out
+
+
+def by_weight(ink, paths):
+    """道を、模型が濃く描いた主の線から先に並べ、(道, 主の線の数) を返す"""
+    import numpy as np
+
+    gray = np.asarray(ink.convert("L"))
+    major, minor = [], []
+    for path in paths:
+        xs, ys = (np.clip(np.rint([p[k] for p in path]).astype(int), 0, gray.shape[1 - k] - 1) for k in (0, 1))
+        (major if float(np.median(gray[ys, xs])) <= MENDED_MAJOR else minor).append(path)
+    return major + minor, len(major)
 
 
 def ink_paths(ink, *, trim_short=False, reference=None):
