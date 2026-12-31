@@ -158,6 +158,15 @@ class FilesSurviveTest(unittest.TestCase):
         self.assertEqual([it["note"] for it in new], [""])
 
     # ---- 記録と設定 ----
+    def test_a_broken_brush_material_leaves_a_reason(self):
+        from atelier.app import crash_log
+        from atelier.paint import materials
+        (self.root / f"a{materials.MATERIAL_SUFFIX}").write_bytes(b"broken")
+        log = self.root / "crash.log"
+        with mock.patch.object(crash_log, "path", lambda: log):
+            self.assertEqual(materials.list_materials(self.root), [])
+        self.assertIn("素材を読めませんでした", log.read_text(encoding="utf-8"))
+
     def test_a_long_crash_log_keeps_only_its_end(self):
         from atelier.app import crash_log
         p = self.root / "crash.log"
@@ -243,7 +252,7 @@ class SettingsSurviveTest(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
         from atelier.paint.canvas import Canvas
         from atelier.panels.color_panel import ColorPanel
-        _app = QApplication.instance() or QApplication([])
+        self.app = QApplication.instance() or QApplication([])
         store, canvas = self.Store(), Canvas()
         first = ColorPanel(canvas)
         first.keep_in(store)

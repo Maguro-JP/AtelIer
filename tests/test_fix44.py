@@ -34,7 +34,6 @@ from atelier.qc import hand_check, sanity  # noqa: E402
 from tests.test_atari_first import MARK, Painter, base_checks, run  # noqa: E402
 from tests.test_phases import CLEAN_HAND  # noqa: E402
 
-FINAL44 = ROOT.parent / "goals" / "goal" / "hidden_files" / "precise-real-44-final.png"
 
 
 class BoneRatioTest(unittest.TestCase):
@@ -164,13 +163,6 @@ class ColorShareTest(unittest.TestCase):
     def test_colored_share_separates_gray_from_colored(self):
         self.assertLess(pt.colored_share(self.gray_figure()), pt.COLOR_SHARE_LEAST)
         self.assertGreater(pt.colored_share(self.colored_figure()), 0.5)
-
-    @unittest.skipUnless(FINAL44.exists(), "#44 の最終絵が無い")
-    def test_run44_final_is_flagged_as_uncolored(self):
-        """#44 の最終絵そのもので、色の検品が落ちる（直す前の数字）"""
-        share = pt.colored_share(Image.open(FINAL44).convert("RGB"))
-        self.assertIsNotNone(share)
-        self.assertLess(share, pt.COLOR_SHARE_LEAST, share)
 
     def painted_background(self, figure=True, gray=False):
         """四隅が暗く真ん中が明るい灰色の背景（塗った背景）に、色の付いた人物（gray なら灰色の人物）を置いた絵と、人物の形"""

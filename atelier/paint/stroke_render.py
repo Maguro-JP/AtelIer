@@ -23,7 +23,11 @@ BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "細いペ�
 
 def brush_for(tool: str):
     from atelier.paint import brush as br
-    name = BRUSH_OF.get(tool, "鉛筆")
+    name = BRUSH_OF.get(tool)
+    if name is None:
+        from atelier.app import debug_log
+        debug_log.log("筆", f"知らない道具の名前です: {tool}。鉛筆で描きます")
+        name = "鉛筆"
     for b in br.PRESETS:
         if b.name == name:
             if tool == "watercolor":
