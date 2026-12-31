@@ -6322,8 +6322,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         why = ("手・足・顔を読めない" if bad is None else "手・足・顔が崩れた" if bad else "" if take.any() else "細かくならない")
         if not why and not asked_for(pic):
             why = "頼んだ物が変わった"
-        if not why and (pd.spots_added(old, pic) > SPECKS_MOST or admit(old, pic, "高画質の描き込み") is old):
-            why = "汚れが増えた"
+        if not why:
+            log["spots"] = pd.loose_spots_added(old, pic)   # 採らなかった回に、斑点とほかの汚れのどちらで落ちたかを後から読めるように残す
+            if log["spots"] > SPECKS_MOST or admit(old, pic, "高画質の描き込み") is old:
+                why = "汚れが増えた"
         if why:
             log["kept"].append(why)
         else:
