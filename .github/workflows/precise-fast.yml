@@ -40,12 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "s0.45-x1.0", strength: "0.45", scale: "1.0", ways: tries}
-          - {name: "s0.6-x1.0", strength: "0.6", scale: "1.0", ways: tries}
-          - {name: "s0.75-x1.0", strength: "0.75", scale: "1.0", ways: tries}
-          - {name: "s0.9-x1.0", strength: "0.9", scale: "1.0", ways: tries}
-          - {name: "s0.6-x1.5", strength: "0.6", scale: "1.5", ways: tries}
-          - {name: "s0.75-x1.5", strength: "0.75", scale: "1.5", ways: tries}
+          - {name: "s0.45-x1.5", strength: "0.45", scale: "1.5", ways: tries}
+          - {name: "s0.5-x1.5", strength: "0.5", scale: "1.5", ways: tries}
+          - {name: "s0.55-x1.5", strength: "0.55", scale: "1.5", ways: tries}
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
