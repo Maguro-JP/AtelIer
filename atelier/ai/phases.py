@@ -2882,11 +2882,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             (major if float(numpy.median(gray[ys, xs])) <= MAJOR_INK else minor).append(path)
         return major + minor, len(major)
 
-    def mended_layout(draft):
+    def mended_layout(draft, layout=None):
         """線画を引いたあとに一部だけ直した線画の、清書の道。直していない所は線画の道のまま、直した所だけを絵の墨からなぞる。
         前は手の囲み 1 つを直しただけでも絵の全部をなぞり直し、直していない顔の目・口・前髪の線が落ちた（B-518）。
-        線画の道が無い・半分より多くが変わった絵は None（全部をなぞる）"""
-        layout = st.get("figure_ink_layout")
+        線画の道が無い・半分より多くが変わった絵は None（全部をなぞる）。
+        layout は (道, 主の線の数, 引いたままの線画)。渡さなければ人物の線画の道"""
+        layout = layout or st.get("figure_ink_layout")
         if layout is None or layout[2].size != draft.size:
             return None
         import numpy
@@ -3039,6 +3040,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             canvas = Image.new("RGB", size, "white")
         if cleanup:
             accepted = saved_scene_plan("scene_pen_layout", canvas)
+            if accepted is None and st.get("scene_pen_layout") and st.get("scene_pen_image") is not None:
+                # 線を 1 か所つないだだけでも道の全部を捨てると、触っていない細い線（ろうそく）まで引き直しで消えた
+                accepted = mended_layout(contour_ink, (*st["scene_pen_layout"][1:3], st["scene_pen_image"]))
             if accepted is not None:
                 paths, major = accepted
             else:
@@ -3087,6 +3091,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             for key in ("ink_shadow_hatch", "figure_ink_shadow"):
                 st.pop(key, None)
             save_scene_plan("scene_pen_layout", image, paths, major)
+            st["scene_pen_image"] = image
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def ink_figure(tool, *, cleanup=False):
@@ -5781,8 +5786,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         選べない。元の手よりはっきり良く、今の手よりも良ければ、その段の手を選ぶ（強さの段の中で一番良い手が残る）。
         アタリの直しと、線画の工程で見つけた手の直しが、同じ基準で採る。drawn は、ほかの囲みとまとめて描き直し済みの絵"""
         mask = _mask(raw.size, spots)
-        target, _lost = aimed(raw, [_mask(raw.size, [spot]) for spot in spots], BASE_PARTS[spots[0][1]])
-        fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drawn, target=target)
+        # 手・足・顔の形には切り抜かない。模型は袖口や襟も手や顔とそろえて描くので、手だけを切り抜くと、元の袖口と合わずに欠片が残った
+        fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drawn)
         if fixed is None:
             return None
         keys = {"hand": "hands", "foot": "feet", "face": "faces"}
