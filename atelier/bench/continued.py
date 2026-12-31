@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import subprocess
@@ -43,6 +44,9 @@ class Timed:
         setattr(self._p, name, value)
 
     def _cut(self, call):
+        # 引数の一覧も元のまま見せる。隠すと、工程の流れが「広げる倍率を持たない描き手」とみて標準の画質の指定を渡さず、
+        # 本物の模型の台だけが広げて描いて、アプリより遅い時間を測った
+        @functools.wraps(call)
         def run(*args, on_step=None, **kw):
             def step(i, n):
                 if self._hard is not None and time.time() > self._hard:

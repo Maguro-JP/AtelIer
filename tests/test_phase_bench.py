@@ -20,7 +20,7 @@ class ShownTest(unittest.TestCase):
             def __init__(self, words, painter, out):
                 self.out, self.last_phases, self.last_passed, self.last_asked = Path(out), None, False, None
 
-            def draw(self, prompt, seed, on_status=None, size=None, on_preview=None):
+            def draw(self, prompt, seed, on_status=None, size=None, on_preview=None, on_base=None):
                 if on_preview is not None:
                     for _ in range(12):
                         on_preview(Image.new("RGB", (8, 8)))   # 模型の途中の絵

@@ -197,6 +197,7 @@
 | （AtelIer で足した） | `ai/atari_strokes.py`（アタリを色鉛筆のストロークの並び。骨組みの線とパースの線として作る） |
 | （AtelIer で足した） | `ai/atari_follow.py`（先に引いたアタリの線を、裏で直した元の絵に合わせて、変わった所の線だけ新しくする） |
 | （AtelIer で足した） | `ai/base_paint.py`（Pro の塗り以降で崩れた形を、元の絵の色で上から塗り重ねて直す計算。模型は呼ばない） |
+| （AtelIer で足した） | `ai/hand_color.py`（描き直した手が、頼んでいない手袋などに変わっていないかを、関節の点の色で見分ける） |
 | （AtelIer で足した） | `app/window/pro_atari_lines.py`（アタリの線を、レイヤーに見えている画素で数え、足りない線だけを引き、引き終えてから要らない線を隠して、直しのレイヤーを「アタリ」にまとめる） |
 | （AtelIer で足した） | `person/hair_gloss.py`（黒い髪のつやの粒を見つけ、線画の線の元から外す） |
 | （AtelIer で足した） | `person/head_fit.py`（アタリの頭の丸と十字を、元の絵の髪の外の縁と顔の傾きに合わせる） |
@@ -211,6 +212,7 @@
 | （AtelIer で足した） | `ai/focus_lines.py`（線ごとに元の絵の縁の幅を測り、ぼけた背景の形にならない線を外す） |
 | （AtelIer で足した） | `ai/process_frames.py`（描く過程の模型が出した途中のコマを、隣のコマの差ごとに線（鉛筆・ペン）と塗り（筆）の工程に分け、tool_player が再生する ToolJob にする） |
 | （AtelIer で足した） | `ai/reference_restore.py`（Pro の仕上げで、前の工程が手本から崩した目・指・縁を手本の色に寄せて戻す。縁の無い広い面は変えない） |
+| （AtelIer で足した） | `ai/source_polish.py`（Pro の原画を高画質にする計算を、工程を描いている間に別の糸で進める部品と、良くなった部位だけを採る計算） |
 | （AtelIer で足した） | `ai/stroke_shapes.py`（ストロークの辞書の形と、楕円・なめらかな曲線・筆圧の部品） |
 | `omakase.py` | `ai/omakase.py` |
 | `choose.py` | `ai/choose.py` |
