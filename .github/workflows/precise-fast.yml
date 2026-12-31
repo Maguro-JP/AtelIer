@@ -40,11 +40,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "a", source: "01", strength: "0.6", scale: "1.0", sharp: "0", steps: "36", ways: tries}
-          - {name: "b", source: "02", strength: "0.6", scale: "1.0", sharp: "0", steps: "36", ways: tries}
-          - {name: "c", source: "01", strength: "0.6", scale: "1.5", sharp: "1", steps: "36", ways: tries}
-          - {name: "d", source: "02", strength: "0.6", scale: "1.5", sharp: "1", steps: "36", ways: tries}
-          - {name: "e", source: "01", strength: "0.45", scale: "1.0", sharp: "0", steps: "36", ways: tries}
+          - {name: "f", source: "02", strength: "0.6", scale: "1.5", sharp: "0", steps: "36", ways: tries}
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
