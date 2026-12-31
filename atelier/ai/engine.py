@@ -1934,18 +1934,19 @@ class Painter:
         return out
 
     def redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
-               ref_scale: float = 0.6, clean: bool = False, max_scale=None):
-        return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale),
+               ref_scale: float = 0.6, clean: bool = False, max_scale=None, sharp: bool = False):
+        return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale, sharp),
                             self._note)
 
     def _redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
-                ref_scale: float = 0.6, clean: bool = False, max_scale=None):
+                ref_scale: float = 0.6, clean: bool = False, max_scale=None, sharp: bool = False):
         """image（PIL）の mask（PIL の L、白が直す所）の中だけを、元の絵を土台に少しだけ直して返す（微調整）。
 
         絵全体を upscale 倍（既定 1.5 倍）に広げて描かせ、元の大きさに戻して直す所だけを重ねる（hires_inpaint）。直す所の外の画素は 1 つも変えない。
         直す所を切り出して別に描いて貼る形も、絵全体を描き直す形もとらない（どちらも元の絵が崩れた）。
         max_scale は広げる倍率の上限。Pro の工程の直しは 1.0（標準の画質）を渡し、広げて描くのは仕上げの前の 1 度だけにする
         （phases.py の _Replayed.draft_scale と polish）。範囲の直しの赤ペンと AI モードは渡さず、広げて描く。
+        sharp は、広げるときに線を保つ拡大（atelier/ai/upscale.py）を使う。
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
         clean でも囲みを丸ごと消さず、強さも上げない（redraw_base の訳を見る）。
         """
@@ -2000,7 +2001,17 @@ class Painter:
             # 広げる倍率の上限の指定（呼ぶ側が指定したときだけ）
             scale = min(scale, max_scale)
         self.lighten(self._inpaint, getattr(self, "redraw_plan", None))
-        return hires_inpaint(image, mask, run, scale)
+        return hires_inpaint(image, mask, run, scale, self._widen if sharp else None)
+
+    def _widen(self, image, size):
+        """線を保ったまま size に広げる。拡大の部品を取れないとき（通信が無い）は None を返し、普通の引き伸ばしに任せる"""
+        from PIL import Image
+        from atelier.ai import upscale
+        try:
+            return upscale.upscale(image, 2).resize(size, Image.LANCZOS)
+        except Exception as e:   # noqa: BLE001  拡大の部品が無くても、描き込みは続けられる
+            self._note(f"線を保つ拡大を使えなかったので、普通の引き伸ばしで描き込みます（{type(e).__name__}）")
+            return None
 
     def refine(self, prompt: str, seed: int, image, strength: float = 0.5, on_step=None, on_preview=None):
         """絵全体を土台にして描き重ねる（絵から絵）。線に沿う部品（T2I-Adapter）や範囲の直し（inpaint）の無い世代
@@ -2096,18 +2107,21 @@ def redraw_base(image, mask, clean: bool = False):
     return image
 
 
-def hires_inpaint(image, mask, run, scale: float = 1.5):
+def hires_inpaint(image, mask, run, scale: float = 1.5, widen=None):
     """絵全体を scale 倍に広げて run(広げた絵, 広げた mask) で直す所を描かせ、元の大きさに戻して、mask の中の画素だけを元の絵に重ねる。
 
     元の大きさのままでは、全身の絵の手（150 画素ほど）を模型が細かく描けず、直した指もつぶれた。
     切り出して描いて貼る形は、周りとの釣り合いが崩れたのでとらない（絵全体を広げ、周りを見ながら描かせる）。
-    mask の外の画素は、広げて戻した画素ではなく元の画素をそのまま使うので、1 画素も変わらない（試験で確かめる）。"""
+    mask の外の画素は、広げて戻した画素ではなく元の画素をそのまま使うので、1 画素も変わらない（試験で確かめる）。
+    widen（絵, 大きさ）は広げ方の指定。None を返したら普通に引き伸ばす。"""
     from PIL import Image, ImageChops, ImageFilter
     src = image.convert("RGB")
     w, h = src.size
     sw, sh = int(round(w * scale)), int(round(h * scale))
     # 模型は 8 の倍数の大きさしか受けないので、右と下の端を写して足す
-    big = src.resize((sw, sh), Image.LANCZOS) if scale != 1 else src
+    big = widen(src, (sw, sh)) if widen is not None and scale != 1 else None
+    if big is None:
+        big = src.resize((sw, sh), Image.LANCZOS) if scale != 1 else src
     base = Image.new("RGB", (sw + (-sw % 8), sh + (-sh % 8)))
     base.paste(big.resize(base.size, Image.NEAREST))
     base.paste(big, (0, 0))

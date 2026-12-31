@@ -302,6 +302,8 @@ FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
 LIFT = 0.3            # 小さい顔の描き込み: 顔と髪の囲みの中を、頼みの言葉で描き直す強さ。本物の模型の 3 枚で、0.3 は同じ顔のまま瞳とまぶたが整い、
                       # 0.4 は 1 枚で目と鼻が両目の間の 0.28 動き、0.5 は顔の向きがずれた
+POLISH = 0.2          # 仕上げの前の高画質の描き込みの強さ。線を保つ拡大で広げてから掛ける。本物の模型で、普通の引き伸ばしに 0.3〜0.5 で掛けた 9 枚は
+                      # 顔と髪が元の絵よりぼけて採れず、線を保つ拡大に 0.2 は指・目・輪郭が整った。0.3 は顔つきが変わり、親指が短くなった
 LIFT_LEAST = 256      # 小さい顔の描き込み: 短い辺がこれより小さい絵には掛けない（模型の升目が 32 個に満たず、描き込む細部が入らない。私の推測）
 LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
@@ -585,8 +587,11 @@ class _Replayed:
 
     def polish(self, *args, **kw):
         """原画の高画質の描き込み。広げて描く。工程の計算の控え（made）には入れない。模型は 1 つなので、ほかの描く計算と順番に使う"""
+        redraw = self._painter.redraw
+        if "sharp" in kw and "sharp" not in inspect.signature(redraw).parameters:   # 広げ方を選べない描き手には渡さない
+            kw.pop("sharp")
         with self.turn:
-            return self._painter.redraw(*args, **kw)
+            return redraw(*args, **kw)
 
     def __getattr__(self, name):
         got = getattr(self._painter, name)
@@ -6222,7 +6227,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img, k = polished["best"], polished["tries"]
         mask = Image.new("L", img.size, 255) if polished["left"] is None else _mask(img.size, polished["left"])
         words, at = st["prompt"], polished["seed"] + 389 + 101 * k
-        behind.start(lambda on_step: painter.polish(words, at, img, mask, strength=LIFT, clean=True, on_step=on_step))
+        behind.start(lambda on_step: painter.polish(words, at, img, mask, strength=POLISH, clean=True, on_step=on_step, sharp=True))
 
     def polish_start():
         """形を直しきった原画の高画質の計算を始める。線画の出口を出た所（清書の始め）で呼ぶので、清書からハイライトまでを
