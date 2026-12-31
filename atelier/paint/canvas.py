@@ -3028,7 +3028,7 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
             path.addEllipse(r)
         else:
             path.addRect(r)
-        n = self.redpen.add_shape(path)
+        n = self.redpen.add_shape(path, ring=True)
         if n:
             self.note_wanted.emit(n)
 

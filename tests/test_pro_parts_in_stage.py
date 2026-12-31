@@ -274,14 +274,17 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertEqual(list(FIXES), state["strengths"][:len(FIXES)])
         self.assertTrue([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def two_hands(self, mended_by):
+    def two_hands(self, mended_by, size=(64, 96), masks=None):
         """両手が崩れた元の絵で、アタリまで描く。mended_by は、手ごとの、直るまでの描き直しの回数（None は直らない）。返すのは（描き直しの数, 知らせ）"""
         state = {"calls": 0}
-        boxes = ((4, 30, 18, 46), (46, 30, 60, 46))
+        k = size[0] // 64
+        boxes = tuple(tuple(v * k for v in b) for b in ((4, 30, 18, 46), (46, 30, 60, 46)))
 
         class Painter(Rec):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 state["calls"] += 1
+                if masks is not None:
+                    masks.append(mask.getbbox())
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
         class Checks(Clean):
@@ -299,7 +302,7 @@ class ProPartsInStageTest(unittest.TestCase):
                 painter.stop = True   # 見たいのは、アタリの線を引き始めるまで
 
         with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
-            pro_stop.draw(painter, "1girl, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks, prefer_quality=True, say=say)
+            pro_stop.draw(painter, "1girl, red scarf", 7, size, Path(d) / "s", checks=Checks, prefer_quality=True, say=say)
         self.assertTrue([s for s in said if s.startswith("構図ラフ（種")], "アタリの線まで進まなかった")
         return state["calls"], said
 
@@ -310,6 +313,13 @@ class ProPartsInStageTest(unittest.TestCase):
         calls, said = self.two_hands((None, None))
         self.assertEqual(calls, len(FIXES))
         self.assertTrue([s for s in said if "2 か所残りました" in s], [s for s in said if s.startswith("アタリ")])
+
+    def test_the_model_is_given_the_hand_region_itself(self):
+        """模型に渡す囲みは、検品が決めた手の囲みのまま。つなぎしろを取って広げると、同じ種でも別の手が描かれ、指に欠片が残った"""
+        size, masks = (256, 384), []
+        self.two_hands((1, 1), size, masks)
+        want = phases._mask(size, [((16, 120, 72, 184), "hand"), ((184, 120, 240, 184), "hand")]).getbbox()
+        self.assertEqual(want, masks[0])
 
 
 if __name__ == "__main__":

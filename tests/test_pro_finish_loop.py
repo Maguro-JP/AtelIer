@@ -332,13 +332,17 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertLessEqual(max(h[1] for h in hands if h[0] == "check" and h[1] is not None), HAND_GAP)
 
     def test_pro_finish_does_not_redo_a_fix_that_broke_a_hand(self):
-        """直しや工程が手を壊したとき、壊した理由（壊れた手の囲み）を渡し、その囲みだけを前の絵へ戻して採る（B-421）。
+        """顔の直しが離れた手を壊しても、壊れた手を絵に入れず、直した顔だけを採る（B-421）。
         顔を直すたびに手を崩す道具でも、顔の直しは 1 回で済む。前は直しごと捨てて同じ直しを掛け直し、同じ所を同じに壊して捨て、
         直せた顔の崩れまで残して「進みが止まった」で未完成になった"""
         hands, fixes = [], []
         log = self.run_pro(one_ear=True, fixes=fixes, hands=hands, smear="flip")
         self.assertFalse(any("が壊れたので、直す前の絵に戻します" in m for m in log))
-        self.assertTrue(any("の囲みだけを、直す前の絵へ戻しました" in m for m in log), log[-20:])
+        # 顔の直しは、顔の囲みと、囲みの外の続きだけを採る（atelier/ai/edge_joins.py、B-863）。離れた手を崩した画素は絵に入らないので、
+        # 手を戻す直しも要らない（前は、崩れた手を入れてから、その囲みを戻していた）
+        after = hands[[h[0] for h in hands].index("smear"):]
+        self.assertTrue(after[0][1], "道具が手を崩していない")
+        self.assertEqual({h[1] for h in after[1:]}, {0.0}, "崩れた手が絵に入った")
         self.assertFalse(any("形・数の崩れが新しく出たので" in m and "仕上げ" in m for m in log))
         self.assertEqual(len([f for f in fixes if f[2]]), 1, fixes)
         self.assert_finished_without_repeating(log)
