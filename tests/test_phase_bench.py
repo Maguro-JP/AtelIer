@@ -55,6 +55,25 @@ class ShownTest(unittest.TestCase):
 
 
 class DrawStatusTest(unittest.TestCase):
+    def test_every_redraw_is_kept_even_when_it_is_not_taken(self):
+        """検品が捨てた描き直しも残す。残らないと、手が直らない原因が絵か検品かを見分けられない"""
+        import tempfile
+        from pathlib import Path
+
+        from PIL import Image
+
+        from atelier.bench.continued import Timed
+
+        class Painter:
+            def redraw(self, prompt, seed, image, mask, on_step=None, strength=None):
+                return image
+
+        with tempfile.TemporaryDirectory() as d:
+            painter = Timed(Painter(), Path(d) / "redraws")
+            for strength in (.45, .5):
+                painter.redraw("1girl", 7, Image.new("RGB", (32, 32)), None, strength=strength)
+            self.assertEqual(["01-0.45.jpg", "02-0.5.jpg"], sorted(f.name for f in (Path(d) / "redraws").iterdir()))
+
     def test_fast_bench_marks_saved_picture_as_unverified_and_reports_missing_images(self):
         from atelier.ai import phases
         from atelier.bench import phase_bench

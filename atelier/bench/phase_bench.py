@@ -482,7 +482,7 @@ def run(out: Path):
         if way == "phases":
             continued.keep_here(out)
             paused = continued.key(was)
-        studio = Studio(Words(), continued.Timed(painter) if way == "phases" else painter, out / way)
+        studio = Studio(Words(), continued.Timed(painter, out / "redraws") if way == "phases" else painter, out / way)
         studio.way = way
         t = time.perf_counter()
         said = []

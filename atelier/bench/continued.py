@@ -27,10 +27,12 @@ from pathlib import Path
 class Timed:
     """描き手を包み、時間の上限を見張る。stop_and_keep が True になると、phases.draw が途中を残して止める"""
 
-    def __init__(self, painter):
+    def __init__(self, painter, tries: Path | None = None):
+        """tries を渡すと、囲みの描き直しで模型が返した絵を、採られなかった物も含めてその置き場に残す。検品が捨てた絵が残らないと、
+        絵が悪かったのか、検品が良い絵を捨てたのかを見分けられない"""
         now = time.time()
         soft, hard = (float(os.environ.get(k) or 0) for k in ("BENCH_PAUSE_MINUTES", "BENCH_CUT_MINUTES"))
-        self.__dict__.update(_p=painter, _soft=now + soft * 60 if soft else None, _hard=now + hard * 60 if hard else None)
+        self.__dict__.update(_p=painter, _tries=tries, _soft=now + soft * 60 if soft else None, _hard=now + hard * 60 if hard else None)
 
     @property
     def stop_and_keep(self) -> bool:
@@ -54,7 +56,12 @@ class Timed:
                     raise StopAndKeep("時間の上限の前で、描いている途中で止めました")
                 if on_step:
                     on_step(i, n)
-            return call(*args, on_step=step, **kw)
+            got = call(*args, on_step=step, **kw)
+            if self._tries is not None and call.__name__ == "redraw" and hasattr(got, "save"):
+                self._tries.mkdir(parents=True, exist_ok=True)
+                n = len(list(self._tries.glob("*.jpg"))) + 1
+                got.convert("RGB").save(self._tries / f"{n:02d}-{kw.get('strength') or 0}.jpg", quality=92)
+            return got
         return run
 
 
