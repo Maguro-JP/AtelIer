@@ -19,13 +19,19 @@ def main(out: Path) -> None:
     painter = Painter(os.environ["BENCH_MODEL"], steps=int(os.environ["TRY_STEPS"]))
     strength, scale = float(os.environ["TRY_STRENGTH"]), float(os.environ["TRY_SCALE"])
     print("元", [(h["box"], h["bad"]) for h in hand_check.check(raw)["hands"]], flush=True)
-    from atelier.ai import engine
+    from atelier.ai import engine, upscale
+    upscale.fetch()
+    t = time.perf_counter()
+    upscale.upscale(Image.open(Path(__file__).resolve().parents[2] / "library" / "handtries" / "finished.png").convert("RGB"), 2).save(out / "finished-x2.png")
+    print("TRY 仕上がりを 2 倍", round(time.perf_counter() - t, 1), "秒", flush=True)
     shrink = engine.hires_inpaint
 
     def keep_wide(image, mask, run, scale):
         """元の大きさへ縮める前の、広げて描いた絵も残す"""
         def kept(base, inside):
-            out = run(base, inside)
+            big = upscale.upscale(image.convert("RGB"), 2).resize(base.size, Image.LANCZOS)   # ぼけた引き伸ばしの代わり
+            big.save(out_dir / f"{name}-start.png")
+            out = run(big, inside)
             out.convert("RGB").save(out_dir / f"{name}-wide.png")
             return out
         return shrink(image, mask, kept, scale)
