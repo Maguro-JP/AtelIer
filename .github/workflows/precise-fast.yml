@@ -40,26 +40,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 小さい組: 大きさと歩数を絞って速く見る（640x960、12 歩）
-          - name: small
-            size: 640x960
-            steps: "12"
-            ways: draws
-          # 画素の検品の組は外した。60 分の上限で毎回打ち切られ、結果が出なかった（run 46133315625）
-          # 同じ大きさの組: precise-real と同じ大きさ・歩数（768x1152、15 歩）
-          # 直しの組（mends）は、768x1152 で 60 分の上限に掛かるので、要るときに workflow_dispatch で流す
-          # 手の検品の組: 種 6 つの 1 回描きの手を、手の色の前の比べ方と新しい比べ方で測り、手の切り出しと並べて残す
-          # 手の検品の組: 固定の見本（library/handqc）の同じ絵で、前と後の検品を比べる（描き直さないので 1 組で足りる）
-          # 見本を描く組（handgen-<頼み>）は、見本を足すときだけ流す（集めた見本は library/handqc にある）
-          - name: handqc
-            size: 640x960
-            steps: "12"
-            ways: handqc
-            seeds: "1,2,3,4,5,6,7"
-          - name: same
-            size: 768x1152
-            steps: "15"
-            ways: draws
+          - {name: "s0.45-x1.0", strength: "0.45", scale: "1.0", ways: tries}
+          - {name: "s0.6-x1.0", strength: "0.6", scale: "1.0", ways: tries}
+          - {name: "s0.75-x1.0", strength: "0.75", scale: "1.0", ways: tries}
+          - {name: "s0.9-x1.0", strength: "0.9", scale: "1.0", ways: tries}
+          - {name: "s0.6-x1.5", strength: "0.6", scale: "1.5", ways: tries}
+          - {name: "s0.75-x1.5", strength: "0.75", scale: "1.5", ways: tries}
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
@@ -87,13 +73,13 @@ jobs:
           ATELIER_FETCH: "1"
           BENCH_MODEL: cagliostrolab/animagine-xl-4.0
           BENCH_PROMPT: ${{ inputs.prompt || '1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer' }}
-          BENCH_STEPS: ${{ matrix.steps }}
-          BENCH_SIZE: ${{ matrix.size }}
+          TRY_STRENGTH: ${{ matrix.strength }}
+          TRY_SCALE: ${{ matrix.scale }}
           BENCH_SEED: ${{ inputs.seed || '7' }}
           BENCH_WAYS: ${{ matrix.ways }}
           BENCH_PRO_TOOLS: ${{ inputs.pro_tools && '1' || '0' }}
           BENCH_SEEDS: ${{ matrix.seeds || '1,2,3,4,5,6' }}
-        run: python -u -m atelier.bench.phase_bench fast-out
+        run: python -u -m atelier.bench.hand_tries fast-out
       - uses: actions/upload-artifact@v4
         if: ${{ always() && (matrix.ways != 'handqc' || !inputs.pro_tools) }}
         with:
