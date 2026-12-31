@@ -3091,7 +3091,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             for key in ("ink_shadow_hatch", "figure_ink_shadow"):
                 st.pop(key, None)
             save_scene_plan("scene_pen_layout", image, paths, major)
-            st["scene_pen_image"] = image
+            st["scene_pen_image"] = image.copy()   # 線画へ人が描き足しても、引いたままの線と比べられるように写しで持つ
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def ink_figure(tool, *, cleanup=False):
@@ -3222,7 +3222,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 影・明暗のペンの斜線は、線の検品と直しが済んだ工程の出口で最後に引く（ink_scene と同じ。lay_ink_shadow）
             for key in ("ink_shadow_hatch", "figure_ink_shadow"):
                 st.pop(key, None)
-            st["figure_ink_layout"] = (*layout, image)   # 清書は、線画で引いた道の全部を同じ形でなぞる
+            st["figure_ink_layout"] = (*layout, image.copy())   # 人が描き足しても比べられるように写しで持つ。 清書は、線画で引いた道の全部を同じ形でなぞる
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def d_line_finish(v):
