@@ -5724,6 +5724,29 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         note_seam(got["seam"], got["image"])
         return got["image"]
 
+    def pen_over(cur, tried):
+        """線画の囲みの中を模型で描き直した絵 tried の、変わった所だけを線画のペンで引き直す。引ける線が無ければ tried のまま返す。
+        変わった所には線 1 本ぶんの余白（MENDED_ROOM）を足す。変わった画素だけに入れると、新しい線の縁が古い白で欠けてぎざぎざになった。
+        太さは線画と同じ決め方にする（薄い線は細く、小さい顔の周りも細く）。同じ太さで引くと、小さい瞳の中が線で埋まった"""
+        import numpy
+        from PIL import Image as _Image
+        from atelier.ai import figure_ink, scene_strokes, trace_lines
+        from scipy import ndimage
+        if tried.size != cur.size or min(cur.size) < mend_joins.SIDE_LEAST:   # 線 1 本が数画素の小さい絵では、線をたどれない
+            return tried
+        moved = (numpy.asarray(tried.convert("RGB")) != numpy.asarray(cur.convert("RGB"))).any(axis=2)
+        paths = figure_ink.mended_paths(tried) if moved.any() else []
+        if not paths:
+            return tried
+        paper = _Image.new("RGB", cur.size, "white")
+        paths, major = figure_ink.by_weight(tried, paths)
+        raw = (st.get("base") or {}).get("image")
+        close = trace_lines.close_up(base_points(raw), None, raw.size, cur.size) if raw is not None else None
+        strokes = scene_strokes.fit_close(scene_strokes.ink(paper, paths, pen_brush, major_count=major, even=True), close)
+        drawn = pencil_picture(strokes, cur.size)
+        moved = ndimage.binary_dilation(moved, iterations=figure_ink.MENDED_ROOM)
+        return tried if drawn is None else _Image.composite(drawn.convert("RGB"), cur.convert("RGB"), _Image.fromarray(moved))
+
     def pen_mend(cur, marked, i, defects, what="赤ペンで囲んだ所", first=0):
         """赤ペンで囲んだ所を、崩れの種類によらず直す。返すのは (直した絵, 直した物の名前か None, 変えた所の囲み)。
         まずゴミと塗り残しだけを道具で直し（redpen_local.repair）、それで直らない線の切れ・手・形は、囲みの中を模型で描き直して
@@ -8684,6 +8707,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 if tried is None:   # つながらない直しは絵に入れない。確かめ直しが、囲みと強さを替えた次の手を差し込む
                                     tried, clean = cur, False
                                     s["rejected"] = True
+                                elif names[i] == "線画" and how.get("mask") in ("boxes", "regions") and pt.line_like(cur):
+                                    tried = pen_over(cur, tried)
                                 if clean and how.get("mask") not in ("boxes", "regions"):
                                     # 後始末の検品: 消して描き直した直しで、消した物の欠片が
                                     # 自動で作った囲みの縁の外に残っていたら、その直しの中で消す。
