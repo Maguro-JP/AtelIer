@@ -516,6 +516,21 @@ def run_stages(sentence: str, tags: str, seed: int, compose_model: str, render_m
     return keep / f"3-{variant['name']}-s{seed}.png"
 
 
+def _stage(name: str, args: list, say):
+    """段を別の処理で動かす。出力は say へ流し、落ちたときは最後の行を理由として渡す（前は終了コードだけが残った）"""
+    import subprocess
+    import sys
+    from collections import deque
+    last = deque(maxlen=12)
+    with subprocess.Popen([sys.executable, "-u", "-m", "atelier.ai.two_stage", *args], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as p:
+        for line in p.stdout:
+            last.append(line.rstrip())
+            say(line.rstrip())
+    if p.returncode:
+        raise RuntimeError(f"{name}の段が止まりました（終了コード {p.returncode}）: " + "\n".join(last))
+
+
 def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: str, size=(832, 1216), say=print, keep=None,
          composition=None, variants=None, stage="all", negative: str = ""):
     """sentence は構図の模型に渡す文、tags は仕上げの模型に渡すタグ。
@@ -523,8 +538,6 @@ def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: 
     段ごとに別の処理（プロセス）で動かし、段の間でメモリを OS に返す（16GB の機械で、FLUX のあとに SDXL を読むと
     1 つの処理の中では解放しきれなかった）"""
     import shutil
-    import subprocess
-    import sys
     keep = Path(keep or ".")
     keep.mkdir(parents=True, exist_ok=True)
     comp = keep / "1-composition.png"
@@ -534,16 +547,15 @@ def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: 
             shutil.copy(composition, comp)
     elif stage in ("all", "compose"):
         t = time.time()
-        subprocess.run([sys.executable, "-u", "-m", "atelier.ai.two_stage", "compose", sentence, str(seed), compose_model, str(w), str(h),
-                        str(comp), tags], check=True)
+        _stage("構図", ["compose", sentence, str(seed), compose_model, str(w), str(h), str(comp), tags], say)
         say(f"構図: {time.time() - t:.0f} 秒")
     if stage == "compose":
         return None
     if not comp.exists():
         raise FileNotFoundError(f"構図の絵がありません: {comp}")
     t = time.time()
-    subprocess.run([sys.executable, "-u", "-m", "atelier.ai.two_stage", "finish", tags, str(seed), render_model, str(w), str(h), str(comp),
-                    str(keep), json.dumps(variants or VARIANTS), negative], check=True)
+    _stage("形と仕上げ", ["finish", tags, str(seed), render_model, str(w), str(h), str(comp), str(keep),
+                         json.dumps(variants or VARIANTS), negative], say)
     say(f"形と仕上げ: {time.time() - t:.0f} 秒")
     return sorted(keep.glob(f"3-*-s{seed}.png"))
 

@@ -140,11 +140,13 @@ class Settings:
             if old in ("1つの模型で描く", "構図と仕上げを分けて描く"):
                 return old
         kind = field[3]
-        if kind.startswith("int") or kind == "bool":
-            return int(value)
-        if kind.startswith("float"):
-            return float(value)
-        return str(value)
+        number = int if kind.startswith("int") or kind == "bool" else float if kind.startswith("float") else None
+        if number is None:
+            return str(value)
+        try:
+            return number(value)
+        except (TypeError, ValueError, OverflowError):   # 壊れた値で落ちると、設定の窓も開けず、直す道が無くなる
+            return number(field[4])
 
     def experimental_enabled(self, channel: str) -> bool:
         """試験項目の表示・実行直前に確認する。通常機能はこの判定に通さない。"""

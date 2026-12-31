@@ -506,7 +506,9 @@ class HistoryMixin:
         try:
             from PIL import Image
             with Image.open(path) as im:
-                self.recorder.end_job(im.convert("RGB"), getattr(self, "_tl_before", None))
+                how = self.recorder.end_job(im.convert("RGB"), getattr(self, "_tl_before", None))
+            if how == "reconstruct":   # 実際の途中ではない物を、描いた過程の記録として黙って残さない
+                self.statusBar().showMessage("途中の絵が届かなかったので、タイムラプスは仕上がりの絵から作った過程です", 6000)
         except OSError:
             pass
 

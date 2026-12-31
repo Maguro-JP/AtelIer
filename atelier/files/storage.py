@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import time
+import uuid
 from io import BytesIO
 from pathlib import Path
 
@@ -117,18 +118,38 @@ def save_png(image, folder, stem: str, meta: dict | None = None, *, unfinished: 
     with encoded.getbuffer() as png:
         for n in range(1, 10001):
             target = folder / (f"{stem}.png" if n == 1 else f"{stem}-{n}.png")
-            try:
-                out = target.open("xb")
-            except FileExistsError:
+            if os.path.lexists(target):
                 continue
+            # 別の名前に書き終えてから、絵の名前にする。直接書くと、書いている間に落ちたとき、壊れた PNG が作品として残った
+            part = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}{PART}")
             try:
-                with out:
+                with part.open("xb") as out:
                     out.write(png)
-            except BaseException:
-                target.unlink(missing_ok=True)
-                raise
+                _name_new(part, target)
+            except FileExistsError:
+                continue   # 書いている間に、同じ名前の絵が出来た
+            finally:
+                part.unlink(missing_ok=True)
             return target
     raise FileExistsError(f"絵を保存する新しい名前が見つかりません: {folder / stem}")
+
+
+def _name_new(part: Path, target: Path) -> None:
+    """書き終えた part に target の名前を付ける。target が既にあれば FileExistsError（前の絵は上書きしない）"""
+    if os.name == "nt":
+        os.rename(part, target)   # Windows の rename は、先に同じ名前があると失敗する
+        return
+    try:
+        os.link(part, target)     # ほかの OS の rename は黙って上書きするので、名前を足す形で付ける
+    except FileExistsError:
+        raise
+    except OSError:               # 名前を足せない置き場（FAT など）は、空の名前を取ってから置き換える
+        target.open("xb").close()
+        try:
+            os.replace(part, target)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
 
 
 def day_folder(root) -> Path:
@@ -143,7 +164,7 @@ def is_unfinished(path, meta: dict | None = None) -> bool:
         meta = embedded(p) if p.suffix.lower() == ".png" else {}
     if meta.get(UNFINISHED) is True or plus_defects(meta):
         return True
-    return p.parent.name == LEGACY_UNFINISHED or "-未完成-" in p.name or p.name == "memory-stop-partial.png"
+    return p.parent.name == LEGACY_UNFINISHED or "-未完成-" in p.name or p.name.startswith("memory-stop-partial")
 
 
 # ---- 引っ越し ----

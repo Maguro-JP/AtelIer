@@ -154,7 +154,9 @@ def first():
     取れないとき（通信が無い）は今の網に戻す"""
     try:
         return _compact()
-    except Exception:
+    except Exception as e:
+        from atelier.app import debug_log
+        debug_log.log("拡大", f"軽い網が使えないので、前の網で拡大します（{type(e).__name__}: {e}）")
         return _net()
 
 

@@ -143,7 +143,15 @@ def save(canvas, path: str | Path, extra: dict | None = None):
 
 
 def read(path: str | Path) -> tuple[dict, list]:
-    """作業ファイルを読んで、manifest と（名前, 絵, 表示, 不透明度）の並びを返す。画面に触らないので裏の糸で回せる"""
+    """作業ファイルを読んで、manifest と（名前, 絵, 表示, 不透明度）の並びを返す。画面に触らないので裏の糸で回せる。
+    形の違うファイル（壊れた、もっと新しい版が書いた）は、中の鍵の名前（KeyError）でなく、利用者に見せられる文の ValueError にする"""
+    try:
+        return _read(path)
+    except (KeyError, TypeError, AttributeError, zipfile.BadZipFile, json.JSONDecodeError) as e:
+        raise ValueError("この作業ファイルは開けません。壊れているか、もっと新しい版の AtelIer で作られています") from e
+
+
+def _read(path: str | Path) -> tuple[dict, list]:
     with zipfile.ZipFile(path) as z:
         manifest = json.loads(z.read("manifest.json"))
         if manifest.get("app") not in (APP, *LEGACY_APPS):

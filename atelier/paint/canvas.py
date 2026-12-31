@@ -1611,6 +1611,13 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         self.cursor_style = style if style in CURSOR_STYLES else CURSOR_STYLES[0]
         self._apply_cursor()
 
+    def set_cursor_hide(self, on: bool):
+        """止まったカーソルを隠すか（設定の「カーソルを隠す」）。切ったら、隠れているカーソルもすぐ出す"""
+        self.hide_cursor_after = 1500 if on else 0
+        if not on:
+            self.idle.stop()
+            self._wake_cursor()
+
     def _apply_cursor(self):
         tool = self.tool
         cursors = {"hand": Qt.OpenHandCursor, "move": Qt.SizeAllCursor, "zoom": Qt.PointingHandCursor}
