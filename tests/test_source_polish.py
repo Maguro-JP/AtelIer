@@ -72,7 +72,7 @@ def run(spoil=None, before_polish=None, stop_at=None):
         @staticmethod
         def hands(image, prompt):
             worse = (["左手: 指が 6 本ある"] if spoil == "hand" and marked(image, (210, 80))
-                     or spoil == "source" and not repaired.is_set() else [])
+                     or spoil == "source" and not repaired.is_set() or spoil == "stubborn" else [])
             return {**CLEAN_HAND, "readable": True, "bad": worse, "hands": [{"box": HAND, "seen": True, "bad": worse}],
                     "faces": [{"box": FACE_BOX, "seen": True, "bad": []}]}
 
@@ -111,6 +111,14 @@ class SourcePolishTest(unittest.TestCase):
         for at in ((128, 90), (210, 80), BODY):
             self.assertTrue(marked(bases[-1], at), (at, polish_of(out)))
         self.assertTrue(polish_of(out)["taken"])
+
+    def test_a_hand_the_standard_size_cannot_mend_gets_one_enlarged_try(self):
+        """標準の画質の強さを使い切っても崩れた手だけを、最後に 1 回だけ広げて描き直す。直った手には掛けない"""
+        strength, wide = phases.WIDE_FIX
+        calls = run("stubborn")[0]
+        self.assertEqual([(1.0, v) for v in phases.FIXES] + [(wide, strength)], [c[:2] for c in calls][:len(phases.FIXES) + 1])
+        self.assertEqual(1, len([c for c in calls if c[0] == wide]), calls)
+        self.assertEqual([], [c for c in run("source")[0] if c[0] == wide])
 
     def test_the_timed_painter_of_the_bench_gets_the_standard_size_too(self):
         """本物の模型の台が包んだ描き手にも、標準の画質の指定が届く（届かないと、アプリと違う時間を測る）"""
