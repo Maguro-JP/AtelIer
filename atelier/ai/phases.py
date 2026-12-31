@@ -295,6 +295,8 @@ LINE_INK_KEEP = 0.6   # 線画: ペンなぞりのあと、濃い線の割合が
 REFINE = 0.45         # 下描き: アタリの絵に描き重ねる強さ（色と明るさを残す）
 REPAINT = 0.35        # 服・髪・持ち物: 描かれていない物を足すときの描き直しの強さ（形は残す）
 FIX = 0.55            # 顔・手・足の直し: 崩れた枠の中だけを描き直す強さ（1 回目）
+WIDE_FIX = (0.6, 1.5)   # 標準の画質の直し（FIXES）で直らなかった手だけに掛ける、（強さ, 絵を広げる倍率）。広げない手は指が数画素の幅しか無く、
+                      # 本物の模型で 12 枚描くと、指先がにじむ・手が消えるなどで崩れた。広げると指の線が分かれた。時間が掛かるので最後の 1 回だけ
 FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる。同じ強さでは崩れた指の形をなぞって同じ崩れが残った（昔の記録）が、
                       # 一気に強くすると囲みの中を丸ごと描き直す形になり、変化が大きくて崩れる。小さい変化を繰り返すと
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
@@ -5579,14 +5581,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if t[0] == kind and len(t) > 3 and _same_place(t[1], share):
                     t[3].clear()
 
-    def note_part_try(size, regions, strength=None):
-        """描き直した所を数える。strength は元の絵を描き直した強さ（色の工程の絵の描き直しでは渡さない）"""
+    def note_part_try(size, regions, strength=None, counted=True):
+        """描き直した所を数える。strength は元の絵を描き直した強さ（色の工程の絵の描き直しでは渡さない）。
+        counted=False は、強さだけを控えて回数に入れない（広げた直しの 1 回で、後の工程の直しの回数を減らさない）"""
         for box, kind in regions:
             share = [box[0] / size[0], box[1] / size[1], box[2] / size[0], box[3] / size[1]]
             same = next((t for t in part_tried if t[0] == kind and _same_place(t[1], share)), None)
             if same is None:
                 part_tried.append(same := [kind, share, 0, []])
-            same[2] += 1
+            same[2] += int(counted)
             if len(same) < 4:
                 same.append([])   # 前の版の途中保存は強さを持たない
             if strength is not None and strength not in same[3]:
@@ -6112,7 +6115,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             st["base"] = {**base, "parts_tried": True}
         for kind in ("hand", "foot", "face") if base["kind"] == "person" else ("face",):
             name = BASE_PARTS[kind]
-            for turn, strength in enumerate((*FIXES, None), 1):
+            ways = [(v, None, v) for v in FIXES]   # （強さ, 広げる倍率, 試した印）
+            if kind == "hand" and painter.scale_cap is not None:   # 標準の画質で直す回だけ。ほかの回は、初めから広げて描いている
+                ways.append((*WIDE_FIX, f"{WIDE_FIX[0]}x{WIDE_FIX[1]}"))
+            for turn, (strength, wide, mark) in enumerate((*ways, (None, None, None)), 1):
                 stop()
                 raw = st["base"]["image"]
                 res = hands_of(raw, st.get("base_tags"))
@@ -6122,18 +6128,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if strength is None:
                     say(f"アタリ: 元の絵の{name}は、強さを替えて描き直しても {len(spots)} か所残りました。残った崩れとして数えます")
                     break
-                spots = [(b, k) for b, k in spots if strength not in tried_strengths(raw.size, b, k)]
+                spots = [(b, k) for b, k in spots if mark not in tried_strengths(raw.size, b, k)]
                 if not spots:
                     continue
                 tried += 1
                 words = fix_words(spots, st["prompt"])
-                say(f"アタリ: 元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{len(FIXES)} 回目、強さ {strength}）")
+                say(f"アタリ: 元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{len(ways)} 回目、強さ {strength}{'、絵を広げて' if wide else ''}）")
                 tell(words)
                 seed = st["seed"] + 733 * tried
                 drawn = painter.redraw(words, seed, raw, _mask(raw.size, spots), strength=strength, clean=True,
-                                       on_step=tell_steps(f"元の絵の{name} {len(spots)} か所の {turn}/{len(FIXES)} 回目、強さ {strength}"))
+                                       on_step=tell_steps(f"元の絵の{name} {len(spots)} か所の {turn}/{len(ways)} 回目、強さ {strength}"),
+                                       **({"max_scale": wide} if wide else {}))
                 stop()
-                note_part_try(raw.size, spots, strength)
+                note_part_try(raw.size, spots, mark, counted=not wide)
                 for spot in spots:
                     fixed = redraw_on_base(st["base"]["image"], [spot], words, seed, strength, on_step, name, drawn=drawn, first=first)
                     if fixed is not None:
