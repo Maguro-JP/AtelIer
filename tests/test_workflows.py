@@ -49,6 +49,26 @@ class WorkflowFilesTest(unittest.TestCase):
         shards = job["strategy"]["matrix"]["shard"]
         self.assertEqual(shards, [f"{i}/{len(shards)}" for i in range(1, len(shards) + 1)])   # 流さない組があると、その絵を見ずに通る
 
+    def test_release_waits_for_every_test(self):
+        # regression を待たずに Release していた間は、試験が落ちて知らせていた不具合がそのまま配られた。
+        # 待つ相手か条件のどちらかが欠けても、落ちた版が出る（always() が付いているので、needs だけでは止まらない）
+        job = yaml.safe_load((WORKFLOWS / "atelier-e2e.yml").read_text(encoding="utf-8"))["jobs"]["release"]
+        needs = ("regression", "windows", "windows-gui", "apk")
+        self.assertEqual(set(job["needs"]), set(needs))
+        terms = [t.strip() for t in job["if"].split("&&")]
+        self.assertNotIn("||", job["if"], "どれか 1 つで通る抜け道がある")
+        for name in needs:
+            self.assertIn(f"needs.{name}.result == 'success'", terms, f"{name} の成功を条件にしていない")
+
+    def test_regression_cannot_pass_while_failing(self):
+        # 試験が落ちても regression が成功と数えられる書き方（continue-on-error）があると、Release の条件が意味を失う
+        job = yaml.safe_load((WORKFLOWS / "atelier-e2e.yml").read_text(encoding="utf-8"))["jobs"]["regression"]
+        self.assertNotIn("continue-on-error", job)
+        for step in job["steps"]:
+            self.assertNotIn("continue-on-error", step, step.get("name"))
+        shards = job["strategy"]["matrix"]["shard"]
+        self.assertEqual(shards, [f"{i}/{len(shards)}" for i in range(1, len(shards) + 1)])   # 流さない組があると、その試験を見ずに通る
+
     def test_apk_is_signed_with_the_same_key_every_release(self):
         # build.gradle は APK_KEYSTORE_FILE などの環境変数があればその鍵で署名する。workflow が secrets を渡していなかったので
         # 組むたびに debug の鍵で署名され、Release ごとに証明書が変わり、スマホでは古いアプリを消さないと入れられなかった
