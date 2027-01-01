@@ -6352,8 +6352,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not why and not asked_for(pic):
             why = "頼んだ物が変わった"
         if not why:
-            log["spots"] = pd.loose_spots_added(old, pic)   # 採らなかった回に、斑点とほかの汚れのどちらで落ちたかを後から読めるように残す
-            if log["spots"] > SPECKS_MOST or admit(old, pic, "高画質の描き込み") is old:
+            # 斑点と 1 画素の線は、元の絵に線や点の無かった所に出た分だけを数える。線を保って広げると元の絵の線が細くくっきりし、
+            # 絵の全体で数えると、汚れの無い絵が上限のすぐ手前まで増えた（斑点 6／8、1 画素の線 806／865。B-888）。
+            # 数は、採らなかった回にどれで落ちたかを後から読めるように残す
+            log["spots"], log["thin"] = pd.loose_spots_added(old, pic), pd.thin_added(old, pic)
+            if (log["spots"] > SPECKS_MOST or log["thin"] > pd.ALLOW["thin"][0]
+                    or admit(old, pic, "高画質の描き込み", skip=("thin",)) is old):
                 why = "汚れが増えた"
         if why:
             log["kept"].append(why)

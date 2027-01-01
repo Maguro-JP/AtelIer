@@ -109,9 +109,27 @@ def loose_spots(image):
     return keep[lab], int(keep.sum())
 
 
+def _marked(image, diff):
+    """前の絵に線や点が在った所: 周り（7x7 の中央値）より diff を超えて暗い画素と、そのすぐ脇（SPECK_NEAR 画素）。真偽の配列"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.ai import phase_tools as pt
+    lum = np.asarray(pt.luminance(image), np.float32)
+    k = 2 * SPECK_NEAR + 1
+    return ndimage.binary_dilation(ndimage.median_filter(lum, size=7) - lum > diff, structure=np.ones((k, k), bool))
+
+
 def loose_spots_added(before, after) -> int:
-    """形も線も変えずに画質だけを上げた絵で増えた斑点の数（減っていれば 0）。線の濃い所は斑点に数えない"""
-    return max(0, loose_spots(after)[1] - loose_spots(before)[1], speck_mask(after)[1] - speck_mask(before)[1])
+    """形も線も変えずに画質だけを上げた絵に足された斑点の数。線の濃い所は斑点に数えない。
+    前の絵で印（周りより MARK_DIFF を超えて暗い線・点）だった所に出た斑点は、前の絵の印が濃くなっただけなので数えない。
+    斑点の数の差で比べると、本物の模型の描き込みで、瞳の点・まつ毛の先・指の線の端・靴の線の 10 か所が暗さの境目（80）を越えて
+    斑点に数えられ、汚れの無い絵を 6 個増えたと読んだ（上限は 8。10 か所とも、前の絵の周りとの差は 72〜155。帳簿 B-888）"""
+    import numpy as np
+    from scipy import ndimage
+    spots, _n = loose_spots(after)
+    lab, n = ndimage.label(spots, structure=np.ones((3, 3), bool))
+    own = np.unique(lab[spots & _marked(before, MARK_DIFF)])   # 前の絵の印の上に出た斑点
+    return max(0, n - len(own), speck_mask(after)[1] - speck_mask(before)[1])
 
 
 def without_new_spots(before, after):
@@ -127,6 +145,28 @@ def without_new_spots(before, after):
     out = a.copy()
     out[back] = b[back]
     return Image.fromarray(out)
+
+
+def _thin(lum, span):
+    """左右か上下の両隣より、紙と線の差の THIN_STEP を超えて暗い画素（1 画素の硬い線）。端の 1 画素は見ない"""
+    import numpy as np
+    mid_ = lum[1:-1, 1:-1]
+    thin_x = np.minimum(lum[1:-1, :-2], lum[1:-1, 2:]) - mid_
+    thin_y = np.minimum(lum[:-2, 1:-1], lum[2:, 1:-1]) - mid_
+    out = np.zeros(lum.shape, bool)
+    out[1:-1, 1:-1] = (thin_x > THIN_STEP * span) | (thin_y > THIN_STEP * span)
+    return out
+
+
+def thin_added(before, after) -> int:
+    """後の絵の 1 画素の硬い線のうち、前の絵に線も点も無かった所（弱い印 MARK_WEAK も無い所）に出た画素の数。
+    線を保って高画質にすると、前の絵の線が細くくっきりして、絵の全体で数えた数（dirt の thin）は本物の模型の絵で 365 から 806 に
+    増えた（門の上限は 865）。増えた画素は全部、前の絵の線の上だった。足された階段の線や格子は、線の無かった所に出る"""
+    import numpy as np
+    a = np.asarray(after.convert("RGB"), np.float32)
+    lum = a @ np.array([0.299, 0.587, 0.114], np.float32)
+    span = max(float(np.percentile(lum, 95)) - float(np.percentile(lum, 1)), 1.0)
+    return int((_thin(lum, span) & ~_marked(before, MARK_WEAK)).sum())
 
 
 def dirt(image) -> dict:
@@ -151,10 +191,7 @@ def dirt(image) -> dict:
     dy = np.abs(np.diff(lum, axis=0)) / span
     soft = int((dx > SOFT_STEP).sum() + (dy > SOFT_STEP).sum())
     hard = float((dx > HARD_STEP).sum() + (dy > HARD_STEP).sum()) / soft if soft > 200 else 0.0
-    mid_ = lum[1:-1, 1:-1]
-    thin_x = np.minimum(lum[1:-1, :-2], lum[1:-1, 2:]) - mid_
-    thin_y = np.minimum(lum[:-2, 1:-1], lum[2:, 1:-1]) - mid_
-    thin = int(((thin_x > THIN_STEP * span) | (thin_y > THIN_STEP * span)).sum())
+    thin = int(_thin(lum, span).sum())
     # 二重の輪郭と太さ
     dark = lum < low + span * DARK_SHARE if span >= 40 else np.zeros(lum.shape, bool)
     nd = int(dark.sum())

@@ -46,7 +46,7 @@ def main(out: Path) -> None:
         return req, req.get("read"), checks.hands(img, prompt, tags=req.get("read")), checks.points(img)["points"]
 
     def memory():
-        return {"free": round(mb.free_ram_gb(), 2), "rss": round(mb.rss_gb(), 2)}
+        return {"free": round(mb.budget().free_ram, 2), "rss": round(mb.rss_gb(), 2)}
 
     say("MEM_START", memory())
     if load_first:   # 本物の回は、線画までの検品で、検品の模型を全部載せたあとに描き込みを始める
@@ -131,9 +131,9 @@ def main(out: Path) -> None:
     Image.fromarray(take.astype(np.uint8) * 255).save(out / "take.png")
     why = ("手・足・顔を読めない" if bad is None else "手・足・顔が崩れた" if bad else "" if take.any() else "細かくならない")
     now_request = checks.request(pic, prompt)
-    _kept, gate, _numbers = phase_dirt.admit(old, pic)
+    _kept, gate, _numbers = phase_dirt.admit(old, pic, skip=("thin",))
     say("END", {"why": why, "put_back": put_back, "broken": bad, "take": round(float(take.mean()), 3),
-                "spots": phase_dirt.loose_spots_added(old, pic), "gate": list(gate),
+                "spots": phase_dirt.loose_spots_added(old, pic), "thin": phase_dirt.thin_added(old, pic), "gate": list(gate),
                 "request": [was_request.get("readable"), was_request.get("missing"), now_request.get("readable"), now_request.get("missing")],
                 "diff": round(float(np.abs(np.asarray(old, np.float32) - np.asarray(pic, np.float32)).mean()), 2)})
 
