@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -162,27 +163,49 @@ class Trash:
         if not self.root.is_dir():
             return out
         for box in sorted(self.root.iterdir(), reverse=True):
-            try:
-                m = json.loads((box / "manifest.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            m = self._manifest(box)
+            if m is None:
                 continue
             m["key"] = box.name
             out.append(m)
         return out
 
-    def restore(self, key: str) -> dict | None:
-        """元の場所へ戻す。元の場所に同じ名前の物が既にあれば上書きせず、名前に「-戻し」を付けて戻す。
-        戻した記録（manifest。images は戻した先の場所）を返す"""
-        box = self.root / key
+    def _manifest(self, box: Path) -> dict | None:
+        """箱の目録。目録が無い・壊れている箱は、残っているファイルから作り直す（前は黙って飛ばし、中の絵が元の場所にも
+        ごみ箱の画面にも出なかった）。元の場所は分からないので、保存先の既定の「ごみ箱から戻した絵」へ戻す"""
         try:
             m = json.loads((box / "manifest.json").read_text(encoding="utf-8"))
+            if isinstance(m, dict) and all(isinstance(m.get(k), list) for k in ("files", "images")) and "when" in m and "label" in m:
+                return m
         except (OSError, ValueError):
+            pass
+        try:
+            left = sorted(f for f in box.iterdir() if f.is_file() and not f.name.startswith("manifest.json"))
+            made = time.localtime(box.stat().st_mtime)
+        except OSError:
+            return None
+        if not left:
+            return None
+        from atelier.files import storage
+        home = storage.default_dir() / "ごみ箱から戻した絵"
+        files = [{"from": str(home / re.sub(r"^\d{3}-", "", f.name)), "stored": f.name} for f in left]
+        return {"records": [], "when": time.strftime("%Y-%m-%d %H:%M", made), "label": left[0].name, "library": [], "files": files,
+                "images": [f["from"] for f in files if f["from"].lower().endswith(storage.IMAGES)]}
+
+    def restore(self, key: str) -> dict | None:
+        """元の場所へ戻す。元の場所に同じ名前の物が既にあれば上書きせず、名前に「-戻し」を付けて戻す。
+        戻した記録（manifest。images は戻した先の場所、missing は実物が箱に無くて戻せなかった物の元の場所）を返す。
+        戻せなかった絵の記録はライブラリーへ返さず、手がかりとして箱に残す"""
+        box = self.root / key
+        m = self._manifest(box)
+        if m is None:
             return None
         from atelier.ai.finishers import record_dir
-        renamed, tags = {}, {}
+        renamed, tags, missing = {}, {}, []
         for f in m["files"]:
             src, dst = box / f["stored"], Path(f["from"])
             if not src.exists():
+                missing.append(f)
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
             if os.path.lexists(dst):
@@ -199,10 +222,17 @@ class Trash:
                     shutil.rmtree(dst, ignore_errors=True)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(src), dst)
-        m["images"] = [renamed.get(p, p) for p in m["images"]]
-        for it in m.get("library", []):
+        lost = {f["from"] for f in missing}
+        m["missing"] = [p for p in m["images"] if p in lost]
+        rows = [it for it in m.get("library", []) if it.get("path") in lost]
+        m["images"] = [renamed.get(p, p) for p in m["images"] if p not in lost]
+        m["library"] = [it for it in m.get("library", []) if it.get("path") not in lost]
+        for it in m["library"]:
             it["path"] = renamed.get(it.get("path", ""), it.get("path", ""))
-        shutil.rmtree(box, ignore_errors=True)
+        if m["missing"]:
+            self._write_manifest(box, m["missing"], m["label"], [(None, None, f) for f in missing], rows)
+        else:
+            shutil.rmtree(box, ignore_errors=True)
         return m
 
     def purge(self, key: str | None = None):

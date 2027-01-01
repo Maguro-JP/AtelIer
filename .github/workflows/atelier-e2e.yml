@@ -1,7 +1,7 @@
 # 組んだ Setup.exe を Windows の機械に入れ、起動・描く・保存と読み込み・アンインストールを本物の経路で通す（atelier/bench/end_to_end.py）。
 # 手元の Linux や wine では、pythonw の出力の無さや ProgramData の権限など、Windows だけで起きる崩れを見つけられなかった。
 # 致命的な不具合の直しを待たせないため、Release を決める段（windows）は最小にし、通ったらすぐ release を動かす。
-# 重い段は別の workflow（windows-heavy.yml、precise-real.yml）に分け、この組を長くふさいで次の版の release を待たせない。
+# 重い段は別の workflow（precise-real.yml）に分け、この組を長くふさいで次の版の release を待たせない。
 # 目安: main に入ってから Release まで 約 12 分（組む 約 3 分、入れる・起動・描く・保存・取る 約 6 分（キャッシュが効けば 約 3 分）、release 1 分）。
 # 前は 約 50〜60 分（組む 3 分、入れる・取る 3〜10 分、描く・精度優先・利用者の操作の段 25 分まで、アンインストール、release）。
 # Windows の機械を作業ブランチの回と取り合わないよう、Windows の段は main への push と手で起こしたときだけ流す。

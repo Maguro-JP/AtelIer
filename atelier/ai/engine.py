@@ -75,7 +75,11 @@ def free_ram_gb() -> float:
                     return int(line.split()[1]) * 1024 / 1e9
     except Exception:
         pass
-    return 0.0
+    try:   # /proc/meminfo の無い OS（macOS）。測れないと、予算も描いている間の見張りも働かない
+        import psutil
+        return psutil.virtual_memory().available / 1e9
+    except Exception:
+        return 0.0
 
 
 def is_oom(e: BaseException) -> bool:
@@ -729,6 +733,15 @@ class Words:
             # 言葉の模型は任意。読めなければ既存の辞書へ回し、描画は取りやめない。
             return False
 
+    def readable(self) -> bool:
+        """ファイルの頭が GGUF の印か。空のファイルや取り損ねたファイルを、起動のときの確かめ（check）で「使える」と
+        言わないために見る。前は、ファイルがあるだけで使えると出し、描くときに読めずに辞書の訳へ回っていた"""
+        try:
+            with open(self.path, "rb") as f:
+                return f.read(4) == b"GGUF"
+        except OSError:
+            return False
+
     def ask(self, system: str, text: str, max_tokens: int = 64, one_line: bool = True) -> str:
         """1 回の問い。one_line なら 1 行目で止める（使うのは 1 行目だけなので、残りを作らせない）"""
         return self.chat([{"role": "system", "content": system}, {"role": "user", "content": text}], max_tokens, one_line)
@@ -1033,7 +1046,8 @@ def check(painter=None, words=None) -> dict:
     words = words or Words()
     out["image"] = painter.ready()
     try:
-        out["words"] = ("llama_cpp" in sys.modules or importlib.util.find_spec("llama_cpp") is not None) and words.ready()
+        out["words"] = (("llama_cpp" in sys.modules or importlib.util.find_spec("llama_cpp") is not None) and words.ready()
+                        and getattr(words, "readable", lambda: True)())
     except (ImportError, ValueError):
         out["words"] = False
     if not out["image"]:
@@ -1355,8 +1369,11 @@ class Painter:
         軽くした設定を選んだときは利用者に知らせる。どれも収まらなければ plan.ok が False（描く前に止める）"""
         try:
             plan = self.plan_for(size)
-        except Exception:   # noqa: BLE001  重さが分からない模型は測らない
+        except Exception as e:   # noqa: BLE001  重さが分からない模型は測らない
             self.plan = None
+            from atelier.app import debug_log
+            debug_log.log("メモリ", f"見積もりができませんでした（{type(e).__name__}: {e}）", mem=True)
+            self._note("使うメモリの見積もりができなかったので、標準の設定で描きます。危なくなったら途中で止めて途中の絵を残します")
             return None
         self.plan = plan
         if not plan.ok:
@@ -1605,7 +1622,14 @@ class Painter:
             kw = dict(torch_dtype=dtype, cache_dir=str(HUB), **extra)
             if fam_name in SINGLE_BASE:
                 kw["config"] = SINGLE_BASE[fam_name]
-            return cls.from_single_file(path, **kw)
+            try:
+                return cls.from_single_file(path, **kw)
+            except (OSError, ValueError) as e:
+                if not local or fam_name not in SINGLE_BASE or self._has_base(fam_name):
+                    raise
+                # 手で置いた模型は、借りる部品を先に取っていない。前は通信の失敗の英語の文だけが出て、何が足りないか分からなかった
+                raise Unsupported(f"この模型を読むための部品（{SINGLE_BASE[fam_name]}）が手元に無く、取りに行けませんでした。"
+                                  "ネットにつないで、もう一度描いてください。1 度取れば、次からはつながなくても描けます") from e
         # 部品のフォルダー。読む間のメモリの山を下げる（low_cpu_mem_usage）。大きい模型は GPU に入らなければ本体を 4 ビットに縮めて読む
         kw = dict(torch_dtype=dtype, low_cpu_mem_usage=True, **extra)
         if not local:
@@ -1624,6 +1648,17 @@ class Painter:
                 kw["quantization_config"] = q
                 self.quantized = True
         return cls.from_pretrained(self.model, **kw)
+
+    @staticmethod
+    def _has_base(family_name: str) -> bool:
+        """1 つのファイルの模型が借りる部品が、手元にそろっているか"""
+        from huggingface_hub import snapshot_download
+        from atelier.models.catalog import SINGLE_BASE, single_base_files
+        try:
+            snapshot_download(SINGLE_BASE[family_name], cache_dir=str(HUB), local_files_only=True, **single_base_files(family_name))
+            return True
+        except Exception:
+            return False
 
     def _cpu_dtype_fix(self):
         """CPU で bf16 で読んだときに、bf16 の遅い CPU なら本体だけ float32 に替える（cpu_upcast）。替えられなければ遅い形だと知らせる"""
@@ -1764,6 +1799,7 @@ class Painter:
         from atelier.ai import memory_budget as mb
         release_memory()   # 描き始める前に、前の描画や降ろした模型の分を返してから空きを測る
         watch = mb.Watch(mb.budget(), release=release_memory) if plan is not None else None
+        self._watch = watch   # 復号の前にも見る（_ease_decode）
         self._danger = False
         self._last_latents = None
         self.clear_extras(pipe, reference if base is None else None)
@@ -1832,13 +1868,29 @@ class Painter:
             watch.__enter__()
         try:
             return self._timed_body(pipe, info, f, prompt, args, size, want, base, strength, reference, ref_scale, step, steps)
-        except mb.MemoryDanger:
-            self._save_partial(want, info)
-            raise
+        except mb.MemoryDanger as e:
+            saved = self._save_partial(want, info)
+            if saved is None:
+                raise
+            raise mb.MemoryDanger(f"{e}（途中の絵: {saved}）") from e
         finally:
             if watch is not None:
                 watch.__exit__(None, None, None)
             release_memory()   # 描き終えたら、途中の値（latents、復号の山）の分を返す。返さないと次の 1 枚まで RSS が高いまま残った
+
+    def _ease_decode(self, vae):
+        """復号の前に空きを見て、少なければ分けて復号する。拡散の見張りは 1 歩ごとにしか見ないので、最後の歩のあとの
+        復号の山でメモリが尽きると、torch の中で落ちて途中の絵も残らなかった。描き終えた絵を捨てずに、山だけを低くする"""
+        watch = getattr(self, "_watch", None)
+        if watch is None or watch.level == "ok":
+            return
+        for name in ("enable_slicing", "enable_tiling"):
+            ease = getattr(vae, name, None)
+            if callable(ease):
+                ease()
+        import gc
+        gc.collect()
+        self._note("メモリの空きが少ないので、絵への変換を分けて行います")
 
     def _timed_body(self, pipe, info, f, prompt, args, size, want, base, strength, reference, ref_scale, step, steps):
         """描く本体と VAE の復号を分けて測る。復号の秒と山は、vae.decode を包んで測る（絵は変えない）"""
@@ -1849,6 +1901,7 @@ class Painter:
         orig = getattr(vae, "decode", None) if vae is not None else None
         if callable(orig):
             def decode(*a, **k):
+                self._ease_decode(vae)
                 with st.stage("VAE の復号"):
                     t = time.perf_counter()
                     try:
@@ -1881,7 +1934,10 @@ class Painter:
             from PIL import Image
             img = latent_preview(lat, sdxl=info.family != "sd15").resize(tuple(want), Image.LANCZOS)
             Path(where).mkdir(parents=True, exist_ok=True)
-            path = Path(where) / "memory-stop-partial.png"
+            path, n = Path(where) / "memory-stop-partial.png", 1
+            while path.exists():   # 前の回の途中の絵を上書きしない
+                n += 1
+                path = Path(where) / f"memory-stop-partial-{n}.png"
             img.save(path)
             return path
         except Exception:   # noqa: BLE001  残せなくても止めるのは止める

@@ -539,7 +539,7 @@ class Library:
         絵があるのに評価・タグ・メモ・作品 ID が消えた（#637）。外す行は、同じ道のまま今も無いかをもう一度見る。
         フォルダーごと見えない行（外付けを外している間など）は、どこから呼ばれても外さない（#573）。
         引っ越しで移し終えた絵の行は、消えたのではないので、先に道を移した先へ直す"""
-        followed = self.follow_moves() > 0
+        followed = self.follow_moves() > 0 or self._follow_renamed(found)
         seen = found.get("gone") or {}
         gone = {i["id"] for i in self.items if i["id"] in seen and i["path"] == seen[i["id"]]
                 and not exists(i) and _folder_reachable(i)}
@@ -558,6 +558,36 @@ class Library:
             # 索引に書けなかった変更は覚えに残さない。残すと、次の走査が既にある行と見て差分なしで終わり、
             # 書けるようになっても索引に入らなかった（#489）。絵のファイルには触らない
             self.items = before
+            raise
+        return True
+
+    def _follow_renamed(self, found: dict) -> bool:
+        """見えなくなった作品と同じ絵が、保存先の別の場所に新しく見つかっていれば、その行の道を付け替える。
+        フォルダーの名前を変えたり、エクスプローラーで移したりした絵が、評価・タグ・メモの無い別の作品になっていた。
+        同じ絵とみなすのは、ファイル名が同じ物がどちらにも 1 つだけあり、絵に埋めた頼みと種も同じときだけ"""
+        def mark(row):
+            return (Path(row["path"]).name.lower(), str(row.get("text") or ""), str(row.get("seed")))
+        fresh, lost = {}, {}
+        for row in found.get("new") or []:
+            if row.get("text") or row.get("seed") is not None:   # 頼みも種も無い絵は、名前だけでは同じ絵と言えない
+                fresh.setdefault(mark(row), []).append(row)
+        if not fresh:
+            return False
+        for row in self.items:
+            if row.get("kind") == "work" and mark(row) in fresh and not exists(row):
+                lost.setdefault(mark(row), []).append(row)
+        pairs = [(rows[0], fresh[k][0]) for k, rows in lost.items() if len(rows) == 1 and len(fresh[k]) == 1
+                 and Path(fresh[k][0]["path"]).is_file()]
+        if not pairs:
+            return False
+        before = [(old, old["path"]) for old, _new in pairs]
+        for old, new in pairs:
+            old["path"] = new["path"]
+        try:
+            self.save()
+        except BaseException:
+            for old, path in before:
+                old["path"] = path
             raise
         return True
 

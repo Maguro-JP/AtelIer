@@ -20,7 +20,7 @@ concurrency:
   group: precise-real-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  # 精度優先が最後の工程まで検品を通るかを、人を描ける模型で見る（windows-heavy の小さな模型は人を描けず、検品を通る絵が出来ない）。
+  # 精度優先が最後の工程まで検品を通るかを、人を描ける模型で見る（試験用の小さな模型は人を描けず、検品を通る絵が出来ない）。
   # 模型は目録の推奨で点の一番高い cagliostrolab/animagine-xl-4.0（私の推測。phase-bench の既定と同じ）。
   # CPU で描き、描き直しの回数に上限が無いので、1 ジョブで描き終わらなければ次のジョブが続きから描く（draw-part.yml）。Release は止めない。落ちたらこのジョブが赤くなる
   # 頼みは全身の入る物（phase-bench の既定）。「1girl, red hair」では胸から上だけが描かれ、体と手の点を読めなかった（run 45098290062）

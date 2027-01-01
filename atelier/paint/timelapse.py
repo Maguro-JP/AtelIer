@@ -49,14 +49,14 @@ class Recorder:
             self.add(im)
 
     def end_job(self, final: Image.Image, before: Image.Image | None = None) -> str:
-        """AI の絵が仕上がった。途中の絵が 2 枚以上届いていればそのまま、足りなければ逆算した工程を足す。
+        """AI の絵が仕上がった。途中の絵が届いていればそのまま、1 枚も無ければ逆算した工程を足す。
         返りは使った作り方（"preview" か "reconstruct"、記録しないときは ""）"""
         start, self._job_start = self._job_start, None
         actual_only, self._actual_only = self._actual_only, False
         if not self.enabled:
             return ""
         got = len(self.frames) - (start if start is not None else len(self.frames))
-        if actual_only or got >= 2:
+        if actual_only or got >= 1:   # 1 枚でも実際の途中があれば、逆算を足さない（足すと、描きかけのあとに白紙へ戻った）
             self.add(final)
             return "preview"
         self.add_phases(reconstruct(final, before))
@@ -72,6 +72,8 @@ class Recorder:
         self.frames.append(im)
         if len(self.frames) > MAX_FRAMES:
             self.frames = self.frames[::2]
+            if self._job_start is not None:
+                self._job_start = (self._job_start + 1) // 2   # 間引いたあとの、描き始めの位置
 
     def clear(self):
         self.frames.clear()

@@ -173,7 +173,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         # 無くなり、左右の欄に押されて絵が 90 ほどに潰れた（前の版は 160 だった）
         self.canvas.setMinimumWidth(160)
         self.canvas.menu_wanted.connect(self.canvas_menu)
-        self.canvas.hide_cursor_after = 1500 if self.settings.get("cursor_hide") == "止まったら隠す" else 0
+        self.canvas.set_cursor_hide(self.settings.get("cursor_hide") == "止まったら隠す")
 
         # 左: 頼み（チャット）
         # チャットは相談と操作の場、描く内容は AI の欄に書く（1 行の欄に描く頼み・操作・質問が混ざり、会話として読めなかった）
@@ -643,6 +643,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
 
         # 左上: 色（色相・彩度と明度・16 進・描く色と背景色・見本・最近使った色）
         self.color_panel = ColorPanel(self.canvas)
+        self.color_panel.keep_in(self.layout_store)
         self.canvas.used_color.connect(self.color_panel.remember)
         self.color_panel.eyedropper_wanted.connect(lambda: self.tool_actions["eyedropper"].trigger())
         self.canvas.text_wanted.connect(self.ask_text)
@@ -1266,6 +1267,7 @@ def main():
         prev = None
     if crashlog.last_crash(prev, crashed):
         w.notify("前に落ちたときの記録があります", "error", f"記録: {crashlog.path()}（ヘルプの「落ちた記録を開く」で開けます）")
+    crashlog.trim()   # 前の回の記録を読んだあとに詰める（先に詰めると、覚えた位置がずれて知らせが出ない）
     try:
         w.layout_store.setValue("crashlog_size", crashlog.path().stat().st_size)
     except OSError:
