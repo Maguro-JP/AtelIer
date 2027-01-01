@@ -46,9 +46,9 @@ def run(spoil=None, before_polish=None, stop_at=None):
             draw.rectangle((80, 150, 176, 380), fill=(90, 120, 190), outline=(40, 40, 60), width=3)
             return img
 
-        def redraw(self, prompt, seed, image, mask, strength=0.45, on_step=None, clean=False, max_scale=None):
-            calls.append((max_scale, strength, threading.current_thread().name))
-            if strength != phases.LIFT:
+        def redraw(self, prompt, seed, image, mask, strength=0.45, on_step=None, clean=False, max_scale=None, sharp=False):
+            calls.append((max_scale, strength, threading.current_thread().name, sharp))
+            if strength != phases.POLISH:
                 repaired.set()
                 return image.copy()
             if before_polish is not None:
@@ -104,10 +104,10 @@ class SourcePolishTest(unittest.TestCase):
 
         calls, bases, said, out = run("source", before_polish=hold)   # 元の絵の手が崩れていて、直しが 1 回要る
         enlarged = [c for c in calls if c[0] is None]
-        self.assertEqual([c[1] for c in enlarged], [phases.LIFT], calls)
+        self.assertEqual([(c[1], c[3]) for c in enlarged], [(phases.POLISH, True)], calls)   # 線を保つ拡大で、弱く 1 回だけ
         self.assertEqual(enlarged[0][2], "source-polish")
         repairs = [c for c in calls if c not in enlarged]
-        self.assertTrue(repairs and all(c[0] == 1.0 for c in repairs), calls)
+        self.assertTrue(repairs and all(c[0] == 1.0 and not c[3] for c in repairs), calls)
         for at in ((128, 90), (210, 80), BODY):
             self.assertTrue(marked(bases[-1], at), (at, polish_of(out)))
         self.assertTrue(polish_of(out)["taken"])
@@ -130,6 +130,17 @@ class SourcePolishTest(unittest.TestCase):
         wrapped = phases._Replayed(Timed(Painter()))
         wrapped.draft_scale()
         self.assertEqual(wrapped.redraw("絵"), 1.0)
+
+    def test_the_model_draws_over_the_sharp_enlargement_and_falls_back_without_it(self):
+        from atelier.ai.engine import hires_inpaint
+        img, mask, seen = Image.new("RGB", (64, 96), (200, 0, 0)), Image.new("L", (64, 96), 255), []
+
+        def run(base, _mask):
+            seen.append((base.size, base.getpixel((40, 40))))
+            return base
+        hires_inpaint(img, mask, run, 1.5, lambda im, size: Image.new("RGB", size, (0, 200, 0)))
+        hires_inpaint(img, mask, run, 1.5, lambda im, size: None)   # 拡大の部品を取れない
+        self.assertEqual([((96, 144), (0, 200, 0)), ((96, 144), (200, 0, 0))], seen)
 
     def test_a_hand_the_enlarged_pass_broke_keeps_its_repaired_shape(self):
         calls, bases, _said, out = run("hand")

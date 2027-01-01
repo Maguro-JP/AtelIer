@@ -185,7 +185,11 @@ class LayersAndSelectionMixin:
                 self.activity.add(p, "")
                 if p not in self.images:
                     self.images.append(p)
-        self.statusBar().showMessage("ごみ箱から戻しました", 4000)
+        if m.get("missing"):
+            self.notify(f"{len(m['missing'])} 枚は戻せませんでした", "error", "ごみ箱の中に絵の実物がありません: "
+                        + "、".join(Path(p).name for p in m["missing"][:3]))
+        if m["images"] or not m.get("missing"):
+            self.statusBar().showMessage("ごみ箱から戻しました", 4000)
         self._trash_changed()
         return True
 

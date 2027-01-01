@@ -516,6 +516,29 @@ def run_stages(sentence: str, tags: str, seed: int, compose_model: str, render_m
     return keep / f"3-{variant['name']}-s{seed}.png"
 
 
+WHY = "ATELIER_STAGE_WHY"   # 段の処理が、落ちた理由を書くファイルの道（親が渡す）
+
+
+def _stage(name: str, args: list):
+    """段を別の処理で動かす。出力は今までどおりそのまま流し、落ちたときは、段が書き残した理由を例外に入れる
+    （前は終了コードだけが残り、窓から動かしたときは、なぜ落ちたかがどこにも残らなかった）"""
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        why = Path(d) / "why.txt"
+        try:
+            subprocess.run([sys.executable, "-u", "-m", "atelier.ai.two_stage", *args], check=True,
+                           env={**os.environ, WHY: str(why)})
+        except subprocess.CalledProcessError as e:
+            try:
+                reason = why.read_text(encoding="utf-8").strip()
+            except OSError:
+                reason = "理由は残っていません（処理ごと落ちました）"
+            raise RuntimeError(f"{name}の段が止まりました（終了コード {e.returncode}）: {reason}") from e
+
+
 def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: str, size=(832, 1216), say=print, keep=None,
          composition=None, variants=None, stage="all", negative: str = ""):
     """sentence は構図の模型に渡す文、tags は仕上げの模型に渡すタグ。
@@ -523,8 +546,6 @@ def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: 
     段ごとに別の処理（プロセス）で動かし、段の間でメモリを OS に返す（16GB の機械で、FLUX のあとに SDXL を読むと
     1 つの処理の中では解放しきれなかった）"""
     import shutil
-    import subprocess
-    import sys
     keep = Path(keep or ".")
     keep.mkdir(parents=True, exist_ok=True)
     comp = keep / "1-composition.png"
@@ -534,25 +555,40 @@ def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: 
             shutil.copy(composition, comp)
     elif stage in ("all", "compose"):
         t = time.time()
-        subprocess.run([sys.executable, "-u", "-m", "atelier.ai.two_stage", "compose", sentence, str(seed), compose_model, str(w), str(h),
-                        str(comp), tags], check=True)
+        _stage("構図", ["compose", sentence, str(seed), compose_model, str(w), str(h), str(comp), tags])
         say(f"構図: {time.time() - t:.0f} 秒")
     if stage == "compose":
         return None
     if not comp.exists():
         raise FileNotFoundError(f"構図の絵がありません: {comp}")
     t = time.time()
-    subprocess.run([sys.executable, "-u", "-m", "atelier.ai.two_stage", "finish", tags, str(seed), render_model, str(w), str(h), str(comp),
-                    str(keep), json.dumps(variants or VARIANTS), negative], check=True)
+    _stage("形と仕上げ", ["finish", tags, str(seed), render_model, str(w), str(h), str(comp), str(keep),
+                         json.dumps(variants or VARIANTS), negative])
     say(f"形と仕上げ: {time.time() - t:.0f} 秒")
     return sorted(keep.glob(f"3-*-s{seed}.png"))
 
 
-if __name__ == "__main__":
-    import sys
-    cmd, text, seed, model, w, h = sys.argv[1:7]
+def _main(argv: list):
+    cmd, text, seed, model, w, h = argv[1:7]
     if cmd == "compose":
-        compose(text, int(seed), model, (int(w), int(h)), sys.argv[7], sys.argv[8] if len(sys.argv) > 8 else "")
+        compose(text, int(seed), model, (int(w), int(h)), argv[7], argv[8] if len(argv) > 8 else "")
     else:
-        finish(text, int(seed), model, (int(w), int(h)), sys.argv[7], Path(sys.argv[8]), json.loads(sys.argv[9]),
-               sys.argv[10] if len(sys.argv) > 10 else "")
+        finish(text, int(seed), model, (int(w), int(h)), argv[7], Path(argv[8]), json.loads(argv[9]),
+               argv[10] if len(argv) > 10 else "")
+
+
+if __name__ == "__main__":
+    import os
+    import sys
+    try:
+        _main(sys.argv)
+    except Exception as e:
+        if os.environ.get(WHY):   # 親（draw）に、落ちた理由を渡す
+            import traceback
+            where = traceback.extract_tb(e.__traceback__)[-1]
+            try:
+                Path(os.environ[WHY]).write_text(f"{type(e).__name__}: {e}（{Path(where.filename).name} の {where.lineno} 行）",
+                                                 encoding="utf-8")
+            except OSError:
+                pass
+        raise

@@ -116,6 +116,7 @@ class SettingsAndDebugMixin:
             self.strength.setValue(int(g("rough_follow") * 100))
             self.check_ai()
             self.canvas.set_cursor_style(g("cursor"))
+            self.canvas.set_cursor_hide(g("cursor_hide") == "止まったら隠す")
             from atelier.app import shortcut_switch
             shortcut_switch.apply_all(g("shortcuts"))   # ショートカットキーの使う・使わないは、開いている全部の窓にすぐ当てる
             self.apply_debug_mode()

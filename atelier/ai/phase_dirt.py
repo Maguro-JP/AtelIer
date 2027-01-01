@@ -87,6 +87,33 @@ def spots_added(before, after) -> int:
     return max(0, dark_spots(after)[1] - dark_spots(before)[1], speck_mask(after)[1] - speck_mask(before)[1])
 
 
+def loose_spots(image):
+    """dark_spots のうち、周りから MARK_DIFF より濃く浮いていて、その濃さで見ても小さい塊だけ。返すのは (真偽の配列, 数)。
+    決まった明るさ（80）で切ると、窓枠や輪郭のように 80 の前後を行き来する 1 本の線が、濃い所だけの短い塊に切れて斑点に数えられる。
+    線がくっきりするほど増えるので、線を保って高画質にした絵が、汚れの無いまま 9 個増えたと数えられて捨てられた（帳簿 B-885）"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.ai import phase_tools as pt
+    spots, _n = dark_spots(image)
+    lum = pt.luminance(image)
+    lab, n = ndimage.label(spots, structure=np.ones((3, 3), bool))
+    keep = np.zeros(n + 1, bool)
+    pad = SPECK_SIDE + 1
+    for j, (ys, xs) in enumerate(ndimage.find_objects(lab), 1):
+        near = (slice(max(ys.start - pad, 0), ys.stop + pad), slice(max(xs.start - pad, 0), xs.stop + pad))
+        own, here = lab[near] == j, lum[near]
+        grown, _k = ndimage.label(here < float(here[own].min()) + MARK_DIFF, structure=np.ones((3, 3), bool))
+        whole = np.isin(grown, np.unique(grown[own & (grown > 0)]))
+        gy, gx = np.nonzero(whole)
+        keep[j] = max(np.ptp(gy), np.ptp(gx)) + 1 <= SPECK_SIDE
+    return keep[lab], int(keep.sum())
+
+
+def loose_spots_added(before, after) -> int:
+    """形も線も変えずに画質だけを上げた絵で増えた斑点の数（減っていれば 0）。線の濃い所は斑点に数えない"""
+    return max(0, loose_spots(after)[1] - loose_spots(before)[1], speck_mask(after)[1] - speck_mask(before)[1])
+
+
 def without_new_spots(before, after):
     """描き直しで新しく出た孤立した斑点だけを、前の絵の画素に戻した絵。描き直した線の切れ端は戻さない"""
     import numpy as np

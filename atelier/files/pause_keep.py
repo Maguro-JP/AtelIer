@@ -130,7 +130,12 @@ def listing() -> list[dict]:
     if not d.exists():
         return []
     out = []
-    for p in sorted(d.glob("*.json"), key=lambda q: q.stat().st_mtime, reverse=True):
+    def written(q) -> float:
+        try:
+            return q.stat().st_mtime
+        except OSError:   # 並べている間に、再開や片付けで消えた件。下の info が読めずに飛ばす
+            return 0.0
+    for p in sorted(d.glob("*.json"), key=written, reverse=True):
         got = info(p.stem)
         if got:
             out.append(got)

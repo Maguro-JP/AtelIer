@@ -403,7 +403,6 @@ class FilesMixin:
         today = datetime.date.today().isoformat()
         if not manual and self.layout_store.value("update_checked", "") == today:
             return
-        self.layout_store.setValue("update_checked", today)
         self.update_bridge = Bridge()
         self.update_bridge.got.connect(lambda info: self._update_found(info, manual))
 
@@ -421,6 +420,8 @@ class FilesMixin:
             if manual:   # 自分で押したときだけ知らせる（起動時の確かめは黙る）
                 self.notify("更新を確かめられませんでした", "error", "ネットに届きませんでした: " + info["error"][:120])
             return
+        import datetime
+        self.layout_store.setValue("update_checked", datetime.date.today().isoformat())   # 確かめられた日だけ。届かなかった日は次の起動で確かめ直す
         if not info:
             if manual:
                 self.notify("今の版が最新です", "ok", f"版 {updater.current()}")

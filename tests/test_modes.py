@@ -120,6 +120,25 @@ class BatchTest(Base):
         self.assertEqual([(j["text"], j["count"], j["seed"]) for j in jobs], [("cat, sitting", 3, 5)])
         self.assertEqual(len(bad), 2)
 
+    def test_a_preset_the_mode_does_not_show_adds_no_words(self):
+        """背景美術を選んだままロゴのモードに替えると、「人なし・風景」の言葉がロゴの頼みに足され続けていた（B-886）"""
+        from atelier.app import modes
+        w = self.window()
+        w.ai_panel.set_style("おまかせ")
+        w.ai_panel.preset = "背景美術"
+        self.assertIn("no humans", w.ai_panel.style_tags())
+        modes.apply(w, "logo")
+        self.assertNotIn("no humans", w.ai_panel.style_tags())
+        self.assertNotEqual(w.ai_panel.preset, "背景美術")
+
+    def test_cursor_hiding_follows_the_setting_at_once(self):
+        w = self.window()
+        w.canvas.set_cursor_hide(True)
+        w.canvas._wake_cursor()
+        self.assertTrue(w.canvas.idle.isActive())
+        w.canvas.set_cursor_hide(False)
+        self.assertFalse(w.canvas.idle.isActive())
+
     def test_three_lines_one_fails_from_window(self):
         w = self.window()
         acts = {"一括生成…": w.batch_action}   # 一括生成はファイルのメニューにある（絵の模型の一覧には置かない）
