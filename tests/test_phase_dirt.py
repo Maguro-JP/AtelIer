@@ -237,6 +237,25 @@ class DirtMeasureTest(unittest.TestCase):
         self.assertEqual(pd.thin_added(before, crisp), 0)
         self.assertGreaterEqual(pd.thin_added(before, lined), 190)
 
+    def test_a_faint_line_on_a_dark_floor_is_not_a_new_speck_but_an_ink_dot_is(self):
+        """暗い床（明るさ 84）に描き足した薄い床板の線（71〜79）は、暗さの境目（80）をまたいだだけで、黒い斑点ではない。
+        本物の回の細部の工程で 51 個の斑点に数えられ（下がりは 1〜13）、検品を通らず、描き足した線を消す直しまで走った（B-890）。
+        同じ床に落ちた墨の点（明るさ 30）は、今まで通り数えて消す"""
+        from PIL import Image, ImageDraw
+        floor = Image.new("RGB", (320, 240), (84, 84, 84))
+        lined = floor.copy()
+        pen = ImageDraw.Draw(lined)
+        for k, x in enumerate(range(12, 300, 26)):   # 境目を途切れ途切れにまたぐ、薄い線の切れ端
+            pen.line((x, 120, x + 12, 120), fill=(71 + k % 9,) * 3)
+        self.assertEqual(0, pt.new_specks(floor, lined))
+        self.assertEqual(lined.tobytes(), pt.restore_new_marks(floor, lined).tobytes(), "描き足した薄い線を消した")
+        self.assertEqual(lined.tobytes(), pt.revert_new_specks(floor, lined)[0].tobytes(), "描き足した薄い線を消した")
+        dotted = lined.copy()
+        ImageDraw.Draw(dotted).ellipse((60, 60, 63, 63), fill=(30, 30, 30))
+        self.assertEqual(1, pt.new_specks(floor, dotted))
+        self.assertEqual((84, 84, 84), pt.restore_new_marks(floor, dotted).getpixel((61, 61)), "墨の点を消さなかった")
+        self.assertEqual((71, 71, 71), pt.restore_new_marks(floor, dotted).getpixel((14, 120)), "墨の点と一緒に、薄い線まで消した")
+
     def test_small_pictures_are_not_compared(self):
         """短い辺が SIDE_LEAST 未満の絵は比べない（線 1 本が数画素の絵では物差しが絵の中身で揺れる）"""
         small = line_figure((64, 96))
