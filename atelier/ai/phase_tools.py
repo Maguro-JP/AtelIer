@@ -30,6 +30,7 @@ LINE_GAP_SPAN = 0.9          # つなぐ端点どうしの距離は、形の枠�
 LINE_GAP_BRIDGES = 4         # 輪郭の欠けとしてつなぐ本数の上限（私の推測）
 OUTLINE_GROW = 0.0015      # 外の輪郭を太らせる幅（短い辺の割合。64 画素なら 1 画素、768 画素なら 1 画素、1216 画素なら 2 画素。私の推測）。0.004（768 画素で 3 画素）では線が 8 画素になり、顔の幅 130 画素の全身の絵で輪郭が潰れて見えた（検証 46127844791）
 DUST_MAX_PIXELS = 64       # ゴミ: 塊の画素数がこれ以下ならゴミ（私の推測）
+SPECK_DROP = 24            # 新しい斑点: 前の絵よりこれ以上暗くなった画素を含む塊だけを数える（私の推測。床板の薄い線は 13 まで、墨の点は 40 以上）
 DUST_SIZE_MOST = 0.05      # ゴミ: 塊の長い辺が短い辺のこの割合以下（ただし 3 画素以上）ならゴミ（私の推測）
 DUST_PATTERN_MIN = 8       # ゴミ: 同じくらいの大きさの小さい塊がこれ以上あれば、ゴミではなく模様（星・雪・質感）（私の推測）
 DUST_PATTERN_SPAN = 0.25   # ゴミ: 模様とみなすには、塊の集まりが絵の幅・高さのこの割合以上に広がっていること（私の推測）。一か所に固まった欠片は模様ではない
@@ -1186,11 +1187,18 @@ def _mark_components(mask, minimum):
 
 
 def _speck_components(before, after):
+    """前の絵の暗い画素につながらない、新しい小さい暗い塊（labels, 数える塊の真偽）。
+    数えるのは、前の絵より SPECK_DROP 以上暗くなった画素を含む塊だけ。暗さの境目（80）をまたいだ画素を全部数えると、
+    暗い床に描き足した薄い床板の線（明るさ 80〜86 が 70〜79 に。下がりは 1〜13）が 51 個の斑点になり、本物の回の細部の工程が
+    検品を通らず、描き足した線を消す直しまで走った。塊の広がりは前のまま（境目をまたいだ画素の全部）"""
+    import numpy as np
     from scipy import ndimage
 
-    old_dark = luminance(before) < 80
-    new_dark = luminance(after) < 80
-    return _mark_components(new_dark & ~ndimage.binary_dilation(old_dark, iterations=1), 1)
+    old, new = luminance(before), luminance(after)
+    labels, keep = _mark_components((new < 80) & ~ndimage.binary_dilation(old < 80, iterations=1), 1)
+    deep = np.zeros(len(keep), bool)
+    deep[np.unique(labels[(old - new) >= SPECK_DROP])] = True
+    return labels, keep & deep
 
 
 def _bump_components(before, after):
@@ -1223,26 +1231,18 @@ def revert_new_specks(before, after):
     返すのは (絵, 戻した塊の数)。測れなければ (after, 0)"""
     import numpy as np
     from PIL import Image
-    try:
-        from scipy import ndimage
-    except Exception:   # noqa: BLE001  scipy が無ければ戻せない（そのまま返す）
-        return after, 0
     if before is None or after is None or before.size != after.size:
         return after, 0
-    lb = luminance(before) < 80
-    la = luminance(after) < 80
-    new = la & ~ndimage.binary_dilation(lb, iterations=1)
-    lab, n = ndimage.label(new)
-    if not n:
+    try:
+        labels, keep = _speck_components(before, after)   # new_specks と同じ物差し（別に数えると、片方だけ直したときに食い違う）
+    except ImportError:   # scipy が無ければ戻せない（そのまま返す）
         return after, 0
-    sizes = ndimage.sum(new, lab, range(1, n + 1))
-    keep = [k + 1 for k in range(n) if sizes[k] <= DUST_MAX_PIXELS]
-    if not keep:
+    if not keep.any():
         return after, 0
-    m = np.isin(lab, keep)
+    m = keep[labels]
     a = np.asarray(after.convert("RGB")).copy()
     a[m] = np.asarray(before.convert("RGB"))[m]
-    return Image.fromarray(a.astype("uint8")), len(keep)
+    return Image.fromarray(a.astype("uint8")), int(keep.sum())
 
 
 def new_bumps(before, after) -> int:
