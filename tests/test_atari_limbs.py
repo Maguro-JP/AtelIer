@@ -11,6 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("ATELIER_CHECK", "off")
 
 from atelier.ai import limb_check, trace_lines  # noqa: E402
+from atelier.ai.phases import FIXES  # noqa: E402
 from atelier.files import pause_keep  # noqa: E402
 from tests import pro_stop  # noqa: E402
 from tests.test_phase_tools import Clean, Rec  # noqa: E402
@@ -76,7 +77,7 @@ class AtariLimbStageTest(unittest.TestCase):
         said = []
         with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
                 patch.object(trace_lines, "paths", side_effect=paths):
-            pro_stop.draw(Painter(), prompt, 7, (64, 96), Path(d) / "s", checks=Checks, prefer_quality=True,
+            self.got = pro_stop.draw(Painter(), prompt, 7, (64, 96), Path(d) / "s", checks=Checks, prefer_quality=True,
                           pause_key=f"atari-limb-{needed}", say=said.append)
         return state["redraws"], state["traced"], said
 
@@ -85,6 +86,13 @@ class AtariLimbStageTest(unittest.TestCase):
         self.assertEqual(redraws, 2, [s for s in said if "腕" in s])
         self.assertTrue(traced)
         self.assertTrue(all(traced), "直す前の絵の線をなぞっている")
+
+    def test_a_limb_that_never_comes_right_is_told_as_left(self):
+        """強さを替え切っても合わない腕は、囲みを広げた手まで試し、それでも残れば「残った崩れ」に出す。元の絵のままを完成と言わない"""
+        redraws, _traced, said = self.run_pro("1girl, waving, red scarf", 99)
+        self.assertGreater(redraws, len(FIXES), [s for s in said if "腕" in s])
+        self.assertTrue([f for f in self.got["left"] if "左腕" in f], self.got["left"])
+        self.assertFalse(self.got["complete"])
 
     def test_a_picture_of_two_people_is_not_judged_by_one_skeleton(self):
         redraws, _traced, _said = self.run_pro("2girls, red scarf", 99)

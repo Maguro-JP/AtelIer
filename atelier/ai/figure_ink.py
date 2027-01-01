@@ -68,6 +68,12 @@ COLOR_EDGE_SIDE = 480  # 色の境目を測る細かさ: 長い辺のこの割�
 EVERY_INK = 190       # 描き上げた線画の、墨とみる明るさ（補足の薄い灰の線も入る。私の推測）
 EVERY_SPUR = 4        # 描き上げた線画の細線化で払う枝の長さ（画素。線の太さほど。私の推測）
 EVERY_SMOOTH = 3      # 描き上げた線画の道をならす幅（画素。私の推測）
+MENDED_SEED = 215     # 模型が描いた線画の、線の芯とみる明るさ（小さい顔の口は薄い灰で描かれる。本物の模型の顔 3 枚で決めた）
+MENDED_FAINT = 238    # 芯から続いていれば線とみる明るさ（点線の切れ目に残った薄い線をたどる。同上）
+MENDED_JOIN = 9       # 点線の端どうしをつなぐ離れ（画素。同上）
+MENDED_LEAST = 9      # ほかの線に触れず、これより短い切れ端は引かない（画素。同上）
+MENDED_MAJOR = 110    # 線の真ん中がこれより暗ければ主の線、明るければ細い補足の線で引く（同上）
+MENDED_ROOM = 4       # 直した所のまわりに足す余白（画素。線 1 本の太さより広く取る）
 EVERY_JOIN = 4        # 描き上げた線画の道をつなぐ端どうしの離れ（画素。私の推測）
 FAINT_SHARE = 0.5    # 短い線は、点のこの割合より多くが濃い線の上に無ければ捨てる
 
@@ -294,6 +300,38 @@ def every_line(ink):
         if len(set(path)) >= 2:
             out.append(path)
     return out
+
+
+def mended_paths(ink):
+    """模型が線画の上に描き直した絵を、ペンで引く道にする。模型の線は細かく切れた点線になるので、切れ目に残った薄い線をたどって
+    1 本につなぎ、どの線にも触れない切れ端は引かない。模型の画素をそのまま線画に入れると、髪も口も点線になった"""
+    import numpy as np
+    from skimage.filters import apply_hysteresis_threshold
+    from skimage.morphology import skeletonize
+
+    dark = 255.0 - np.asarray(ink.convert("L")).astype(float)
+    skeleton = _prune_spurs(skeletonize(apply_hysteresis_threshold(dark, 255 - MENDED_FAINT, 255 - MENDED_SEED)), EVERY_SPUR)
+    chains = _join([_smooth(c, EVERY_SMOOTH) for c in _chains(skeleton)], MENDED_JOIN)
+    ends = [(p, k) for k, c in enumerate(chains) for p in (c[0], c[-1])]
+    out = []
+    for k, chain in enumerate(chains):
+        if sum(math.dist(a, b) for a, b in zip(chain, chain[1:])) < MENDED_LEAST and not any(
+                other != k and math.dist(p, q) <= 2.5 for p in (chain[0], chain[-1]) for q, other in ends):
+            continue
+        out.append([(float(x), float(y)) for y, x in chain])
+    return out
+
+
+def by_weight(ink, paths):
+    """道を、模型が濃く描いた主の線から先に並べ、(道, 主の線の数) を返す"""
+    import numpy as np
+
+    gray = np.asarray(ink.convert("L"))
+    major, minor = [], []
+    for path in paths:
+        xs, ys = (np.clip(np.rint([p[k] for p in path]).astype(int), 0, gray.shape[1 - k] - 1) for k in (0, 1))
+        (major if float(np.median(gray[ys, xs])) <= MENDED_MAJOR else minor).append(path)
+    return major + minor, len(major)
 
 
 def ink_paths(ink, *, trim_short=False, reference=None):

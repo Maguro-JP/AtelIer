@@ -67,14 +67,18 @@ def download(url: str, on_progress=None) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": "AtelIer"})
-    with urllib.request.urlopen(req, timeout=30) as r, open(part, "wb") as f:
-        total = int(r.headers.get("Content-Length") or 0)
-        got = 0
-        while chunk := r.read(1 << 16):
-            f.write(chunk)
-            got += len(chunk)
-            if on_progress and total:
-                on_progress(got, total)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r, open(part, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            got = 0
+            while chunk := r.read(1 << 16):
+                f.write(chunk)
+                got += len(chunk)
+                if on_progress and total:
+                    on_progress(got, total)
+    except BaseException:   # 時間切れ・切断・容量不足。続きからは取らないので、書きかけは残さない
+        part.unlink(missing_ok=True)
+        raise
     if total and got != total:
         # http.client の read(amt) は、Content-Length に届く前に相手が閉じても例外を出さずに b"" を返す。
         # 途中までの Setup.exe を置くと「取りました」と出て、壊れた物を開かせるので、置かずに止める。

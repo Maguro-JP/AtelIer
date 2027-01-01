@@ -91,12 +91,35 @@ def write(state: dict, key: str) -> Path:
             ora.parent.mkdir(parents=True, exist_ok=True)
             write_ora(snap, ora)
             part = info.with_name(info.name + ".part")
-            part.write_text(json.dumps({**state["info"], "image": str(key)}, ensure_ascii=False, indent=1), encoding="utf-8")
+            part.write_text(json.dumps({**state["info"], "image": str(key), "pair": _print_of(ora)}, ensure_ascii=False, indent=1), encoding="utf-8")
             part.replace(info)
             return ora
         except OSError as e:
             last = e
     raise last or OSError("作業を書けませんでした")
+
+
+def _print_of(ora: Path) -> str:
+    """ORA の中身の指紋。印や設定のファイルに書いておき、同じ回に書いた組かを読むときに見分ける"""
+    with open(ora, "rb") as f:
+        return hashlib.file_digest(f, "sha1").hexdigest()
+
+
+def _whole_first(found: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
+    """最初の置き場の組が別々の回に書いた物なら、その ORA より後に書いた、そろった組を先にする。
+    隣に ORA だけ書けて、残りを次の置き場へ逃がした回は、隣に「新しい ORA と古い印」が残り、そちらを戻していた。
+    指紋の無い前の版の組と、ほかのソフトで直した ORA（後に書いた組が無い）は、今までどおり最初の組を使う"""
+    def whole(pair):
+        try:
+            mark = json.loads(pair[1].read_text(encoding="utf-8")).get("pair")
+            return None if not mark else mark == _print_of(pair[0])
+        except (OSError, ValueError, AttributeError):
+            return None
+    if len(found) < 2 or whole(found[0]) is not False:
+        return found
+    at = found[0][0].stat().st_mtime_ns
+    better = [p for p in found[1:] if whole(p) and p[0].stat().st_mtime_ns >= at]
+    return better + [p for p in found if p not in better]
 
 
 def read(key: str) -> dict | None:
@@ -105,9 +128,7 @@ def read(key: str) -> dict | None:
     次に絵を替えるときの保存（work_save）が、開いただけの絵と見て作業のファイルを消すか、読めなかったレイヤーを透明にして上書きした"""
     from atelier.paint import layer_groups, tone_layer
     from atelier.paint.canvas import Layer
-    for ora, info in places(key):
-        if not (ora.is_file() and info.is_file()):
-            continue
+    for ora, info in _whole_first([p for p in places(key) if p[0].is_file() and p[1].is_file()]):
         try:
             data = json.loads(info.read_text(encoding="utf-8"))
             _meta, parts = read_ora(ora)

@@ -111,11 +111,13 @@ class QuietCheckFlow(Flow):
         return said
 
     def assert_detail_layer_only_adds(self):
-        """細部のレイヤーは、細部の工程の絵が下塗りの工程の絵と違う所（と筆の太さの分）にだけ画素を置く。
+        """細部のレイヤーは、細部の工程の絵が下塗りの工程の絵と違う所（と筆の太さの分）と、塗りから抜いた線の所
+        （線は細部が描く。undercoat.without_lines）にだけ画素を置く。
         下の「塗り」は固有色だけなので、細部の工程の絵そのものを手本にすると、下塗りの陰影まで細部のレイヤーが塗り直した"""
         import numpy as np
         from scipy import ndimage
         from atelier.app.window.image_convert import qimage_to_pil_rgba
+        from atelier.paint import undercoat
         w = self.w
         src = getattr(w, "_pro_src", None) or {}
         layer = (w._pro_live() or {}).get("細部")
@@ -124,7 +126,9 @@ class QuietCheckFlow(Flow):
         size = qimage_to_pil_rgba(layer.image).size
         detail = np.asarray(src["細部"].convert("RGB").resize(size), np.int16)
         fill = np.asarray(src["塗り"].convert("RGB").resize(size), np.int16)
-        added = ndimage.binary_dilation(np.abs(detail - fill).max(axis=2) > 2, iterations=3)
+        lines = np.abs(undercoat.without_lines(fill.astype(np.uint8)).astype(np.int16) - fill).max(axis=2) > 0
+        added = ndimage.binary_dilation((np.abs(detail - fill).max(axis=2) > 2) | lines, iterations=3)
+        self.assertLess(float(added.mean()), 0.75, "細部の受け持ちが絵のほとんどで、この試験が何も見ていない")
         painted = np.asarray(qimage_to_pil_rgba(layer.image))[..., 3] > 0
         self.assertEqual(int((painted & ~added).sum()), 0,
                          f"細部の工程が描き足していない所に、細部のレイヤーが画素を置いた（描き足した所 {int(added.sum())} 画素）")

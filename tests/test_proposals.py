@@ -63,10 +63,16 @@ class SeedPainter(FakePainter):
         return out
 
     def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
-        from PIL import Image
+        """囲みの中を種ごとの色に替える。縁はなだらかにする（縁が段になった直しは、外とつながらないので絵に入らない）"""
+        import numpy as np
+        from PIL import Image, ImageFilter
+        from scipy import ndimage
         self.calls.append(("redraw", prompt, seed))
         out = image.copy()
-        out.paste(Image.new("RGB", image.size, (40, seed % 5 * 40 + 20, 40)), (0, 0), mask)
+        deep = ndimage.distance_transform_edt(np.pad(np.asarray(mask.convert("L")) > 127, 1))[1:-1, 1:-1]
+        far = max(min(deep.max() * .6, 40), 1)     # 囲みの縁では元の色のままにする
+        soft = Image.fromarray((np.clip((deep - far) / 8, 0, 1) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(2))
+        out.paste(Image.new("RGB", image.size, (40, seed % 5 * 40 + 20, 40)), (0, 0), soft)
         return out
 
 
@@ -523,9 +529,10 @@ class ProposalsTest(Flow):
         self.assertEqual(len(self.w.canvas.layers), layers + 1)
         self.assertEqual(len(self.w.canvas.redpen.marks), 0)
         redraws = [c[2] for c in self.painter.calls if c[0] == "redraw"]
-        self.assertEqual(len(redraws), 6)
+        # 案 1 つは 1 枚から。縁がつながらない案と崩れの残る案だけ描き足す（種は 100 と 1000 ずつ離れる）。前は 1 案に 15 枚描いて捨てた
+        self.assertTrue(6 <= len(redraws) <= 24, redraws)
         self.assertLessEqual(abs(self.color()[1] - (redraws[-1] % 5 * 40 + 20)), 3, self.color())   # 3 つ目の案（C 案）の色
-        self.assertEqual(len(set(redraws[3:])), 3)
+        self.assertEqual(len({s % 100 for s in redraws}), 3, redraws)     # 案ごとに種が違う
         self.assertEqual(self.w._fix_cands, [])
         self.assertEqual(self.painter.refines, [])                  # 標準画質の案と直しを追加で描き重ねない
         self.assertEqual(self.w.canvas.size_px(), self.full)

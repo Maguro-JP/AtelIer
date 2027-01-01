@@ -453,6 +453,9 @@ class AiPanel(QWidget):
         cards = [(name, sub, dict(mode=m, size=s, style=st, strength=k), False) for name, sub, m, s, st, k in PRESETS
                  if keep is None or name in keep]
         cards += [(n, "自分のプリセット", d, True) for n, d in self.own_presets().items()]
+        if self.preset not in {c[0] for c in cards}:
+            # 出ていないプリセット（モードを替えた、消した）の決まった言葉を、頼みに足し続けない
+            self.preset = DEFAULT_PRESET
         for i, (name, sub, data, own) in enumerate(cards):
             b = self._card(name, sub, own)
             b.clicked.connect(lambda _=False, n=name, d=data: self.apply(n, d))

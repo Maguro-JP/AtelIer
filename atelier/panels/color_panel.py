@@ -136,6 +136,7 @@ class ColorPanel(QWidget):
     def __init__(self, canvas):
         super().__init__()
         self.canvas = canvas
+        self.store = None   # 色を覚える先（keep_in で渡す。渡さなければ、開いている間だけ）
         self.recent: list[str] = []
         self.mine: list[str] = []   # 自分のパレット（足した順）
         self.square = SVSquare()
@@ -297,15 +298,38 @@ class ColorPanel(QWidget):
         self.mode_changed.emit(mode)
 
     # ---- 自分のパレット ----
+    def keep_in(self, store):
+        """自分のパレットと最近使った色を store（QSettings）に覚え、前の回の色を並べる。前は閉じると全部消えた"""
+        import json
+        self.store = store
+        for key, into in (("mine", self.mine), ("recent", self.recent)):
+            try:
+                got = json.loads(str(store.value(f"colors/{key}", "[]")))
+            except ValueError:
+                got = []
+            into[:] = dict.fromkeys(QColor(c).name() for c in (got if isinstance(got, list) else [])
+                                    if isinstance(c, str) and QColor(c).isValid())
+        del self.recent[8:]
+        self._paint_mine()
+        self._paint_recent()
+
+    def _keep(self):
+        import json
+        if self.store is not None:
+            self.store.setValue("colors/mine", json.dumps(self.mine))
+            self.store.setValue("colors/recent", json.dumps(self.recent))
+
     def add_to_palette(self, name: str | None = None):
         name = QColor(name).name() if name else self.canvas.color.name()
         if name not in self.mine:
             self.mine.append(name)
+        self._keep()
         self._paint_mine()
 
     def remove_from_palette(self, name: str):
         if name in self.mine:
             self.mine.remove(name)
+        self._keep()
         self._paint_mine()
 
     def _paint_mine(self):
@@ -335,6 +359,7 @@ class ColorPanel(QWidget):
         got = [QColor(c).name() for c in colors if isinstance(c, str) and QColor(c).isValid()]
         if got:
             self.mine = list(dict.fromkeys(got))
+            self._keep()
             self._paint_mine()
         return len(got)
 
@@ -403,6 +428,10 @@ class ColorPanel(QWidget):
             self.recent.remove(name)
         self.recent.insert(0, name)
         del self.recent[8:]
+        self._keep()
+        self._paint_recent()
+
+    def _paint_recent(self):
         while self.recent_row.count() > 1:
             it = self.recent_row.takeAt(0)
             if it.widget():

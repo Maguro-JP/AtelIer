@@ -249,8 +249,6 @@ class SceneRoughTest(unittest.TestCase):
                             self.assertLess(drawn(points, 1), 0.6)   # つながっていれば 1.0。間を横切る斜線（調子）の分だけ許す
 
     def test_scene_cleanup_uses_the_edited_pen_layer(self):
-        from atelier.ai import figure_ink
-
         size = (192, 224)
         base = Image.new("RGB", size, "#3690cd")
         draw = ImageDraw.Draw(base)
@@ -268,15 +266,14 @@ class SceneRoughTest(unittest.TestCase):
                 ImageDraw.Draw(image).line((90, 12, 90, 43), fill="black", width=3)
                 edits.append(image.tobytes())
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(
-                figure_ink, "paths", wraps=figure_ink.paths) as measured:
+        with tempfile.TemporaryDirectory() as tmp:
             result = pro_stop.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
                                  confirm=adjust, prefer_quality=True)
             clean = next(row for row in result["phases"] if row["phase"] == "清書")
             with Image.open(clean["image"]) as image:
-                self.assertLess(image.convert("L").crop((87, 19, 94, 36)).getextrema()[0], 180)
+                gray = image.convert("L")
+                self.assertEqual([y for y in range(16, 40) if gray.crop((87, y, 94, y + 1)).getextrema()[0] >= 180], [])   # 足した線の全長が出る
         self.assertTrue(edits)
-        self.assertTrue(any(a.args[1].tobytes() == edits[0] for a in measured.call_args_list))
 
     def test_full_size_landscape_keeps_a_narrow_color_boundary(self):
         from atelier.ai import scene_strokes
@@ -287,8 +284,13 @@ class SceneRoughTest(unittest.TestCase):
         ImageDraw.Draw(reference).line((100, 100, 660, 100), fill=trail)
         painting, _ = scene_strokes.flat_color(reference, reference.size, stop=lambda: None)
 
-        self.assertGreaterEqual(painting.getpixel((300, 100))[0] - ground[0], 0.9 * (trail[0] - ground[0]))
+        # 細い明るい筋は、下塗りでなければハイライトまでの工程が描く。どの工程も描かなければ、仕上がりから消える
+        from atelier.paint import undercoat
+        done = undercoat.stages(reference)[0]["ハイライト"]
+        kept = max(im.getpixel((300, 100))[0] for im in (painting, done))
+        self.assertGreaterEqual(kept - ground[0], 0.9 * (trail[0] - ground[0]))
         self.assertEqual(painting.getpixel((300, 103)), ground)
+        self.assertEqual(done.getpixel((300, 103)), ground)
 
     def test_focal_outline_keeps_two_pigments_inside_it(self):
         import numpy as np

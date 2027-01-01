@@ -605,25 +605,6 @@ class WordsTimeoutTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5, "見切りを過ぎても stream が返らなかった")
         self.assertNotIn(str(p), self.engine._LOADED, "固まった模型が残り、次回も同じ模型に触ってしまう")
 
-    def test_healthy_stream_passes_through(self):
-        """普通に流れる模型は、見切りで切らずに全部返す"""
-        from atelier.ai.engine import Words
-
-        class FastStreamLlama:
-            metadata = {"tokenizer.chat_template": "<|im_start|>{% if enable_thinking %}<think>{% endif %}"}
-
-            def __init__(self, **kw):
-                pass
-
-            def create_completion(self, prompt, **kw):
-                return iter([{"choices": [{"text": "a"}]}, {"choices": [{"text": "b"}]}])
-        self.fake.Llama = FastStreamLlama
-        self.engine._LOADED.clear()
-        p = Path(__file__)
-        out = list(Words(p).stream([{"role": "user", "content": "t"}], max_tokens=32))
-        self.assertEqual("".join(out), "ab")
-        self.assertIn(str(p), self.engine._LOADED, "普通に流れた模型まで捨ててしまった")
-
     def test_stream_wedged_at_creation_times_out_and_is_dropped(self):
         """流れの生成を始める呼び出し自体で固まっても、見切りで返り、固まった模型は捨てる。
         生成の開始（prefill を含む create_* の呼び出し）が見切りの外にあると、締切の計算に

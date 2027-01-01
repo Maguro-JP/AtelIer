@@ -236,6 +236,7 @@ class Fetcher(QObject):
     途中で止まっても、取った分は残り、次は続きから取る（Hugging Face の取り方が続きから取る）"""
     progress = Signal(str, int)
     finished = Signal(str)
+    part_failed: list = []   # 本体は取れたが、取れなかった付属の部品
     qc_failed: list = []   # 取れなかった検品の部品の名前（取れなくても描くのは止めない）
 
     def run(self, image: ImageModel | None, words: WordsModel | None, update: bool = False, qc: bool = True):
@@ -258,6 +259,7 @@ class Fetcher(QObject):
             if qc:   # 検品の部品も一緒に取る。無いと検品が「読めない」で素通りになった
                 from atelier.qc import parts as qcparts
                 self.qc_failed = qcparts.fetch(self.progress.emit)
+            self.qc_failed = [*self.part_failed, *self.qc_failed]
             self.finished.emit("")
         except Exception as e:  # 取れなかった理由を、何をすればよいか分かる形で見せる
             hub = image.hub if image is not None else words.repo if words is not None else ""
@@ -289,7 +291,10 @@ class Fetcher(QObject):
                 self._parts(m, folder)
             if m.family in SKETCH:   # ラフから描く部品は SD 系だけにある
                 repo, files, _ = SKETCH[m.family]
-                snapshot_download(repo, cache_dir=str(HUB), **files)   # ラフから描く部品（約 0.15〜0.3GB）
+                try:
+                    snapshot_download(repo, cache_dir=str(HUB), **files)   # ラフから描く部品（約 0.15〜0.3GB）
+                except Exception as e:   # noqa: BLE001  模型の本体は取れているので、全体を失敗にせず、言葉の模型へ進む
+                    self.part_failed = [f"ラフから描く部品（{friendly(e, repo)}）"]
         finally:
             done.set()
             # 見張りの糸が終わるのを待つ。待たずに戻ると、処理を閉じる途中で見張りの糸が Qt の信号を出しかけて

@@ -99,6 +99,69 @@ class InkAfterMendTest(unittest.TestCase):
         self.assertGreater(kept, 0.95, "直した所の並んだ線を落とした")
 
 
+    def test_a_face_mended_in_the_line_art_is_drawn_with_the_pen(self):
+        """線画で顔を描き直すと、模型の細かく切れた画素がそのまま線画に貼られ、髪も口も点線になった（B-882）。
+        直した所はペンの線で引き直し、囲みの外は 1 画素も変えない"""
+        raw = Image.open(FIXTURES / PICTURE).convert("RGB")
+        raw.thumbnail((640, 640))
+        raw = raw.crop((0, 0, raw.width // 16 * 16, raw.height // 16 * 16))
+        w, h = raw.size
+        box, masks, stage, before = [round(w * .3), round(h * .08), round(w * .7), round(h * .3)], [], [], []
+
+        class Painter(Rec):
+            def paint(self, *a, **kw):
+                super().paint(*a, **kw)
+                return raw.copy()
+
+            def refine(self, *a, **kw):
+                return raw.copy()
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                if not stage or masks:
+                    return image
+                masks.append(mask)
+                before.append(image.convert("RGB"))
+                new = np.asarray(image.convert("RGB")).copy()
+                gap = (np.add(*np.indices((h, w))) % 8 >= 5) & (new.min(axis=2) < 228)
+                new[gap] = 228   # ある線を、薄い灰の残る切れ目で細かく切る
+                new = Image.fromarray(new)
+                return Image.composite(new, image.convert("RGB"), mask.convert("L"))
+
+        class Checks(Clean):
+            @staticmethod
+            def hands(image, prompt):
+                if stage and not masks:
+                    return {**CLEAN_HAND, "bad": ["顔: 右の目に瞳が無い"],
+                            "faces": [{"box": box, "bad": ["顔: 右の目に瞳が無い"], "seen": True}]}
+                return dict(CLEAN_HAND)
+
+        painter = Painter()
+
+        def say(message):
+            if "「線画／描く」" in message:
+                stage.append(message)
+            if "「清書／描く" in message:
+                painter.stop = True
+
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+            pro_stop.draw(painter, "1girl, solo", 7, raw.size, Path(d) / "s", checks=Checks, prefer_quality=True, say=say)
+            lines = [Image.open(f).convert("RGB") for f in sorted((Path(d) / "s").glob("*.png"))
+                     if "線画-直し" in f.name and "layer" not in f.name]
+        self.assertTrue(masks, "顔の囲みを描き直していない")
+        self.assertTrue(lines, "線画の直しが残っていない")
+        got = np.asarray(lines[0].convert("L")).astype(int)
+        core = np.asarray(masks[0].convert("L")) > 0
+
+        def pieces(gray):
+            return ndimage.label((gray < 150) & core, np.ones((3, 3)))[1]
+
+        was = np.asarray(before[0].convert("L")).astype(int)
+        cut = np.where((np.add(*np.indices((h, w))) % 8 >= 5) & core, 255, was)
+        self.assertLess(pieces(got), pieces(cut) / 3, "直した線が点線のまま")
+        far = ~ndimage.binary_dilation(np.asarray(masks[0].convert("L")) > 0, iterations=24)
+        self.assertTrue((got == was)[far].all(), "囲みの外の線が変わった")
+
+
 class SpliceTest(unittest.TestCase):
     def test_a_line_crossing_the_region_is_joined_into_one(self):
         inside = np.zeros((60, 100), bool)
@@ -125,6 +188,22 @@ class SpliceTest(unittest.TestCase):
         for k in range(5):
             draw.line([(150, 100 + 7 * k), (190, 100 + 7 * k)], fill=(120, 120, 120) if k % 2 else (20, 20, 20), width=2)
         self.assertEqual(5, len(figure_ink.every_line(art)))
+
+    def test_a_dotted_line_of_the_model_becomes_one_pen_line(self):
+        """模型が描き直した線画は、細かく切れた点線と薄い灰の線になる。ペンの道は、点線を 1 本につなぎ、薄い線を落とさず、
+        どの線にも触れない切れ端を引かない（B-882）"""
+        art = Image.new("RGB", (240, 160), "white")
+        draw = ImageDraw.Draw(art)
+        for x in range(20, 200, 8):   # 5 画素の墨と、薄い灰が残った切れ目
+            draw.line([(x, 40), (x + 7, 40)], fill=(230, 230, 230), width=2)
+            draw.line([(x, 40), (x + 4, 40)], fill=(30, 30, 30), width=2)
+        draw.line([(60, 90), (120, 90)], fill=(205, 205, 205), width=2)   # 小さい顔の口のように薄い線
+        draw.line([(200, 130), (203, 130)], fill=(40, 40, 40), width=2)   # 切れ端
+        paths = figure_ink.mended_paths(art)
+        self.assertEqual(2, len(paths), [(p[0], p[-1]) for p in paths])
+        spans = sorted(round(abs(p[-1][0] - p[0][0])) for p in paths)
+        self.assertGreater(spans[0], 50, "薄い線が途中で切れた")
+        self.assertGreater(spans[1], 165, "点線がつながっていない")
 
 
 if __name__ == "__main__":

@@ -182,6 +182,61 @@ class DirtMeasureTest(unittest.TestCase):
         self.assertEqual(pd.spots_added(before, cleaned), 0)
         self.assertEqual(cleaned.crop((0, 0, 256, 210)).tobytes(), moved.crop((0, 0, 256, 210)).tobytes())   # 線は 1 画素も戻さない
 
+    def test_a_line_that_got_crisper_is_not_spots_but_added_dots_are(self):
+        """窓枠の線がくっきりして、所々だけ暗さの境目（80）を越えても斑点ではない。同じ絵に足した点は斑点（B-885）"""
+        from PIL import Image, ImageDraw
+
+        def frame(dark, dots=0):
+            img = Image.new("RGB", (256, 256), (170, 150, 140))
+            d = ImageDraw.Draw(img)
+            for x in range(20, 240, 40):
+                for y in range(10, 200, 10):
+                    c = dark if y % 20 == 0 else 92
+                    d.rectangle((x, y, x + 2, y + 9), fill=(c, c, c))
+            for k in range(dots):
+                d.rectangle((20 + 16 * k, 224, 22 + 16 * k, 226), fill=(30, 25, 25))
+            return img
+        before, crisp, dotted = frame(92), frame(70), frame(70, dots=12)
+        self.assertGreater(pd.spots_added(before, crisp), 8)   # 暗さだけで切ると、汚れの無い絵を捨てる
+        self.assertEqual(pd.loose_spots_added(before, crisp), 0)
+        self.assertEqual(pd.loose_spots_added(before, dotted), 12)
+
+    def test_a_mark_that_only_got_darker_is_not_an_added_spot_but_a_dot_on_a_flat_place_is(self):
+        """前の絵の薄い点（瞳の点、まつ毛の先）が濃くなっただけでは、足された斑点ではない。平らな所に足した点は斑点（B-888）"""
+        from PIL import Image, ImageDraw
+
+        def picture(mark, dots=0):
+            img = Image.new("RGB", (256, 256), (200, 190, 180))
+            d = ImageDraw.Draw(img)
+            for k in range(10):
+                d.rectangle((20 + 22 * k, 40, 22 + 22 * k, 42), fill=(mark, mark, mark))
+            for k in range(dots):
+                d.rectangle((20 + 16 * k, 200, 22 + 16 * k, 202), fill=(30, 25, 25))
+            return img
+        before, darker, dotted = picture(120), picture(40), picture(40, dots=12)
+        self.assertEqual(pd.loose_spots(darker)[1] - pd.loose_spots(before)[1], 10)   # 数の差で比べると、汚れの無い絵を捨てる
+        self.assertEqual(pd.loose_spots_added(before, darker), 0)
+        self.assertEqual(pd.loose_spots_added(before, dotted), 12)
+
+    def test_lines_that_got_crisper_are_not_added_thin_lines_but_a_new_line_on_a_flat_place_is(self):
+        """前の絵の線が細くくっきりしただけでは、足された 1 画素の線ではない。線の無かった所に出た 1 画素の線は数える（B-888）"""
+        from PIL import Image, ImageDraw, ImageFilter
+
+        def picture(crisp, extra=False):
+            img = Image.new("RGB", (256, 256), (200, 190, 180))
+            d = ImageDraw.Draw(img)
+            for y in range(30, 150, 24):
+                d.line((20, y, 236, y + 8), fill=(30, 30, 30) if crisp else (110, 110, 110), width=1 if crisp else 3)
+            if not crisp:
+                img = img.filter(ImageFilter.GaussianBlur(1.0))
+            if extra:
+                ImageDraw.Draw(img).line((28, 200, 228, 200), fill=(30, 30, 30), width=1)
+            return img
+        before, crisp, lined = picture(False), picture(True), picture(True, extra=True)
+        self.assertGreater(pd.dirt(crisp)["thin"] - pd.dirt(before)["thin"], 500)   # 絵の全体で数えると、門の上限を超える
+        self.assertEqual(pd.thin_added(before, crisp), 0)
+        self.assertGreaterEqual(pd.thin_added(before, lined), 190)
+
     def test_small_pictures_are_not_compared(self):
         """短い辺が SIDE_LEAST 未満の絵は比べない（線 1 本が数画素の絵では物差しが絵の中身で揺れる）"""
         small = line_figure((64, 96))

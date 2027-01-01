@@ -75,7 +75,11 @@ def free_ram_gb() -> float:
                     return int(line.split()[1]) * 1024 / 1e9
     except Exception:
         pass
-    return 0.0
+    try:   # /proc/meminfo の無い OS（macOS）。測れないと、予算も描いている間の見張りも働かない
+        import psutil
+        return psutil.virtual_memory().available / 1e9
+    except Exception:
+        return 0.0
 
 
 def is_oom(e: BaseException) -> bool:
@@ -729,6 +733,15 @@ class Words:
             # 言葉の模型は任意。読めなければ既存の辞書へ回し、描画は取りやめない。
             return False
 
+    def readable(self) -> bool:
+        """ファイルの頭が GGUF の印か。空のファイルや取り損ねたファイルを、起動のときの確かめ（check）で「使える」と
+        言わないために見る。前は、ファイルがあるだけで使えると出し、描くときに読めずに辞書の訳へ回っていた"""
+        try:
+            with open(self.path, "rb") as f:
+                return f.read(4) == b"GGUF"
+        except OSError:
+            return False
+
     def ask(self, system: str, text: str, max_tokens: int = 64, one_line: bool = True) -> str:
         """1 回の問い。one_line なら 1 行目で止める（使うのは 1 行目だけなので、残りを作らせない）"""
         return self.chat([{"role": "system", "content": system}, {"role": "user", "content": text}], max_tokens, one_line)
@@ -957,6 +970,10 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
     return ", ".join(out), list(dict.fromkeys(lost))
 
 
+JOIN_TURNS = 3        # 赤ペンの 1 回の直しで、つながるまで囲みを広げて描き直す回数（私の推測）
+JOIN_STRENGTH = 0.5   # 残った切れのまわりを描き足す強さ（私の推測）
+
+
 def fix_strength(strength: float, tags: list[str]) -> float:
     """直しの強さ。色や形を変える指示は 0.95 より下げない（本物の模型で 0.75 では髪の色も目の開き方も変わらなかった）。
     崩れを直す指示と、その他は利用者の強さのまま"""
@@ -1029,7 +1046,8 @@ def check(painter=None, words=None) -> dict:
     words = words or Words()
     out["image"] = painter.ready()
     try:
-        out["words"] = ("llama_cpp" in sys.modules or importlib.util.find_spec("llama_cpp") is not None) and words.ready()
+        out["words"] = (("llama_cpp" in sys.modules or importlib.util.find_spec("llama_cpp") is not None) and words.ready()
+                        and getattr(words, "readable", lambda: True)())
     except (ImportError, ValueError):
         out["words"] = False
     if not out["image"]:
@@ -1351,8 +1369,11 @@ class Painter:
         軽くした設定を選んだときは利用者に知らせる。どれも収まらなければ plan.ok が False（描く前に止める）"""
         try:
             plan = self.plan_for(size)
-        except Exception:   # noqa: BLE001  重さが分からない模型は測らない
+        except Exception as e:   # noqa: BLE001  重さが分からない模型は測らない
             self.plan = None
+            from atelier.app import debug_log
+            debug_log.log("メモリ", f"見積もりができませんでした（{type(e).__name__}: {e}）", mem=True)
+            self._note("使うメモリの見積もりができなかったので、標準の設定で描きます。危なくなったら途中で止めて途中の絵を残します")
             return None
         self.plan = plan
         if not plan.ok:
@@ -1601,7 +1622,14 @@ class Painter:
             kw = dict(torch_dtype=dtype, cache_dir=str(HUB), **extra)
             if fam_name in SINGLE_BASE:
                 kw["config"] = SINGLE_BASE[fam_name]
-            return cls.from_single_file(path, **kw)
+            try:
+                return cls.from_single_file(path, **kw)
+            except (OSError, ValueError) as e:
+                if not local or fam_name not in SINGLE_BASE or self._has_base(fam_name):
+                    raise
+                # 手で置いた模型は、借りる部品を先に取っていない。前は通信の失敗の英語の文だけが出て、何が足りないか分からなかった
+                raise Unsupported(f"この模型を読むための部品（{SINGLE_BASE[fam_name]}）が手元に無く、取りに行けませんでした。"
+                                  "ネットにつないで、もう一度描いてください。1 度取れば、次からはつながなくても描けます") from e
         # 部品のフォルダー。読む間のメモリの山を下げる（low_cpu_mem_usage）。大きい模型は GPU に入らなければ本体を 4 ビットに縮めて読む
         kw = dict(torch_dtype=dtype, low_cpu_mem_usage=True, **extra)
         if not local:
@@ -1620,6 +1648,17 @@ class Painter:
                 kw["quantization_config"] = q
                 self.quantized = True
         return cls.from_pretrained(self.model, **kw)
+
+    @staticmethod
+    def _has_base(family_name: str) -> bool:
+        """1 つのファイルの模型が借りる部品が、手元にそろっているか"""
+        from huggingface_hub import snapshot_download
+        from atelier.models.catalog import SINGLE_BASE, single_base_files
+        try:
+            snapshot_download(SINGLE_BASE[family_name], cache_dir=str(HUB), local_files_only=True, **single_base_files(family_name))
+            return True
+        except Exception:
+            return False
 
     def _cpu_dtype_fix(self):
         """CPU で bf16 で読んだときに、bf16 の遅い CPU なら本体だけ float32 に替える（cpu_upcast）。替えられなければ遅い形だと知らせる"""
@@ -1760,6 +1799,7 @@ class Painter:
         from atelier.ai import memory_budget as mb
         release_memory()   # 描き始める前に、前の描画や降ろした模型の分を返してから空きを測る
         watch = mb.Watch(mb.budget(), release=release_memory) if plan is not None else None
+        self._watch = watch   # 復号の前にも見る（_ease_decode）
         self._danger = False
         self._last_latents = None
         self.clear_extras(pipe, reference if base is None else None)
@@ -1828,13 +1868,29 @@ class Painter:
             watch.__enter__()
         try:
             return self._timed_body(pipe, info, f, prompt, args, size, want, base, strength, reference, ref_scale, step, steps)
-        except mb.MemoryDanger:
-            self._save_partial(want, info)
-            raise
+        except mb.MemoryDanger as e:
+            saved = self._save_partial(want, info)
+            if saved is None:
+                raise
+            raise mb.MemoryDanger(f"{e}（途中の絵: {saved}）") from e
         finally:
             if watch is not None:
                 watch.__exit__(None, None, None)
             release_memory()   # 描き終えたら、途中の値（latents、復号の山）の分を返す。返さないと次の 1 枚まで RSS が高いまま残った
+
+    def _ease_decode(self, vae):
+        """復号の前に空きを見て、少なければ分けて復号する。拡散の見張りは 1 歩ごとにしか見ないので、最後の歩のあとの
+        復号の山でメモリが尽きると、torch の中で落ちて途中の絵も残らなかった。描き終えた絵を捨てずに、山だけを低くする"""
+        watch = getattr(self, "_watch", None)
+        if watch is None or watch.level == "ok":
+            return
+        for name in ("enable_slicing", "enable_tiling"):
+            ease = getattr(vae, name, None)
+            if callable(ease):
+                ease()
+        import gc
+        gc.collect()
+        self._note("メモリの空きが少ないので、絵への変換を分けて行います")
 
     def _timed_body(self, pipe, info, f, prompt, args, size, want, base, strength, reference, ref_scale, step, steps):
         """描く本体と VAE の復号を分けて測る。復号の秒と山は、vae.decode を包んで測る（絵は変えない）"""
@@ -1845,6 +1901,7 @@ class Painter:
         orig = getattr(vae, "decode", None) if vae is not None else None
         if callable(orig):
             def decode(*a, **k):
+                self._ease_decode(vae)
                 with st.stage("VAE の復号"):
                     t = time.perf_counter()
                     try:
@@ -1877,7 +1934,10 @@ class Painter:
             from PIL import Image
             img = latent_preview(lat, sdxl=info.family != "sd15").resize(tuple(want), Image.LANCZOS)
             Path(where).mkdir(parents=True, exist_ok=True)
-            path = Path(where) / "memory-stop-partial.png"
+            path, n = Path(where) / "memory-stop-partial.png", 1
+            while path.exists():   # 前の回の途中の絵を上書きしない
+                n += 1
+                path = Path(where) / f"memory-stop-partial-{n}.png"
             img.save(path)
             return path
         except Exception:   # noqa: BLE001  残せなくても止めるのは止める
@@ -1930,18 +1990,19 @@ class Painter:
         return out
 
     def redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
-               ref_scale: float = 0.6, clean: bool = False, max_scale=None):
-        return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale),
+               ref_scale: float = 0.6, clean: bool = False, max_scale=None, sharp: bool = False):
+        return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale, sharp),
                             self._note)
 
     def _redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
-                ref_scale: float = 0.6, clean: bool = False, max_scale=None):
+                ref_scale: float = 0.6, clean: bool = False, max_scale=None, sharp: bool = False):
         """image（PIL）の mask（PIL の L、白が直す所）の中だけを、元の絵を土台に少しだけ直して返す（微調整）。
 
         絵全体を upscale 倍（既定 1.5 倍）に広げて描かせ、元の大きさに戻して直す所だけを重ねる（hires_inpaint）。直す所の外の画素は 1 つも変えない。
         直す所を切り出して別に描いて貼る形も、絵全体を描き直す形もとらない（どちらも元の絵が崩れた）。
-        max_scale は広げる倍率の上限。工程の直しからは渡さない（どの工程でも広げる。前は線の段階だけ、
-        時間を理由に 1.0 で広げずに描いていた）。
+        max_scale は広げる倍率の上限。Pro の工程の直しは 1.0（標準の画質）を渡し、広げて描くのは仕上げの前の 1 度だけにする
+        （phases.py の _Replayed.draft_scale と polish）。範囲の直しの赤ペンと AI モードは渡さず、広げて描く。
+        sharp は、広げるときに線を保つ拡大（atelier/ai/upscale.py）を使う。
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
         clean でも囲みを丸ごと消さず、強さも上げない（redraw_base の訳を見る）。
         """
@@ -1996,7 +2057,17 @@ class Painter:
             # 広げる倍率の上限の指定（呼ぶ側が指定したときだけ）
             scale = min(scale, max_scale)
         self.lighten(self._inpaint, getattr(self, "redraw_plan", None))
-        return hires_inpaint(image, mask, run, scale)
+        return hires_inpaint(image, mask, run, scale, self._widen if sharp else None)
+
+    def _widen(self, image, size):
+        """線を保ったまま size に広げる。拡大の部品を取れないとき（通信が無い）は None を返し、普通の引き伸ばしに任せる"""
+        from PIL import Image
+        from atelier.ai import upscale
+        try:
+            return upscale.upscale(image, 2).resize(size, Image.LANCZOS)
+        except Exception as e:   # noqa: BLE001  拡大の部品が無くても、描き込みは続けられる
+            self._note(f"線を保つ拡大を使えなかったので、普通の引き伸ばしで描き込みます（{type(e).__name__}）")
+            return None
 
     def refine(self, prompt: str, seed: int, image, strength: float = 0.5, on_step=None, on_preview=None):
         """絵全体を土台にして描き重ねる（絵から絵）。線に沿う部品（T2I-Adapter）や範囲の直し（inpaint）の無い世代
@@ -2051,10 +2122,9 @@ class Painter:
             on_preview(out)
         return out
 
-    def redraw_scale(self, size, b=None):
-        """直すときに絵全体を広げる倍率を、予算に収まる所まで下げる（1.5 → 1.25 → 1.0）。
-        直す所を切り出して貼り戻す形は元の絵が崩れたのでとらない。絵全体を渡したまま、広げる量で山を抑える。
-        1.0 でも収まらなければ、描く前に止める"""
+    def _redraw_fit(self, size, b=None):
+        """直すときに絵全体を広げる倍率を大きい順（1.5 → 1.25 → 1.0）に見積もり、予算に収まる初めの（倍率, 計画）を返す。
+        どれも収まらなければ（None, 1.0 倍の計画）。見積もるだけで、計画も知らせも変えない"""
         from atelier.ai import memory_budget as mb
         gb, family, single, fp32 = self._weights()
         b = b or mb.budget()
@@ -2067,13 +2137,30 @@ class Painter:
             plan = mb.choose(gb, sz, family, b, cuda, loaded_as=loaded_as, single_file=single, fp32=fp32,
                              light=self.low_memory, allow_shrink=False, quantized=getattr(self, "quantized", False))
             if plan.ok:
-                self.redraw_plan = plan
-                if k != self.upscale:
-                    self._note(f"メモリの予算に合わせて、直すときに広げる倍率を {self.upscale} から {k} に下げます")
-                return k
+                return k, plan
+        return None, plan
+
+    def redraw_scale(self, size, b=None):
+        """直すときに絵全体を広げる倍率を、予算に収まる所まで下げる（1.5 → 1.25 → 1.0）。
+        直す所を切り出して貼り戻す形は元の絵が崩れたのでとらない。絵全体を渡したまま、広げる量で山を抑える。
+        1.0 でも収まらなければ、描く前に止める"""
+        from atelier.ai import memory_budget as mb
+        b = b or mb.budget()
+        k, plan = self._redraw_fit(size, b)
         self.redraw_plan = plan
-        self._check_budget(plan, b)
-        return 1.0
+        if k is None:
+            self._check_budget(plan, b)
+            return 1.0
+        if k != self.upscale:
+            self._note(f"メモリの予算に合わせて、直すときに広げる倍率を {self.upscale} から {k} に下げます")
+        return k
+
+    def redraw_enlarges(self, size, b=None) -> bool:
+        """直すときに、絵を広げて描けるか。メモリの予算で 1.0 倍まで下がる機械では、同じ大きさのまま描くことになる。
+        仕上げの前の高画質の描き込みが、始める前に聞く（同じ大きさで描き込むと、絵は細かくならず、目や取っ手の形だけが変わった。
+        帳簿 B-888）。見積もるだけで、計画も知らせも変えない"""
+        k, _plan = self._redraw_fit(size, b)
+        return k is not None and k > 1
 
 
 def mb_rss() -> float:
@@ -2092,18 +2179,22 @@ def redraw_base(image, mask, clean: bool = False):
     return image
 
 
-def hires_inpaint(image, mask, run, scale: float = 1.5):
+def hires_inpaint(image, mask, run, scale: float = 1.5, widen=None):
     """絵全体を scale 倍に広げて run(広げた絵, 広げた mask) で直す所を描かせ、元の大きさに戻して、mask の中の画素だけを元の絵に重ねる。
 
     元の大きさのままでは、全身の絵の手（150 画素ほど）を模型が細かく描けず、直した指もつぶれた。
     切り出して描いて貼る形は、周りとの釣り合いが崩れたのでとらない（絵全体を広げ、周りを見ながら描かせる）。
-    mask の外の画素は、広げて戻した画素ではなく元の画素をそのまま使うので、1 画素も変わらない（試験で確かめる）。"""
+    mask の外の画素は、広げて戻した画素ではなく元の画素をそのまま使うので、1 画素も変わらない（試験で確かめる）。
+    widen（絵, 大きさ）は広げ方の指定。None を返したら普通に引き伸ばす。"""
     from PIL import Image, ImageChops, ImageFilter
     src = image.convert("RGB")
     w, h = src.size
     sw, sh = int(round(w * scale)), int(round(h * scale))
     # 模型は 8 の倍数の大きさしか受けないので、右と下の端を写して足す
-    big = src.resize((sw, sh), Image.LANCZOS) if scale != 1 else src
+    sharp = widen(src, (sw, sh)) if widen is not None and scale != 1 else None
+    big = sharp
+    if big is None:
+        big = src.resize((sw, sh), Image.LANCZOS) if scale != 1 else src
     base = Image.new("RGB", (sw + (-sw % 8), sh + (-sh % 8)))
     base.paste(big.resize(base.size, Image.NEAREST))
     base.paste(big, (0, 0))
@@ -2115,7 +2206,12 @@ def hires_inpaint(image, mask, run, scale: float = 1.5):
     # 直す所の外は元の画素のまま残す。境目は直す所の内側でだけなじませる（外へはにじませない）
     from atelier.ai.morphology import shrink_image
     inner = ImageChops.multiply(shrink_image(mask, 9).filter(ImageFilter.GaussianBlur(3)), mask)
-    return Image.composite(out, src, inner)
+    pasted = Image.composite(out, src, inner)
+    pasted.unpasted = out   # 重ねる前の絵。縁を外の線とつなぐ直し（atelier/ai/edge_joins.py）が使う
+    # 実際に広げた倍率と、線を保つ拡大を使えたか。倍率はメモリの予算で黙って下がり、拡大の部品が無ければ普通の引き伸ばしになる。
+    # どちらも絵の細かさを変えるのに、描いたあとからは分からなかった（高画質の描き込みが記録に残す。帳簿 B-888）
+    pasted.scale, pasted.widened = float(scale), sharp is not None
+    return pasted
 
 
 # 背景を頼まれなかったときに足す場面。頼みに背景の言葉が無いと、模型はいつも同じ無地か同じ浜辺を描き、
@@ -3205,6 +3301,35 @@ class Studio:
                                          on_step=lambda i, n: say(f"描いています（{i}/{n}・{k}/{count} か所目の継ぎ目）"))
         return result
 
+    def _fix_joined(self, before, mask, prompt, seed, strength, k, count, say, reference, ref_scale, recolor, target=None, circle=None):
+        """1 か所を直し、囲みの外の続きとつないだ物を返す（edge_joins.settle の辞書）。left が 0 でなければ、絵に入れない。
+        target は囲み circle から選んだ対象（mend_target.Target）。渡すと、描けた形に合わせて直す所を決め、対象でない所は変えない。
+        前は囲みの外を 1 画素も変えず、縁に出た段を元の絵に戻していたので、線が正しい所へ動いた直しは、どれも縁で切れた"""
+        from PIL import Image
+        from atelier.ai import edge_joins, mend_joins, seam_fix
+        if min(before.size) < mend_joins.SIDE_LEAST:   # 線 1 本が数画素の小さい絵では線を追えないので、縁の段を戻して色だけを合わせる
+            flat = self._fix_once(before, mask, prompt, seed, strength, k, count, say, reference, ref_scale)
+            image, tried = seam_fix.settle(before, Image.composite(flat.convert("RGB"), before, mask), mask, say=lambda t: say(f"{t}（{k} か所目）"))
+            return {"image": image, "area": mask, "seam": mask, "outside": 0, "left": None,
+                    "numbers": dict(**(tried[-1] if tried else {}), tries=len(tried))}
+
+        def draw(image, where, turn):
+            what = "か所目" if turn % 2 == 0 else "か所目のつなぎ目"
+            extra = dict(reference=reference, ref_scale=ref_scale) if turn % 2 == 0 else {}
+            return self.painter.redraw(prompt, seed + 100 * turn, image, where, strength=strength if turn % 2 == 0 else JOIN_STRENGTH,
+                                       on_step=lambda i, n: say(f"描いています（{i}/{n}・{k}/{count} {what}）"), **extra)
+        extra = {}
+        # 広い面の一部（surface）と形を選べなかった囲み（ring）には、物の輪郭が無い。描けた絵を物の形に切り抜くと、切り抜いた縁が段になり、
+        # 自分で作った段を「つながらない」と数えて、何枚も描いたあと直しを捨てた
+        plain = target is not None and target.plain
+        if target is not None and not plain:
+            from atelier.ai import mend_target
+            add = target.how == "add"
+            extra = dict(room=mask if add else mend_target.room(mask, circle),
+                         fit=lambda drawn, may: mend_target.fit(before, drawn, mask, may, add))
+        got = edge_joins.settle(before, mask, draw, recolor, turns=1 if plain else JOIN_TURNS, say=lambda t: say(f"{t}（{k} か所目）"), **extra)
+        return {**got, "numbers": dict(**seam_fix.measure(before, got["image"], got["area"]), left=got["left"], outside=got["outside"])}
+
     def source_words(self, source: str | None, image, say=None) -> str:
         """元の絵の言葉。その絵を描いたときの頼みの訳（記録の prompt）だけを使う。
         記録の無い絵からタグを読んで足すと、頼んでいない言葉（monochrome、transparent background など）が模型に渡ったので読まない"""
@@ -3258,11 +3383,30 @@ class Studio:
         for k, (mask, note) in enumerate(regions, 1):
             selection = mask.convert("L").resize(image.size)
             accepted = selection.point(lambda v: 255 if v > 127 else 0) if check else selection
-            touched = _Chops.lighter(touched, accepted)
+            if not check:
+                touched = _Chops.lighter(touched, accepted)
             say(f"頼みを描く言葉に直しています（{k}/{len(regions)} か所目）")
             if k == 1 and check:
                 source = self.source_words(source, image, say)
-            box = mask.convert("L").getbbox()
+            target = None
+            if check and getattr(mask, "ring", False):   # 赤ペンの囲みは目印。直す所は、囲みの中から選んだ対象の形
+                from atelier.ai import mend_target
+                say(f"囲みの中から直す物を選んでいます（{k}/{len(regions)} か所目）")
+                target = mend_target.choose(result, accepted, note)
+                if target is None:
+                    said = f"{k} か所目: 囲みの中から直す物を選べなかったので、直していません。直す物に合わせて囲み直してください"
+                    say(said)
+                    self.last_flaws.append(said)
+                    prompts.append("")
+                    continue
+                say(f"{target.told}（{k} か所目）")
+            elif check and getattr(mask, "ring", None) is False:   # 画面で選び終えた対象
+                from atelier.ai import mend_target
+                target = mend_target.Target(accepted, "picked")
+            circle = selection
+            if target is not None:
+                accepted = target.mask
+            box = accepted.getbbox()
             if box:
                 say(f"直す所: {k} か所目（左 {box[0]}・上 {box[1]}・右 {box[2]}・下 {box[3]}）／指示: {note or '（なし）'}")
             from atelier.ai.fix_requests import lookup as _fixreq
@@ -3289,31 +3433,43 @@ class Studio:
                 power = fix_strength(strength, getattr(self, "last_fix_tags", [])) if check else strength
                 if power != strength:
                     say(f"色や形を変える指示なので、強さ {power} で直します（低いと元の色と形が残った）")
-            result = self._fix_once(before, mask, prompt, seed + k, power, k, len(regions), say, reference, ref_scale)
-            if check and box:
-                say(drawn_as_asked(result.crop(box), getattr(self, "last_fix_tags", []), k))
-            if check:
-                # 境目の色・明るさ・線を元の絵に合わせる（atelier/ai/seam_fix.py。囲みの中の縁の帯だけを数字で合わせ、外は変えない）。
-                # 模型での描き直しには繋げない
-                m = accepted
-                result = _Image.composite(result.convert("RGB"), before, m)   # 囲みの外は 1 画素も変えない
-                result, tried = seamfix.settle(before, result, m, say=lambda t: say(f"{t}（{k} か所目）"))
-                self.last_seam.append(dict(region=k, **(tried[-1] if tried else {}), tries=len(tried)))
-            best_flaws = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, result, mask)] if check else []
-            again_no = 0
-            while check and best_flaws and not getattr(self.painter, "stop", False):
-                again_no += 1
-                say(f"崩れが残ったので、種を替えて直し直しています（{k} か所目・崩れ {len(best_flaws)} 件）")
+            if not check:   # 絵全体を描き替える加工（ちびキャラ）
+                result = self._fix_once(before, mask, prompt, seed + k, power, k, len(regions), say, reference, ref_scale)
+                prompts.append(prompt)
+                continue
+
+            def attempt(turn):
                 # 種は囲みごとの種（seed + k）と重ならないよう 1000 ずつ離す（私の推測）
-                again = self._fix_once(before, mask, prompt, seed + k + 1000 * again_no, power, k, len(regions), say,
-                                       reference, ref_scale)
-                again = _Image.composite(again.convert("RGB"), before, m)   # 囲みの外は 1 画素も変えない
-                again, tried = seamfix.settle(before, again, m, say=lambda t: say(f"{t}（{k} か所目）"))
-                got = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, again, mask)]
-                if len(got) >= len(best_flaws):
+                got = self._fix_joined(before, accepted, prompt, seed + k + 1000 * turn, power, k, len(regions), say, reference, ref_scale,
+                                       recolor=power != strength, target=target, circle=circle)
+                bad = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, got["image"], got["seam"])]
+                if got["left"] and target is not None and target.plain:
+                    # 面の一部の色を変える直しでは、縁に色の境が出来るのが頼みどおりのことがある。捨てると、頼んだ直しが何も入らない
+                    bad.append(f"{k} か所目: 直した所の縁に、まわりとの差が {got['left']} か所残っています")
+                    got = {**got, "left": 0}
+                return got, bad
+
+            def weight(got, bad):   # 外の線とつながらない直しは、ほかの崩れがいくつ少なくても採らない
+                return got["left"] or 0, len(bad)
+            got, best_flaws = attempt(0)
+            again_no = 0
+            while (got["left"] or best_flaws) and not getattr(self.painter, "stop", False):
+                again_no += 1
+                say(f"崩れが残ったので、種を替えて直し直しています（{k} か所目・崩れ {len(best_flaws) + (got['left'] or 0)} 件）")
+                new, bad = attempt(again_no)
+                if weight(new, bad) >= weight(got, best_flaws):
                     break   # 崩れが減らない（進みが止まった）。前の直しのほうを残す
-                result, best_flaws = again, got
-                self.last_seam[-1] = dict(region=k, **(tried[-1] if tried else {}), tries=len(tried))
+                got, best_flaws = new, bad
+            self.last_seam.append(dict(region=k, **got["numbers"]))
+            if got["left"]:
+                best_flaws = [f"{k} か所目: 直した所と外の線が {got['left']} か所つながらないので、絵に入れていません。囲みを広げると直せることがあります"]
+            else:
+                result = got["image"]
+                touched = _Chops.lighter(touched, got["area"])
+                if box:
+                    say(drawn_as_asked(result.crop(box), getattr(self, "last_fix_tags", []), k))
+                if got["outside"]:
+                    say(f"囲みの外の線の続きも {got['outside']} 画素合わせました（{k} か所目）")
             say(f"確かめました（{k} か所目・崩れ {len(best_flaws)} 件）")
             prompts.append(prompt)
             self.last_flaws += best_flaws

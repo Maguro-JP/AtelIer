@@ -657,7 +657,13 @@ def drain(win, rate: float = 50.0, limit: int = 2_000_000) -> int:
             end = time.time() + 120
             while not p._ready and time.time() < end:
                 time.sleep(0.002)
+        job = p.job
+        waited = getattr(job, "wait_frames", 0)
         pl.step(DT)
+        if job is not None and job is p.job and (getattr(job, "wait_frames", 0) > waited or getattr(job, "_started", True) is False):
+            # 裏の計算を待つコマは、本物の画面と同じように間を空ける。休まずに回すと計算の邪魔をし、待つだけで limit を使い切る
+            time.sleep(0.002)
+            continue
         n += 1
     return n
 

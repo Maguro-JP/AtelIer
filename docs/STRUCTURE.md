@@ -100,11 +100,17 @@
 | （AtelIer で足した） | `paint/tool_player.py`（Pro モードの工程を、アプリの道具で 1 本ずつ描く。手本と比べて描き足し・消しを繰り返す） |
 | （AtelIer で足した） | `paint/draft_line_job.py`（あとに清書が来る Pro の線画を、初めの描き込みだけで終える道具の頼み。描き足しは清書に任せる） |
 | （AtelIer で足した） | `paint/added_line_job.py`（引き終えた線の上へ、新しい線だけを足す道具の頼み。線画の最後に引く影の斜線） |
+| （AtelIer で足した） | `paint/line_aim.py`（線の直しの 1 本が、手本と合っている画素を変えないように、画素ごとの濃さの上限を決める） |
+| （AtelIer で足した） | `paint/mend_order.py`（線の直しの順。間違えた線を 1 本ぶん消したら、すぐそこを引き、次の 1 本へ進む） |
 | （AtelIer で足した） | `paint/tool_queue.py`（Pro モードで届いた工程を、届いた順に 1 つずつ道具で描く順番待ち。窓が 1 つ持つ） |
 | （AtelIer で足した） | `paint/tool_ops.py`（AI が道具で描く操作（道具・1 色・太さ・点と筆圧の列）の形） |
 | （AtelIer で足した） | `paint/line_ops.py`（線の手本を 1 本ずつのストロークに分ける） |
 | （AtelIer で足した） | `ai/valley_lines.py`（絵に描かれた線の芯を、絵を拡大して 1 本ずつたどる。線画の道の元で、trace_lines.py が読む） |
 | （AtelIer で足した） | `ai/scene_joins.py`（人物のいない場面の線画の道の仕上げ。弱い縁で切れた端を、元の絵の同じ縁に沿ってつなぐ） |
+| （AtelIer で足した） | `ai/mend_joins.py`（直した所と囲みの外の続きの食い違いを、線の切れ・色の段・消えた模様・古い形の残りに分けて数える） |
+| （AtelIer で足した） | `ai/edge_joins.py`（直した絵を、囲みの外の続きとつなぐ。赤ペンと Pro の囲みの直しが使う） |
+| （AtelIer で足した） | `ai/mend_target.py`（赤ペンの囲みと検品の場所から、直す対象の形を選ぶ。描けた絵から、対象の新しい形だけを取り出し、後ろの地は元のまま残す） |
+| （AtelIer で足した） | `ai/line_steps.py`（線の絵 1 枚から、途中で横へずれて食い違った線を見つけてつなぐ。Pro の線画と清書の検品が使う） |
 | （AtelIer で足した） | `ai/ink_splice.py`（線の道の組を、囲みの中だけ別の組に差し替えて境目でつなぐ。直した線画の清書が使う） |
 | （AtelIer で足した） | `paint/line_spine.py`（線の手本を、線の真ん中を通る 1 本のストロークで、手本の太さのままなぞる） |
 | （AtelIer で足した） | `paint/fill_ops.py`（色の手本を 1 色ずつの塗りのストロークに分ける） |
@@ -126,6 +132,11 @@
 | （AtelIer で足した） | `paint/hand_ink.py`（Pro のアタリのレイヤーと、描く前からあったレイヤーに、利用者が描き足した画素の覚え。筆が置いた絵か描き始めの絵を控え、筆の外で変わった画素を利用者の物とする。描き足した分だけの絵も取り出す） |
 | （AtelIer で足した） | `paint/mask_ops.py`（キャンバスのレイヤーマスクの操作。足す・消す・一時的に無効にする・適用する・マスクに描くかの切り替えと、筆が変える絵（絵かマスク）の選び） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
+| （AtelIer で足した） | `paint/coats.py`（Pro の色の工程の絵を、面を塗り切る並べたストロークと、薄い絵の具の長いストロークの並びにする計算。口の形は `dev/pro_flow/coats.py` から移し、中身は通り道を先に決める形に作り直した） |
+| （AtelIer で足した） | `paint/carry.py`（coats のストロークを、画面でたどる筆の運びにする計算） |
+| （AtelIer で足した） | `paint/brushwork.py`（1 本のストロークの筆圧・跡・形の向きと、足りない色のまとまりの真ん中をたどる計算。coats が使う） |
+| （AtelIer で足した） | `paint/undercoat.py`（完成した絵 1 枚を、重ねるとその絵になる下塗り・細部・影・明暗・ハイライトに分ける計算。`dev/pro_flow/stages.py` の _colors から移した） |
+| （AtelIer で足した） | `paint/patch_job.py`（coats と carry の筆を画面でたどる頼み） |
 | （AtelIer で足した） | `paint/stroke_render.py`（ストロークの並びを、窓なしで筆の部品で 1 本ずつ順に描く。Pro モードのラフ画とアタリ） |
 | `colorpanel.py` | `panels/color_panel.py` |
 | `layerpanel.py` | `panels/layer_panel.py` |
@@ -191,6 +202,7 @@
 | （AtelIer で足した） | `ai/atari_strokes.py`（アタリを色鉛筆のストロークの並び。骨組みの線とパースの線として作る） |
 | （AtelIer で足した） | `ai/atari_follow.py`（先に引いたアタリの線を、裏で直した元の絵に合わせて、変わった所の線だけ新しくする） |
 | （AtelIer で足した） | `ai/base_paint.py`（Pro の塗り以降で崩れた形を、元の絵の色で上から塗り重ねて直す計算。模型は呼ばない） |
+| （AtelIer で足した） | `ai/hand_color.py`（描き直した手が、頼んでいない手袋などに変わっていないかを、関節の点の色で見分ける） |
 | （AtelIer で足した） | `app/window/pro_atari_lines.py`（アタリの線を、レイヤーに見えている画素で数え、足りない線だけを引き、引き終えてから要らない線を隠して、直しのレイヤーを「アタリ」にまとめる） |
 | （AtelIer で足した） | `person/hair_gloss.py`（黒い髪のつやの粒を見つけ、線画の線の元から外す） |
 | （AtelIer で足した） | `person/head_fit.py`（アタリの頭の丸と十字を、元の絵の髪の外の縁と顔の傾きに合わせる） |
@@ -205,6 +217,7 @@
 | （AtelIer で足した） | `ai/focus_lines.py`（線ごとに元の絵の縁の幅を測り、ぼけた背景の形にならない線を外す） |
 | （AtelIer で足した） | `ai/process_frames.py`（描く過程の模型が出した途中のコマを、隣のコマの差ごとに線（鉛筆・ペン）と塗り（筆）の工程に分け、tool_player が再生する ToolJob にする） |
 | （AtelIer で足した） | `ai/reference_restore.py`（Pro の仕上げで、前の工程が手本から崩した目・指・縁を手本の色に寄せて戻す。縁の無い広い面は変えない） |
+| （AtelIer で足した） | `ai/source_polish.py`（Pro の原画を高画質にする計算を、工程を描いている間に別の糸で進める部品と、良くなった部位だけを採る計算） |
 | （AtelIer で足した） | `ai/stroke_shapes.py`（ストロークの辞書の形と、楕円・なめらかな曲線・筆圧の部品） |
 | `omakase.py` | `ai/omakase.py` |
 | `choose.py` | `ai/choose.py` |

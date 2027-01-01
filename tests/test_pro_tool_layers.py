@@ -462,14 +462,29 @@ class ProToolLayersTest(unittest.TestCase):
     def test_mends_of_the_check_and_of_a_resent_picture_are_all_tracked(self):
         """確かめが塗り直したあとに同じ工程の絵がもう一度届いても、直しのレイヤーは全部が別の名前で追跡に残る（B-570）"""
         w = self.w
+        from atelier.paint import canvas_confirm
         shadow, light = self._lit()
         self._run(SEQ)
         self.send("影", shadow, 6, {"layer": "影", "tool": "brush"})
-        self.send("ハイライト", light, 7, {"layer": "ハイライト", "tool": "brush"})
-        self.assertIsNotNone(self.layer("ハイライト（直し）"), "確かめが塗り直していない（この試験の前提）")
-        again = light.copy()
-        ImageDraw.Draw(again).ellipse([40, 40, 60, 60], fill=(255, 250, 240))
-        self.send("ハイライト", again, 8, {"layer": "ハイライト", "tool": "brush"})
+        real, short = canvas_confirm.inspect, [np.s_[60:76, 40:56]]
+
+        def inspect(kind, canvas, aimed, stage, *a):
+            """1 回目の筆は受け持ちを描き切るので、確かめが塗り直す所を、手本（筆の目指した見え方と工程の絵）の 1 か所を
+            明るくして作る"""
+            if kind == "ハイライト":
+                spot = [np.asarray(x.convert("RGB")).copy() for x in (aimed, stage)]
+                for x in spot:
+                    x[short[0]] = (255, 250, 240)
+                aimed, stage = (Image.fromarray(x) for x in spot)
+            return real(kind, canvas, aimed, stage, *a)
+
+        with mock.patch.object(canvas_confirm, "inspect", inspect):
+            self.send("ハイライト", light, 7, {"layer": "ハイライト", "tool": "brush"})
+            self.assertIsNotNone(self.layer("ハイライト（直し）"), "確かめが塗り直していない（この試験の前提）")
+            again = light.copy()
+            ImageDraw.Draw(again).ellipse([40, 40, 60, 60], fill=(255, 250, 240))
+            short[0] = np.s_[120:136, 66:82]
+            self.send("ハイライト", again, 8, {"layer": "ハイライト", "tool": "brush"})
         names = [x.name for x in w.canvas.layers]
         self.assertIn("ハイライト（直し2）", names)
         self.assertEqual(len(names), len(set(names)), names)
@@ -648,6 +663,35 @@ class ProToolLayersTest(unittest.TestCase):
                 self.assertEqual(self.flat().tobytes(), look, "描き終わりの置き換えで見え方が変わった")
                 c.undo()
                 self.assertIn("背景", [x.name for x in c.layers])
+
+    def test_each_picture_of_a_batch_is_drawn_on_its_own_sheet(self):
+        """3 枚続けて描く回で、次の枚を前の絵の上に描かない。どの枚も工程のレイヤーごと残り、履歴から出せる（B-880）"""
+        w = self.w
+        self.begin_run()
+        w.batch = []
+        turns = (None, Image.Transpose.FLIP_TOP_BOTTOM, Image.Transpose.ROTATE_180)
+        looks = []
+        for at, turn in enumerate(turns):
+            w._worker.at = at
+            seq = [(r[0], r[1] if turn is None else r[1].transpose(turn)) for r in SEQ]
+            for k, (name, img) in enumerate(seq, 1):
+                self.send(name, img, k)
+                if k == 1:
+                    self.assertIsNone(self.layer("塗り"), "前の枚の塗りの上に描いている")
+            path = str(self.d / f"sheet{at}.png")
+            seq[-1][1].save(path)
+            w.images.append(path)
+            w.batch.append(path)
+            if at == 0:
+                w.place(path)
+            looks.append((path, seq[-1][1], mad(self.flat(), seq[-1][1])))
+        self.assertLess(max(x[2] for x in looks), looks[0][2] + 0.5, "後の枚に前の絵が混ざった")
+        w.show_final()
+        self.assertEqual(w.work_key, looks[0][0])
+        for path, goal, near in looks:
+            w.show_history_image(path)
+            self.assertIsNotNone(self.layer("清書"), "工程のレイヤーが残っていない")
+            self.assertLess(mad(self.flat(), goal), near + 0.5)
 
     def test_hidden_layer_of_the_first_picture_is_not_kept_for_the_second(self):
         """2 枚描く回の 2 枚目では、1 枚目の隠した工程のレイヤーは前の絵の物なので、2 枚目の追跡に入れない（再開をはさんでも同じ）"""

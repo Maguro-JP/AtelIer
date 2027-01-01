@@ -1,8 +1,8 @@
 # 組んだ Setup.exe を Windows の機械に入れ、起動・描く・保存と読み込み・アンインストールを本物の経路で通す（atelier/bench/end_to_end.py）。
 # 手元の Linux や wine では、pythonw の出力の無さや ProgramData の権限など、Windows だけで起きる崩れを見つけられなかった。
-# 致命的な不具合の直しを待たせないため、Release を決める段（windows）は最小にし、通ったらすぐ release を動かす。
-# 重い段は別の workflow（windows-heavy.yml、precise-real.yml）に分け、この組を長くふさいで次の版の release を待たせない。
-# 目安: main に入ってから Release まで 約 12 分（組む 約 3 分、入れる・起動・描く・保存・取る 約 6 分（キャッシュが効けば 約 3 分）、release 1 分）。
+# Release を決めるのは、全部の試験（regression）と、Windows で入れて動かす段（windows、windows-gui）と、apk。全部が通ったときだけ release を動かす。
+# 重い段は別の workflow（precise-real.yml）に分け、この組を長くふさいで次の版の release を待たせない。
+# 目安: main に入ってから Release まで 約 30 分（一番長いのは regression の 約 25 分。組む 約 3 分と Windows の段 約 3 分は並べて進む。release 1 分）。
 # 前は 約 50〜60 分（組む 3 分、入れる・取る 3〜10 分、描く・精度優先・利用者の操作の段 25 分まで、アンインストール、release）。
 # Windows の機械を作業ブランチの回と取り合わないよう、Windows の段は main への push と手で起こしたときだけ流す。
 # PR の回（pull_request）で流すのは、工程のコードを変えたときの絵の見比べ（no-worse）だけ。ほかの段は作業ブランチの push が
@@ -429,10 +429,10 @@ jobs:
   # Release は、Windows で入れる・起動・取得・描く・保存して開き直す・アンインストールが通った Setup.exe だけを出す。
   # 前は組んだだけで Release に置いていて、Windows で動かない版（v0.1.0）を出した
   release:
-    # 直したら即 Release する（利用者の指示）。配る物が入って動くこと（windows、windows-gui、apk）だけを待ち、
-    # regression は待たずに並べて流す（待つと Release が試験の分だけ遅れた）。regression の結果は run の画面に残る
-    needs: [windows, windows-gui, apk]
-    if: always() && github.ref == 'refs/heads/main' && needs.windows.result == 'success' && needs.windows-gui.result == 'success' && needs.apk.result == 'success'
+    # 全部の試験（regression）に通るまで Release しない（2027-01-01 の利用者の指示）。待たずに出していた間は、試験が落ちて
+    # 知らせていた不具合がそのまま配られた。Release は 約 20 分遅くなる。条件は tests/test_workflows.py が守る
+    needs: [regression, windows, windows-gui, apk]
+    if: always() && github.ref == 'refs/heads/main' && needs.regression.result == 'success' && needs.windows.result == 'success' && needs.windows-gui.result == 'success' && needs.apk.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

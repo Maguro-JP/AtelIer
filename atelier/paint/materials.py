@@ -125,6 +125,8 @@ def list_materials(folder) -> list[dict]:
             with zipfile.ZipFile(p) as z:
                 m = json.loads(z.read("manifest.json").decode("utf-8"))
             out.append({"path": p, "kind": m["kind"], "name": m["name"], "params": m.get("params", {})})
-        except Exception:   # noqa: BLE001  壊れた素材は一覧に出さない
+        except Exception as e:   # noqa: BLE001  壊れた素材は一覧に出さない。消えたように見えるので、理由は記録に残す
+            from atelier.app import crash_log
+            crash_log._write(f"素材を読めませんでした（{p}）: {type(e).__name__}: {e}")
             continue
     return out

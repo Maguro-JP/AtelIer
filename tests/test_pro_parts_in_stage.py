@@ -136,6 +136,24 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertEqual(0, state["line"] + state["color"], [s for s in said if "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "手" in str(f)], got.get("left"))
 
+    def test_a_hand_that_became_a_glove_is_not_taken(self):
+        """指の形が良くなった描き直しでも、肌の手が頼んでいない手袋に変わっていれば採らない"""
+        with patch("atelier.ai.hand_color.skin_lost", return_value=True):
+            _state, _got, said = self.blind_line_hand(base_bad=True, change=2.0)
+        self.assertTrue([t for t in said if "肌の色が消えた" in t], said)
+        self.assertFalse([t for t in said if "元の絵を" in t and "直しました" in t], said)
+
+    def test_a_glove_is_told_from_skin(self):
+        """手の関節の点の色で、肌の手・影の中の肌の手・手袋を見分ける。手袋の頼みがあれば止めない"""
+        from atelier.ai import hand_color
+        hand = [np.stack([np.linspace(20, 60, 21), np.linspace(30, 70, 21)], 1)]
+        skin = Image.new("RGB", (100, 100), (240, 195, 181))
+        for color, words, lost in (((225, 205, 211), "1girl, waving", True), ((214, 170, 160), "1girl, waving", False),
+                                   ((225, 205, 211), "1girl, white gloves", False)):
+            got = hand_color.skin_lost(skin, Image.new("RGB", (100, 100), color), hand, hand, (0, 0, 100, 100), words)
+            self.assertEqual(lost, got, (color, words))
+        self.assertFalse(hand_color.skin_lost(skin, skin, [], hand, (0, 0, 100, 100)))
+
     def test_a_missing_hand_comparison_is_told_once(self):
         """手の見比べが拡張に無い・模型が無いときは、指の点の測りだけで採ることを 1 回知らせる（黙って前の採り方に戻らない）"""
         from atelier.person import hand_judge
@@ -256,14 +274,17 @@ class ProPartsInStageTest(unittest.TestCase):
         self.assertEqual(list(FIXES), state["strengths"][:len(FIXES)])
         self.assertTrue([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def two_hands(self, mended_by):
+    def two_hands(self, mended_by, size=(64, 96), masks=None):
         """両手が崩れた元の絵で、アタリまで描く。mended_by は、手ごとの、直るまでの描き直しの回数（None は直らない）。返すのは（描き直しの数, 知らせ）"""
         state = {"calls": 0}
-        boxes = ((4, 30, 18, 46), (46, 30, 60, 46))
+        k = size[0] // 64
+        boxes = tuple(tuple(v * k for v in b) for b in ((4, 30, 18, 46), (46, 30, 60, 46)))
 
         class Painter(Rec):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 state["calls"] += 1
+                if masks is not None:
+                    masks.append(mask.getbbox())
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
         class Checks(Clean):
@@ -281,7 +302,7 @@ class ProPartsInStageTest(unittest.TestCase):
                 painter.stop = True   # 見たいのは、アタリの線を引き始めるまで
 
         with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
-            pro_stop.draw(painter, "1girl, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks, prefer_quality=True, say=say)
+            pro_stop.draw(painter, "1girl, red scarf", 7, size, Path(d) / "s", checks=Checks, prefer_quality=True, say=say)
         self.assertTrue([s for s in said if s.startswith("構図ラフ（種")], "アタリの線まで進まなかった")
         return state["calls"], said
 
@@ -292,6 +313,13 @@ class ProPartsInStageTest(unittest.TestCase):
         calls, said = self.two_hands((None, None))
         self.assertEqual(calls, len(FIXES))
         self.assertTrue([s for s in said if "2 か所残りました" in s], [s for s in said if s.startswith("アタリ")])
+
+    def test_the_model_is_given_the_hand_region_itself(self):
+        """模型に渡す囲みは、検品が決めた手の囲みのまま。つなぎしろを取って広げると、同じ種でも別の手が描かれ、指に欠片が残った"""
+        size, masks = (256, 384), []
+        self.two_hands((1, 1), size, masks)
+        want = phases._mask(size, [((16, 120, 72, 184), "hand"), ((184, 120, 240, 184), "hand")]).getbbox()
+        self.assertEqual(want, masks[0])
 
 
 if __name__ == "__main__":

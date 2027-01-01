@@ -56,6 +56,24 @@ def install():
     threading.excepthook = thread_hook
 
 
+def trim(most: int = 2_000_000, keep: int = 500_000) -> bool:
+    """記録が most バイトを超えたら、新しい方の keep バイトだけを残す。起動と例外のたびに足すだけで、消す所が無かった。
+    faulthandler が開いたままのファイルなので、別名で置き換えずに中身を書き直す（足す書き方なので、続きは終わりに付く）"""
+    try:
+        if path().stat().st_size <= most:
+            return False
+        with open(path(), "r+b") as f:
+            f.seek(-keep, 2)
+            tail = f.read()
+            head = tail.find(b"\n==== ")
+            f.seek(0)
+            f.write(tail[max(head, 0):])
+            f.truncate()
+        return True
+    except OSError:
+        return False
+
+
 def last_crash(since_size, crashed: bool = True) -> str:
     """前の回にアプリごと落ちた記録があれば、その部分を返す。無ければ空。
 

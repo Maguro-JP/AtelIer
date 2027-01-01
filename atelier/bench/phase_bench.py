@@ -491,13 +491,19 @@ def run(out: Path):
         def heard(m):
             said.append(m)
             print(f"[{way}] {m}", flush=True)
+
+        def on_base(img):
+            """原画が替わるたびに残す（直しと高画質の前後を、並べて目で比べる）"""
+            sources = out / "sources"
+            sources.mkdir(parents=True, exist_ok=True)
+            img.save(sources / f"{len(list(sources.glob('*.png'))) + 1:02d}.png")
         try:
             if paused:
                 from atelier.bench.hires_bench import fetch_painter
                 fetch_painter(model)   # 再開は、手元に無い模型では始まらない
-                used, path = studio.resume_phases(paused, on_status=heard, on_preview=on_preview)
+                used, path = studio.resume_phases(paused, on_status=heard, on_preview=on_preview, on_base=on_base)
             else:
-                used, path = studio.draw(prompt, seed, on_status=heard, size=(w, h), on_preview=on_preview)
+                used, path = studio.draw(prompt, seed, on_status=heard, size=(w, h), on_preview=on_preview, on_base=on_base)
         except pause_keep.Paused as e:
             if way != "phases" or not e.key:
                 raise
