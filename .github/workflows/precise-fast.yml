@@ -40,9 +40,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "a", source: "p03", strength: "0.2", scale: "auto", load: "1", sharp: "1", steps: "15", ways: tries}
-          - {name: "b", source: "p03", strength: "0.2", scale: "1.25", load: "0", sharp: "1", steps: "15", ways: tries}
-          - {name: "c", source: "p03", strength: "0.2", scale: "1.0", load: "0", sharp: "1", steps: "15", ways: tries}
+          - {name: "replay", ways: replay}
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
@@ -80,7 +78,7 @@ jobs:
           BENCH_WAYS: ${{ matrix.ways }}
           BENCH_PRO_TOOLS: ${{ inputs.pro_tools && '1' || '0' }}
           BENCH_SEEDS: ${{ matrix.seeds || '1,2,3,4,5,6' }}
-        run: python -u -m atelier.bench.polish_try fast-out
+        run: python -u -m atelier.bench.polish_replay fast-out
       - uses: actions/upload-artifact@v4
         if: ${{ always() && (matrix.ways != 'handqc' || !inputs.pro_tools) }}
         with:

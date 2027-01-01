@@ -308,6 +308,7 @@ LIFT_LEAST = 256      # 小さい顔の描き込み: 短い辺がこれより小
 LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
 POLISH_REACH = (0.6, 0.9, 1.35)   # 高画質の描き込みで崩れた手・足・顔を元の絵に戻す囲みの半径（枠の長い辺に掛ける）。戻しても崩れと読まれたら次の値に広げる。初めの値は直しの囲みと同じ。広げ方は私の推測
+POLISH_FLAT = "広げて描けない"   # 高画質の描き込みをしない・採らない訳。メモリの予算で、絵を広げずに同じ大きさで描くことになる機械。本物の模型で同じ大きさのまま描き込むと、絵は細かくならず、目・取っ手・手すりの受けの形が変わった（B-888）
 POLISH_TRIES = 1      # 仕上げの前の高画質の描き込みの回数。種を替えて 3 回描いた本物の模型の回は、約 38 分かけて絵が見て分かるほど変わらなかった
 TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
 FACE_MOVED = 0.25     # 小さい顔の描き込み: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
@@ -6238,7 +6239,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return
         polished.update(src=raw, best=raw, left=None, tries=0, done=False, seed=st["seed"],
                         log={"seconds": [], "waited": 0.0, "kept": [], "taken": False})
+        enlarges = getattr(painter, "redraw_enlarges", None)   # 広げて描けるかを見積もれる描き手にだけ、始める前に聞く
+        try:
+            flat = enlarges is not None and not enlarges(raw.size)
+        except Exception:   # noqa: BLE001  見積もれなかった回は、今までどおり描いてから、実際に広げた倍率で決める
+            flat = False
+        if flat:
+            polish_flat()
+            return
         polish_paint()
+
+    def polish_flat():
+        """絵を広げて描けない機械では、高画質の描き込みをしない・採らない。同じ大きさで描き込んでも絵は細かくならず、
+        小さな形（目、取っ手）だけが変わる。計算を待つ時間も無くなる"""
+        polished["log"]["kept"].append(POLISH_FLAT)
+        polished["done"] = True
+        say("メモリが足りず、絵を広げて描けないので、高画質の描き込みはせずに、標準の画質のまま仕上げます")
 
     def polish_poll(wait=False):
         """高画質の計算が済んでいれば検品して採り、採れなかった顔・手・足は種を替えて次の計算を始める。wait なら全部済むまで待つ"""
@@ -6266,6 +6282,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             for key in ("scale", "widened"):   # 実際に広げた倍率と、線を保つ拡大を使えたか（描き手が絵に付けて返したときだけ）
                 if getattr(behind.image, key, None) is not None:
                     polished["log"].setdefault(key, []).append(getattr(behind.image, key))
+            if (getattr(behind.image, "scale", None) or 2.0) <= 1.0:   # 描いてみたら広げられなかった回（始めたあとで空きが減った）
+                polish_flat()
+                return
             polish_take(behind.image)
             if polished["left"] and polished["tries"] < POLISH_TRIES:
                 polish_paint()

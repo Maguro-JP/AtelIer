@@ -2122,10 +2122,9 @@ class Painter:
             on_preview(out)
         return out
 
-    def redraw_scale(self, size, b=None):
-        """直すときに絵全体を広げる倍率を、予算に収まる所まで下げる（1.5 → 1.25 → 1.0）。
-        直す所を切り出して貼り戻す形は元の絵が崩れたのでとらない。絵全体を渡したまま、広げる量で山を抑える。
-        1.0 でも収まらなければ、描く前に止める"""
+    def _redraw_fit(self, size, b=None):
+        """直すときに絵全体を広げる倍率を大きい順（1.5 → 1.25 → 1.0）に見積もり、予算に収まる初めの（倍率, 計画）を返す。
+        どれも収まらなければ（None, 1.0 倍の計画）。見積もるだけで、計画も知らせも変えない"""
         from atelier.ai import memory_budget as mb
         gb, family, single, fp32 = self._weights()
         b = b or mb.budget()
@@ -2138,13 +2137,30 @@ class Painter:
             plan = mb.choose(gb, sz, family, b, cuda, loaded_as=loaded_as, single_file=single, fp32=fp32,
                              light=self.low_memory, allow_shrink=False, quantized=getattr(self, "quantized", False))
             if plan.ok:
-                self.redraw_plan = plan
-                if k != self.upscale:
-                    self._note(f"メモリの予算に合わせて、直すときに広げる倍率を {self.upscale} から {k} に下げます")
-                return k
+                return k, plan
+        return None, plan
+
+    def redraw_scale(self, size, b=None):
+        """直すときに絵全体を広げる倍率を、予算に収まる所まで下げる（1.5 → 1.25 → 1.0）。
+        直す所を切り出して貼り戻す形は元の絵が崩れたのでとらない。絵全体を渡したまま、広げる量で山を抑える。
+        1.0 でも収まらなければ、描く前に止める"""
+        from atelier.ai import memory_budget as mb
+        b = b or mb.budget()
+        k, plan = self._redraw_fit(size, b)
         self.redraw_plan = plan
-        self._check_budget(plan, b)
-        return 1.0
+        if k is None:
+            self._check_budget(plan, b)
+            return 1.0
+        if k != self.upscale:
+            self._note(f"メモリの予算に合わせて、直すときに広げる倍率を {self.upscale} から {k} に下げます")
+        return k
+
+    def redraw_enlarges(self, size, b=None) -> bool:
+        """直すときに、絵を広げて描けるか。メモリの予算で 1.0 倍まで下がる機械では、同じ大きさのまま描くことになる。
+        仕上げの前の高画質の描き込みが、始める前に聞く（同じ大きさで描き込むと、絵は細かくならず、目や取っ手の形だけが変わった。
+        帳簿 B-888）。見積もるだけで、計画も知らせも変えない"""
+        k, _plan = self._redraw_fit(size, b)
+        return k is not None and k > 1
 
 
 def mb_rss() -> float:
