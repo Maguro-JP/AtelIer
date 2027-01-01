@@ -142,6 +142,19 @@ class PainterBudgetTest(unittest.TestCase):
             self.assertEqual(p.redraw_scale((4096, 4096), mb.budget(9.0, 0.0)), 1.0)   # 断らず、退避の形で直す
             self.assertEqual(p.offload, "sequential")
 
+    def test_redraw_enlarges_only_estimates(self):
+        """絵を広げて描けるかを、計画も読み方も知らせも変えずに答える（高画質の描き込みが、始める前に聞く）"""
+        p, notes = engine.Painter("cagliostrolab/animagine-xl-4.0"), []
+        p.on_note = notes.append
+        with mock.patch.dict(sys.modules, {"torch": fake_torch(False, 0)}):
+            before = (p.offload, getattr(p, "redraw_plan", None), p.low_memory)
+            self.assertTrue(p.redraw_enlarges((832, 1216), mb.budget(64.0, 0.0)))
+            self.assertTrue(p.redraw_enlarges((2048, 2048), mb.budget(15.0, 0.0)))    # 1.5 倍は収まらないが、1.25 倍で広げられる
+            self.assertFalse(p.redraw_enlarges((2048, 2048), mb.budget(13.0, 0.0)))   # 収まるのは 1.0 倍だけ
+            self.assertFalse(p.redraw_enlarges((4096, 4096), mb.budget(9.0, 0.0)))    # 1.0 倍でも収まらない
+            self.assertEqual((p.offload, getattr(p, "redraw_plan", None), p.low_memory), before)
+            self.assertEqual(notes, [])
+
 
 class OneModelTest(unittest.TestCase):
     def test_loading_one_unloads_others(self):
