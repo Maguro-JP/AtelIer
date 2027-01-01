@@ -80,12 +80,15 @@ class ProPartsInStageTest(unittest.TestCase):
                             for s in said), [s for s in said if ("線画" in s or "清書" in s) and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=(), change=0.0, lighter=False):
+    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=(), change=0.0, lighter=False, join_breaks=False):
         """線の手は読めず、土台の手は読める検品で最後まで描く。stubborn は、手が直るまでに空振りする色の絵の描き直しの数。
         bad は土台の手の指摘、mended は描き直した手に残る指摘。change は元の手と見比べた判定の答え（None なら、本物の検品に聞く）。
         lighter は、描き直すたびに指摘が 1 つずつ減り、アタリの描き直しが毎回採られる筋。
+        join_breaks は、色の絵の直しを外の線へ描き足すと（模型をもう 1 回呼ぶ）、検品が崩れと読む絵になる筋。
         返すのは（線の絵の手の描き直し, 色の絵の手の描き直し, 結果, 知らせ）"""
-        state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": [], "strengths": []}
+        from atelier.ai import edge_joins
+        state = {"fixed": not base_bad, "line": 0, "color": 0, "traced": [], "strengths": [], "joining": False}
+        mark = (255, 0, 255)   # 外の線へ描き足した絵の印
         blind = {"readable": True, "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"], "feet": [], "faces": [],
                  "hands": [{"box": [10, 10, 40, 50], "bad": ["手の形が読めない（指がくっついたか、ぼやけている）"], "seen": True,
                             "unreadable": True}]}
@@ -101,11 +104,17 @@ class ProPartsInStageTest(unittest.TestCase):
                 state["strengths"].append(kw.get("strength"))
                 if not line and state["color"] > stubborn:
                     state["fixed"] = True
-                return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+                out = super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+                if state["joining"]:
+                    out = out.copy()
+                    out.putpixel((0, 0), mark)
+                return out
 
         class Checks(Clean):
             @staticmethod
             def hands(image, prompt):
+                if join_breaks and not pt.line_like(image) and image.convert("RGB").getpixel((0, 0)) == mark:
+                    return dict(broken)
                 return dict(blind if pt.line_like(image) else sound if state["fixed"]
                             else color_hand([*bad, *["爪が無い"] * (stubborn - state["color"])]) if lighter else broken)
 
@@ -115,17 +124,28 @@ class ProPartsInStageTest(unittest.TestCase):
                     return phases.Checks.hand_change(before, after, boxes)
                 return {"readable": True, "gains": [change] * len(boxes)}
 
-        real_paths = trace_lines.paths
+        real_paths, real_settle = trace_lines.paths, edge_joins.settle
 
         def paths(*args, **kw):
             state["traced"].append(state["fixed"])   # 線をなぞった時に、元の絵の手が直っていたか
             return real_paths(*args, **kw)
 
+        def settle(before, mask, draw, **kw):
+            if not join_breaks or pt.line_like(before):
+                return real_settle(before, mask, draw, **kw)
+            first = edge_joins.raw(draw(before, mask, 0))
+            state["joining"] = True
+            try:
+                joined = draw(first, mask, 1)   # 外の線への描き足し
+            finally:
+                state["joining"] = False
+            return {"image": joined, "left": 0, "seam": mask.convert("L"), "spots": []}
+
         said = []
         with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
-                patch.object(trace_lines, "paths", side_effect=paths):
+                patch.object(trace_lines, "paths", side_effect=paths), patch.object(edge_joins, "settle", side_effect=settle):
             got = pro_stop.draw(Painter(), "1girl, waving, red scarf", 7, (64, 96), Path(d) / "s", checks=Checks,
-                                prefer_quality=True, pause_key=f"blind-line-{base_bad}", say=said.append)
+                                prefer_quality=True, pause_key=f"blind-line-{base_bad}-{join_breaks}-{stubborn}", say=said.append)
             files = sorted(f for f in Path(d).rglob("*.png") if "線画" in f.name and "layer" not in f.name and "確かめ" not in f.name)
             state["lines"] = [np.asarray(Image.open(f).convert("RGB")) for f in files]
         return state, got, said
@@ -227,6 +247,48 @@ class ProPartsInStageTest(unittest.TestCase):
     def test_hand_that_looks_worse_than_the_source_is_not_taken_even_if_its_points_read_better(self):
         _state, _got, said = self.blind_line_hand(base_bad=True, change=-1.5)
         self.assertFalse([s for s in said if s.startswith("アタリ: 元の絵を") and "か所直しました" in s])
+
+    def test_a_hand_broken_by_the_join_is_taken_as_it_was_before_the_join(self):
+        """外の線へ描き足してつないだ手を検品が崩れと読んだら、描き足す前の手でも同じ基準で確かめて採る（B-889）。
+        本物の回では、描き足した手が「軽くならなかった」で落ち、残りの強さの段も全部落ちて、手は崩れたままだった"""
+        state, _got, said = self.blind_line_hand(base_bad=True, join_breaks=True)
+        told = [s for s in said if "手" in s and not s.startswith("工程 ")]
+        self.assertTrue(any("崩れが軽くならなかったので採りません（崩れの重さ" in s for s in said), told)
+        self.assertIn("裏で描き直した手を、外の線へ描き足す前の形でも確かめます", said, told)
+        self.assertIn("アタリ: 元の絵を 1 か所直しました", said, told)
+        self.assertEqual((0, 2), (state["line"], state["color"]), "描き直しと描き足しの 2 回のほかに、模型を呼んだ")
+
+    def test_a_hand_that_is_broken_before_the_join_too_is_not_taken(self):
+        """描き足す前の手も崩れていれば、採らない（描き足す前の形を、確かめずに通さない）"""
+        _state, _got, said = self.blind_line_hand(base_bad=True, join_breaks=True, stubborn=99)
+        self.assertIn("裏で描き直した手を、外の線へ描き足す前の形でも確かめます", said)
+        self.assertFalse([s for s in said if s.startswith("アタリ: 元の絵を") and "か所直しました" in s])
+
+    def test_the_unpasted_picture_survives_a_pause(self):
+        """模型の絵に付いている、元の絵に重ねる前の絵（unpasted）は、止めて続けた回の控えでも残る（B-891）。
+        属性は copy と保存（pickle）で落ち、続きの回だけ、直した所を外の線とつなぐ段が、重ねたあとの絵を見てつなぎを確かめずに通した"""
+        import pickle
+        base, bare = Image.new("RGB", (8, 8), "white"), Image.new("RGB", (8, 8), (10, 20, 30))
+        calls = []
+
+        class Painter:
+            steps = 4
+
+            def redraw(self, prompt, seed, image, mask, **kw):
+                calls.append(seed)
+                out = Image.new("RGB", image.size, (200, 100, 50))
+                out.unpasted = bare
+                return out
+
+        first = phases._Replayed(Painter())
+        self.assertIs(bare, first.redraw("hand", 7, base, None, strength=0.45).unpasted)
+        again = phases._Replayed(Painter(), ready=pickle.loads(pickle.dumps(first.made)))
+        same = again.redraw("hand", 7, base, None, strength=0.45)
+        self.assertEqual([7], calls, "控えがあるのに、模型に描かせた")
+        self.assertEqual(bare.tobytes(), same.unpasted.tobytes(), "続きの回で、重ねる前の絵が落ちた")
+        self.assertNotIn(phases.UNPASTED, same.info)
+        twice = pickle.loads(pickle.dumps(again.made))[0][1]
+        self.assertEqual(bare.tobytes(), twice.info[phases.UNPASTED].tobytes(), "もう一度止めた回の控えから落ちた")
 
     # 本物の模型が同じ下ろした手を描き直した絵への、検品の指摘（B-517）。元の手、指の塊になった手（強さ 0.45）、指の分かれた手（強さ 0.5）
     CURLED = ("指を数えられない（指が 0 本にしか見えない（重なって隠れている））", "thumb 1.21（0.8〜1.12）", "palm 1.4（0.85〜1.35）",

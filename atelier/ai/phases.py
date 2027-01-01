@@ -572,6 +572,9 @@ def abilities(painter) -> tuple[bool, bool]:
     return bool(f.sketch), bool(f.inpaint)
 
 
+UNPASTED = "atelier_unpasted"   # 控えた絵の info に入れる、模型が元の絵に重ねる前の絵（engine の unpasted）の名前
+
+
 class _Replayed:
     """描き手を包み、今の工程の中で模型が描いた絵を控える（made）。止めて続けた回は、工程を入り口からやり直すので、控えた絵（ready）を
     同じ頼み（言葉・種・土台・囲み・強さ）に返し、模型には描かせない。前は、アタリの中の手の直し（1 か所 4 段）の途中で止まると、
@@ -619,13 +622,22 @@ class _Replayed:
             at = next((k for k, (known, _im) in enumerate(self.ready) if known == key), None)
             if at is not None:
                 out = self.ready.pop(at)[1]
+                bare = out.info.pop(UNPASTED, None) if hasattr(out, "info") else None
+                if bare is not None:
+                    out.unpasted = bare
             else:
                 if getattr(self._painter, "stop_and_keep", False) is True:
                     raise StopAndKeep("途中を残して止めました")
                 with self.turn:
                     out = call(*args, **kw)
             if hasattr(out, "tobytes"):
-                self.made.append((key, out.copy()))
+                kept = out.copy()
+                bare = getattr(out, "unpasted", None)
+                if bare is not None:
+                    # 絵に付けた属性は、copy でも保存（pickle）でも落ちる。落ちると、止めて続けた回だけ、直した所を外の線とつなぐ段
+                    # （edge_joins）が重ねたあとの絵を見て、つなぎを確かめずに通した。info は copy と保存で残るので、控えには info で持つ
+                    kept.info[UNPASTED] = bare.copy()
+                self.made.append((key, kept))
             return out
         return run
 
@@ -5702,12 +5714,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         lab, count = ndimage.label(np.asarray(mask.convert("L")) > 127)
         return [Image.fromarray(((lab == k) * 255).astype(np.uint8), "L") for k in range(1, count + 1)]
 
-    def redraw_joined(words, seed, cur, mask, strength, on_step, name, clean=True, tone=None, first=None, still=False, target=None, strict=False):
+    def redraw_joined(words, seed, cur, mask, strength, on_step, name, clean=True, tone=None, first=None, still=False, target=None, strict=False,
+                      extend=True, drew=None):
         """囲みの中を描き直し、外の続きとつないだ絵を返す。つながらない所は、そこだけを描き足してからもう一度つなぐ。
         それでも残った食い違いは、縁を覚えて（note_seam）線画からの検品で見つけて直す。直しを捨てると、崩れた手や顔がそのまま残るため。
         strict（赤ペンの直し）のときだけは None を返し、呼ぶ側が強さと種を替えて描き直す。
         target は、mask の中から選んだ対象の形。渡すと、mask は模型に描かせてよい所になり、直すのは対象と、新しく出来た形だけになる。
-        tone は描いた絵の色を合わせる関数、first はほかの囲みとまとめて描き直し済みの絵、still は囲みの外を 1 画素も変えないとき"""
+        tone は描いた絵の色を合わせる関数、first はほかの囲みとまとめて描き直し済みの絵、still は囲みの外を 1 画素も変えないとき。
+        drew（辞書）には、囲みを描いた絵（"first"）と、外の線へ描き足すために模型を呼んだ回数（"more"）を入れる。
+        extend が偽のときは、外の線へ描き足さない。模型が囲みの縁をぼかして元の絵に重ねた絵（first）を、そのままつなぐだけにする"""
         def draw(image, where, turn):
             stop()
             if turn == 0 and first is not None:
@@ -5716,16 +5731,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 模型に渡すのは、直す囲みそのもの。つなぎしろを取って広げると、同じ種でも別の手が描かれ、指の欠けた手になった。つなぐのは描けたあとの縁だけ
                 out = painter.redraw(words, seed + 100 * turn, image, mask if turn == 0 and not aim else where,
                                      strength=strength if turn == 0 else JOIN_STRENGTH, clean=clean, on_step=on_step)
+                if drew is not None and turn and out is not None:
+                    drew["more"] = drew.get("more", 0) + 1
             stop()
             if out is None:
                 return image
+            if drew is not None and not turn:
+                drew["first"] = out
             out = edge_joins.raw(out)
             out = out if out.size == image.size else out.resize(image.size)
             return tone(out) if tone else out
         if min(cur.size) < mend_joins.SIDE_LEAST:   # 線 1 本が数画素の小さい絵では、対象の新しい形と地を見分けられず、直した所をほとんど戻してしまう
             target = None
         aim = {} if target is None or not target.getbbox() else dict(room=mask, fit=lambda out, may: mend_target.fit(cur, out, target, may))
-        got = edge_joins.settle(cur, target if aim else mask, draw, say=lambda t: say(f"{name}: {t}"), still=still, **aim)
+        if not extend and first is not None and not aim:
+            plain = first.copy()   # copy は、重ねる前の絵（unpasted）を持たない。縁は模型がぼかして重ねた形のまま
+            plain = plain if plain.size == cur.size else plain.resize(cur.size)
+            got = edge_joins.connect(cur, tone(plain) if tone else plain, mask, still=still)
+        else:
+            got = edge_joins.settle(cur, target if aim else mask, draw, say=lambda t: say(f"{name}: {t}"), still=still, **aim)
         if got["left"] and strict:
             say(f"{name}は、直した所と外の線が {got['left']} か所つながらないので、手を替えます")
             return None
@@ -5819,12 +5843,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         判定で採った手を後の段で替えるのは、判定がもう一度はっきり良いと言うときだけにする（指の点の読み違いで、良い手を失わない）。
         first は 1 つも直していない元の絵。前の強さの段で、指の点が軽いだけの崩れた手を採っていると、次の段の良い手との差が小さくなって
         選べない。元の手よりはっきり良く、今の手よりも良ければ、その段の手を選ぶ（強さの段の中で一番良い手が残る）。
-        アタリの直しと、線画の工程で見つけた手の直しが、同じ基準で採る。drawn は、ほかの囲みとまとめて描き直し済みの絵"""
+        アタリの直しと、線画の工程で見つけた手の直しが、同じ基準で採る。drawn は、ほかの囲みとまとめて描き直し済みの絵。
+        外の線へ描き足してつないだ絵が採れなかったときは、描き足す前の絵（模型が囲みの縁をぼかして重ねた絵）でも同じ基準で確かめる。
+        描き足しは模型をもう一度呼んで囲みのまわりを描くので、直った手を、検品が崩れと読む形に変えることがある。本物の回では、描き足した手が
+        「軽くならなかった」で落ち、残りの強さの段も全部落ちて、手は崩れたままだった。描き足す前の絵は、同じ検品を 2 か所とも通った（B-889）"""
         mask = _mask(raw.size, spots)
-        # 手・足・顔の形には切り抜かない。模型は袖口や襟も手や顔とそろえて描くので、手だけを切り抜くと、元の袖口と合わずに欠片が残った
-        fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drawn)
-        if fixed is None:
-            return None
         keys = {"hand": "hands", "foot": "feet", "face": "faces"}
 
         def flaws_at(res):
@@ -5834,31 +5857,51 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return [x for h in found for x in h.get("bad") or []] if found else None
 
         tags = st.get("base_tags")
-        old, new = hands_of(raw, tags), hands_of(fixed, tags)
-        before, after = flaws_at(old), flaws_at(new)
-        lighter = after is not None and before is not None and _severity(after) < _severity(before)
+        old = hands_of(raw, tags)
+        before = flaws_at(old)
         shares = [[b[0] / raw.width, b[1] / raw.height, b[2] / raw.width, b[3] / raw.height] for b, _kind in spots]
-        gains = hand_change(raw, fixed, spots) if after is not None and before is not None else []
-        if any(g is not None and g < -1 for g in gains):
-            say(f"裏で描き直した{name}は、元の{name}より形が悪いので採りません")
-            return None
         judged = any(_same_place(s, b) for s in shares for b in judged_hands)
-        chosen = bool(gains) and all(g is not None and g > 1 for g in gains)
-        if not chosen and not judged and first is not None and first is not raw and gains and all(g is not None and g > 0 for g in gains):
-            whole = hand_change(first, fixed, spots)
-            chosen = bool(whole) and all(g is not None and g > 1 for g in whole)
-        if not chosen and (judged or not lighter):
-            say(f"裏で描き直した{name}は、崩れが軽くならなかったので採りません")
+
+        def weigh(fixed):
+            """描き直した絵 fixed を採るか。採るなら、元の手と見比べた判定で選んだか（真偽）。採らないなら None"""
+            new = hands_of(fixed, tags)
+            after = flaws_at(new)
+            lighter = after is not None and before is not None and _severity(after) < _severity(before)
+            gains = hand_change(raw, fixed, spots) if after is not None and before is not None else []
+            if any(g is not None and g < -1 for g in gains):
+                say(f"裏で描き直した{name}は、元の{name}より形が悪いので採りません")
+                return None
+            chosen = bool(gains) and all(g is not None and g > 1 for g in gains)
+            if not chosen and not judged and first is not None and first is not raw and gains and all(g is not None and g > 0 for g in gains):
+                whole = hand_change(first, fixed, spots)
+                chosen = bool(whole) and all(g is not None and g > 1 for g in whole)
+            if not chosen and (judged or not lighter):
+                weights = "" if before is None else f"（崩れの重さ {_severity(before):g} → {'読めない' if after is None else format(_severity(after), 'g')}）"
+                say(f"裏で描き直した{name}は、崩れが軽くならなかったので採りません{weights}")
+                return None
+            if any(kind == "hand" for _box, kind in spots) and hand_lost_skin(raw, fixed, spots):
+                say(f"裏で描き直した{name}は、頼んでいない手袋のように肌の色が消えたので採りません")
+                return None
+            # 判定で良くなった手そのものは、指の点の重さでもう一度落とさない。ほかの手・足・顔は、今まで通り 1 つも悪くさせない
+            better = [_nearest_box(old.get("hands"), box) for box, _kind in spots] if chosen else []
+            if any(kind != "hand" or box not in better for box, kind in broken_parts(old, new, mask)):
+                say(f"裏で描き直した{name}は、正しかったほかの所を崩したので採りません")
+                return None
+            if pd.spots_added(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{name}」の土台の直し") is raw:
+                return None
+            return chosen
+
+        # 手・足・顔の形には切り抜かない。模型は袖口や襟も手や顔とそろえて描くので、手だけを切り抜くと、元の袖口と合わずに欠片が残った
+        drew = {}
+        fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drawn, drew=drew)
+        if fixed is None:
             return None
-        if any(kind == "hand" for _box, kind in spots) and hand_lost_skin(raw, fixed, spots):
-            say(f"裏で描き直した{name}は、頼んでいない手袋のように肌の色が消えたので採りません")
-            return None
-        # 判定で良くなった手そのものは、指の点の重さでもう一度落とさない。ほかの手・足・顔は、今まで通り 1 つも悪くさせない
-        better = [_nearest_box(old.get("hands"), box) for box, _kind in spots] if chosen else []
-        if any(kind != "hand" or box not in better for box, kind in broken_parts(old, new, mask)):
-            say(f"裏で描き直した{name}は、正しかったほかの所を崩したので採りません")
-            return None
-        if pd.spots_added(raw, fixed) > SPECKS_MOST or admit(raw, fixed, f"「{name}」の土台の直し") is raw:
+        chosen = weigh(fixed)
+        if chosen is None and drew.get("more") and drew.get("first") is not None:
+            say(f"裏で描き直した{name}を、外の線へ描き足す前の形でも確かめます")
+            fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drew["first"], extend=False)
+            chosen = None if fixed is None else weigh(fixed)
+        if chosen is None:
             return None
         if chosen:
             judged_hands.extend(shares)
