@@ -40,7 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: "p", source: "p03", strength: "0.2", scale: "1.5", sharp: "1", steps: "15", ways: tries}
+          - {name: "a", source: "p03", strength: "0.2", scale: "auto", load: "1", sharp: "1", steps: "15", ways: tries}
+          - {name: "b", source: "p03", strength: "0.2", scale: "1.25", load: "0", sharp: "1", steps: "15", ways: tries}
+          - {name: "c", source: "p03", strength: "0.2", scale: "1.0", load: "0", sharp: "1", steps: "15", ways: tries}
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
@@ -73,6 +75,7 @@ jobs:
           TRY_SOURCE: ${{ matrix.source }}
           TRY_SHARP: ${{ matrix.sharp }}
           TRY_SCALE: ${{ matrix.scale }}
+          TRY_LOAD: ${{ matrix.load }}
           BENCH_SEED: ${{ inputs.seed || '7' }}
           BENCH_WAYS: ${{ matrix.ways }}
           BENCH_PRO_TOOLS: ${{ inputs.pro_tools && '1' || '0' }}

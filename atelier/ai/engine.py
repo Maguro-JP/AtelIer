@@ -2175,7 +2175,8 @@ def hires_inpaint(image, mask, run, scale: float = 1.5, widen=None):
     w, h = src.size
     sw, sh = int(round(w * scale)), int(round(h * scale))
     # 模型は 8 の倍数の大きさしか受けないので、右と下の端を写して足す
-    big = widen(src, (sw, sh)) if widen is not None and scale != 1 else None
+    sharp = widen(src, (sw, sh)) if widen is not None and scale != 1 else None
+    big = sharp
     if big is None:
         big = src.resize((sw, sh), Image.LANCZOS) if scale != 1 else src
     base = Image.new("RGB", (sw + (-sw % 8), sh + (-sh % 8)))
@@ -2191,6 +2192,9 @@ def hires_inpaint(image, mask, run, scale: float = 1.5, widen=None):
     inner = ImageChops.multiply(shrink_image(mask, 9).filter(ImageFilter.GaussianBlur(3)), mask)
     pasted = Image.composite(out, src, inner)
     pasted.unpasted = out   # 重ねる前の絵。縁を外の線とつなぐ直し（atelier/ai/edge_joins.py）が使う
+    # 実際に広げた倍率と、線を保つ拡大を使えたか。倍率はメモリの予算で黙って下がり、拡大の部品が無ければ普通の引き伸ばしになる。
+    # どちらも絵の細かさを変えるのに、描いたあとからは分からなかった（高画質の描き込みが記録に残す。帳簿 B-888）
+    pasted.scale, pasted.widened = float(scale), sharp is not None
     return pasted
 
 

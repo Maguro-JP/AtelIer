@@ -307,6 +307,7 @@ POLISH = 0.2          # 仕上げの前の高画質の描き込みの強さ。�
 LIFT_LEAST = 256      # 小さい顔の描き込み: 短い辺がこれより小さい絵には掛けない（模型の升目が 32 個に満たず、描き込む細部が入らない。私の推測）
 LIFT_EYES = 80.0      # 小さい顔とみる両目の間（画素）。測ったのは 50〜56。大きい顔は模型が細部まで描けているので触らない（私の推測）
 LIFT_TRIES = 3        # 小さい顔の描き込みで、種を替えて試す回数。悪い所は採否で捨て、だめなら元の顔のまま（私の推測）
+POLISH_REACH = (0.6, 0.9, 1.35)   # 高画質の描き込みで崩れた手・足・顔を元の絵に戻す囲みの半径（枠の長い辺に掛ける）。戻しても崩れと読まれたら次の値に広げる。初めの値は直しの囲みと同じ。広げ方は私の推測
 POLISH_TRIES = 1      # 仕上げの前の高画質の描き込みの回数。種を替えて 3 回描いた本物の模型の回は、約 38 分かけて絵が見て分かるほど変わらなかった
 TOUCHED = 0.1         # 直しの確かめ: 手・足・顔の枠のうち、描き直した所がこの割合より少なければ、その手・足・顔は触っていないとみる（私の推測）
 FACE_MOVED = 0.25     # 小さい顔の描き込み: 目と鼻が、両目の間のこの割合より動いた絵は採らない（同じ顔のままの 3 枚は 0.21 まで、別の顔は 0.35）
@@ -793,12 +794,12 @@ def _nearest_box(parts, box):
     return min(boxes, key=away) if boxes else None
 
 
-def _mask(size, regions):
+def _mask(size, regions, reach=0.6):
     from PIL import Image, ImageDraw
     mask = Image.new("L", size, 0)
     d = ImageDraw.Draw(mask)
     for (x0, y0, x1, y1), _kind in regions:
-        cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) * 0.6
+        cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) * reach
         d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=255)
     return mask
 
@@ -6262,6 +6263,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 polished["log"]["error"] = f"{type(e).__name__}: {e}"
                 polished["done"] = True
                 return
+            for key in ("scale", "widened"):   # 実際に広げた倍率と、線を保つ拡大を使えたか（描き手が絵に付けて返したときだけ）
+                if getattr(behind.image, key, None) is not None:
+                    polished["log"].setdefault(key, []).append(getattr(behind.image, key))
             polish_take(behind.image)
             if polished["left"] and polished["tries"] < POLISH_TRIES:
                 polish_paint()
@@ -6282,19 +6286,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         solo = bool(re.search(r"\b(?:1girl|1boy|1other|solo)\b", st["prompt"]))
 
         def worse_parts(pic):
-            """元の絵より崩れた手・足・顔の囲み"""
+            """元の絵より崩れた手・足・顔の（囲み, 種類, 訳）。読めなければ None"""
             now = hands_of(pic, tags)
             blind = not was.get("readable") and without_parts.CD in str(was.get("reason") or "")   # 人物の拡張が無く、比べる物が無い
             if not blind and was.get("readable") and not now.get("readable"):
                 return None
-            bad = [] if blind else broken_parts(was, now, area)
+
+            def told(box, kind):
+                same = [n for n in now.get({"hand": "hands", "foot": "feet", "face": "faces"}[kind]) or []
+                        if n.get("box") and _same_place(box, tuple(n["box"]))]
+                return "、".join(dict.fromkeys(str(f) for n in same for f in n.get("bad") or [])) or "見つからなくなった"
+
+            bad = [] if blind else [(box, kind, told(box, kind)) for box, kind in broken_parts(was, now, area)]
             for h in was.get("hands") or []:
-                if h.get("box") and h.get("seen", True) and (tuple(h["box"]), "hand") not in bad \
-                        and any(g is not None and g < -1 for g in hand_change(old, pic, [(tuple(h["box"]), "hand")])):
-                    bad.append((tuple(h["box"]), "hand"))
+                box = tuple(h["box"]) if h.get("box") else None
+                if box is None or not h.get("seen", True) or any(b == box and k == "hand" for b, k, _w in bad):
+                    continue
+                low = [g for g in hand_change(old, pic, [(box, "hand")]) if g is not None and g < -1]
+                if low:
+                    bad.append((box, "hand", f"元の手と見比べて、はっきり悪い（{min(low):.2f}）"))
             face = pt.face_box(was_points)
-            if solo and face is not None and not _same_face(was_points, points(pic)) and not any(k == "face" for _b, k in bad):
-                bad.append((tuple(face), "face"))
+            # 体の点が動いたと読んだ顔は、画素でも確かめる。点の読みは同じ顔でも揺れ、動いていない顔を「動いた」と読んだ（B-888）
+            if solo and face is not None and not any(k == "face" for _b, k, _w in bad) and not _same_face(was_points, points(pic)) \
+                    and source_polish.moved(old, pic, face):
+                bad.append((tuple(face), "face", "目と鼻の位置が動いた"))
             return bad
 
         def asked_for(pic):
@@ -6308,17 +6323,31 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             log["coarser"] = coarser   # 細かさが落ちたので元の絵のまま残した部位の番号
         else:
             take = np.asarray(area) > 0
-        left = []
-        for _again in range(3):   # 囲みを戻したら測り直す。戻す所は手・足・顔だけなので、2 度目で変わらなくなる
+        reach, put_back = {}, []
+        seen = 1 + sum(len(was.get(key) or []) for key in ("hands", "feet", "faces"))   # 手・足・顔と、体の点から取る顔の枠
+        # 崩れた囲みを元の絵に戻すたびに、組み直して測り直す。前は 3 回で打ち切り、3 回目に戻した囲みを組み直さないまま、
+        # 戻す前の読みで「崩れた」と決めて、描き込みを丸ごと捨てた（B-888）。戻しても崩れと読まれる所は、囲みを広げて戻す
+        # （描き込みが枠の外に足した物と、まわりの絵が変わって揺れた読みは、枠の中を戻しただけでは消えない）。
+        # 1 回ごとに、どれかの囲みが 1 段広がるので、囲みの数に広げる段の数を掛けた回数より多くは回らない
+        for _again in range(seen * len(POLISH_REACH) + 1):
             pic = source_polish.compose(old, new, take)
             bad = worse_parts(pic)
-            if bad is None or not take.any():
+            if not bad or not take.any():
                 break
-            fresh = [b for b in bad if b not in left]
-            if not fresh:
+            wider = [b for b in bad if reach.get(b[:2], -1) + 1 < len(POLISH_REACH)]
+            if not wider:
                 break
-            left += fresh
-            take = source_polish.apart(take & (np.asarray(_mask(old.size, fresh)) == 0))
+            keep = np.zeros(take.shape, bool)
+            for box, kind, told in wider:
+                reach[(box, kind)] = reach.get((box, kind), -1) + 1
+                put_back.append([kind, [int(v) for v in box], told, POLISH_REACH[reach[(box, kind)]]])
+                keep |= np.asarray(_mask(old.size, [(box, kind)], POLISH_REACH[reach[(box, kind)]])) > 0
+            take = source_polish.without(take, keep)
+        left = list(reach)
+        if put_back:
+            log.setdefault("put_back", []).extend(put_back)   # 元の絵のまま残した手・足・顔と、崩れと読んだ訳、戻した囲みの半径
+        if bad:
+            log["broken"] = [[kind, [int(v) for v in box], told] for box, kind, told in bad]   # 戻しても崩れと読んだ所（捨てた訳）
         why = ("手・足・顔を読めない" if bad is None else "手・足・顔が崩れた" if bad else "" if take.any() else "細かくならない")
         if not why and not asked_for(pic):
             why = "頼んだ物が変わった"
