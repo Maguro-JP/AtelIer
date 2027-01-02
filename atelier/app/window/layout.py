@@ -874,6 +874,7 @@ class LayoutMixin:
         queue = getattr(self, "_pro_tool_queue", None)
         if queue is not None:   # 道具の順番待ちのタイマーを止める（残すと、閉じた窓の道具が描き続けた）
             queue.finish()
+            self.wait_io()   # 順番待ちを閉じると、描き終えた絵の保存が裏の列に入る。待たないと、窓を閉じたあとに書いていた
         if getattr(self, "_io_queue", None) is not None:   # 保存の糸を終える（窓ごとに残ると増え続けた）
             self._io_closed = True
             self._io_queue.put(None)

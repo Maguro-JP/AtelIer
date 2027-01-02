@@ -467,7 +467,17 @@ class ResumeButtonTest(KeepDir):
             w.settings.set("draw_way", original[0])
             w.settings.set("phase_confirm", original[1])
             w.dirty = False
+            saves, put = w._io_queue, w._io_queue.put
+            # 保存の 1 件を 0.5 秒遅くする（速い機械では、待たなくても書き終わって見逃した）
+            saves.put = lambda job: put(job and (lambda: (time.sleep(0.5), job[0]())[1], job[1]))
             w.close()
+        # 閉じ終えたら、裏で書いている物が残っていない。道具の順番待ちを閉じるときに入る絵の保存が、待ち終えたあとに列へ入り、
+        # 窓を閉じたあとで書かれていた（B-894）
+        def written():
+            return {p.name: p.stat().st_mtime_ns for p in self.d.rglob("*") if p.is_file()}
+        closed = written()
+        saves.join()
+        self.assertEqual({k: v for k, v in written().items() if closed.get(k) != v}, {})
 
 
 class SameRequestKeepsOlderPauseTest(KeepDir):
