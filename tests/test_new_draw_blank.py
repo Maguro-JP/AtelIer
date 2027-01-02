@@ -422,7 +422,8 @@ class ProStopAndResumeTest(Base):
         self.wait(self.atari_entered.is_set, "アタリの描画まで進んでいない", 120)
         # アタリの計算で止めている間も、筆は渡された先の線を描き続ける（B-899）。描き終えるのを待ってから、見え方を控える
         self.wait(lambda: not self.queue.active(), "渡された工程を道具が描き終えていない", 120)
-        self.assertNotIn("清書", w._pro_live(), "この試験の前提: まだ清書がキャンバスに出ていない")
+        # 直しを待つ間に清書とトーンまで先に描く（F231）。色の工程は、原画の直しが済むまで始まらない
+        self.assertNotIn("塗り", w._pro_live(), "この試験の前提: まだ塗りがキャンバスに出ていない")
         look = [(layer.name, layer.visible, round(layer.opacity, 3)) for layer in w.canvas.layers]
         w.stop()
         self.qapp.processEvents()

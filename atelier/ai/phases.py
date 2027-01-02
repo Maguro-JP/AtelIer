@@ -8336,7 +8336,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 st.update(new)
                 for k in gone:
                     st.pop(k, None)
-                st["image"] = got["image"]
+                st["image"] = got["image"]   # 門の外: aside_state が済んだら戻す仮の絵。窓へ渡すのは線だけで、次の工程の絵は清書の工程が門を通して決める
                 st["layers"] = {**st["layers"], "線画": got["image"]}
                 return drawer[LATE_FROM + 1](visits[LATE_FROM + 1])
             try:
