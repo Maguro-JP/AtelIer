@@ -1,19 +1,48 @@
 """描き終えた Pro の絵の画素を増やして、キャンバスとライブラリーに置く（計算は atelier/ai/finer_picture.py）"""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil
 
 LAYER = "高画質"   # 増やした画素を置くレイヤー。下の工程のレイヤーは描いたまま残す
+
+
+def front_times(began: float, log) -> list:
+    """回の始め（began）から、工程ごとに、筆が描く前に止まっていた秒（stopped）と、描いていた秒（moved）の並び"""
+    rows, last = [], began
+    for x in log:
+        start, end = x.get("began"), x.get("ended")
+        if start is None or end is None or start < began:
+            continue
+        rows.append({"name": x["name"], "stopped": round(max(0.0, start - last), 1), "moved": round(end - start, 1)})
+        last = max(last, end)
+    return rows
 
 
 class FinerResultMixin:
     def finer_later(self, target: str, folder: str):
         """筆が描き終えた絵（キャンバスの見え方）を覚え、描く仕事が無くなったら画素を増やす。
         2 枚目を描いている間に始めると、絵の模型とメモリを取り合う"""
+        self._keep_front_times(folder)
         if not hasattr(self, "_finer_due"):
             self._finer_due, self._finer_now = [], False
         self._finer_due.append((target, folder, self.canvas.document_epoch, qimage_to_pil(self.canvas.flatten())))
         self.finer_next()
+
+    def _keep_front_times(self, folder: str):
+        """筆が動いた秒と止まっていた秒を、途中の置き場の front.json に残す。残さないと、遅い回で、どの工程の前に何分
+        止まったのかを誰も答えられない（B-900）。画面には出さない"""
+        began = self.activity.began_at
+        queue = getattr(self, "_pro_tool_queue", None)
+        if not began or queue is None or not folder or not Path(folder).is_dir():
+            return
+        rows = front_times(began, queue.log)
+        if rows:
+            (Path(folder) / "front.json").write_text(json.dumps({
+                "moved": round(sum(r["moved"] for r in rows), 1), "stopped": round(sum(r["stopped"] for r in rows), 1),
+                "steps": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def finer_next(self):
         if not getattr(self, "_finer_due", None) or self._finer_now or self.thread is not None or getattr(self, "closing_checked", False):
@@ -40,7 +69,6 @@ class FinerResultMixin:
         if still:
             self._grow_layers(picture)
             self.library_keep_layers(str(self._placed))
-            self.say(f"仕上げを {size} にしました")
         else:
             self.say(f"ライブラリーの絵を {size} にしました。キャンバスは作業中なので、大きさを変えていません")
         write = self._canvas_picture_writer(target, qimage_from_pil(picture))
@@ -70,6 +98,8 @@ class FinerResultMixin:
             if layer.tone and isinstance(layer.tone.get("region"), np.ndarray):
                 region = Image.fromarray(layer.tone["region"].astype(np.uint8) * 255).resize(picture.size, Image.NEAREST)
                 layer.tone = dict(layer.tone, region=np.asarray(region) > 0)
+            if layer.tone and isinstance(layer.tone.get("shade"), np.ndarray):
+                layer.tone = dict(layer.tone, shade=np.asarray(Image.fromarray(layer.tone["shade"]).resize(picture.size, Image.NEAREST)))
         top = Layer(LAYER, qimage_from_pil(picture.convert("RGBA")))
         canvas.layers.append(top)
         canvas.current = len(canvas.layers) - 1

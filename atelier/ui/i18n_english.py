@@ -1419,6 +1419,7 @@ WORDS = {
     "アタリ": "Rough Guide",
     "描き込みラフ": "Detailed Sketch",
     "下塗り": "Base Colors",
+    "トーンの前の線の直し": "Line Fixes Before Tone",
     "光源": "Light Source",
     "影": "Shadows",
     "明暗": "Light and Dark",

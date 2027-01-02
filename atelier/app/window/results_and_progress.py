@@ -8,6 +8,7 @@ from atelier.app.window.jobs import Job
 from atelier.app.window.jobs import PAUSED_HEAD
 from atelier.app.window.jobs import Task
 from atelier.ui.icons import icon
+from atelier.app.window import pro_line_tone
 from atelier.app.window.pro_tool_draw import ProToolDrawMixin
 from pathlib import Path
 import sys
@@ -778,6 +779,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
+        if pro_line_tone.wanted(tag):
+            self.line_tone_phase(img, tag)
+            return
         kind = pro.kind_of(tag)
         self._next_sheet()
         if pro.known_kind(tag) is None:

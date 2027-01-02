@@ -31,9 +31,11 @@ def state_id(canvas) -> str:
         if layer.mask is not None:
             digest.update(bytes(layer.mask.constBits()))
         tone = layer.tone or {}
-        digest.update(repr((layer.tone is not None, sorted((k, v) for k, v in tone.items() if k != "region"))).encode())
+        digest.update(repr((layer.tone is not None, sorted((k, v) for k, v in tone.items() if k not in ("region", "shade")))).encode())
         if tone.get("region") is not None:   # 置く場所は画素の並び（repr は途中を略すので、中身で見る）
             digest.update(tone["region"].tobytes())
+        if tone.get("shade") is not None:
+            digest.update(tone["shade"].tobytes())
         group = layer.group
         digest.update(repr(group and (group.id, group.visible, group.locked, round(group.opacity, 4))).encode())
     return digest.hexdigest()[:32]

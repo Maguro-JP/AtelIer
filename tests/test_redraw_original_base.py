@@ -50,7 +50,7 @@ def run_redraw(clean, strength=0.45):
     fake = FakeInpaint()
     p._inpaint = fake                                   # 読んだ模型の代わり（diffusers を読まない）
     p.load = lambda size=None: types.SimpleNamespace(tokenizer=None)
-    p.redraw_scale = lambda size, b=None: 1.0           # メモリの予算を見ずに、広げない
+    p.redraw_scale = lambda size, b=None, most=None: 1.0           # メモリの予算を見ずに、広げない
     gen = types.SimpleNamespace(manual_seed=lambda s: s)
     with mock.patch.dict(sys.modules, {"torch": types.SimpleNamespace(Generator=lambda d: gen)}), \
             mock.patch.object(engine, "trained_area_of", lambda *a, **k: None):

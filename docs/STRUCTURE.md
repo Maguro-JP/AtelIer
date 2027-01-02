@@ -219,6 +219,7 @@
 | （AtelIer で足した） | `ai/process_frames.py`（描く過程の模型が出した途中のコマを、隣のコマの差ごとに線（鉛筆・ペン）と塗り（筆）の工程に分け、tool_player が再生する ToolJob にする） |
 | （AtelIer で足した） | `ai/reference_restore.py`（Pro の仕上げで、前の工程が手本から崩した目・指・縁を手本の色に寄せて戻す。縁の無い広い面は変えない） |
 | （AtelIer で足した） | `ai/finer_picture.py`（描き終えた Pro の絵の画素を 2 倍に増やす計算）、`app/window/finer_result.py`（増やした絵をキャンバスとライブラリーに置く） |
+| （AtelIer で足した） | `app/window/pro_line_tone.py`（清書のあと、下塗りの前に、漫画のトーンを清書の下のレイヤーに貼る）、`paint/line_gaps.py`（線の切れと段差を見つけ、直す 1 本の道を作る計算）、`paint/tone_shade.py`（面ごとのトーンの濃さを決める計算）、`paint/tone_rub_job.py`（トーンを 1 枚ずつこすって貼る筆の運び） |
 | （AtelIer で足した） | `ai/edge_level.py`（元の絵の、物と背景の境のぎざぎざを、縁に沿ってだけならす計算） |
 | （AtelIer で足した） | `ai/source_polish.py`（Pro の原画を高画質にする計算を、工程を描いている間に別の糸で進める部品と、良くなった部位だけを採る計算） |
 | （AtelIer で足した） | `ai/stroke_shapes.py`（ストロークの辞書の形と、楕円・なめらかな曲線・筆圧の部品） |

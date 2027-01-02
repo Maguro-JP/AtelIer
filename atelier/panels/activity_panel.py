@@ -178,6 +178,7 @@ class ActivityPanel(QWidget):
         self.tabs.addTab(self.notes, "知らせ")
         lay.addWidget(self.tabs, 1)
         self.started: float | None = None
+        self.began_at: float | None = None
         self.step_started: float | None = None
         self.stage = -1
         self.text = ""
@@ -310,7 +311,7 @@ class ActivityPanel(QWidget):
         self.phase_pct, self.phase_total, self.phase_steps = None, None, None
         self.quiet, self.step_label = False, ""
         self.detail.setToolTip("")
-        self.started = time.time()
+        self.started = self.began_at = time.time()   # began_at は終わっても残す（筆の止まりの記録が数える）
         self.text, self.mode = text, mode
         self.state.setText("準備中")
         self.progress_view.setToolTip(f"{mode}\n{text}")

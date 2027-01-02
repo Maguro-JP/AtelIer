@@ -7,11 +7,12 @@
 """
 from __future__ import annotations
 
+from atelier.app.window import pro_line_tone
 from atelier.app.window.pro_atari_lines import ProAtariLinesMixin
 from atelier.paint.pro_layers import KINDS as TOOL_KINDS   # 道具で描く工程（設計の表の工程のレイヤー全部）。Plus は今までの経路のまま
 
 
-class ProToolDrawMixin(ProAtariLinesMixin):
+class ProToolDrawMixin(ProAtariLinesMixin, pro_line_tone.ProLineToneMixin):
     PRO_TOOL_DRAW = True       # Pro モードの工程を道具で描く（設計。brush_reveal でなぞって見せる経路は Plus のための物）
     PRO_TOOL_THREADED = True   # 道具の計算を別のスレッドで行い、画面のタイマーで進める（試験は False にして step で進める）
 
@@ -41,7 +42,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         # （brush_reveal の paint_into）、レイヤーの絵を差し替え、確かめる間にレイヤーを隠して出していた（利用者の設計に反する）
         if not self.PRO_TOOL_DRAW or tag.get("plus_trace"):
             return False
-        return pro.kind_of(tag) in TOOL_KINDS
+        return pro_line_tone.wanted(tag) or pro.kind_of(tag) in TOOL_KINDS
 
     def _tool_failed(self, why: str):
         key = (id(getattr(self, "job", None)), why)
@@ -532,6 +533,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         # 重ねて計算する。塗りの運びが見る「今の見え方」も上のレイヤーを除く（清書の線の下も、このレイヤーの面として塗る）
         above = canvas.layers[index + 1:]
         hide = list(above)
+        if kind == "塗り" and live.get(pro_line_tone.LAYER) is not None:
+            hide.append(live[pro_line_tone.LAYER])   # 下塗りはトーンを不透明に覆う。点の色を手本と絵の具に混ぜない
         below = qimage_to_pil(canvas.flatten(without=[layer, *hide]))
         # 工程の絵は、もう受け持ちだけに分けてある。すぐ前の工程の絵からの変わり方を、下の見え方に重ねた物を手本にする（pro.layer_target）。
         # 手本を求める計算は、画面のスレッドでなく、塗りの運びを作る裏のスレッドで行う

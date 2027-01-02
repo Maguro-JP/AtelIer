@@ -537,6 +537,12 @@ def run(out: Path):
                     shutil.copy(r["image"], each / Path(r["image"]).name)
             src = Path(studio.last_phases[-1]["image"] or "").parent / "phases.json"
             if src.exists():
+                from atelier.ai import finer_picture
+                t0 = time.perf_counter()
+                large = finer_picture.finer(Image.open(path), src.parent)   # 窓が描き終わりに置く絵
+                if large is not None:
+                    large.save(out / f"final-large-s{seed}.png")
+                    print(f"LARGE {large.size} {time.perf_counter() - t0:.1f}s", flush=True)
                 shutil.copy(src, each / "phases.json")
         if way == "phases":   # 何工程かかったか、描かない工程を何回描き直したか、全部の工程が検品を通ったか
             import re

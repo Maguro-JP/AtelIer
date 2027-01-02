@@ -36,20 +36,23 @@ class FinerPictureTest(unittest.TestCase):
         self.assertEqual((small.size, (round(small.width * 1.5), round(small.height * 1.5))), (out.size, out.large.size))
         self.assertIsNone(hires_inpaint(small, Image.new("L", small.size, 255), lambda base, _m: base, 1.0).large)
 
-    def test_pixels_double_and_the_drawn_detail_comes_back_only_where_the_shape_is_the_same(self):
+    def test_the_drawing_before_shrinking_is_used_except_where_it_was_mended_or_failed(self):
+        """筆が手本のとおりに描いた所は縮める前の絵になり、あとから直した所と、検品に通らなかった所は、描き終えた絵のまま"""
         large = scene(3)
-        picture = large.resize((120, 160), Image.LANCZOS)
+        reference = large.resize((120, 160), Image.LANCZOS)
+        picture = reference.copy()
         ImageDraw.Draw(picture).rectangle((60, 100, 90, 130), fill=(220, 40, 40))   # あとで直した所
+        area = np.ones((160, 120), bool)
+        area[60:100, 20:60] = False   # 検品に通らなかった所
         with TemporaryDirectory() as d:
             plain = finer_picture.finer(picture, d, enlarge=soft)
             finer_picture.keep(d, large, picture.size)
+            finer_picture.keep_reference(d, reference, area)
             got = finer_picture.finer(picture, d, enlarge=soft)
         self.assertEqual((240, 320), got.size)
-        self.assertGreater(detail(got.crop((30, 40, 190, 180))), detail(plain.crop((30, 40, 190, 180))) * 1.15)
-        mended = (130, 210, 170, 250)
-        self.assertEqual(plain.crop(mended).tobytes(), got.crop(mended).tobytes(), "直した所に、直す前の絵が戻った")
-        back = np.asarray(got.resize(picture.size, Image.BOX), np.float32) - np.asarray(picture, np.float32)
-        self.assertLess(np.abs(back).mean(), 6.0)
+        self.assertGreater(detail(got.crop((60, 40, 190, 110))), detail(plain.crop((60, 40, 190, 110))) * 1.15)
+        for box in ((130, 210, 170, 250), (52, 132, 108, 188)):
+            self.assertEqual(plain.crop(box).tobytes(), got.crop(box).tobytes(), f"{box} に、縮める前の絵が出た")
 
     def test_a_second_try_changes_only_its_area(self):
         with TemporaryDirectory() as d:
@@ -111,6 +114,13 @@ class WindowTest(unittest.TestCase):
         self.assertEqual({size}, {(x.image.width(), x.image.height()) for x in w.canvas.layers})
         w.canvas.undo()
         self.assertEqual(before.tobytes(), qimage_to_pil(w.canvas.flatten()).tobytes())
+
+    def test_the_time_the_brush_stood_still_is_kept(self):
+        from atelier.app.window.finer_result import front_times
+        log = [{"name": "前の回", "began": 50.0, "ended": 60.0}, {"name": "構図ラフ", "began": 130.0, "ended": 150.0},
+               {"name": "線画", "began": 750.0, "ended": 795.0}]
+        rows = front_times(100.0, log)
+        self.assertEqual([("構図ラフ", 30.0, 20.0), ("線画", 600.0, 45.0)], [(r["name"], r["stopped"], r["moved"]) for r in rows])
 
     def test_a_canvas_the_user_touched_is_left_alone(self):
         w, before, saved = self.put(touch=True)

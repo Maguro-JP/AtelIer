@@ -204,7 +204,7 @@ class ProgressTest(unittest.TestCase):
             self.assertIn("工程 4/5", act.state.text())
             self.assertIn("3/24", act.state.text())
             self.assertIn("経過", act.time.text())
-            self.assertIn("残り", act.time.text())
+            self.assertNotIn("残り", act.time.text())   # 当たらない見込みは出さない（F239）
             self.assertIn("最後に進んだ時刻", act.alive.text())
             act.end("止めました")
             self.assertEqual(act.state.text(), "待機中")

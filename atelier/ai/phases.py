@@ -6543,26 +6543,46 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             log["coarser"] = coarser   # 細かさが落ちたので元の絵のまま残した部位の番号
         else:
             take = np.asarray(area) > 0
-        reach, put_back = {}, []
         seen = 1 + sum(len(was.get(key) or []) for key in ("hands", "feet", "faces"))   # 手・足・顔と、体の点から取る顔の枠
-        # 崩れた囲みを元の絵に戻すたびに、組み直して測り直す。前は 3 回で打ち切り、3 回目に戻した囲みを組み直さないまま、
-        # 戻す前の読みで「崩れた」と決めて、描き込みを丸ごと捨てた（B-888）。戻しても崩れと読まれる所は、囲みを広げて戻す
-        # （描き込みが枠の外に足した物と、まわりの絵が変わって揺れた読みは、枠の中を戻しただけでは消えない）。
-        # 1 回ごとに、どれかの囲みが 1 段広がるので、囲みの数に広げる段の数を掛けた回数より多くは回らない
-        for _again in range(seen * len(POLISH_REACH) + 1):
-            pic = source_polish.compose(old, new, take)
-            bad = worse_parts(pic)
-            if not bad or not take.any():
-                break
-            wider = [b for b in bad if reach.get(b[:2], -1) + 1 < len(POLISH_REACH)]
-            if not wider:
-                break
-            keep = np.zeros(take.shape, bool)
-            for box, kind, told in wider:
-                reach[(box, kind)] = reach.get((box, kind), -1) + 1
-                put_back.append([kind, [int(v) for v in box], told, POLISH_REACH[reach[(box, kind)]]])
-                keep |= np.asarray(_mask(old.size, [(box, kind)], POLISH_REACH[reach[(box, kind)]])) > 0
-            take = source_polish.without(take, keep)
+
+        def put_back_worse(take):
+            """take の所だけ描き込んだ絵から、崩れた手・足・顔の囲みを元の絵に戻す。返すのは (採る所, 絵, 残った崩れ, 戻した囲み, 記録)"""
+            reach, put_back = {}, []
+            # 崩れた囲みを元の絵に戻すたびに、組み直して測り直す。前は 3 回で打ち切り、3 回目に戻した囲みを組み直さないまま、
+            # 戻す前の読みで「崩れた」と決めて、描き込みを丸ごと捨てた（B-888）。戻しても崩れと読まれる所は、囲みを広げて戻す
+            # （描き込みが枠の外に足した物と、まわりの絵が変わって揺れた読みは、枠の中を戻しただけでは消えない）。
+            # 1 回ごとに、どれかの囲みが 1 段広がるので、囲みの数に広げる段の数を掛けた回数より多くは回らない
+            for _again in range(seen * len(POLISH_REACH) + 1):
+                pic = source_polish.compose(old, new, take)
+                bad = worse_parts(pic)
+                if not bad or not take.any():
+                    break
+                wider = [b for b in bad if reach.get(b[:2], -1) + 1 < len(POLISH_REACH)]
+                if not wider:
+                    break
+                keep = np.zeros(take.shape, bool)
+                for box, kind, told in wider:
+                    reach[(box, kind)] = reach.get((box, kind), -1) + 1
+                    put_back.append([kind, [int(v) for v in box], told, POLISH_REACH[reach[(box, kind)]]])
+                    keep |= np.asarray(_mask(old.size, [(box, kind)], POLISH_REACH[reach[(box, kind)]])) > 0
+                take = source_polish.without(take, keep)
+            return take, pic, bad, reach, put_back
+
+        def dirty(pic):
+            """描き込みで汚れが増えたか。返すのは (増えたか, 斑点, 1 画素の線)"""
+            spots, thin = pd.loose_spots_added(old, pic), pd.thin_added(old, pic)
+            return (spots > SPECKS_MOST or thin > pd.ALLOW["thin"][0]
+                    or admit(old, pic, "高画質の描き込み", skip=("thin",)) is old), spots, thin
+
+        # 画素を増やすとき（finer_picture.py）に、縮める前の絵を使ってよい所。元の大きさで細かさを比べると、縁のぎざぎざも
+        # 細かさに数えて、くっきりした絵を捨てた。増やすときは、崩れと汚れの検品に通った所を全部使う
+        broad, whole, torn, _reach, _log = put_back_worse(np.ones(take.shape, bool) if area is None else np.asarray(area) > 0)
+        if torn is None or torn or not asked_for(whole) or dirty(whole)[0]:
+            broad = np.zeros(take.shape, bool)
+        if area is not None and polished.get("broad") is not None:
+            broad = np.where(np.asarray(area) > 0, broad, polished["broad"])
+        polished["broad"] = broad
+        take, pic, bad, reach, put_back = put_back_worse(take)
         left = list(reach)
         if put_back:
             log.setdefault("put_back", []).extend(put_back)   # 元の絵のまま残した手・足・顔と、崩れと読んだ訳、戻した囲みの半径
@@ -6575,14 +6595,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 斑点と 1 画素の線は、元の絵に線や点の無かった所に出た分だけを数える。線を保って広げると元の絵の線が細くくっきりし、
             # 絵の全体で数えると、汚れの無い絵が上限のすぐ手前まで増えた（斑点 6／8、1 画素の線 806／865。B-888）。
             # 数は、採らなかった回にどれで落ちたかを後から読めるように残す
-            log["spots"], log["thin"] = pd.loose_spots_added(old, pic), pd.thin_added(old, pic)
-            if (log["spots"] > SPECKS_MOST or log["thin"] > pd.ALLOW["thin"][0]
-                    or admit(old, pic, "高画質の描き込み", skip=("thin",)) is old):
+            foul, log["spots"], log["thin"] = dirty(pic)
+            if foul:
                 why = "汚れが増えた"
         if why:
             log["kept"].append(why)
         else:
             polished["best"], log["taken"] = pic, True
+        from atelier.ai import finer_picture
+        finer_picture.keep_reference(keep, level_edges(polished["best"]), broad)
+        log["finer"] = round(float(broad.mean()), 3)   # 縮める前の絵を使ってよい所の割合
         # 囲みで残した所だけを種を替えて描き直す。絵の全体を採れなかった回は、顔と手だけを描き込む
         everyone = [(tuple(p["box"]), kind) for key, kind in (("faces", "face"), ("hands", "hand")) for p in was.get(key) or []
                     if p.get("box") and p.get("seen", True)]
@@ -8183,6 +8205,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     drawer[LATE_FROM] = d_traced
 
+    toned = []   # この回でトーンを貼らせたか
+
+    def lay_tone(i):
+        """清書の済んだ絵に、下塗りの前のトーンを貼らせる。渡すのは濃さを読む元の絵だけで、貼る所と直す線は、窓が描いた線から決める
+        （atelier/app/window/pro_line_tone.py）。筆が貼っている間に、こちらは下塗りを計算する"""
+        raw = (st.get("base") or {}).get("image")
+        if not apart or raw is None or "清書" not in names or toned:
+            return
+        from atelier.paint import tone_layer
+        shown = raw.convert("RGB")
+        j, nn = plan.number()
+        shown.info[PHASE_TAG] = {"phase": tone_layer.NAME, "layer": tone_layer.UNDER_LINES, "no": j, "need": nn, "total": total,
+                                 "tool": "brush", "draw_on_layer": True, "go_on": True}
+        on_preview(shown)
+        toned.append(True)
+
     def front_work(call_args):
         """裏の模型が原画の囲み（call_args の 4 つ目）を直している間に、筆の先の仕事をする。直しに掛からない線だけを先に渡すので、
         直しが済んだときに引き直す線が増えない。渡す絵は見せる物だけで、工程の絵は、直した原画から今までどおりに決める"""
@@ -8266,9 +8304,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             said_no[0] = j
             label = "構図ラフ／構図の準備" if i == 1 and kind == "draw" else plan.label(s)
             # 数（i/N と累計）は COUNT_NOTE で欄の 1 行にだけ出す。ここに「直し n 回、累計 m 工程」を足すと、同じ数が文でも出て欄が汚れた
-            say(f"工程 {j}/{nn}「{label}」: "
-                + (phase_info[i][1] if kind == "draw" else f"見る物: {phase_info[i][2]}" if kind in ("check", "recheck") else "、".join(s.get("flaws", [])[:3])))
-            tell_count()
+            def announce(at=f"工程 {j}/{nn}「{label}」: ", kind=kind, i=i, s=s):
+                say(at + (phase_info[i][1] if kind == "draw" else f"見る物: {phase_info[i][2]}" if kind in ("check", "recheck") else "、".join(s.get("flaws", [])[:3])))
+                tell_count()
+
+            if kind not in ("check", "recheck") or s.get("exit_pending"):
+                announce()   # 確かめる工程は、筆が描き終わってから知らせる。先に知らせると、描いている途中で「確かめています」に変わる
             progress("drawing", left_now)
             tones.clear()
             if polishes() and i > LATE_FROM and i <= FINISH_DRAW:
@@ -8277,6 +8318,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     polish_poll()
             if kind == "draw" and names[i] == "下塗り":
                 settle_edges()
+                lay_tone(i)
             t0 = time.time()
             if s.get("exit_pending"):
                 # 工程の出口（finish_phase）で落ちて保留した回の再開。工程の作業と検品は済んでいるので、出口だけをやり直す（#467）
@@ -8436,6 +8478,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     details["passes"].append(record)
                 elif kind in ("check", "recheck"):
                     brush_time(i)
+                    announce()
                     res = measure(i, fresh=(kind == "recheck"))
                     got_flaws = list(res["by_item"].get(item, []))
                     s["found"] = got_flaws
