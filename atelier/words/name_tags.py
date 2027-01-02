@@ -118,7 +118,18 @@ class Book:
                         for b in (bits[0], bits[-1]):
                             if len(b) >= 2:
                                 self._add(self.parts, b, e)
-        self.longest = max((len(k) for k in self.names), default=0)
+        by_head: dict[str, set[int]] = {}      # 最初の字ごとの、名前の長さ。長い頼みでも、当たり得る長さだけを見る
+        for k in self.names:
+            by_head.setdefault(k[:1], set()).add(len(k))
+        self._titled: dict[str, list[str]] = {}
+        self.lengths = {c: sorted(n, reverse=True) for c, n in by_head.items()}
+
+    def titled(self, word: str) -> list[str]:
+        """題の一部に word を含む作品。長い頼みに同じ語が何度出ても、題の一覧は 1 語につき 1 回だけ見る"""
+        got = self._titled.get(word)
+        if got is None:
+            got = self._titled[word] = [tag for title, tag in self.titles if len(title) > len(word) and word in title]
+        return got
 
     @staticmethod
     def _add(into: dict, k: str, e: Entry):
@@ -215,8 +226,8 @@ def find(text: str, taken: list[bool] | None = None, loose: bool = False) -> lis
         used[a:z] = [True] * (z - a)
         out.append(Found(at[a], at[z - 1] + 1, e))
 
-    hits = [(i, j, flat[i:j]) for i in range(len(flat)) for j in range(min(len(flat), i + b.longest), i + (not loose), -1)
-            if flat[i:j] in b.names and free(i, j) and stands(i, j)]
+    hits = [(i, i + n, flat[i:i + n]) for i in range(len(flat)) for n in b.lengths.get(flat[i], ())
+            if i + n <= len(flat) and (loose or n > 1) and flat[i:i + n] in b.names and free(i, i + n) and stands(i, i + n)]
     hits.sort(key=lambda h: (h[0] - h[1], h[0]))
     if loose:
         for i, j, word in hits:
@@ -241,10 +252,8 @@ def find(text: str, taken: list[bool] | None = None, loose: bool = False) -> lis
         word = flat[a:z]
         for w in b.hints.get(word, ()) if not _common(word) else ():
             asked.setdefault(w, []).append((a, z))
-        if len(word) >= 2 and not _common(word):
-            for title, tag in b.titles:
-                if len(title) > len(word) and word in title:
-                    asked.setdefault(tag, []).append((a, z))
+        for tag in b.titled(word) if len(word) >= 2 and not _common(word) else ():
+            asked.setdefault(tag, []).append((a, z))
 
     # 2. 作品とつながるキャラクター（全体の名前、名字、下の名前）
     joined: dict[str, tuple[int, int]] = {}

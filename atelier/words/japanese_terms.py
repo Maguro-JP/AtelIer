@@ -116,7 +116,7 @@ for _k, _v in ORDINARY.items():
     TERMS.setdefault(_k, _v)
 
 # 合成語で、かけらに割ると別の物になる語（風船 → wind, ship）
-for _k, _v in {"風船": "balloon", "雪山": "snowy mountain", "浮世絵": "ukiyo-e", "和風": "japanese style", "洋風": "western style"}.items():
+for _k, _v in {"風船": "balloon", "雪山": "snowy mountain", "夜空": "night, sky", "浮世絵": "ukiyo-e", "和風": "japanese style", "洋風": "western style"}.items():
     TERMS.setdefault(_k, _v)
 
 # 描く物を変えない言い回し。拾ったことにして、伝わらない言葉の欄に出さない（タグは付けない）
