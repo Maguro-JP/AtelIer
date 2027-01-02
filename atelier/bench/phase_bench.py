@@ -161,7 +161,7 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
     """速い確かめ。描く工程だけを 1 回ずつ流し（draws）、工程ごとの絵と数字を残す。1 回描きの絵も同じ数字で並べる。
     pixels は、画素を数える検品とその直しも流す（模型を使う検品は崩れ無しで通す）"""
     from PIL import Image
-    from atelier.ai import phases
+    from atelier.ai import finer_picture, phases
     each = out / way
     keep = each / "work"
     each.mkdir(parents=True, exist_ok=True)
@@ -189,6 +189,13 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
                      "changed": bool(r.get("changed")),
                      **({"sketch": sketch} if sketch else {})})
     got["image"].save(each / "final.png")
+    if (keep / finer_picture.NAME).is_file():   # 窓が描き終わりに置く絵（画素を 2 倍に増やした物）と、その元
+        shutil.copy(keep / finer_picture.NAME, each / finer_picture.NAME)
+        t0 = time.perf_counter()
+        large = finer_picture.finer(got["image"], keep)
+        if large is not None:
+            large.save(each / "final-large.png")
+            print(f"LARGE {large.size} {time.perf_counter() - t0:.1f}s", flush=True)
     checked = way != "draws" and bool(got.get("checked"))
     complete = checked and bool(got.get("complete"))
     last_name = "最後の絵" if complete else "最後に保存した絵（未完成）" if checked else "最後に保存した絵（完成未確認）"
@@ -530,6 +537,12 @@ def run(out: Path):
                     shutil.copy(r["image"], each / Path(r["image"]).name)
             src = Path(studio.last_phases[-1]["image"] or "").parent / "phases.json"
             if src.exists():
+                from atelier.ai import finer_picture
+                t0 = time.perf_counter()
+                large = finer_picture.finer(Image.open(path), src.parent)   # 窓が描き終わりに置く絵
+                if large is not None:
+                    large.save(out / f"final-large-s{seed}.png")
+                    print(f"LARGE {large.size} {time.perf_counter() - t0:.1f}s", flush=True)
                 shutil.copy(src, each / "phases.json")
         if way == "phases":   # 何工程かかったか、描かない工程を何回描き直したか、全部の工程が検品を通ったか
             import re

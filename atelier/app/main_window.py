@@ -117,6 +117,7 @@ from atelier.app.window.company import CompanyMixin  # noqa: E402
 from atelier.app.window.chat import ChatMixin  # noqa: E402
 from atelier.app.window.extensions_menu import ExtensionsMixin
 from atelier.app.window.files import FilesMixin  # noqa: E402
+from atelier.app.window.finer_result import FinerResultMixin  # noqa: E402
 from atelier.app.window.fullscreen import FullscreenMixin  # noqa: E402
 from atelier.app.window.group_window import GroupMixin  # noqa: E402
 from atelier.app.window.history import HistoryMixin  # noqa: E402
@@ -137,7 +138,7 @@ from atelier.app.window.tour import TourMixin  # noqa: E402
 __all__ = ['Bridge', 'Job', 'MARK_OK', 'Navigator', 'NoteEdit', 'PANEL', 'PANEL_ORDER', 'PAUSED_HEAD', 'PanelTitle', 'PhaseAsk', 'REDPEN_SHAPES', 'Reference', 'SHAPE_TIPS', 'TOOLS', 'Task', '_BIG_ICON_STYLE', '_big_icon_style', 'crashed_before', 'exec_once', 'fit_size', 'fresh_stop', 'gray_to_pil', 'guarded', 'pid_alive', 'qimage_from_pil', 'qimage_to_pil', 'qimage_to_pil_rgba', 'QFileDialog', 'Window', 'dark', 'main', 'THEME', 'DATA', 'ROOT']
 
 
-class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, StorageMoveMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, ExtensionsMixin, QMainWindow):
+class Window(FilesMixin, FinerResultMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, StorageMoveMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, ExtensionsMixin, QMainWindow):
     """作画ソフトの並び: 左に頼みの欄、真ん中に絵、右に描いた絵の一覧、下に進み"""
 
     def __init__(self, studio: Studio | None = None):
@@ -427,7 +428,6 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         prog = QDockWidget("進み", self)
         prog.setWidget(self.activity.progress_view)
         self.activity.changed.connect(self.show_progress)
-        self.activity.behind_told.connect(self._tool_behind)
         prog.setObjectName("progress")
         prog.setFeatures(PANEL)
         self.addDockWidget(Qt.TopDockWidgetArea, prog)

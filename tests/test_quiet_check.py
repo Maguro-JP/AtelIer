@@ -91,7 +91,9 @@ class QuietCheckFlow(Flow):
         mend_shown = 0
         for prev, row in zip(log, log[1:]):
             if prev["checking"] and row["checking"]:
-                if prev["canvas"] != row["canvas"] and "／確かめ直す" in row["msg"] and "崩れは見つかりませんでした" in row["msg"]:
+                # 筆は計算を止めずに描くので、採った直しは、その確かめ直しの知らせか、すぐ次の「工程の検品」の知らせまでに描き終わる
+                recheck = prev if row["msg"].startswith("「") and "」の検品: " in row["msg"] else row
+                if prev["canvas"] != row["canvas"] and "／確かめ直す" in recheck["msg"] and "崩れは見つかりませんでした" in recheck["msg"]:
                     # 確かめ直しで採った直しの絵は、採った時点で窓へ渡して筆で描く（phases.py の mend_shown、v0.1.119 からの設計）。
                     # 変わるのは採った直しの絵だけで、確かめの途中の絵や印ではない
                     mend_shown += 1
@@ -153,7 +155,10 @@ class QuietCheckFlow(Flow):
         # Pro の工程は道具が 1 工程 20 秒ほどの速さで描き、描き手は描き終わるまで待つ（0.1.245、0.1.250）。この試験が見るのは
         # 確かめの間の静かさなので、道具の速さだけを上げ、回の全体の秒では切らずに進みが 120 秒止まったときだけ落とす
         w._tool_queue().rate = 50.0
+        # 描き終わりに画素を増やすと、どのレイヤーも 2 倍に広がる。ここで見るのは描いている間の静かさと描いた所なので、増やさない
+        from atelier.ai import finer_picture
         with mock.patch.object(pause_keep, "ROOT", self.d / "paused"), \
+                mock.patch.object(finer_picture, "finer", lambda _picture, _folder: None), \
                 mock.patch.object(phases, "draw", side_effect=lambda *a, **kw: draw(*a, **kw, checks=Clean)):
             # 偽の描き手の絵は人の形ではない（顔・目・体の点が無い）ので、頼みも人物でない物にする。前は「1girl」で頼み、
             # 人物の検品（体の点・顔・目）が偽の絵を読めず「読めるか: 検品できませんでした」が仕上げまで残り、毎回未完成で終わった

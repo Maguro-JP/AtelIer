@@ -185,3 +185,27 @@ class EyeColorPointsTest(unittest.TestCase):
         ec = pf.eye_colors(face(), points(), person=True)
         self.assertTrue(ec["readable"], ec)
         self.assertFalse(ec["bad"], ec)
+
+
+class MeasuredIrisTest(unittest.TestCase):
+    def test_light_goes_into_the_measured_iris_not_the_bangs(self):
+        """体の点が前髪の上に外れた絵でも、測った瞳があれば、検品はその中の光だけを見て、直しはその中にだけ光を置く（B-901。
+        前は前髪の黒い所を瞳と読み、光の点を前髪に置いた）"""
+        from pathlib import Path
+        from atelier.person import eye_fit
+        im = Image.open(Path(__file__).parent / "fixtures" / "eyes-under-bangs.png").convert("RGB")
+        irises = [e["iris"] for e in eye_fit.measure(im, {"left_eye": (134.5, 57.5), "right_eye": (66.5, 72)})]
+        a = np.asarray(im).copy()
+        ys, xs = np.mgrid[0:im.height, 0:im.width]
+        inside = np.zeros(a.shape[:2], bool)
+        for cx, cy, rx, ry in irises:
+            inside |= ((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2 <= 1
+        a[inside & (a.min(axis=2) > 140)] = IRIS   # 瞳の光を消した絵
+        dark, off = Image.fromarray(a), {"left_eye": (140, 25), "right_eye": (95, 25)}
+        seen = pt.catchlights(dark, off, person=True, irises=irises)
+        self.assertTrue(all(v < pt.CATCHLIGHT for v in seen["eye_max"]), seen)
+        out, changed = pt.add_catchlights(dark, seen["boxes"], sure=True, person=True, irises=irises)
+        moved = (np.asarray(out) != a).any(axis=2)
+        self.assertGreater(changed, 0)
+        self.assertFalse((moved & ~inside).any(), "瞳の外へ光を置いた")
+        self.assertTrue(all(v >= pt.CATCHLIGHT for v in pt.catchlights(out, off, person=True, irises=irises)["eye_max"]))

@@ -85,14 +85,25 @@ class ProgressWordsTest(unittest.TestCase):
         panel.status("赤ペンで囲んだ所の中だけを直します（利用者が選びました）")
         self.assertIn("赤ペン", panel.detail.text())
 
-    def test_the_part_being_drawn_is_named_right(self):
-        """「2/4 回目」の「目」を目と読んで、椅子を描いているのに「目を描いています」と出さない"""
+    def test_mending_the_source_never_reaches_the_screen(self):
+        """元の絵の直しは筆の仕事ではない。「手を描いています（3/20）」も、残りの時間も、画面のどこにも出さない"""
+        from tests.test_editing import app
+        app()
         from atelier.ai.phases import BEHIND_NOTE
+        from atelier.panels.activity_panel import ActivityPanel
         from atelier.ui.phase_display import plain
-        for what, name in (("元の絵の手 1 か所の 2/4 回目、強さ 0.5", "手"), ("元の絵の椅子の 2/4 回目、強さ 0.5", "椅子"),
-                           ("元の絵の左の太ももの 1/4 回目、強さ 0.5", "左の太もも"), ("小さく写った顔と髪の 1/2 回目、強さ 0.4", "顔と髪"),
-                           ("線画の元の絵の手 2 か所、強さ 0.5", "手"), ("「影」の手の形の囲みの中、強さ 0.5", "影")):
-            self.assertEqual(plain(f"{BEHIND_NOTE}{what}（3/20）"), f"{name}を描いています（3/20）")
+        panel = ActivityPanel()
+        self.addCleanup(panel.progress_view.close)
+        panel.begin("女の子", "Pro")
+        panel.status("工程 4/11「線画」: 線を引いています")
+        seen = (panel.detail.text(), panel.state.text(), panel.bar.value())
+        for step in range(1, 21):
+            panel.status(f"描いています（{step}/20）", step, 20) if step > 1 else None
+            panel.status(f"{BEHIND_NOTE}元の絵の手 1 か所の 2/4 回目、強さ 0.5（{step}/20）", step, 20)
+            self.assertEqual(seen, (panel.detail.text(), panel.state.text(), panel.bar.value()))
+            self.assertNotIn("残り", panel.time.text() + panel.alive.text())
+        panel.status("線を足しています")   # 筆の仕事の知らせは、また出す
+        self.assertEqual("線を足しています", panel.detail.text())
         self.assertEqual(plain("そのまま: メモリが足りません。小さい大きさで描きます", "前"), "そのまま: メモリが足りません。小さい大きさで描きます")
 
     def test_stage_label(self):

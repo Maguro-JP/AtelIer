@@ -211,7 +211,9 @@ class ProShadowAckWindow(Flow):
             checkpoint = pause_keep.state(pending["key"])
             plan = checkpoint["plan"]
             step_now = plan["steps"][plan["pos"]]
-            self.assertEqual((step_now["phase"], step_now["kind"], step_now["status"]), (phases.NAMES.index("影"), "draw", "todo"))
+            # 影の絵は決まっていて、筆だけが描き終えていない。影の検品で止まり、描き終えていない影を、続きの初めに筆へ渡せる形で残す
+            self.assertEqual((step_now["phase"], step_now["kind"], step_now["status"]), (phases.NAMES.index("影"), "check", "todo"))
+            self.assertEqual([u["phase"] for u in checkpoint["unseen"]], [phases.NAMES.index("影")])
             self.assertTrue(w.activity.resume_tool.isVisible())
             paints = sum(x["op"] == "paint" for x in self.painter.rec)
             before = len(queue.log)

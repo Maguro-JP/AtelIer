@@ -9,6 +9,8 @@ Pro の仕上げの工程は、頼みに網点・トーンがあれば影の側�
 - 配置量は、置く場所のうち下の絵の暗い所から何割に置くか。影の濃い所からトーンが残るのが、手で貼るトーンの削り方と同じ
 - 模様は道具の柄（draw_tools.pattern_fill）をそのまま使い、線と暗い所は仕上げの工程と同じ見張り（phase_tools.keep_clean）で
   下の絵のままにする。レイヤーが持つのは、下の絵から変わった画素だけ（ほかは透明）
+- 面ごとに濃さを決めて貼ったトーン（清書のあとのトーン。atelier/app/window/pro_line_tone.py）は、その濃さ（shade）をレイヤーが持つ。下の絵は白い紙なので、
+  下の絵の暗さから置く所を選ばず、配置量はその濃さに掛ける割合にする（screen）
 - 下の絵（under）はトーンより下の見えているレイヤーを重ねた絵。トーンより上と、ほかのレイヤーの画素には触らない
 """
 from __future__ import annotations
@@ -20,6 +22,7 @@ import numpy as np
 from PIL import Image
 
 NAME = "トーン"
+UNDER_LINES = "線の下のトーン"   # 清書のあとに貼るトーン（atelier/app/window/pro_line_tone.py）の、窓の覚えの鍵と絵の印。レイヤーの名前は NAME
 # 模様の内部の名前と、画面に出す名前。並びは選ぶ欄の並び（Pro が入れるのは網点なので先頭）
 PATTERNS = (("halftone", "網点"), ("dots", "水玉"), ("stripes", "横の縞"), ("diagonal", "斜めの縞"), ("check", "チェック"))
 FG = (40, 40, 40)   # tone_onto と同じ色と間隔（Pro が入れたトーンと同じ見え方から変え始める）
@@ -74,6 +77,41 @@ def render(under: np.ndarray, region: np.ndarray, pattern: str, amount: int) -> 
     return out
 
 
+def screen_step(size) -> int:
+    """網点の並びの刻み（画素）。点はこの刻みの市松の升に並ぶので、隣の点との間は斜めにこの 1.4 倍になる。
+    画素の数にそろえるので、どの点も同じ形になり、面の境で並びがずれたり縞（モアレ）が出たりしない"""
+    return max(3, round(min(size) / 200))
+
+
+def _screen_table(step: int, pattern: str = "halftone"):
+    """升の中の画素と濃さ（0〜255）から、柄が画素を覆う割合（0〜255）を引く表 (2*step, 2*step, 256)"""
+    fine = 8
+    at = (np.arange(2 * step * fine) + 0.5) / (step * fine) * np.pi
+    x, y = np.meshgrid(at, at)
+    height = {"dots": lambda: np.cos(x) + np.cos(y), "stripes": lambda: np.cos(y), "diagonal": lambda: np.cos(x + y),
+              "check": lambda: -np.maximum(np.abs(np.sin(x / 2)), np.abs(np.sin(y / 2)))}.get(
+        pattern, lambda: np.cos(x) * np.cos(y))().ravel()   # 網点は市松の升の真ん中が山。濃さ 50% までは丸い点、それより濃いと丸い抜けになる
+    order = np.empty(len(height))
+    order[np.argsort(-height, kind="stable")] = (np.arange(len(height)) + 0.5) / len(height)
+    order = order.reshape(2 * step, fine, 2 * step, fine).transpose(0, 2, 1, 3).reshape(2 * step, 2 * step, -1)
+    dense = np.arange(256) / 255.0
+    return np.round((order[..., None, :] < dense[:, None]).mean(-1) * 255).astype(np.uint8)
+
+
+def screen(shade: np.ndarray, pattern: str = "halftone", amount: int = 100) -> np.ndarray:
+    """濃さの絵（uint8。0 は紙、255 はベタ）を、絵全体で 1 つの並び（斜め 45 度）の網点にしたトーンのレイヤー（H×W×4 の uint8）。
+    柄の道具（draw_tools.pattern_fill の halftone）は下の絵の明るさから点を作り、点の縁が画素の段になるので、
+    濃さを面ごとに決めて貼る所（漫画のトーン）ではこちらを使う。pattern はほかの柄、amount（0〜100）は濃さに掛ける割合"""
+    shade = np.uint8(np.round(np.asarray(shade, np.float32) * (max(0, min(100, int(amount))) / 100)))
+    h, w = shade.shape
+    step = screen_step((w, h))
+    y, x = np.ogrid[:h, :w]
+    out = np.zeros((h, w, 4), np.uint8)
+    out[..., 3] = _screen_table(step, pattern)[y % (2 * step), x % (2 * step), shade]
+    out[out[..., 3] > 0, :3] = FG
+    return out
+
+
 def settings(tone: dict | None) -> tuple[str, int]:
     """レイヤーの持つ設定の（模様, 配置量）。持っていなければ Pro が入れたときの値"""
     tone = tone or {}
@@ -92,6 +130,11 @@ def to_row(tone: dict | None) -> dict | None:
         buf = io.BytesIO()
         Image.fromarray(np.asarray(region, bool)).save(buf, "PNG")
         row["region"] = base64.b64encode(buf.getvalue()).decode("ascii")
+    shade = tone.get("shade")
+    if shade is not None:
+        buf = io.BytesIO()
+        Image.fromarray(np.asarray(shade, np.uint8)).save(buf, "PNG")
+        row["shade"] = base64.b64encode(buf.getvalue()).decode("ascii")
     return row
 
 
@@ -101,10 +144,11 @@ def from_row(row) -> dict | None:
         return None
     pattern, amount = settings(row)
     tone = {"pattern": pattern, "amount": max(0, min(100, amount))}
-    data = row.get("region")
-    if isinstance(data, str):
-        try:
-            tone["region"] = np.asarray(Image.open(io.BytesIO(base64.b64decode(data))).convert("1"), bool)
-        except (ValueError, OSError):
-            pass
+    for key, mode, kind in (("region", "1", bool), ("shade", "L", np.uint8)):
+        data = row.get(key)
+        if isinstance(data, str):
+            try:
+                tone[key] = np.asarray(Image.open(io.BytesIO(base64.b64decode(data))).convert(mode), kind)
+            except (ValueError, OSError):
+                pass
     return tone

@@ -683,7 +683,7 @@ class SetupDialog(QDialog):
         lay.addWidget(title)
         for n, (head, body) in enumerate((("頼んで描く", "右の AI の欄に描きたい絵を書き、「描く」を押します。"),
                                           ("ラフから描く", "左の道具で線を描き、「ラフから」を選んで「描く」を押すと、線の形に沿って描きます。"),
-                                          ("描いている様子", "描いている途中の絵がキャンバスに出ます。工程と残り時間は右の履歴の欄に出ます。")), 1):
+                                          ("描いている様子", "描いている途中の絵がキャンバスに出ます。工程は右の履歴の欄に出ます。")), 1):
             box = QFrame()
             box.setObjectName("card")
             row = QHBoxLayout(box)

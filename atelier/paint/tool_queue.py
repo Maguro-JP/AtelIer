@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import time
 from collections import deque
 
 
@@ -189,7 +190,7 @@ class ToolQueue:
             if got is None:
                 continue
             index, job = got
-            self.current = name
+            self.current, self._began = name, time.time()
             try:
                 self.player.start(job, index, record=False)
             except Exception as e:   # noqa: BLE001
@@ -207,7 +208,7 @@ class ToolQueue:
         self.log.append({"name": self.current, "strokes": p.strokes_done, "scores": list(scores),
                          "plan_seconds": list(p.plan_seconds), "error": p.error,
                          "paces": list(p.paces), "seconds": round(p.spent, 2), "ops": p.ops_given,
-                         "target": p.phase_seconds()})
+                         "target": p.phase_seconds(), "began": getattr(self, "_began", None), "ended": time.time()})
         if p.error:
             self._fail(f"{self.current}: {p.error}")
         self.current = None

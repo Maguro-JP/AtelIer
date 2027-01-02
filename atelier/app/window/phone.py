@@ -404,8 +404,6 @@ class PhoneMixin:
         pulse = getattr(popup, "pulse", None)
         # 工程の数が分からない間（帯が自分で動いている間）は割合を出さない（動く帯の値は進みではない）
         out["percent"] = bar.value() if bar is not None and not (pulse is not None and pulse.isActive()) else None
-        eta = getattr(popup, "eta", None)
-        out["eta"] = eta.text() if eta is not None else ""
         return out
 
     def _phone_now_writer_get(self) -> NowWriter:

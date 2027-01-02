@@ -267,7 +267,7 @@ class EnglishTest(unittest.TestCase):
         label.grab()
         self.assertEqual(label.text(), "Selected layer: Layer 3")
         self.assertEqual(t("工程 3/11 線画　累計 5 工程", "English"), "Stage 3/11 Line Art · 5 stages so far")
-        self.assertEqual(t("経過 1分05秒　残り約 20秒", "English"), "Elapsed 1 min 05 s · about 20 s left")
+        self.assertEqual(t("経過 1分05秒", "English"), "Elapsed 1 min 05 s")
         self.assertEqual(t("編成: 自分の組", "English"), "Model set: 自分の組")   # 利用者の付けた名前はそのまま
         self.assertEqual(t("元に戻す（表に無い補い）", "English"), "元に戻す（表に無い補い）")
         self.assertEqual(t("崩れ 2 件。一番上のレイヤーに置きました。見て決めてください", "English"),

@@ -56,9 +56,6 @@ class ProgressPopup(QFrame):
         self.text = QLabel("")
         self.text.setWordWrap(True)
         lay.addWidget(self.text)
-        self.eta = QLabel("")
-        self.eta.setObjectName("progressEta")
-        lay.addWidget(self.eta)
         # エラーの詳しい中身は折りたたむ。見出しには短い 1 行だけを出す
         self.more = QToolButton()
         self.more.setText("詳しく ▸")
@@ -79,7 +76,7 @@ class ProgressPopup(QFrame):
         self.bar.setFixedHeight(8)
         self.bar.setRange(0, 100)
         lay.addWidget(self.bar)
-        # 経過時間・残りの目安・最後に進んだ時刻・裏の処理（動いているか固まっているかが一目で分かるように）
+        # 経過時間・最後に進んだ時刻・裏の処理（動いているか固まっているかが一目で分かるように）
         self.alive = QLabel("")
         self.alive.setObjectName("hint")
         self.alive.setWordWrap(True)
@@ -241,7 +238,6 @@ class ProgressPopup(QFrame):
             self.title.setText(title)
             self.text.setText(text)
             self.set_error("")
-        self.eta.setText("")
         if pct >= 0:
             self.pulse.stop()
             self.bar.setValue(pct)
@@ -286,7 +282,6 @@ class ProgressPopup(QFrame):
             self.title.setText("終わりました" if len(text) <= SHORT else short_line(text))
             self.text.setText(text if len(text) <= 2 * SHORT else "")
             self.set_error(text if len(text) > SHORT else "")
-            self.eta.setText("")
             self.pulse.stop()
             self.bar.setValue(100)
             if not self.finished(self.title.text(), text):
@@ -296,7 +291,6 @@ class ProgressPopup(QFrame):
             mode = getattr(act, "mode", "")
             self.title.setText(self.heading())
             self.text.setText(text[len(mode) + 2:] if mode and text.startswith(mode + ": ") else text)   # 工程（新規: は見出しと重なるので外す）
-            self.eta.setText(act.eta() if hasattr(act, "eta") else "")
             if pct < 0:
                 self.pulse.start()
             else:
@@ -312,8 +306,6 @@ class ProgressPopup(QFrame):
 
     def show_alive(self):
         act = self.w.activity
-        if act.started is not None and hasattr(act, "eta"):
-            self.eta.setText(act.eta())
-        # 経過時間と最後に進んだ時刻は小さく下に出す（残りの見込みは上に先に出している）
+        # 経過時間と最後に進んだ時刻は小さく下に出す
         took = re.split("　| · ", act.time.text())[0]   # 英語の画面では、全角の空白ではなく「·」で並べる
-        self.alive.setText("\n".join(t for t in (act.detail.text() if getattr(act, "behind", None) else "", took, act.alive.text()) if t))
+        self.alive.setText("\n".join(t for t in (took, act.alive.text()) if t))

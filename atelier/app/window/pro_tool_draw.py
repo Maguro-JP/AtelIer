@@ -7,11 +7,12 @@
 """
 from __future__ import annotations
 
+from atelier.app.window import pro_line_tone
 from atelier.app.window.pro_atari_lines import ProAtariLinesMixin
 from atelier.paint.pro_layers import KINDS as TOOL_KINDS   # 道具で描く工程（設計の表の工程のレイヤー全部）。Plus は今までの経路のまま
 
 
-class ProToolDrawMixin(ProAtariLinesMixin):
+class ProToolDrawMixin(ProAtariLinesMixin, pro_line_tone.ProLineToneMixin):
     PRO_TOOL_DRAW = True       # Pro モードの工程を道具で描く（設計。brush_reveal でなぞって見せる経路は Plus のための物）
     PRO_TOOL_THREADED = True   # 道具の計算を別のスレッドで行い、画面のタイマーで進める（試験は False にして step で進める）
 
@@ -41,7 +42,7 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         # （brush_reveal の paint_into）、レイヤーの絵を差し替え、確かめる間にレイヤーを隠して出していた（利用者の設計に反する）
         if not self.PRO_TOOL_DRAW or tag.get("plus_trace"):
             return False
-        return pro.kind_of(tag) in TOOL_KINDS
+        return pro_line_tone.wanted(tag) or pro.kind_of(tag) in TOOL_KINDS
 
     def _tool_failed(self, why: str):
         key = (id(getattr(self, "job", None)), why)
@@ -106,22 +107,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         queue = getattr(self, "_pro_tool_queue", None)
         return queue is not None and queue.active()
 
-    def _tool_behind(self, text: str):
-        """裏の描き直しの進みを状態の帯に出す。筆が動いている間は、筆の知らせを残す（動いているのは見れば分かる）"""
-        if self.thread is not None and not self._tool_drawing():
-            self.statusBar().showMessage(text, 0)
-
     def _tool_idle(self):
         self._drop_empty_mends()   # 確かめの途中で止めた回に、立てただけの直しのレイヤーを残さない
         self.sync_library_picture()   # 描き終えた絵をライブラリーに入れた絵にそろえる（待っている絵があれば）
         if self.thread is None:
             self.stop_button.setEnabled(False)
         queue = getattr(self, "_pro_tool_queue", None)
-        behind = getattr(self.activity, "behind", None)
-        if self.thread is not None and behind:
-            from atelier.ui.phase_display import plain
-            self.statusBar().showMessage(plain(behind), 0)
-            return
         if queue is not None and queue.log and self.thread is not None:
             # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は動かないので、していることを出す
             self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程を描いています", 0)
@@ -542,6 +533,8 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         # 重ねて計算する。塗りの運びが見る「今の見え方」も上のレイヤーを除く（清書の線の下も、このレイヤーの面として塗る）
         above = canvas.layers[index + 1:]
         hide = list(above)
+        if kind == "塗り" and live.get(pro_line_tone.LAYER) is not None:
+            hide.append(live[pro_line_tone.LAYER])   # 下塗りはトーンを不透明に覆う。点の色を手本と絵の具に混ぜない
         below = qimage_to_pil(canvas.flatten(without=[layer, *hide]))
         # 工程の絵は、もう受け持ちだけに分けてある。すぐ前の工程の絵からの変わり方を、下の見え方に重ねた物を手本にする（pro.layer_target）。
         # 手本を求める計算は、画面のスレッドでなく、塗りの運びを作る裏のスレッドで行う

@@ -151,14 +151,16 @@ class AiResultsMixin:
             # 索引に書けなかった絵は、登録できたように見せない（絵のファイルはそのまま。もう一度登録すれば書き直す）
             self.say(f"ライブラリーに登録できませんでした（{e}）。絵は {path} に残っています")
             item = {}
+        from atelier.ai import finishers
         if item:   # 赤ペンの直しだけの絵は作品にしない（空で返る）
             self.library_panel.add(item)
             self.library_keep_layers(path)   # 工程・赤ペン・描いたレイヤーを作業ファイルにまとめて残す
-            self.library_follow_canvas(path)   # 筆が描き終えたら、キャンバスに見えている絵で書き直す
+            # 筆が描き終えたら、キャンバスに見えている絵で書き直す。Pro の絵は、そのあと画素を増やす
+            meta = finishers.sidecar(path)
+            self.library_follow_canvas(path, finer=str(meta.get("stages") or "") if meta.get("way") == "phases" else "")
         self._keep_research()
         # 頼み・種・設定は描いたときに PNG に埋めてある。埋まっていない絵（前の版で描き、隣に .json だけがある物）だけ、
         # 裏の糸で埋める（PNG を書き直すので 1 枚 0.1 秒ほどかかる。別名に書いてから替えるので、読む側は壊れた絵を見ない）
-        from atelier.ai import finishers
         self.run_io(lambda: finishers.embedded(path) or finishers.embed(path, finishers.sidecar(path)), lambda _v: None, "ライブラリーへ保存")
 
     def _keep_research(self):
@@ -205,7 +207,7 @@ class AiResultsMixin:
                     item = self.library.add_work(str(saved))
                     if item:   # 完成の絵と同じ一覧に、未完成の印を付けて並べる
                         self.library_panel.add(item)
-                        self.library_follow_canvas(str(saved), str(snapshot))
+                        self.library_follow_canvas(str(saved), str(snapshot), finer=str(stage))
                     return
             if "error" in report:
                 self.say("未完成PNGを描いた絵のフォルダーに保存できませんでした。途中記録は残しています。")
@@ -954,6 +956,12 @@ class AiResultsMixin:
         return True
 
     def _finish(self):
+        try:
+            self._finish_told()
+        finally:
+            self.finer_next()   # 2 枚目を描いている間に描き終えた絵の画素を、ここで増やす
+
+    def _finish_told(self):
         self._show_model()   # おまかせで選んだ模型を出す
         self.show_final()
         # 案を並べて選ぶ回は、選ぶ窓がもう出ている。空の枠を外し、選ぶのを待つ（窓は操作を止めないので、ここでは待たない）

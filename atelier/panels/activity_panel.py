@@ -1,4 +1,4 @@
-"""描いた絵の欄。上に AI の今の状態（工程・進み・かかった時間と残りの目安）、下に描いた絵の履歴（頼み・時刻・かかった時間・結果）を出す"""
+"""描いた絵の欄。上に AI の今の状態（工程・進み・かかった時間）、下に描いた絵の履歴（頼み・時刻・かかった時間・結果）を出す"""
 from __future__ import annotations
 
 import time
@@ -54,7 +54,6 @@ class ActivityPanel(QWidget):
     changed = Signal(str, int)
     begun = Signal()   # 新しい 1 回分が始まった（ポップアップの「閉じた」を戻す）
     fitted = Signal(int)   # 進みの欄の中身の高さが変わった（窓の側で欄の高さを合わせる）
-    behind_told = Signal(str)   # 裏の描き直しの今（1 秒ごと。窓が状態の帯に出す）
 
     def __init__(self):
         super().__init__()
@@ -179,6 +178,7 @@ class ActivityPanel(QWidget):
         self.tabs.addTab(self.notes, "知らせ")
         lay.addWidget(self.tabs, 1)
         self.started: float | None = None
+        self.began_at: float | None = None
         self.step_started: float | None = None
         self.stage = -1
         self.text = ""
@@ -300,27 +300,8 @@ class ActivityPanel(QWidget):
         """何枚目を描いているか（i/n）。進みのポップアップの見出しに出す"""
         self.sheet = (max(1, int(i)), max(1, int(n)))
 
-    def eta(self) -> str:
-        """残りの見込み。描画の工程の速さから出す。まだ測れないときは空"""
-        if self.started is None or self.stage != 3 or getattr(self, "steps_done", 0) < 1 or not getattr(self, "step_started", None):
-            return ""
-        per = (time.time() - self.step_started) / self.steps_done
-        i, n = getattr(self, "sheet", (1, 1))
-        left = per * (self.steps_total - self.steps_done) + per * self.steps_total * (n - i)   # 残りの枚の分も足す
-        return "残り約 " + fmt(left)
-
     BEHIND_FIRST = 300   # 裏の描き直しの 1 段目が済む前に「長く進んでいません」と出すまでの秒（1 段の長さがまだ分からない。私の推測）
     BEHIND_LATE = 3      # 前の段の長さの何倍を過ぎたら「長く進んでいません」と出すか（私の推測）
-
-    def _tell_behind(self):
-        """筆が止まっている間に模型が描いている所を、欄と状態の帯に出す。動いていることは、1 秒ごとに変わる「経過」で分かる（B-563）"""
-        if self.behind is None:
-            return
-        from atelier.ui.phase_display import plain
-        text = plain(self.behind)
-        self.detail.setText(text)
-        self._fit()
-        self.behind_told.emit(text)
 
     def begin(self, text: str, mode: str):
         self.behind, self.behind_step = None, None
@@ -330,7 +311,7 @@ class ActivityPanel(QWidget):
         self.phase_pct, self.phase_total, self.phase_steps = None, None, None
         self.quiet, self.step_label = False, ""
         self.detail.setToolTip("")
-        self.started = time.time()
+        self.started = self.began_at = time.time()   # began_at は終わっても残す（筆の止まりの記録が数える）
         self.text, self.mode = text, mode
         self.state.setText("準備中")
         self.progress_view.setToolTip(f"{mode}\n{text}")
@@ -382,6 +363,16 @@ class ActivityPanel(QWidget):
                     self.bar.setValue(min(pct, 99))
                     self.phase_last = (i, n)
                     self.changed.emit(f"{self.mode}: {self.state.text()}", min(pct, 99))
+            return
+        if msg.startswith(BEHIND_NOTE) or self.behind is not None and msg.startswith("描いています（"):
+            # 元の絵の直しは、筆の仕事ではないので画面に出さない（「手を描いています（3/20）」は、筆が止まっている言い訳に読めた）。
+            # 動いていることだけを覚え、「長く進んでいません」を早く出さない
+            if msg.startswith(BEHIND_NOTE):
+                if step is not None and self.behind is not None:
+                    self.behind_step = time.time() - self.behind_at   # 1 段の長さ
+                self.behind, self.behind_at = msg, time.time()
+            self.last_step = time.time()
+            self._show_time()
             return
         text = msg   # 詳細に出す文
         p = re.match(r"工程 (\d+)/(\d+)「([^」]+)」[:：]?\s*", msg)
@@ -450,11 +441,7 @@ class ActivityPanel(QWidget):
             self.state.setText(n + (waiting or STAGE_TITLE.get(self.stage, "準備中"))
                                + (f"  {step}/{total}" if step is not None and total else ""))
         self.last_step = time.time()
-        if msg.startswith(BEHIND_NOTE):
-            if step is not None and self.behind is not None:
-                self.behind_step = time.time() - self.behind_at   # 1 段の長さ
-            self.behind, self.behind_at = msg, time.time()
-        elif not msg.startswith("描いています（"):   # 同じ段の知らせ（模型の i/n）が先に届く。裏の描き直しは続いている
+        if not msg.startswith("描いています（"):   # 同じ段の知らせ（模型の i/n）が先に届く。元の絵の直しは続いている
             self.behind = None
         text = plain(text, "" if p else self.detail.text())   # 工程の頭で、前の工程の文を残さない
         self.detail.setText(text)   # 今している事を文でも出す（帯だけでは止まって見える）
@@ -475,17 +462,11 @@ class ActivityPanel(QWidget):
 
     def _show_time(self):
         self._show_alive()
-        self._tell_behind()
         if self.started is None:
             self.time.setText("")
             return
         took = time.time() - self.started
         line = "経過 " + fmt(took)
-        if self.stage == 3 and getattr(self, "steps_done", 0) > 1 and self.step_started:
-            per = (time.time() - self.step_started) / self.steps_done
-            line += f"　残り約 {fmt(per * (self.steps_total - self.steps_done))}"
-        else:
-            line += "　残りの目安: 測っています"
         self.time.setText(line)
 
     def _late_after(self) -> float:

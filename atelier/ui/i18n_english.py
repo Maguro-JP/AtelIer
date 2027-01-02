@@ -1419,6 +1419,7 @@ WORDS = {
     "アタリ": "Rough Guide",
     "描き込みラフ": "Detailed Sketch",
     "下塗り": "Base Colors",
+    "トーンの前の線の直し": "Line Fixes Before Tone",
     "光源": "Light Source",
     "影": "Shadows",
     "明暗": "Light and Dark",
@@ -1434,7 +1435,6 @@ WORDS = {
     "前の処理の終わりを待っています": "Waiting for the previous task to finish",
     "描いています": "Drawing",
     "直しが要りました": "Needed a fix",
-    "残りの目安: 測っています": "time left: measuring",
     "測っています": "measuring",
     "長く進んでいません。止めるときは「緊急停止」":
         "No progress for a while. Press \"Emergency Stop\" to stop",
@@ -1543,8 +1543,8 @@ WORDS = {
         "<b>Ask and Draw</b><br>Describe the picture in the AI panel on the right and press \"Draw\".",
     "<b>ラフから描く</b><br>左の道具で線を描き、「ラフから」を選んで「描く」を押すと、線の形に沿って描きます。":
         "<b>Draw from a Sketch</b><br>Draw lines with the tools on the left, choose \"From Sketch\" and press \"Draw\". AI follows the shape of your lines.",
-    "<b>描いている様子</b><br>描いている途中の絵がキャンバスに出ます。工程と残り時間は右の履歴の欄に出ます。":
-        "<b>While Drawing</b><br>The unfinished picture appears on the canvas. The stage and time left are in the history panel on the right.",
+    "<b>描いている様子</b><br>描いている途中の絵がキャンバスに出ます。工程は右の履歴の欄に出ます。":
+        "<b>While Drawing</b><br>The unfinished picture appears on the canvas. The stage is in the history panel on the right.",
     "ファイルから足す…": "Add from a File…",
     "手元の .safetensors を置き場に写して足します":
         "Copies a .safetensors file into the model folder and adds it",
@@ -2825,7 +2825,6 @@ FORMS = {
     "{n}分{n}秒": "{} min {} s",
     "{n}秒": "{} s",
     "経過 {}": "Elapsed {}",
-    "残り約 {}": "about {} left",
     "最後に進んだ時刻 {}（{}前）": "Last progress at {} ({} ago)",
     "動いている処理: {}": "Running: {}",
     "続きから: {name}": "Continue from: {}",

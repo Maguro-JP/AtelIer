@@ -1748,9 +1748,12 @@ class Painter:
                         pass
 
     def lighten(self, pipe, plan=None, slicing=None, tiling=None):
-        """計画に合わせて、注意の分割と VAE の分割（区画と 1 枚ずつ）を入れる。品質はほぼ変わらず、山だけが下がる。
-        要らないときは入れない（分けると遅くなる）"""
-        slicing = (plan.slicing if plan is not None else self.low_memory) if slicing is None else slicing
+        """計画に合わせて、VAE の分割（区画と 1 枚ずつ）を入れる。品質はほぼ変わらず、山だけが下がる。要らないときは入れない（分けると遅くなる）。
+
+        注意の分割は、計画が頼んでも入れず、メモリが本当に足りなかったあと（low_memory）だけ入れる。今の torch の注意の計算
+        （scaled_dot_product_attention）は初めから山が低く、分割を足すとひどく遅くなると diffusers の文書が書いている
+        （enable_attention_slicing の注意書き）。前は計画が頼むたびに入れて外さず、1.5 倍の描き込みの 1 歩が 50 秒かかった（B-900）"""
+        slicing = self.low_memory if slicing is None else slicing
         tiling = (plan.tiling if plan is not None else True) if tiling is None else tiling
         vae = getattr(pipe, "vae", None)
         for name in ("enable_tiling", "enable_slicing") if tiling else ():
@@ -1762,8 +1765,13 @@ class Painter:
         if slicing and hasattr(pipe, "enable_attention_slicing"):
             try:
                 pipe.enable_attention_slicing()   # 注意の計算を分けて、描く途中のメモリの山を下げる
+                self._sliced = True
             except Exception:   # noqa: BLE001  分けられない描き方もある
                 pass
+        elif not slicing and getattr(self, "_sliced", False) and hasattr(pipe, "disable_attention_slicing"):
+            # 本体（UNet）は描く・直すで共有しているので、1 度分けると、そのあとの描画も直しも遅いままになる
+            pipe.disable_attention_slicing()
+            self._sliced = False
 
     def paint(self, prompt: str, seed: int, on_step=None, base=None, strength: float = 1.0, size=None, on_preview=None,
               reference=None, ref_scale: float = 0.6):
@@ -2041,7 +2049,6 @@ class Painter:
                 on_step(min(i + 1, total), total)
             return kw
         args["callback_on_step_end"] = step
-        self._use_reference(self._inpaint, reference, ref_scale, args)
 
         def run(base, mask_in):
             out = self._inpaint(image=base, mask_image=mask_in, width=base.width, height=base.height, **args).images[0]
@@ -2052,11 +2059,13 @@ class Painter:
         # 1 歩が約 540 秒かかった。普通の SDXL では学んだ大きさ ≒ キャンバスなので、今までどおり 1.5 倍になる
         nw, nh = native_size(image.size, info.family, trained_area_of(self.model, pipe))
         fit = ((nw * nh) / (image.size[0] * image.size[1])) ** 0.5
-        scale = self.redraw_scale(image.size) * min(1.0, fit)
+        # 予算は、実際に描く大きさで見る。画素を増やした絵を直すとき、絵の大きさのまま見積もると、描けるのに止めた
+        scale = self.redraw_scale((nw, nh) if fit < 1.0 else image.size, most=max_scale) * min(1.0, fit)
         if max_scale is not None:
             # 広げる倍率の上限の指定（呼ぶ側が指定したときだけ）
             scale = min(scale, max_scale)
-        self.lighten(self._inpaint, getattr(self, "redraw_plan", None))
+        self.lighten(self._inpaint, getattr(self, "redraw_plan", None))   # 参考画像の部品より先。分割の出し入れは、本体の注意の部品を置き換える
+        self._use_reference(self._inpaint, reference, ref_scale, args)
         return hires_inpaint(image, mask, run, scale, self._widen if sharp else None)
 
     def _widen(self, image, size):
@@ -2122,8 +2131,9 @@ class Painter:
             on_preview(out)
         return out
 
-    def _redraw_fit(self, size, b=None):
+    def _redraw_fit(self, size, b=None, most=None):
         """直すときに絵全体を広げる倍率を大きい順（1.5 → 1.25 → 1.0）に見積もり、予算に収まる初めの（倍率, 計画）を返す。
+        most は広げる倍率の上限。広げない直しを、広げるときの重い計画で描かない（B-900）。
         どれも収まらなければ（None, 1.0 倍の計画）。見積もるだけで、計画も知らせも変えない"""
         from atelier.ai import memory_budget as mb
         gb, family, single, fp32 = self._weights()
@@ -2131,7 +2141,8 @@ class Painter:
         cuda = mb.has_cuda()
         loaded_as = getattr(self, "placed", None) if self._pipe is not None else None
         plan = None
-        for k in sorted({self.upscale, min(self.upscale, 1.25), 1.0}, reverse=True):
+        top = self.upscale if most is None else max(1.0, min(self.upscale, most))
+        for k in sorted({top, min(top, 1.25), 1.0}, reverse=True):
             sw, sh = int(round(size[0] * k)), int(round(size[1] * k))
             sz = (sw + (-sw % 8), sh + (-sh % 8))
             plan = mb.choose(gb, sz, family, b, cuda, loaded_as=loaded_as, single_file=single, fp32=fp32,
@@ -2140,18 +2151,18 @@ class Painter:
                 return k, plan
         return None, plan
 
-    def redraw_scale(self, size, b=None):
+    def redraw_scale(self, size, b=None, most=None):
         """直すときに絵全体を広げる倍率を、予算に収まる所まで下げる（1.5 → 1.25 → 1.0）。
         直す所を切り出して貼り戻す形は元の絵が崩れたのでとらない。絵全体を渡したまま、広げる量で山を抑える。
         1.0 でも収まらなければ、描く前に止める"""
         from atelier.ai import memory_budget as mb
         b = b or mb.budget()
-        k, plan = self._redraw_fit(size, b)
+        k, plan = self._redraw_fit(size, b, most)
         self.redraw_plan = plan
         if k is None:
             self._check_budget(plan, b)
             return 1.0
-        if k != self.upscale:
+        if k < (self.upscale if most is None else max(1.0, min(self.upscale, most))):
             self._note(f"メモリの予算に合わせて、直すときに広げる倍率を {self.upscale} から {k} に下げます")
         return k
 
@@ -2200,7 +2211,7 @@ def hires_inpaint(image, mask, run, scale: float = 1.5, widen=None):
     base.paste(big, (0, 0))
     mask_in = Image.new("L", base.size, 0)
     mask_in.paste(mask.resize((sw, sh), Image.NEAREST) if scale != 1 else mask, (0, 0))
-    out = run(base, mask_in).crop((0, 0, sw, sh))
+    out = large = run(base, mask_in).crop((0, 0, sw, sh))
     if scale != 1:
         out = out.resize((w, h), Image.LANCZOS)
     # 直す所の外は元の画素のまま残す。境目は直す所の内側でだけなじませる（外へはにじませない）
@@ -2211,6 +2222,7 @@ def hires_inpaint(image, mask, run, scale: float = 1.5, widen=None):
     # 実際に広げた倍率と、線を保つ拡大を使えたか。倍率はメモリの予算で黙って下がり、拡大の部品が無ければ普通の引き伸ばしになる。
     # どちらも絵の細かさを変えるのに、描いたあとからは分からなかった（高画質の描き込みが記録に残す。帳簿 B-888）
     pasted.scale, pasted.widened = float(scale), sharp is not None
+    pasted.large = large if scale > 1 else None   # 縮める前の絵。描き終えた絵の画素を増やすときに使う（atelier/ai/finer_picture.py）
     return pasted
 
 

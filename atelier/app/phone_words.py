@@ -115,7 +115,7 @@ FORMS = (
 )
 # ページの中の文字: タグの間、読み上げ・ツールチップ・入力の例、JavaScript の文字列。コメントは見えないので換えない
 _BETWEEN = re.compile(r'(?<=>)[^<>{}]+(?=<)|(?<=")[^"<>{}]+(?=")')
-STATE_WORDS = ("title", "text", "eta", "message")   # 進み具合のうち、アプリが作った文。頼みの言葉（current、queue など）は利用者の物
+STATE_WORDS = ("title", "text", "message")   # 進み具合のうち、アプリが作った文。頼みの言葉（current、queue など）は利用者の物
 
 
 def say(text: str, lang: str) -> str:
