@@ -2021,6 +2021,35 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             memo["base_points_why"] = (raw, str(res["reason"]))
         return dict(pts)
 
+    def base_eyes(raw):
+        """土台の両目の形（瞳の楕円・まぶた）。体の点の模型は、傾いた顔や前髪の掛かった顔で目を 1 つ分外すので、絵の中の瞳を
+        測って決める（eye_fit）。人物でない絵と、測れない絵では None。同じ土台では 1 回だけ測る（線画と清書が同じ目を使う）"""
+        got = memo.get("base_eyes")
+        if got is not None and got[0] is raw:
+            return got[1]
+        from atelier.person import eye_fit
+        eyes = eye_fit.measure(raw, base_points(raw)) if prefer_quality and _is_person() else None
+        memo["base_eyes"] = (raw, eyes)
+        return eyes
+
+    def irises_at(size):
+        """土台で測った両目の瞳の楕円（中心と半径、左から）を、size の絵の座標で返す。測れない絵では空"""
+        raw = (st.get("base") or {}).get("image")
+        sx, sy = (size[0] / raw.width, size[1] / raw.height) if raw is not None else (1.0, 1.0)
+        return [tuple(float(v) * k for v, k in zip(e["iris"], (sx, sy, sx, sy))) for e in (base_eyes(raw) if raw is not None else None) or []]
+
+    def eyes_in_place(pts, size=None):
+        """体の点 pts の両目を、土台で測った瞳の真ん中に置き直した写し（size はその絵の大きさ）。測れない絵ではそのまま。
+        顔のずれを見る確かめ（直す前と後の点を比べる所）には使わない"""
+        raw = (st.get("base") or {}).get("image")
+        eyes = base_eyes(raw) if raw is not None and pts and "left_eye" in pts and "right_eye" in pts else None
+        if not eyes:
+            return pts
+        w, h = size or raw.size
+        ends = [iris[:2] for iris in irises_at((w, h))]
+        names = sorted(("left_eye", "right_eye"), key=lambda k: pts[k][0])
+        return {**pts, **{name: (*at, *pts[name][2:]) for name, at in zip(names, ends)}}
+
     def draws_people(raw):
         """アタリに人物の骨組み（頭の丸と十字・中心線・肩と腰・関節の印）を引く絵か。頼みとタガーの読み（土台の確かめが読んだ物）で
         人と決まったときだけ。頼みの言葉だけで決めると、決め手の無い頼み（城の風景）が人物に倒れ、顔の肌の見当から塔に
@@ -3214,7 +3243,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = trace_lines.paths(raw, **trace_kw)
             if prefer_quality and not trace_kw:
                 # 小さく写った目と口は、体の点で囲みを決め、その中だけを大きくしてなぞる
-                paths, major = trace_lines.closer(raw, paths, major, trace_lines.closer_boxes(base_points(raw), raw.size))
+                paths, major = trace_lines.closer(raw, paths, major, trace_lines.closer_boxes(eyes_in_place(base_points(raw)), raw.size))
             if draft.size != raw.size:
                 sx, sy = draft.width / raw.width, draft.height / raw.height
                 # 道の種類（顔の線の印 trace_lines.MarkPath）は大きさを変えても残す（印が落ちると顔の線が補足の灰で引かれた）
@@ -3250,19 +3279,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         eyes = eye_strokes.find(raw, labels=pt.parts_known(raw)) if figure else None
         if eyes is None and figure and prefer_quality:
             # 髪の束が目に触れた絵は、目が肌の穴にならず読めない。体の点の目の場所で、瞳の丸とまぶたの弧を測る（B-498）
-            from atelier.person import eye_fit
-            eyes = eye_fit.measure(raw, base_points(raw))
+            eyes = base_eyes(raw)
         if figure and prefer_quality and not direct and not (cleanup and laid):
             # 前髪は、額の肌との境を毛先まで 1 続きの線で引く（なぞりは髪の中のむらを短く拾い、毛先の形を落とす。B-500）
             from atelier.person import bangs_lines
-            paths, major = bangs_lines.place(raw, paths, major, base_points(raw), eyes, draft.size)
+            paths, major = bangs_lines.place(raw, paths, major, eyes_in_place(base_points(raw)), eyes, draft.size)
             # ぼけた背景の色の移り変わりをなぞった、形にならない輪と切れ端は引かない（B-501）
             from atelier.ai import focus_lines
             paths, major = focus_lines.sharp(raw, paths, major, draft.size)
         layout = (paths, major)
         # 小さく写った顔の周りは、線の太さを顔の大きさに合わせる（紙の大きさだけで決めると、瞳と前髪が線で埋まる。B-544）
         from atelier.ai import trace_lines as _trace
-        close = _trace.close_up(base_points(raw), eyes, raw.size, draft.size) if figure and prefer_quality else None
+        close = _trace.close_up(eyes_in_place(base_points(raw)), eyes, raw.size, draft.size) if figure and prefer_quality else None
         eyes = eye_strokes.scale(eyes, raw.size, draft.size)
         # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）
         # Pro で清書が後に来る線画は太さのそろった線（強弱は清書）。線画で終わる頼みと Plus は前のまま
@@ -4485,7 +4513,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 顔・目・足の無い物・風景は目の光の確かめを飛ばす（目は無い）
             return {"flaws": flaws, "numbers": numbers, "readable": True, "unread": unread}
         pts = points(img)   # 目の光は今の絵から読んだ座標だけで確かめる（古い目の位置で通さない）
-        cl = pt.catchlights(img, pts, person=_is_person())
+        cl = pt.catchlights(img, pts, person=_is_person(), irises=irises_at(img.size))
         if cl.get("readable"):
             found = cl.get("found") or [False] * len(cl.get("boxes", []))
             flaws += [f"目の光が無い（{x}）" for x, f in zip(cl.get("eye_max", []), found) if f and x < pt.CATCHLIGHT]
@@ -4585,7 +4613,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         regions.append((se["box"], "see_through"))
             else:
                 (unmeasured if se.get("absent") or _parts_missing(se) else unread)["透け"] = se.get("reason", "透けを測れません")
-            ec = pf.eye_colors(img, pts or {}, person=_is_person())
+            ec = pf.eye_colors(img, eyes_in_place(pts or {}, img.size), person=_is_person())
             if ec.get("readable"):
                 numbers["eye_color_diff"] = ec["diff"]
                 # 左右で違う目の色（heterochromia）を頼んだ絵では、色の違いは頼んだ通り
@@ -5879,7 +5907,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         paper = _Image.new("RGB", cur.size, "white")
         paths, major = figure_ink.by_weight(tried, paths)
         raw = (st.get("base") or {}).get("image")
-        close = trace_lines.close_up(base_points(raw), None, raw.size, cur.size) if raw is not None else None
+        close = trace_lines.close_up(eyes_in_place(base_points(raw)), None, raw.size, cur.size) if raw is not None else None
         strokes = scene_strokes.fit_close(scene_strokes.ink(paper, paths, pen_brush, major_count=major, even=True), close)
         drawn = pencil_picture(strokes, cur.size)
         moved = ndimage.binary_dilation(moved, iterations=figure_ink.MENDED_ROOM)
@@ -7754,7 +7782,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 ec = {"readable": False, "reason": "測る台では最後の目の色を読みません"}
             else:
                 try:
-                    ec = pf.eye_colors(st["image"], points(st["image"]), person=_is_person())
+                    ec = pf.eye_colors(st["image"], eyes_in_place(points(st["image"]), st["image"].size), person=_is_person())
                 except Exception:   # noqa: BLE001
                     ec = {"readable": False}
             final_check["eye_colors"] = ec
@@ -8834,7 +8862,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         elif op == "catchlight":
                             say("瞳の上に小さな光の点を置いています: " + "、".join(s.get("flaws", [])[:3]))
                             regs = how.get("regions", [])
-                            tried, _hit = pt.add_catchlights(cur, [b for b, t in regs if t == "eye"], sure=True, person=_is_person())
+                            tried, _hit = pt.add_catchlights(cur, [b for b, t in regs if t == "eye"], sure=True, person=_is_person(), irises=irises_at(cur.size))
                             tried, hit1 = pt.add_catchlights(tried, [b for b, t in regs if t not in ("eye", "face_top")])
                             tried, hit2 = pt.add_catchlights(tried, [b for b, t in regs if t == "face_top"], eye_sized=True)
                             _hit += hit1 + hit2

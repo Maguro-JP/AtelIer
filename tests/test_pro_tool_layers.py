@@ -923,6 +923,11 @@ class ProRunReachesLayersTest(_run_base()):
         self.assertTrue({"線画", "清書"} <= mandatory, mandatory)
         # 描く側の印には layer と tool があり、約束の組（レイヤー → 画材）で届く
         self.assertTrue(tags, "工程の絵が窓に届いていない")
+        # 清書と塗りの間に貼る漫画のトーンは、工程の表でなく自分のレイヤーに貼る。1 枚の絵に 1 回だけ届く
+        from atelier.app.window import pro_line_tone
+        toned = [tag for tag in tags if pro_line_tone.wanted(tag)]
+        self.assertEqual(len(toned), 1, toned)
+        tags = [tag for tag in tags if not pro_line_tone.wanted(tag)]
         for tag in tags:
             self.assertIn(tag.get("layer"), pro.KINDS, tag)
             self.assertIn("tool", tag, tag)
@@ -941,7 +946,10 @@ class ProRunReachesLayersTest(_run_base()):
         # 崩れが残って終わった回は、見えている一番上のレイヤーの名前に「（検品を通っていない）」が付くので、印の前の種類で数える
         # 確かめが塗り直した回の「（直し）」は工程のレイヤーと別に数える（前は「（」で切り、「明暗（直し）」を 2 枚目の「明暗」と数えた）。
         # 直しのレイヤーは、名前が重ならず、空でなく、直した工程のレイヤーより上で、次の工程のレイヤーより下にある
-        phase_layers = [l for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
+        under = w._run_layers()[pro_line_tone.LAYER]   # 漫画のトーンは清書のすぐ下に 1 枚
+        names = [l.name for l in w.canvas.layers]
+        self.assertEqual(w.canvas.layers[next(i for i, l in enumerate(w.canvas.layers) if l is under) + 1].name, "清書", names)
+        phase_layers = [l for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS and l is not under]
         names = [l.name.split("（")[0] for l in phase_layers if "（直し" not in l.name]
         self.assertEqual(names, list(want))
         every = [l.name for l in phase_layers]

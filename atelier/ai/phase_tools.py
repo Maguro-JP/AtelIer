@@ -2693,13 +2693,26 @@ def eye_boxes_on(image, points: dict, person: bool = False) -> list[tuple[int, i
     return [b for b, _found in eyes_on(image, points, person=person)]
 
 
-def catchlights(image, points: dict, person: bool = False) -> dict:
+def catchlights(image, points: dict, person: bool = False, irises=None) -> dict:
     """目の光: 両目の瞳の中の一番明るい画素。囲みは絵の中の目に合わせて置き直す（eyes_on）。
     瞳が見つかった目は、瞳（と瞳が囲む所）の中だけを、白さ（RGB の一番小さい値）で見る。囲みの中の肌や白目の明るさも、
     瞳の色そのものの明るさ（橙や黄の瞳の下側は明るさが 200 を超える）も、目の光と数えない。
     瞳が見つからない目は、前と同じく体の点の囲みの中の一番明るい画素。found は目ごとの、瞳が見つかったか。person は人物の絵か"""
+    import numpy as np
     lum = luminance(image)
     white = _whiteness(image)
+    if irises:
+        # 瞳の楕円（中心と半径）を先に測れた絵では、探し直さずにその中を見る。体の点が目から 1 つ分外れた顔で、前髪の黒い所を
+        # 瞳と読み、光の点を前髪に置いた（B-901）
+        best, boxes = [], []
+        for cx, cy, rx, ry in irises:
+            # 囲みは瞳より一回り広く取る（光を置く直しは、囲みの縁に触れない暗い塊を瞳とみる）
+            x0, y0, x1, y1 = max(0, int(cx - 1.5 * rx)), max(0, int(cy - 1.4 * ry)), min(white.shape[1], int(cx + 1.5 * rx) + 1), min(white.shape[0], int(cy + 1.4 * ry) + 1)
+            ys, xs = np.mgrid[y0:y1, x0:x1]
+            inside = ((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2 <= 0.85
+            best.append(int(white[y0:y1, x0:x1][inside].max()) if inside.any() else 0)
+            boxes.append((x0, y0, x1, y1))
+        return {"readable": True, "eye_max": best, "boxes": boxes, "found": [True] * len(boxes)}
     eyes = eyes_on(image, points, person=person)
     if not eyes:
         return {"readable": False}
@@ -2716,18 +2729,27 @@ def catchlights(image, points: dict, person: bool = False) -> dict:
     return {"readable": True, "eye_max": best, "boxes": [b for b, _f in eyes], "found": [f for _b, f in eyes]}
 
 
-def add_catchlights(image, boxes, eye_sized: bool = False, sure: bool = False, person: bool = False):
+def add_catchlights(image, boxes, eye_sized: bool = False, sure: bool = False, person: bool = False, irises=None):
     """目の光の直し: 目の囲みごとに、瞳（囲みの中の暗い塊。_pupil）の上側へ小さな白い光の点を柔らかく置く。
     前は目の囲みを模型で描き直し、直らないたびに強さを上げて囲みも広げたので、目と顔が描き替わって崩れた。
     点の外は 1 画素も変えない。もう光がある目（瞳の中に CATCHLIGHT 以上の画素がある）には足さない。
     sure は、囲みが絵の中の目に合わせて置き直した物（eyes_on が瞳を見つけた囲み）のとき。光があるかを囲みの全体で見ると、
     目に合った囲みでは肌や白目の明るさで「もう光がある」になり、いつも置かなかったので、sure では瞳の中だけで見る。
     瞳らしい塊が無い囲み（前髪・眉に掛かった囲み）には置かない。person は人物の絵か（sure の瞳の探し方を検品と同じにする）。
+    irises（瞳の楕円の並び。catchlights に渡した物と同じ）があれば、塊を探さずに、その瞳の中へ置く。
     返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
     from scipy import ndimage
-    a = np.asarray(image.convert("RGB"), dtype=np.float32)
+    a = np.array(image.convert("RGB"), dtype=np.float32)
+    if irises:
+        ys, xs = np.mgrid[0:a.shape[0], 0:a.shape[1]]
+        done = np.zeros(a.shape[:2], bool)
+        for cx, cy, rx, ry in irises:
+            inside = ((xs - cx) / rx) ** 2 + ((ys - cy) / ry) ** 2 <= 0.85
+            if inside.any() and a[inside].min(axis=1).max() < CATCHLIGHT:
+                done |= _catch_dot(a, inside, (0, 0, a.shape[1], a.shape[0]))
+        return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(done.sum())
     L = a.mean(axis=2) if not sure else luminance(image)   # sure では検品（catchlights）と同じ明るさで瞳を探す
     h, w = L.shape
     hit_all = np.zeros((h, w), bool)
