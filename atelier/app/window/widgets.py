@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QLineEdit
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QWidget
 from pathlib import Path
+from atelier.ui.i18n import t as tr
 
 
 def exec_once(menu, pos):
@@ -168,7 +169,7 @@ class Reference(QLabel):
         self._fit()
 
     def mousePressEvent(self, e):
-        path, _ = QFileDialog.getOpenFileName(self, "参考画像", "", "画像 (*.png *.jpg *.jpeg *.webp)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("参考画像"), "", tr("画像 (*.png *.jpg *.jpeg *.webp)"))
         if path:
             self.load(path)
 

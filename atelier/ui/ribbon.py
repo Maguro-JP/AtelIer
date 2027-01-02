@@ -10,6 +10,8 @@ from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QBoxLayout, QFrame, QHBoxLayout, QLabel, QMenu, QTabWidget, QToolButton, QVBoxLayout, QWidget
 
+from atelier.ui.i18n import ja
+
 HOLD_MS = 450   # 押し続けて中の道具を出すまでの時間（Photoshop・CLIP STUDIO PAINT と同じく、長押しでも▼でも開く）
 
 
@@ -223,7 +225,7 @@ def move_tabs(ribbon: QTabWidget, names: list[str]) -> None:
     """リボンのタブを names の順に並べる（タブを動かすと tabMoved が出て、並びが残る）"""
     bar = ribbon.tabBar()
     for i, name in enumerate(names):
-        j = next((k for k in range(ribbon.count()) if ribbon.tabText(k) == name), -1)
+        j = next((k for k in range(ribbon.count()) if ja(ribbon.tabText(k)) == name), -1)
         if j >= 0 and j != i:
             bar.moveTab(j, i)
 

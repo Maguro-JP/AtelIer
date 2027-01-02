@@ -100,6 +100,15 @@ class SpecialtiesTest(unittest.TestCase):
             (root / "atelier" / "ai" / "hand_judge.py").write_text("", encoding="utf-8")
             self.assertIn("hand_judge.py", " ".join(extensions.strays()))
 
+    def test_changed_parts_need_a_raised_revision(self):
+        """部品を変えて中身の版を上げ忘れた拡張は、固定できない。写しが 2 つある人に、直す前の部品が選ばれる（CharacterDesigner 0.5.56）"""
+        folder = extensions.pins()["person"]["parts"] + "/"
+        before = {"person": {folder + "__init__.py": "12", folder + "hand_solid.py": "a", "VERSION": "1"}}
+        for changed, forgot in (({}, []), ({"VERSION": "2"}, []), ({folder + "hand_solid.py": "b"}, ["person"]), ({folder + "new.py": "c"}, ["person"]),
+                                ({folder + "hand_solid.py": "b", folder + "__init__.py": "13"}, [])):
+            with self.subTest(changed):
+                self.assertEqual(forgot, extensions.not_raised(before, {"person": before["person"] | changed}))
+
     def test_without_an_extension_every_used_name_still_answers(self):
         """拡張が無いとき、AtelIer が部品から読む名前は全部答えがあり、検品は「していない」と言う（通ったことにしない）"""
         self.assertEqual(set(without_parts.ANSWERS), {m for f in ("person", "garment", "machine", "interior") for m in specialties.FIELDS[f].modules})

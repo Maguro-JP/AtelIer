@@ -8,6 +8,7 @@ from atelier.app.window.jobs import Job
 from atelier.app.window.jobs import PAUSED_HEAD
 from atelier.app.window.jobs import Task
 from atelier.ui.icons import icon
+from atelier.app.window import pro_line_tone
 from atelier.app.window.pro_tool_draw import ProToolDrawMixin
 from pathlib import Path
 import sys
@@ -621,7 +622,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # （筆の見せ方の回と同じく、工程の筆跡が画面に描き終わってから次の工程へ進む）。
             # 置いた画素を確かめて巻き戻す仕組み（筆の見せ方の回の物）は、道具が筆で描くので当てはまらない
             queue = self._tool_queue()
-            told = len(queue.failures)
+            # 待たせずに渡した工程が描けなかったことも、あとで筆を待つときに読めるよう、まだ待っていない初めの絵の時点から数える
+            before = getattr(job, "tool_told", None)
+            told = len(queue.failures) if before is None else before
             try:
                 if not tag.get("wait_only"):   # 前に渡した絵のまま工程が終わった回は、筆の残りを待つだけ
                     self.show_phase_work(img, tag, require_install=True)
@@ -631,8 +634,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             if tag.get("go_on"):
                 # 描き手は筆を待たずに、裏で続きを考える（アタリの線を引く間の、元の絵の直し）。筆は順番待ちの残りを引き続け、
                 # 次の印の無い工程の絵は、その全部を引き終わるまで今まで通り待つ
+                job.tool_told = told
                 release()
                 return
+
+            job.tool_told = None
 
             def wait_for_tool():
                 if owned() and self._tool_drawing():
@@ -777,6 +783,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
+        if pro_line_tone.wanted(tag):
+            self.line_tone_phase(img, tag)
+            return
         kind = pro.kind_of(tag)
         self._next_sheet()
         if pro.known_kind(tag) is None:
@@ -784,7 +793,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live = self._pro_live()
         if self._wants_tool_draw(tag):
             # 工程の絵は手本としてだけ使い、道具で工程のレイヤーに 1 本ずつ描く（atelier/app/window/pro_tool_draw.py）
-            if not (kind in pro.SKETCH_KINDS and any(k in live for k in pro.KINDS[pro.KINDS.index("線画"):])):
+            if not (kind in pro.SKETCH_KINDS and any(k in live for k in pro.KINDS[pro.KINDS.index("線画"):])
+                    and not tag.get("line_mend")):   # 線画を先に引き始めていても、裏で直した所のアタリの線は替える
                 self.tool_draw_phase(img, tag)
             return
         if kind in pro.SKETCH_KINDS and any(k in live for k in ("線画", "清書", "塗り")) and not (tag or {}).get("plus_trace"):

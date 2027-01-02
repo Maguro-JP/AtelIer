@@ -160,6 +160,8 @@ class Job(QObject):
         self._last_preview = now
         self.preview.emit(img)
 
+    _preview.apart = True   # 工程の流れは、絵を渡したら筆を待たずに次の計算へ進み、検品の前に wait_only の印で描き終わりを待つ
+
     def _base(self, img):
         """土台の絵の渡し口。1 回の描画で 1 枚だけ届く。preview（見せる絵）には混ぜない"""
         self.base_thumb.emit(img)

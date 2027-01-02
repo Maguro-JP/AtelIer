@@ -203,7 +203,7 @@ class CompanyLink:
                 if self.headers.get("Origin") is not None:
                     # ブラウザは POST に必ず Origin を付け、Company の McpClient（urllib）は付けない。
                     # 外のページから送られた頼みを、本文の型の確かめだけに頼らずに断る
-                    self._send(403, {"error": "ブラウザからの頼みは受けません"})
+                    self._send(403, {"error": "ブラウザーからの頼みは受けません"})
                     return
                 media = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 if media != "application/json":

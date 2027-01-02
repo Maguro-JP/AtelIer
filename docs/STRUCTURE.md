@@ -30,6 +30,7 @@
 | `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`undercoat_bench.py` は下塗りの縁のずれ・髪の色の抜け・元に無い境目を、モデルを使わずに数える。`continued.py` は 1 ジョブで描き終わらない回を、途中を残して止め、次のジョブで続ける。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる。`with_without.py` は拡張の有無で、同じ絵のアタリと線画、秒を並べて比べる |
 | `atelier/person/`、`garment/`、`logo/`、`solid/`、`machine/`、`interior/` | 各 Designer の拡張の部品を読む差し込み口（人物・服・ロゴ・立体・機械と乗り物・室内）。中身は持たない。部品は拡張の `atelier_parts/` にある |
 | `atelier/specialties.py`、`atelier/without_parts.py` | どの拡張のどの部品を読むかを決める所と、拡張が無いときの答え（測れない・していない）。工程は止めない |
+| `atelier/pillow_crop.py` | numpy の数の囲みのまま、絵を切り出せるようにする（Pillow の版の違いを吸収する） |
 | `atelier/moved.py` | 置き場を移した部品を、前の名前でも読めるようにする |
 | `atelier/figure.py` | 何でも描く工程の中に残っている、人物と服の関数の口。拡張が渡した物があれば替える |
 | `atelier/extensions.py` | 拡張の登録口。外の部品が、窓にメニュー・モード・欄・ファイルの種類を足す入口 |
@@ -159,6 +160,8 @@
 | `themeedit.py` | `ui/theme_editor.py` |
 | `icons.py` | `ui/icons.py` |
 | `i18n.py` | `ui/i18n.py` |
+| （AtelIer で足した。英語の表だけを置く） | `ui/i18n_english.py` |
+| （AtelIer で足した。スマホのページの英語の表） | `app/phone_words.py` |
 | `fit.py` | `ui/window_fit.py` |
 | `wheelguard.py` | `ui/wheel_guard.py` |
 | `typeguard.py` | `ui/type_guard.py` |
@@ -217,6 +220,9 @@
 | （AtelIer で足した） | `ai/focus_lines.py`（線ごとに元の絵の縁の幅を測り、ぼけた背景の形にならない線を外す） |
 | （AtelIer で足した） | `ai/process_frames.py`（描く過程の模型が出した途中のコマを、隣のコマの差ごとに線（鉛筆・ペン）と塗り（筆）の工程に分け、tool_player が再生する ToolJob にする） |
 | （AtelIer で足した） | `ai/reference_restore.py`（Pro の仕上げで、前の工程が手本から崩した目・指・縁を手本の色に寄せて戻す。縁の無い広い面は変えない） |
+| （AtelIer で足した） | `ai/finer_picture.py`（描き終えた Pro の絵の画素を 2 倍に増やす計算）、`app/window/finer_result.py`（増やした絵をキャンバスとライブラリーに置く） |
+| （AtelIer で足した） | `app/window/pro_line_tone.py`（清書のあと、下塗りの前に、漫画のトーンを清書の下のレイヤーに貼る）、`paint/line_gaps.py`（線の切れと段差を見つけ、直す 1 本の道を作る計算）、`paint/tone_shade.py`（面ごとのトーンの濃さを決める計算）、`paint/tone_rub_job.py`（トーンを 1 枚ずつこすって貼る筆の運び） |
+| （AtelIer で足した） | `ai/edge_level.py`（元の絵の、物と背景の境のぎざぎざを、縁に沿ってだけならす計算） |
 | （AtelIer で足した） | `ai/source_polish.py`（Pro の原画を高画質にする計算を、工程を描いている間に別の糸で進める部品と、良くなった部位だけを採る計算） |
 | （AtelIer で足した） | `ai/stroke_shapes.py`（ストロークの辞書の形と、楕円・なめらかな曲線・筆圧の部品） |
 | `omakase.py` | `ai/omakase.py` |

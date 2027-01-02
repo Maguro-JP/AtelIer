@@ -102,7 +102,7 @@ def phone_label(user_agent: str) -> str:
     if "Android" in ua:
         return "Android"
     if "Windows" in ua or "Macintosh" in ua or "Linux" in ua:
-        return "PC のブラウザ"
+        return "PC のブラウザー"
     return "スマホ"
 
 

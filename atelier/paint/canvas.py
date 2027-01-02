@@ -1120,8 +1120,9 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
                 p.end()
                 return img
             hand_ink.reshape(layer, wider)
-            if layer.tone and isinstance(layer.tone.get("region"), np.ndarray):
-                layer.tone = dict(layer.tone, region=np.pad(layer.tone["region"], ((top, bottom), (left, right))))
+            held = {k: v for k, v in (layer.tone or {}).items() if k in ("region", "shade") and isinstance(v, np.ndarray)}
+            if held:
+                layer.tone = dict(layer.tone, **{k: np.pad(v, ((top, bottom), (left, right))) for k, v in held.items()})
         self.rebuild()          # 大きさが変わると印を消すので、ずらした印をあとで置く
         pen.marks.extend(marks)
         pen.shapes.extend(shapes)
@@ -1173,7 +1174,9 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         if pattern not in dict(tl.PATTERNS):
             return False
         w, h = self.size_px()
-        region = (layer.tone or {}).get("region")
+        region, shade = (layer.tone or {}).get("region"), (layer.tone or {}).get("shade")
+        if shade is not None and shade.shape != (h, w):
+            shade = None
         if region is None or region.shape != (h, w):
             region = tl.region_of(_rgba(layer.image)[..., 3])
         if (pattern, amount) == (old_pattern, old_amount) and layer.tone is not None:
@@ -1182,14 +1185,14 @@ class Canvas(MaskOps, GroupOps, QGraphicsView):
         under_rgba = _rgba(under).astype(np.float32)
         a = under_rgba[..., 3:4] / 255.0
         rgb = (under_rgba[..., :3] * a + 255.0 * (1.0 - a)).round().astype(np.uint8)
-        out = tl.render(rgb, region, pattern, amount)
+        out = tl.render(rgb, region, pattern, amount) if shade is None else tl.screen(shade, pattern, amount)
         if push:
             self.snapshot_all()
         img = QImage(np.ascontiguousarray(out).data, w, h, w * 4, QImage.Format_RGBA8888).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         layer.image = img
         if layer.hand is not None and layer.hand.base is not None:   # 置き直した模様は描き足しではない（描き足した線は模様に置き換わる）
             hand_ink.start(layer, keep_base=True, run=layer.hand.run)
-        layer.tone = {"pattern": pattern, "amount": amount, "region": region}
+        layer.tone = {"pattern": pattern, "amount": amount, "region": region, **({} if shade is None else {"shade": shade})}
         self.items[i].layer = layer
         self.items[i].sync()
         self.changed.emit()

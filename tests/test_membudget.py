@@ -142,6 +142,37 @@ class PainterBudgetTest(unittest.TestCase):
             self.assertEqual(p.redraw_scale((4096, 4096), mb.budget(9.0, 0.0)), 1.0)   # 断らず、退避の形で直す
             self.assertEqual(p.offload, "sequential")
 
+    def test_mends_that_are_not_enlarged_are_planned_at_their_own_size(self):
+        """広げない直し（上限 1.0）を、1.5 倍に広げるときの重い計画で描かない（B-900）"""
+        def plan(budget, most):
+            p = engine.Painter("cagliostrolab/animagine-xl-4.0")
+            return p.redraw_scale((768, 1152), budget, most=most), p.redraw_plan
+
+        with mock.patch.dict(sys.modules, {"torch": fake_torch(False, 0)}):
+            heavy = [x for x in (mb.budget(k / 2, 0.0) for k in range(16, 80)) if plan(x, None)[0] == 1.5 and plan(x, None)[1].tiling]
+            self.assertTrue(heavy)
+            scale, got = plan(heavy[-1], 1.0)
+        self.assertEqual((768, 1152), tuple(got.size))
+        self.assertEqual(1.0, scale)
+        self.assertFalse(got.slicing or got.tiling)
+
+    def test_attention_is_sliced_only_after_memory_ran_out_and_is_put_back(self):
+        """注意の分割は、計画が頼んでも入れない。メモリが足りなかったあとだけ入れ、要らなくなったら戻す（B-900）"""
+        calls = []
+        pipe = mock.Mock(spec=["enable_attention_slicing", "disable_attention_slicing"])
+        pipe.enable_attention_slicing.side_effect = lambda: calls.append("分ける")
+        pipe.disable_attention_slicing.side_effect = lambda: calls.append("戻す")
+        p = engine.Painter("cagliostrolab/animagine-xl-4.0")
+        plan = mock.Mock(slicing=True, tiling=False)
+        p.lighten(pipe, plan)
+        self.assertEqual([], calls)
+        p.low_memory = True
+        p.lighten(pipe, plan)
+        p.low_memory = False
+        p.lighten(pipe, plan)
+        p.lighten(pipe, plan)
+        self.assertEqual(["分ける", "戻す"], calls)
+
     def test_redraw_enlarges_only_estimates(self):
         """絵を広げて描けるかを、計画も読み方も知らせも変えずに答える（高画質の描き込みが、始める前に聞く）"""
         p, notes = engine.Painter("cagliostrolab/animagine-xl-4.0"), []

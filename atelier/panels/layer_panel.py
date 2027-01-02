@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLis
 
 from atelier.panels import layer_group_rows as group_rows
 from atelier.panels import layer_mask_rows as mask_rows
+from atelier.ui.i18n import t as tr
 
 THUMB = 40
 ROLE_INDEX = Qt.UserRole
@@ -58,13 +59,16 @@ def pencil_rect(row: QRect, font: QFont | None = None) -> QRect:
 def front_rect(row: QRect, font: QFont | None = None) -> QRect:
     """行の四角の中の、右端の「ピックアップ」のチェックボックスと添え書きの四角（押せる所）"""
     from PySide6.QtGui import QFontMetrics
-    text_w = QFontMetrics(_small(font or QFont())).horizontalAdvance(PICKUP)
+    text_w = QFontMetrics(_small(font or QFont())).horizontalAdvance(tr(PICKUP))
     w = BOX + 4 + text_w + 4
     return QRect(row.right() - w - 4, row.center().y() - 10, w, 20)
 
 
 class FrontDelegate(QStyledItemDelegate):
     """レイヤーの行の右端に「ピックアップ」のチェックボックスを描く（赤ペンの行には出さない）"""
+
+    def displayText(self, value, locale):
+        return tr(super().displayText(value, locale))   # 「レイヤー 1」「背景」は、名前は変えずに見せる文字だけを画面の言語にする
 
     def paint(self, p, option, index):
         i = index.data(ROLE_INDEX)
@@ -107,7 +111,7 @@ class FrontDelegate(QStyledItemDelegate):
         p.setFont(_small(option.font))
         p.setPen(option.palette.color(QPalette.Text))
         p.drawText(QRect(box.rect.right() + 4, r.y(), r.right() - box.rect.right() - 4, r.height()),
-                   Qt.AlignVCenter | Qt.AlignLeft, PICKUP)
+                   Qt.AlignVCenter | Qt.AlignLeft, tr(PICKUP))
         p.restore()
 
 
@@ -162,7 +166,7 @@ class FrontClicks(QObject):
                 return True   # 押しても選び直し・名前の編集・ドラッグを始めない
         elif t == QEvent.ToolTip:
             if self._layer_at(e.pos()) is not None:
-                QToolTip.showText(e.globalPos(), PICKUP_TIP, self.panel.list.viewport())
+                QToolTip.showText(e.globalPos(), tr(PICKUP_TIP), self.panel.list.viewport())
                 return True
         return False
 

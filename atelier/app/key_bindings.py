@@ -10,7 +10,7 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMenu,
                                QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from atelier.ui.i18n import ja
+from atelier.ui.i18n import ja_name
 
 PREFIX = "keys/"
 
@@ -27,7 +27,7 @@ def collect(window) -> dict[str, QAction]:
     def walk(menu: QMenu, path: str):
         for act in menu.actions():
             sub = menus.get(act)
-            text = ja(act.text().replace("&", "").strip())   # 英語の画面でも、残すキーの名前は日本語のまま
+            text = ja_name(act)   # 英語の画面でも、残すキーの名前は日本語のまま
             if sub is not None:
                 walk(sub, f"{path}/{text}" if path else text)
             elif text and not act.isSeparator() and act not in seen:
@@ -36,18 +36,18 @@ def collect(window) -> dict[str, QAction]:
                 found.setdefault(name, act)
     for top in window.menuBar().actions():
         if top in menus:
-            walk(menus[top], ja(top.text().replace("&", "").strip()))
+            walk(menus[top], ja_name(top))
     for key, act in getattr(window, "tool_actions", {}).items():
         if act in seen:
             continue
         seen.add(act)
-        found.setdefault(f"道具/{ja(act.text())}", act)
+        found.setdefault(f"道具/{ja_name(act)}", act)
     editor = getattr(window, "menus_editor", None)   # メニューの編集で隠した項目も、キーは変えられるようにする
     for act in (editor.hidden_actions() if editor is not None else []):
         if act.text() and not act.isSeparator():
-            found.setdefault(ja(act.text().replace("&", "").strip()), act)
+            found.setdefault(ja_name(act), act)
     for act in getattr(window, "extra_key_actions", []):
-        found.setdefault(ja(act.text()), act)
+        found.setdefault(ja_name(act), act)
     return found
 
 

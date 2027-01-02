@@ -404,8 +404,6 @@ class PhoneMixin:
         pulse = getattr(popup, "pulse", None)
         # 工程の数が分からない間（帯が自分で動いている間）は割合を出さない（動く帯の値は進みではない）
         out["percent"] = bar.value() if bar is not None and not (pulse is not None and pulse.isActive()) else None
-        eta = getattr(popup, "eta", None)
-        out["eta"] = eta.text() if eta is not None else ""
         return out
 
     def _phone_now_writer_get(self) -> NowWriter:
@@ -565,7 +563,7 @@ class PhoneDialog(QDialog):
         self.current = url
         pix = qr_pixmap(url)
         if pix is None:
-            self.qr.setText("QR コードを作る部品（segno）が入っていません。下の URL をスマホのブラウザで開いてください")
+            self.qr.setText("QR コードを作る部品（segno）が入っていません。下の URL をスマホのブラウザーで開いてください")
         else:
             self.qr.setPixmap(pix)
         self.url.setText(f"<span style='font-size:13px'>{url}</span>")

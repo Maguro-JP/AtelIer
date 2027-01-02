@@ -76,10 +76,27 @@ def files(field: str) -> dict[str, str]:
     return {p.relative_to(repo).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
+def not_raised(before: dict, after: dict) -> list[str]:
+    """部品が変わったのに、中身の版（atelier_parts/__init__.py の REVISION）が前と同じ分野。
+    AtelIer は、写しが 2 つあればこの数の大きい方を読む。同じ数では、直す前の部品が選ばれることがある"""
+    out = []
+    for field, pin in pins().items():
+        if "parts" in pin:
+            old, new = ({k: v for k, v in have.get(field, {}).items() if k.startswith(pin["parts"] + "/")} for have in (before, after))
+            head = pin["parts"] + "/__init__.py"
+            if old and old != new and old.get(head) == new.get(head):
+                out.append(field)
+    return out
+
+
 def pin() -> None:
     """取った版の中身を atelier/assets/extension_files.json に書く。AtelIer が拡張を入れるときの照合に使う"""
-    (ROOT / "atelier" / "assets" / "extension_files.json").write_text(
-        json.dumps({field: files(field) for field in pins()}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    place = ROOT / "atelier" / "assets" / "extension_files.json"
+    after = {field: files(field) for field in pins()}
+    forgot = not_raised(json.loads(place.read_text(encoding="utf-8")), after)
+    if forgot:
+        sys.exit(f"部品が変わったのに REVISION が前のまま: {'、'.join(forgot)}。拡張の側で REVISION を上げてから、その版を取る")
+    place.write_text(json.dumps(after, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def strays() -> list[str]:

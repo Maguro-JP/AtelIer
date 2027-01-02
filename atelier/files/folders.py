@@ -18,7 +18,7 @@ def folders(settings) -> list[tuple[str, Path, str]]:
         ("描いた絵", out, "描いた絵・線画・ドット絵・タイムラプスを保存する所（設定の「保存」で変えられます）"),
         ("自動保存の作業ファイル", autosave_path().parent, "閉じたときや落ちたときに残す作業ファイル"),
         ("模型の置き場", paths.LLM_HOME, "絵と言葉の模型を置く所。ほかの自作アプリと共有します"),
-        ("手で置く模型", paths.LLM_HOME / "manual", ".safetensors か、model_index.json のあるディレクトリを置くと一覧に出ます"),
+        ("手で置く模型", paths.LLM_HOME / "manual", ".safetensors か、model_index.json のあるフォルダーを置くと一覧に出ます"),
         ("資料", paths.HOME / "library", "参考に集めた絵"),
         ("設定と記録", paths.HOME, "設定、記録（atelier.log、setup.log）。困ったときに中を見たり渡したりします"),
     ]

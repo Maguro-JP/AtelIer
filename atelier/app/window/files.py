@@ -5,6 +5,7 @@ from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QDockWidget
 from PySide6.QtWidgets import QFileDialog
 from PySide6.QtWidgets import QMessageBox
+from atelier.ui.i18n import t as tr
 from atelier.app.window.image_convert import qimage_to_pil
 from atelier.app.window.jobs import Bridge
 from atelier.app.window.jobs import Job, PhaseAsk
@@ -260,7 +261,7 @@ class FilesMixin:
         if ask or not path:
             if self.tour_first("project", lambda: self.save_project(ask)):
                 return False
-            path, _ = QFileDialog.getSaveFileName(self, "作業ファイルを保存", "drawing" + project.SUFFIX,
+            path, _ = QFileDialog.getSaveFileName(self, tr("作業ファイルを保存"), "drawing" + project.SUFFIX,
                                                   f"作業ファイル (*{project.SUFFIX})")
             if not path:
                 return False
@@ -365,7 +366,7 @@ class FilesMixin:
 
     def export_psd(self):
         from atelier.files import project_file as project
-        dst, _ = QFileDialog.getSaveFileName(self, "PSD で書き出す", "drawing.psd", "PSD (*.psd)")
+        dst, _ = QFileDialog.getSaveFileName(self, tr("PSD で書き出す"), "drawing.psd", "PSD (*.psd)")
         if not dst:
             return
         snap, n = project.psd_snapshot(self.canvas), len(self.canvas.layers)
@@ -653,7 +654,7 @@ class FilesMixin:
             return False
         if self.tour_first("save", self.save_as):
             return False
-        dst, _ = QFileDialog.getSaveFileName(self, "名前を付けて保存", "drawing.png", "PNG (*.png)")
+        dst, _ = QFileDialog.getSaveFileName(self, tr("名前を付けて保存"), "drawing.png", "PNG (*.png)")
         if not dst:
             return False
         ok = self.canvas.flatten().save(dst)

@@ -117,6 +117,7 @@ from atelier.app.window.company import CompanyMixin  # noqa: E402
 from atelier.app.window.chat import ChatMixin  # noqa: E402
 from atelier.app.window.extensions_menu import ExtensionsMixin
 from atelier.app.window.files import FilesMixin  # noqa: E402
+from atelier.app.window.finer_result import FinerResultMixin  # noqa: E402
 from atelier.app.window.fullscreen import FullscreenMixin  # noqa: E402
 from atelier.app.window.group_window import GroupMixin  # noqa: E402
 from atelier.app.window.history import HistoryMixin  # noqa: E402
@@ -137,7 +138,7 @@ from atelier.app.window.tour import TourMixin  # noqa: E402
 __all__ = ['Bridge', 'Job', 'MARK_OK', 'Navigator', 'NoteEdit', 'PANEL', 'PANEL_ORDER', 'PAUSED_HEAD', 'PanelTitle', 'PhaseAsk', 'REDPEN_SHAPES', 'Reference', 'SHAPE_TIPS', 'TOOLS', 'Task', '_BIG_ICON_STYLE', '_big_icon_style', 'crashed_before', 'exec_once', 'fit_size', 'fresh_stop', 'gray_to_pil', 'guarded', 'pid_alive', 'qimage_from_pil', 'qimage_to_pil', 'qimage_to_pil_rgba', 'QFileDialog', 'Window', 'dark', 'main', 'THEME', 'DATA', 'ROOT']
 
 
-class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, StorageMoveMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, ExtensionsMixin, QMainWindow):
+class Window(FilesMixin, FinerResultMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, StorageMoveMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, ExtensionsMixin, QMainWindow):
     """作画ソフトの並び: 左に頼みの欄、真ん中に絵、右に描いた絵の一覧、下に進み"""
 
     def __init__(self, studio: Studio | None = None):
@@ -427,7 +428,6 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         prog = QDockWidget("進み", self)
         prog.setWidget(self.activity.progress_view)
         self.activity.changed.connect(self.show_progress)
-        self.activity.behind_told.connect(self._tool_behind)
         prog.setObjectName("progress")
         prog.setFeatures(PANEL)
         self.addDockWidget(Qt.TopDockWidgetArea, prog)
@@ -499,7 +499,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         out.addAction(QAction("タイムラプスを動画（MP4）に…", self, triggered=lambda: self.export_timelapse(True)))
         # 置き場はボタンを並べず、1 つの下の段にまとめる（開くたびに作り直し、保存先を変えたらすぐ合うようにする）
         from atelier.files import folders
-        self.folder_menu = file.addMenu("ディレクトリを開く")
+        self.folder_menu = file.addMenu("フォルダーを開く")
         self.folder_menu.aboutToShow.connect(lambda: folders.fill_menu(self.folder_menu, self.settings, self))
         folders.fill_menu(self.folder_menu, self.settings, self)
         move_prev = QAction("前の保存先の絵を移す…", self, triggered=self.move_previous_storage)
@@ -655,6 +655,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
 
         # 左上: ブラシ。種類を選び、硬さ・流量・間隔・筆圧の効き方を変える
         self.brush_list = QListWidget()
+        self.brush_list.setProperty("app_words", True)   # 中身はブラシの名前だけ（英語の画面では見せる文字だけ換える。atelier/ui/i18n.py）
         for b in self.canvas.brushes.values():
             self.brush_list.addItem(b.name)
             # 役目と特徴はボタン（行）の中に書かず、カーソルを合わせたときに出す
@@ -1006,7 +1007,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
             d.setTitleBarWidget(PanelTitle(d))
             if d is libdock:   # ライブラリーの設定（保存先・フォルダ）は欄に並べず、見出しの歯車から設定の「保存」を開く
                 self.library_gear = d.titleBarWidget().add_button(
-                    "⚙", "ライブラリーの設定（描いた絵の保存先・見るフォルダ）を開きます。好みは設定の「好み」にあります",
+                    "⚙", "ライブラリーの設定（描いた絵の保存先・見るフォルダー）を開きます。好みは設定の「好み」にあります",
                     lambda: self.open_settings("保存"))
             # 欄の中で、自分のメニューを持たない所を右クリックしても、使えるメニューを出す（押しても何も出ない所を作らない）
             d.setContextMenuPolicy(Qt.CustomContextMenu)

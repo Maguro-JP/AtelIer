@@ -14,6 +14,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QImage, QImageReader, QKeySequence, QNativeGestureEvent, QPainter, QPixmap,
                            QShortcut)
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget
+from atelier.ui.i18n import t as tr
 
 ZOOMS = (0.1, 0.125, 0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0)
 ZOOM_MIN = 0.02
@@ -146,7 +147,7 @@ class ImageCanvas(QWidget):
         if self.image.isNull():
             if self.message:
                 p.setPen(self.palette().color(self.foregroundRole()))
-                p.drawText(self.rect(), Qt.AlignCenter, self.message)
+                p.drawText(self.rect(), Qt.AlignCenter, tr(self.message))
             return
         pm, scale = self.level_for(self.zoom)
         target = QRectF(self.origin.x(), self.origin.y(), self.image.width() * self.zoom,

@@ -1,16 +1,21 @@
 """画面の言葉の切り替え（日本語が既定、英語を選べる）。
 
 画面の言葉はコードに日本語で書いたまま、表示の直前に表（EN）で引き換える。Qt の tr と .qm の仕組みは、翻訳のファイルを作る道具
-（lupdate、lrelease）が配布物に要り、言葉を足すたびに組み直しが要るため使わない。表に無い言葉は日本語のまま出す（欠けても止まらない）。
+（lupdate、lrelease）が配布物に要り、言葉を足すたびに組み直しが要るため使わない。表に無い言葉は日本語のまま出す（欠けても止まらない）。1 行の中で日本語と英語が混ざる形にはしない。
 選んだ言語は設定の「言語」に残し、次に開いたときから当てる（開いている窓の言葉を全部作り直すと、開いた欄や選んだ物が崩れるため）。
 メニューだけでなく、ボタン・欄・タブ・ツールチップ・ダイアログ・右クリックのメニューも、出す直前に引き換える（install）。
+出したあとに変わる言葉（進み、選んでいるレイヤーの名前）は、描く直前に引き換える。選ぶ欄の中身は設定の値なので、見せる文字だけを換える。
 保存や引き当てに使う名前（タブの並び、キーの割り当て、メニューの並び）は ja で日本語に戻してから使う。
 """
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from PySide6.QtCore import QEvent, QObject, QSettings
+from PySide6.QtWidgets import QStyledItemDelegate
+
+from atelier.ui.i18n_english import FORMS, WORDS
 
 LANGS = ("日本語", "English")
 
@@ -18,7 +23,7 @@ EN = {
     # メニュー
     "ファイル": "File", "編集": "Edit", "表示": "View", "AI": "AI", "キャラクターデザイン": "Character Design",
     "ロゴ・スタンプ": "Logos and Stamps", "加工": "Edit Image", "設定": "Settings", "選択範囲": "Selection", "レイヤー": "Layer", "ウィンドウ": "Window",
-    "ヘルプ": "Help", "書き出す": "Export", "ディレクトリを開く": "Open Folder", "テーマ": "Theme", "タイムラプス": "Timelapse",
+    "ヘルプ": "Help", "書き出す": "Export", "フォルダーを開く": "Open Folder", "テーマ": "Theme", "タイムラプス": "Timelapse",
     "欄の位置": "Panel Position", "帯の位置": "Toolbar Position", "機能ごとの案内": "Feature Guides",
     "設定…": "Settings…", "キーの設定…": "Key Bindings…", "使い方ツアー": "Guided Tour", "操作方法": "How to Use",
     "手順書（入れ方・模型の置き方・困ったとき）": "Manual (install, models, troubleshooting)", "記録の置き場を開く": "Open Log Folder",
@@ -100,6 +105,10 @@ EN.update({
 })
 
 
+for _k, _v in WORDS.items():
+    EN.setdefault(_k, _v)
+
+
 def ja(text: str) -> str:
     """英語の見出しを、元の日本語の名前に戻す（保存や引き当ては日本語の名前で行うため）。表に無ければそのまま"""
     if not _JA:
@@ -108,8 +117,34 @@ def ja(text: str) -> str:
     return _JA.get(text, text)
 
 
+def ja_name(action) -> str:
+    """操作（QAction）の日本語の名前。英語にすると同じ名前になる操作（カラーと色）があり、英語からは元を 1 つに決められないので、
+    引き換えるときに付けた元の言葉を使う。そのあと見出しが変わっていれば、今の見出しから引く"""
+    text = action.text()
+    old = action.property(ORIGIN)
+    return (old if old and t(old, "English") == text else ja(text.replace("&", ""))).replace("&", "").strip()
+
+
+ORIGIN = "ja_text"   # 引き換える前の見出し
 _JA: dict[str, str] = {}
 _KEY = re.compile(r"^(.*?)[（(]([^（）()]*)[）)]$")   # 「元に戻す（Ctrl+Z）」の後ろのキーや補い
+_JAPANESE = re.compile(r"[ぁ-んァ-ヶ一-龠]")
+_SLOT = re.compile(r"\{(n|name|)\}")
+
+
+def _form(text: str) -> tuple:
+    """「編成: {name}」の形を、当てはめる式と、入る所の種類の並びにする"""
+    parts, kinds, at = [], [], 0
+    for m in _SLOT.finditer(text):
+        parts.append(re.escape(text[at:m.start()]))
+        parts.append(r"([\d.,]+)" if m[1] == "n" else "(.+?)")
+        kinds.append(m[1])
+        at = m.end()
+    return re.compile("^" + "".join(parts) + re.escape(text[at:]) + "$"), kinds
+
+
+# 決まった文字の多い形から当てる（短い形が長い言葉を先に取らないように）
+_FORMS = [(*_form(k), v) for k, v in sorted(FORMS.items(), key=lambda kv: -len(_SLOT.sub("", kv[0])))]
 
 
 def current(store: QSettings | None = None) -> str:
@@ -124,22 +159,55 @@ _ACTIVE: list[str] = []   # install で決めた言語。開いている間は�
 
 
 def t(text: str, lang: str | None = None) -> str:
-    """画面に出す言葉。英語が選ばれていて表にあれば英語、無ければそのまま。
-    「元に戻す（Ctrl+Z）」のように後ろに補いの付いた言葉は、前の言葉だけを引き換えて補いを残す"""
+    """画面に出す言葉。英語が選ばれていて表にあれば英語、無ければそのまま。複数の行の言葉は 1 行ずつ引く。
+    「元に戻す（Ctrl+Z）」のように後ろに補いの付いた言葉は、前の言葉を引き換えて補いを残す"""
     lang = lang or current()
-    if lang != "English" or not text:
+    if lang != "English" or not text or not _JAPANESE.search(text):
         return text
-    if text in EN:
-        return EN[text]
+    new = _english(text)
+    if new != text:
+        ja("")   # 表の分を先に入れてから、形で作った言葉を足す
+        _JA.setdefault(new, text)
+    return new
+
+
+@lru_cache(maxsize=4096)
+def _english(text: str) -> str:
+    return "\n".join(_line(x) for x in text.split("\n"))
+
+
+def _line(text: str) -> str:
+    if not _JAPANESE.search(text):
+        return text
     core = text.replace("&", "")
     body = core.strip()   # 「 太さ 」のように前後に空白を置いた見出しは、空白を残して中だけ換える
     pad_l, pad_r = core[:len(core) - len(core.lstrip())], core[len(core.rstrip()):]
+    new = _phrase(body)
+    return text if new is None else pad_l + new + pad_r
+
+
+def _phrase(body: str) -> str | None:
+    """1 行の言葉の英語。英語にしきれないときは None（一部だけ英語にして混ぜない）"""
     if body in EN:
-        return pad_l + EN[body] + pad_r
+        return EN[body]
     m = _KEY.match(body)
-    if m and m.group(1) in EN:
-        return f"{pad_l}{EN[m.group(1)]} ({m.group(2)}){pad_r}"
-    return text
+    head = m and (EN.get(m.group(1)) or (m.group(1) if not _JAPANESE.search(m.group(1)) else None))
+    if head:
+        note = m.group(2) if not _JAPANESE.search(m.group(2)) else _phrase(m.group(2))
+        if note is not None:
+            return f"{head} ({note})"
+    for rule, kinds, english in _FORMS:
+        m = rule.match(body)
+        if not m:
+            continue
+        words = [_line(w) for w in m.groups()]
+        if all(k == "name" or not _JAPANESE.search(w) for k, w in zip(kinds, words)):
+            return english.format(*words)
+    if "　" in body:   # 「工程 3/11 線画　累計 5 工程」のように全角の空白で並べた行は、1 つずつ引く
+        parts = [x if not _JAPANESE.search(x) else _phrase(x) for x in body.split("　")]
+        if None not in parts:
+            return " · ".join(parts)
+    return None
 
 
 def translate_menus(bar, lang: str | None = None) -> int:
@@ -160,77 +228,154 @@ def translate_menus(bar, lang: str | None = None) -> int:
             return
         seen.add(id(menu))
         for a in menu.actions():
-            new = t(a.text(), lang)
-            if new != a.text():
-                a.setText(new)
-                n += 1
-            tip = t(a.toolTip(), lang)
-            if tip != a.toolTip():
-                a.setToolTip(tip)
+            n += _swap_action(a, lang)
             if a in subs:
                 walk(subs[a])
     walk(bar)
     return n
 
 
+def _swap(get, put, lang: str) -> int:
+    old = get()
+    new = t(old, lang)
+    if new == old:
+        return 0
+    put(new)
+    return 1
+
+
+def _swap_action(a, lang: str) -> int:
+    """操作の見出しとツールチップを引き換える。見出しの数だけを返す"""
+    old = a.text()
+    n = _swap(a.text, a.setText, lang)
+    if n:
+        a.setProperty(ORIGIN, old)
+    _swap(a.toolTip, a.setToolTip, lang)
+    _swap(a.statusTip, a.setStatusTip, lang)
+    return n
+
+
+def _translate_one(w, lang: str) -> int:
+    """部品 1 つの言葉（文字・ツールチップ・入力の例・単位・タブ）を引き換える。換えた数を返す"""
+    from PySide6.QtWidgets import (QAbstractButton, QComboBox, QDockWidget, QDoubleSpinBox, QGroupBox, QLabel, QLineEdit, QListWidget,
+                                   QMessageBox, QPlainTextEdit, QSpinBox, QTabWidget, QTextEdit)
+    n = _swap(w.toolTip, w.setToolTip, lang)
+    if w.property(USER_TEXT):
+        return n
+    if w.isWindow() or isinstance(w, QDockWidget):
+        n += _swap(w.windowTitle, w.setWindowTitle, lang)
+    if isinstance(w, (QAbstractButton, QLabel)):
+        n += _swap(w.text, w.setText, lang)
+    elif isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit)):
+        n += _swap(w.placeholderText, w.setPlaceholderText, lang)
+    elif isinstance(w, QGroupBox):
+        n += _swap(w.title, w.setTitle, lang)
+    elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
+        n += _swap(w.suffix, w.setSuffix, lang) + _swap(w.prefix, w.setPrefix, lang)
+        n += _swap(w.specialValueText, w.setSpecialValueText, lang)   # 「変えない」など、数の代わりに出す言葉
+    elif isinstance(w, QComboBox):
+        n += _face(w, lang)
+    elif isinstance(w, QListWidget) and w.property(APP_WORDS) and not w.property("i18n_face"):
+        w.setProperty("i18n_face", True)
+        w.setItemDelegate(_Words(w, lang))
+        n += 1
+    elif isinstance(w, QTabWidget):
+        for i in range(w.count()):
+            n += _swap(lambda i=i: w.tabText(i), lambda s, i=i: w.setTabText(i, s), lang)
+            n += _swap(lambda i=i: w.tabToolTip(i), lambda s, i=i: w.setTabToolTip(i, s), lang)
+    if isinstance(w, QMessageBox):
+        n += _swap(w.text, w.setText, lang) + _swap(w.informativeText, w.setInformativeText, lang)
+    return n
+
+
+USER_TEXT = "user_text"   # 利用者の書いた言葉を見せる部品の印。表に同じ言葉があっても換えない
+APP_WORDS = "app_words"   # 中身がアプリの決まった名前だけの一覧（ブラシ）の印。見せる文字だけを英語にする
+
+
+class _Words(QStyledItemDelegate):
+    """一覧の中身を、値は日本語のまま、見せる文字だけ英語にする"""
+
+    def __init__(self, parent, lang: str):
+        super().__init__(parent)
+        self.lang = lang
+
+    def displayText(self, value, locale):
+        return t(super().displayText(value, locale), self.lang)
+
+
+class _Face(QObject):
+    """選ぶ欄の閉じた姿を、値は日本語のまま、英語の文字で描く（値まで換えると、設定の引き当てと保存が外れる）"""
+
+    def __init__(self, box, lang: str):
+        super().__init__(box)
+        self.lang = lang
+
+    def eventFilter(self, box, e):
+        if e.type() != QEvent.Paint or box.isEditable():
+            return False
+        new = t(box.currentText(), self.lang)
+        if new == box.currentText():
+            return False
+        from PySide6.QtWidgets import QStyle, QStyleOptionComboBox, QStylePainter
+        opt = QStyleOptionComboBox()
+        box.initStyleOption(opt)
+        opt.currentText = new
+        p = QStylePainter(box)
+        p.drawComplexControl(QStyle.CC_ComboBox, opt)
+        p.drawControl(QStyle.CE_ComboBoxLabel, opt)
+        p.end()
+        return True
+
+
+def _face(box, lang: str) -> int:
+    if box.property("i18n_face") or not any(t(box.itemText(i), lang) != box.itemText(i) for i in range(box.count())):
+        return 0
+    box.setProperty("i18n_face", True)
+    box.installEventFilter(_Face(box, lang))   # 親は box なので、box と一緒に消える
+    box.view().setItemDelegate(_Words(box.view(), lang))
+    return 1
+
+
 def translate_widgets(root, lang: str | None = None) -> int:
-    """押しボタン・見出し・欄の見出し・タブ・ツールチップ・入力の例・窓の題・帯の操作を引き換える。換えた数を返す。
-    選ぶ欄（QComboBox）の中身は設定の値として残すので換えない"""
+    """root と、その中の部品と操作の言葉を全部引き換える。換えた数を返す"""
     lang = lang or current()
     if lang == "日本語":
         return 0
     from PySide6.QtGui import QAction
-    from PySide6.QtWidgets import QAbstractButton, QDockWidget, QGroupBox, QLabel, QLineEdit, QMessageBox, QTabWidget, QWidget
-    n = 0
-
-    def swap(get, put):
-        nonlocal n
-        old = get()
-        new = t(old, lang)
-        if new != old:
-            put(new)
-            n += 1
-
-    widgets = [root] + root.findChildren(QWidget)
-    for w in widgets:
-        swap(w.toolTip, w.setToolTip)
-        if w.isWindow():
-            swap(w.windowTitle, w.setWindowTitle)
-        if isinstance(w, (QAbstractButton, QLabel)):
-            swap(w.text, w.setText)
-        elif isinstance(w, QLineEdit):
-            swap(w.placeholderText, w.setPlaceholderText)
-        elif isinstance(w, QGroupBox):
-            swap(w.title, w.setTitle)
-        elif isinstance(w, QDockWidget):
-            swap(w.windowTitle, w.setWindowTitle)
-        elif isinstance(w, QTabWidget):
-            for i in range(w.count()):
-                swap(lambda i=i: w.tabText(i), lambda s, i=i: w.setTabText(i, s))
-                swap(lambda i=i: w.tabToolTip(i), lambda s, i=i: w.setTabToolTip(i, s))
-        if isinstance(w, QMessageBox):
-            swap(w.text, w.setText)
-            swap(w.informativeText, w.setInformativeText)
+    from PySide6.QtWidgets import QWidget
+    n = sum(_translate_one(w, lang) for w in [root] + root.findChildren(QWidget))
     for a in root.findChildren(QAction):
-        swap(a.text, a.setText)
-        swap(a.toolTip, a.setToolTip)
+        n += _swap_action(a, lang)
     return n
 
 
 class _Watcher(QObject):
-    """後から開くダイアログ・右クリックのメニュー・欄も、出す直前に引き換える"""
+    """後から開くダイアログ・右クリックのメニュー・欄と、出したあとに変わった言葉も、見える直前に引き換える"""
 
     def __init__(self, lang: str):
         super().__init__()
         self.lang = lang
 
     def eventFilter(self, obj, e):
-        if e.type() == QEvent.Show:
-            from PySide6.QtWidgets import QMenu, QWidget
+        kind = e.type()
+        if kind not in (QEvent.Show, QEvent.Paint, QEvent.ToolTipChange, QEvent.WindowTitleChange):
+            return False
+        from PySide6.QtWidgets import QAbstractButton, QLabel, QMenu, QWidget
+        if not isinstance(obj, QWidget):
+            return False
+        if kind == QEvent.Show:
             if isinstance(obj, QMenu):
                 translate_menus(obj, self.lang)
-            elif isinstance(obj, QWidget) and obj.isWindow():
+            elif obj.isWindow():
                 translate_widgets(obj, self.lang)
+            else:
+                _translate_one(obj, self.lang)
+        elif kind == QEvent.ToolTipChange:
+            _swap(obj.toolTip, obj.setToolTip, self.lang)
+        elif kind == QEvent.WindowTitleChange:
+            _swap(obj.windowTitle, obj.setWindowTitle, self.lang)
+        elif isinstance(obj, (QLabel, QAbstractButton)) and not obj.property(USER_TEXT):
+            _swap(obj.text, obj.setText, self.lang)
         return False
 
 

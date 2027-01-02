@@ -125,8 +125,8 @@ class LayersAndSelectionMixin:
                 return
             from atelier.ui import confirm
             if confirm.ask(self, "phase_interim", "描いている途中の絵",
-                           f"描いている途中の絵が {len(found)} 枚、ライブラリーに入っています。ゴミ箱へ移しますか",
-                           [("yes", "ゴミ箱へ移す")], cancel="そのままにする",
+                           f"描いている途中の絵が {len(found)} 枚、ライブラリーに入っています。ごみ箱へ移しますか",
+                           [("yes", "ごみ箱へ移す")], cancel="そのままにする",
                            detail="Pro モードで崩れが残って止まったときの絵です。「ファイル」→「ごみ箱…」から戻せます") != "yes":
                 return
             items = self.library.take(found)
@@ -134,7 +134,7 @@ class LayersAndSelectionMixin:
                 key = self.trash.put(found, items, label="Pro モードの途中の絵")
             except OSError as e:
                 self.library.put_back(items)
-                self.notify("ゴミ箱へ移せませんでした", "error", str(e))
+                self.notify("ごみ箱へ移せませんでした", "error", str(e))
                 return
             gone = set(found)
             for row in reversed(range(self.history.count())):
@@ -143,7 +143,7 @@ class LayersAndSelectionMixin:
             self.images = [p for p in self.images if p not in gone]
             self.library_panel.drop(found)
             self._trash_changed()
-            self.notify(f"途中の絵 {len(found)} 枚をゴミ箱へ移しました", "ok", "押すと戻します", on_click=lambda: self.restore_trash(key))
+            self.notify(f"途中の絵 {len(found)} 枚をごみ箱へ移しました", "ok", "押すと戻します", on_click=lambda: self.restore_trash(key))
         self.run_io(self.library.phase_interim, done, "Pro モードの途中の絵を探す")
 
     def trash_layer_file(self, path: str):

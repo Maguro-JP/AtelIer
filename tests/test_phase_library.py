@@ -264,7 +264,7 @@ class PhaseLibraryTest(unittest.TestCase):
                     time.sleep(0.01)
                 self.qapp.processEvents()
                 print("聞いた文:", asked)
-                self.assertEqual(asked, ["描いている途中の絵が 3 枚、ライブラリーに入っています。ゴミ箱へ移しますか"])
+                self.assertEqual(asked, ["描いている途中の絵が 3 枚、ライブラリーに入っています。ごみ箱へ移しますか"])
                 self.assertEqual(sorted(i["path"] for i in w.library.items), sorted([str(e), str(f)]))
                 self.assertFalse(a.exists() or b.exists() or c.exists())
                 self.assertTrue(e.exists() and f.exists())
