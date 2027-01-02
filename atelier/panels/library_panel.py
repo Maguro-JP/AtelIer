@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QIn
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QStyledItemDelegate,
                                QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget, QWidgetAction)
 
+from atelier.ui.i18n import t as tr
 from atelier.files.library import (BROKEN, DISLIKE, FINISHED, FLAGS, HATE, LIKE, NONE, UNFINISHED, UNPLEASANT, VERDICT_WORD,
                                    exists, format_check)
 
@@ -147,7 +148,7 @@ class LibraryCheckDialog(QDialog):
         self.resize(640, 480)
 
     def save(self):
-        path, _ = QFileDialog.getSaveFileName(self, "報告を保存", "library-check.txt", "テキスト (*.txt)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("報告を保存"), "library-check.txt", tr("テキスト (*.txt)"))
         if not path:
             return
         try:
@@ -341,7 +342,7 @@ class LibraryPanel(QWidget):
 
         from atelier.panels.library_folders import LibraryFolders
         self.folder_images = LibraryFolders(self.w)
-        self.tabs.addTab(self.folder_images, "フォルダ")
+        self.tabs.addTab(self.folder_images, "フォルダー")
         self.tabs.currentChanged.connect(self._tab_changed)
         from PySide6.QtGui import QAction
         for view in (self.works, self.docs):   # 選んだ絵を Delete キーで消す（確かめてからごみ箱へ）
@@ -376,8 +377,8 @@ class LibraryPanel(QWidget):
         self.period.currentIndexChanged.connect(self._period_changed)
         row.addWidget(self.period)
         self.folder_button = QToolButton()
-        self.folder_button.setText("フォルダ")
-        self.folder_button.setToolTip("フォルダごとに、作品の一覧へ出す・隠すを選びます（隠すだけで消しません）")
+        self.folder_button.setText("フォルダー")
+        self.folder_button.setToolTip("フォルダーごとに、作品の一覧へ出す・隠すを選びます（隠すだけで消しません）")
         self.folder_button.setPopupMode(QToolButton.InstantPopup)
         self.folder_menu = QMenu(self.folder_button)
         self.folder_menu.aboutToShow.connect(self._fill_folder_menu)
@@ -450,11 +451,11 @@ class LibraryPanel(QWidget):
             act = m.addAction(self.folder_word(key))
             act.setCheckable(True)
             act.setChecked(key not in hidden)
-            act.setToolTip(("チェックを外すと、このフォルダの作品を一覧から隠します" if key not in hidden else
+            act.setToolTip(("チェックを外すと、このフォルダーの作品を一覧から隠します" if key not in hidden else
                             "隠しています。チェックを付けると一覧に戻します") + "（ファイルは消しません）")
             act.toggled.connect(lambda on, k=key: self.set_folder_hidden(k, not on))
         m.addSeparator()
-        every = m.addAction("全部のフォルダを出す", self.show_all_folders)
+        every = m.addAction("全部のフォルダーを出す", self.show_all_folders)
         every.setEnabled(bool(hidden))
 
     def _present_works(self) -> list[dict]:
@@ -484,7 +485,7 @@ class LibraryPanel(QWidget):
 
     def _count_shown(self, shown: int, total: int):
         self.shown_label.setText(f"{shown} / {total} 枚" if shown != total else f"{total} 枚")
-        self.shown_label.setToolTip(f"作品 {total} 枚のうち、{shown} 枚を出しています。期間とフォルダで隠した作品は消えていません"
+        self.shown_label.setToolTip(f"作品 {total} 枚のうち、{shown} 枚を出しています。期間とフォルダーで隠した作品は消えていません"
                                     if shown != total else f"作品 {total} 枚を全部出しています")
 
     # ---- 小さな絵を見える所だけ読む ----
@@ -851,8 +852,8 @@ class LibraryPanel(QWidget):
                 "別の窓で見ます。キャンバス・レイヤー・履歴には触らないので、描いている途中でも開けます")
             m.addAction("キャンバスに置く", lambda: self.place_item(it)).setToolTip(
                 "この絵をキャンバスに開きます。今の絵は元に戻すで戻せます")
-            m.addAction("このフォルダを隠す", lambda: self.set_folder_hidden(folder_key(path), True)).setToolTip(
-                "このフォルダの作品を一覧から隠します（消しません）。「フォルダ」から戻せます")
+            m.addAction("このフォルダーを隠す", lambda: self.set_folder_hidden(folder_key(path), True)).setToolTip(
+                "このフォルダーの作品を一覧から隠します（消しません）。「フォルダー」から戻せます")
             m.addSeparator()
             from atelier.ai import own_style as ownstyle
             m.addAction("★ お気に入りを外す" if ownstyle.is_favorite(path) else "★ お気に入りにする",
@@ -880,7 +881,7 @@ class LibraryPanel(QWidget):
         m.addAction("編集する（囲んで直す）", lambda: self.w.edit_image(path))
         m.addAction("言葉を付ける…", lambda: self.tag(item_id))
         m.addSeparator()
-        m.addAction("ディレクトリを開く", lambda: self.w.open_folder(path)).setToolTip("この絵の置いてあるディレクトリを開きます")
+        m.addAction("フォルダーを開く", lambda: self.w.open_folder(path)).setToolTip("この絵の置いてあるフォルダーを開きます")
         # 消すのはごみ箱へ移す 1 つにまとめる（「一覧から外す」と並ぶと、どちらを選ぶかで手間が増えた）。
         # 資料の写しも作品の絵も、すぐには消さずごみ箱へ移す（「ファイル」→「ごみ箱…」から戻せる）
         m.addAction("消す（ごみ箱へ）…", lambda: self.w.delete_images(self._chosen(view, path)))
@@ -911,7 +912,7 @@ class LibraryPanel(QWidget):
 
     def locate(self, item_id: str, path: str):
         """ファイルが無い項目の絵を、利用者に探してもらって付け替える"""
-        new, _ = QFileDialog.getOpenFileName(self, "絵の場所を探す", "", "画像 (*.png *.jpg *.jpeg *.webp)")
+        new, _ = QFileDialog.getOpenFileName(self, tr("絵の場所を探す"), "", tr("画像 (*.png *.jpg *.jpeg *.webp)"))
         if not new:
             return
         if self.w.library.relocate(item_id, new):
@@ -1089,7 +1090,7 @@ class LibraryPanel(QWidget):
 
     def add_doc(self, path: str | None = None, note: str | None = None):
         if not isinstance(path, (str, Path)):   # ボタンからは clicked の真偽（False）が来る。前はそれを道として読み、押すたびに落ちた
-            path, _ = QFileDialog.getOpenFileName(self, "資料を足す", "", "画像 (*.png *.jpg *.jpeg *.webp)")
+            path, _ = QFileDialog.getOpenFileName(self, tr("資料を足す"), "", tr("画像 (*.png *.jpg *.jpeg *.webp)"))
             if not path:
                 return
         if note is None:

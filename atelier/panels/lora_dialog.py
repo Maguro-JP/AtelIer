@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
                                QVBoxLayout)
 
+from atelier.ui.i18n import t as tr
 from atelier.ai import lora
 
 
@@ -74,7 +75,7 @@ class LoraDialog(QDialog):
 
     def pick_file(self, path: str | None = None):
         if not isinstance(path, str):
-            path, _ = QFileDialog.getOpenFileName(self, "LoRA を選ぶ", "", "LoRA (*.safetensors)")
+            path, _ = QFileDialog.getOpenFileName(self, tr("LoRA を選ぶ"), "", "LoRA (*.safetensors)")
         if not path:
             return
         try:

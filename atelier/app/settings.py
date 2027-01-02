@@ -11,6 +11,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
                                QLineEdit, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
+from atelier.ui.i18n import t as tr
 from atelier.app import debug_log as debuglog
 from atelier.ai.engine import IMAGE_MODEL
 from atelier.files.paths import default_output_dir
@@ -229,15 +230,15 @@ class SettingsDialog(QDialog):
         col = QVBoxLayout(box)
         col.setContentsMargins(0, 0, 0, 0)
         self.linked = QListWidget()
-        self.linked.setToolTip("ライブラリーの「フォルダ」のタブで見るフォルダ。画像は写さず、そのまま見ます")
+        self.linked.setToolTip("ライブラリーの「フォルダー」のタブで見るフォルダー。画像は写さず、そのまま見ます")
         self.linked.addItems(linked_folders(self.settings.store))
         self.linked.setMaximumHeight(96)
         row = QHBoxLayout()
-        add = QPushButton("フォルダを追加…")
-        add.setToolTip("画像が入っているフォルダを、ライブラリーの「フォルダ」のタブに足します")
+        add = QPushButton("フォルダーを追加…")
+        add.setToolTip("画像が入っているフォルダーを、ライブラリーの「フォルダー」のタブに足します")
         add.clicked.connect(lambda: self.add_linked())
         drop = QPushButton("一覧から外す")
-        drop.setToolTip("選んだフォルダの登録だけを外します。画像やフォルダは消しません")
+        drop.setToolTip("選んだフォルダーの登録だけを外します。画像やフォルダーは消しません")
         drop.clicked.connect(self.drop_linked)
         row.addWidget(add)
         row.addWidget(drop)
@@ -246,12 +247,12 @@ class SettingsDialog(QDialog):
         col.addLayout(row)
         from PySide6.QtWidgets import QSizePolicy
         box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)   # 余った高さで一覧とボタンの間が空かないように
-        form.addRow("ライブラリーのフォルダ", box)
+        form.addRow("ライブラリーのフォルダー", box)
 
     def add_linked(self, folder: str | None = None):
         import os
         if folder is None:
-            folder = QFileDialog.getExistingDirectory(self, "画像が入っているフォルダを選ぶ", "")
+            folder = QFileDialog.getExistingDirectory(self, tr("画像が入っているフォルダーを選ぶ"), "")
             if not folder:
                 return
         folder = os.path.abspath(folder)
@@ -336,9 +337,9 @@ class SettingsDialog(QDialog):
             row.setContentsMargins(0, 0, 0, 0)
             edit = QLineEdit(str(value))
             pick = QPushButton("選ぶ…")
-            pick.clicked.connect(lambda: (d := QFileDialog.getExistingDirectory(self, "保存先", edit.text())) and edit.setText(d))
+            pick.clicked.connect(lambda: (d := QFileDialog.getExistingDirectory(self, tr("保存先"), edit.text())) and edit.setText(d))
             show = QPushButton("開く")
-            show.setToolTip("このディレクトリをエクスプローラーで開きます。無ければ作ってから開きます")
+            show.setToolTip("このフォルダーをエクスプローラーで開きます。無ければ作ってから開きます")
             show.clicked.connect(lambda: _open(edit.text().strip()))
             row.addWidget(edit)
             row.addWidget(pick)

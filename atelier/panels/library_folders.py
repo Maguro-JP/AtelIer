@@ -70,14 +70,14 @@ class LibraryFolders(QWidget):
         line = QHBoxLayout()
         self.folders = QComboBox()
         line.addWidget(self.folders, 1)
-        self.folders.setToolTip("見るフォルダ。フォルダの足し外しは、欄の見出しの歯車（設定の「保存」）で行います")
+        self.folders.setToolTip("見るフォルダー。フォルダーの足し外しは、欄の見出しの歯車（設定の「保存」）で行います")
         refresh = QPushButton("更新")
-        refresh.setToolTip("フォルダの中の画像を読み直します")
+        refresh.setToolTip("フォルダーの中の画像を読み直します")
         refresh.clicked.connect(self.scan)
         line.addWidget(refresh)
         lay.addLayout(line)
         search = QLineEdit()
-        search.setPlaceholderText("ファイル名・フォルダ名で絞り込む")
+        search.setPlaceholderText("ファイル名・フォルダー名で絞り込む")
         lay.addWidget(search)
         self.model = QStringListModel(self)
         self.proxy = QSortFilterProxyModel(self)
@@ -102,7 +102,7 @@ class LibraryFolders(QWidget):
         self.preview_timer.setSingleShot(True)
         self.preview_timer.timeout.connect(self.load_preview)
         self.images.selectionModel().currentChanged.connect(self.preview_changed)
-        self.status = QLabel("フォルダ内の画像をコピーせず表示します。")
+        self.status = QLabel("フォルダー内の画像をコピーせず表示します。")
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
         open_btn = QPushButton("見る")
@@ -165,7 +165,7 @@ class LibraryFolders(QWidget):
         self.preview_changed()
         self.model.setStringList([])
         if not cur:
-            self.status.setText("欄の見出しの歯車（設定の「保存」）で、画像が入っているフォルダを追加できます。")
+            self.status.setText("欄の見出しの歯車（設定の「保存」）で、画像が入っているフォルダーを追加できます。")
             return
         root = Path(os.path.abspath(cur))
         self.status.setText("画像を探しています…")
@@ -174,16 +174,16 @@ class LibraryFolders(QWidget):
             if ticket.is_set():
                 return
             if isinstance(got, BaseException):
-                self.status.setText("フォルダを読み込めません。")
+                self.status.setText("フォルダーを読み込めません。")
                 return
             paths, errors = got
             self.loaded_root = root
             self.model.setStringList(paths)
             message = f"{len(paths)} 枚"
             if errors:
-                message += f"。開けないフォルダ: {len(errors)} 件"
+                message += f"。開けないフォルダー: {len(errors)} 件"
             self.status.setText(message)
-        self.w.in_background(lambda: scan_images(root, ticket), done, "ライブラリーのフォルダを読む")
+        self.w.in_background(lambda: scan_images(root, ticket), done, "ライブラリーのフォルダーを読む")
 
     def preview_changed(self, *_):
         self.preview_token = object()

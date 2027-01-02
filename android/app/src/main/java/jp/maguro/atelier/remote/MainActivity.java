@@ -159,7 +159,7 @@ public class MainActivity extends Activity {
         wantFind = true;
         lostOpen = false;
         finder.start();
-        setFindStatus("同じ Wi-Fi の PC の AtelIer を探しています…（PC で「ファイル」→「スマホから頼む」を入れておきます）");
+        setFindStatus(Say.in("同じ Wi-Fi の PC の AtelIer を探しています…（PC で「ファイル」→「スマホから頼む」を入れておきます）", "Looking for AtelIer on a PC on the same Wi-Fi… (turn on \"Request from Phone\" in the File menu on the PC)"));
     }
 
     private void stopFinding() {
@@ -245,7 +245,7 @@ public class MainActivity extends Activity {
             return;
         }
         Button b = new Button(this);
-        b.setText("PC（" + name + "）につなぐ");
+        b.setText(Say.in("PC（" + name + "）につなぐ", "Connect to PC (" + name + ")"));
         b.setOnClickListener(v -> pair(name, pcHost, port));
         foundBox.addView(b);
     }
@@ -256,13 +256,15 @@ public class MainActivity extends Activity {
             return;
         }
         pairing = true;
-        setFindStatus("PC（" + name + "）が見つかりました。PC の AtelIer に出た窓で「つなぐ」を押してください。");
+        setFindStatus(Say.in("PC（" + name + "）が見つかりました。PC の AtelIer に出た窓で「つなぐ」を押してください。",
+                "Found PC (" + name + "). Press \"Connect\" in the window AtelIer shows on the PC."));
         new Thread(() -> {
             String id = PcLink.requestPair(pcHost, port);
             if (id == null) {
                 runOnUiThread(() -> {
                     pairing = false;
-                    setFindStatus("PC（" + name + "）に頼めませんでした。PC の AtelIer の QR を読むか、URL を打ってください。");
+                    setFindStatus(Say.in("PC（" + name + "）に頼めませんでした。PC の AtelIer の QR を読むか、URL を打ってください。",
+                            "Could not ask PC (" + name + "). Scan the QR code in AtelIer on the PC, or type the URL."));
                 });
                 return;
             }
@@ -280,7 +282,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (k.isEmpty()) {
                         pairing = false;
-                        setFindStatus("PC で断られました。もう一度つなぐときは、下のボタンを押してください。");
+                        setFindStatus(Say.in("PC で断られました。もう一度つなぐときは、下のボタンを押してください。", "The PC declined. Press the button below to try again."));
                     } else {
                         connect(PcLink.pageUrl(pcHost, port, k), name);
                     }
@@ -289,7 +291,7 @@ public class MainActivity extends Activity {
             }
             runOnUiThread(() -> {
                 pairing = false;
-                setFindStatus("PC で「つなぐ」が押されませんでした。もう一度つなぐときは、下のボタンを押してください。");
+                setFindStatus(Say.in("PC で「つなぐ」が押されませんでした。もう一度つなぐときは、下のボタンを押してください。", "\"Connect\" was not pressed on the PC. Press the button below to try again."));
             });
         }, "atelier-remote-pair").start();
     }
@@ -316,8 +318,10 @@ public class MainActivity extends Activity {
         box.addView(title);
 
         TextView how = new TextView(this);
-        how.setText("PC の AtelIer で「ファイル」→「スマホから頼む」を入れると URL が出ます。"
-                + "スマホと PC を同じ Wi-Fi につなぎ、その URL をここに打ちます（Company の「スマホをつなぐ」の URL も開けます）。");
+        how.setText(Say.in("PC の AtelIer で「ファイル」→「スマホから頼む」を入れると URL が出ます。"
+                + "スマホと PC を同じ Wi-Fi につなぎ、その URL をここに打ちます（Company の「スマホをつなぐ」の URL も開けます）。",
+                "Turn on \"Request from Phone\" in the File menu of AtelIer on the PC to see a URL. "
+                + "Connect the phone and the PC to the same Wi-Fi and type that URL here (URLs from \"Connect Phone\" in Company also work)."));
         how.setTextSize(15);
         how.setPadding(0, dp(12), 0, dp(12));
         box.addView(how);
@@ -330,9 +334,9 @@ public class MainActivity extends Activity {
         foundBox.setOrientation(LinearLayout.VERTICAL);
         box.addView(foundBox);
         Button find = new Button(this);
-        find.setText("PC を探す");
+        find.setText(Say.in("PC を探す", "Find PC"));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            find.setTooltipText("同じ Wi-Fi の中で、「スマホから頼む」を入れている PC の AtelIer を探します");
+            find.setTooltipText(Say.in("同じ Wi-Fi の中で、「スマホから頼む」を入れている PC の AtelIer を探します", "Looks for AtelIer with \"Request from Phone\" turned on, on the same Wi-Fi"));
         }
         find.setOnClickListener(v -> {
             finder.stop();
@@ -341,7 +345,7 @@ public class MainActivity extends Activity {
         });
         box.addView(find);
         if (wantFind) {
-            setFindStatus("同じ Wi-Fi の PC の AtelIer を探しています…");
+            setFindStatus(Say.in("同じ Wi-Fi の PC の AtelIer を探しています…", "Looking for AtelIer on a PC on the same Wi-Fi…"));
         }
 
         EditText field = new EditText(this);
@@ -356,12 +360,12 @@ public class MainActivity extends Activity {
         box.addView(error);
 
         Button open = new Button(this);
-        open.setText("開く");
+        open.setText(Say.in("開く", "Open"));
         open.setOnClickListener(v -> {
             String url = field.getText().toString().trim();
             Uri u = Uri.parse(url);
             if (u.getHost() == null || !("http".equals(u.getScheme()) || "https".equals(u.getScheme()))) {
-                error.setText("http:// で始まる URL を打ってください");
+                error.setText(Say.in("http:// で始まる URL を打ってください", "Type a URL that starts with http://"));
                 return;
             }
             connect(url, "");
@@ -386,7 +390,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
 
         Button change = new Button(this);
-        change.setText("URL を変える");
+        change.setText(Say.in("URL を変える", "Change URL"));
         change.setTextSize(13);
         change.setGravity(Gravity.CENTER);
         change.setOnClickListener(v -> showSetup(prefs().getString(KEY_URL, "")));
@@ -446,12 +450,12 @@ public class MainActivity extends Activity {
     private void saveDownload(String dlUrl, String disposition, String mimetype) {
         Uri u = Uri.parse(dlUrl);
         if (!pcHosts.contains(u.getHost())) {
-            Toast.makeText(this, "PC の AtelIer の絵ではないので保存しませんでした", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Say.in("PC の AtelIer の絵ではないので保存しませんでした", "Not saved: this picture is not from AtelIer on the PC"), Toast.LENGTH_LONG).show();
             return;
         }
         String mime = mimetype == null || !mimetype.startsWith("image/") ? "image/png" : mimetype;
         String name = URLUtil.guessFileName(dlUrl, disposition, mime);
-        Toast.makeText(this, "受け取っています: " + name, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, Say.in("受け取っています: ", "Receiving: ") + name, Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             String done;
             try {
@@ -461,7 +465,7 @@ public class MainActivity extends Activity {
             }
             final String where = done;
             runOnUiThread(() -> Toast.makeText(this,
-                    where != null ? "保存しました: " + where : "保存できませんでした。PC と同じ Wi-Fi か確かめてください",
+                    where != null ? Say.in("保存しました: ", "Saved: ") + where : Say.in("保存できませんでした。PC と同じ Wi-Fi か確かめてください", "Could not save. Check that the PC is on the same Wi-Fi"),
                     Toast.LENGTH_LONG).show());
         }, "atelier-download").start();
     }
@@ -498,7 +502,7 @@ public class MainActivity extends Activity {
                     v.clear();
                     v.put(MediaStore.Images.Media.IS_PENDING, 0);
                     resolver.update(item, v, null, null);
-                    return "ピクチャ/AtelIer-Remote/" + name;
+                    return Say.in("ピクチャ", "Pictures") + "/AtelIer-Remote/" + name;
                 }
                 File dir = new File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "AtelIer-Remote");
                 if (!dir.isDirectory() && !dir.mkdirs()) {
@@ -539,12 +543,12 @@ public class MainActivity extends Activity {
      */
     private Switch keepOnSwitch() {
         Switch sw = new Switch(this);
-        sw.setText("常時表示");
+        sw.setText(Say.in("常時表示", "Keep Screen On"));
         sw.setTextSize(13);
         sw.setPadding(dp(12), 0, dp(12), 0);
         sw.setChecked(prefs().getBoolean(KEY_KEEP_ON, false));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            sw.setTooltipText("入れている間は、スマホの画面をスリープさせません（次に開いたときも同じ）");
+            sw.setTooltipText(Say.in("入れている間は、スマホの画面をスリープさせません（次に開いたときも同じ）", "Keeps the phone screen from sleeping while on (also the next time you open the app)"));
         }
         sw.setOnCheckedChangeListener((v, on) -> {
             prefs().edit().putBoolean(KEY_KEEP_ON, on).apply();

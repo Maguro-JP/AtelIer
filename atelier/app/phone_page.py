@@ -36,7 +36,7 @@ h1 b { color:var(--accent); font-weight:700; }
          background:var(--card); color:var(--sub); }
 #refresh { color:var(--accent); border-color:var(--accent); font-weight:700; }
 #updated { font-size:12px; color:var(--sub); margin-top:4px; }
-/* 下に引いて更新（ホーム画面から開いたときだけ。ブラウザで開いたときはブラウザ自身の引いて読み直すに任せる） */
+/* 下に引いて更新（ホーム画面から開いたときだけ。ブラウザーで開いたときはブラウザー自身の引いて読み直すに任せる） */
 #pull { position:fixed; left:0; right:0; top:0; z-index:5; text-align:center; font-size:13px; color:var(--sub);
         padding:calc(env(safe-area-inset-top) + 6px) 0 6px; background:var(--bg); transform:translateY(-100%); transition:transform .15s; }
 #pull.show { transform:translateY(0); }
@@ -440,7 +440,7 @@ const standalone = matchMedia("(display-mode: standalone)").matches || navigator
 const pull = document.getElementById("pull");
 const PULL_PX = 70;
 let pullFrom = null, pullDy = 0;
-if (standalone) {   // ブラウザで開いたときはブラウザの引いて読み直すと重ならないよう、ホーム画面から開いたときだけ
+if (standalone) {   // ブラウザーで開いたときはブラウザーの引いて読み直すと重ならないよう、ホーム画面から開いたときだけ
   document.addEventListener("touchstart", (e) => {
     pullFrom = (window.scrollY <= 0 && viewer.hidden && e.touches.length === 1 && e.target.tagName !== "TEXTAREA") ? e.touches[0].clientY : null;
     pullDy = 0;

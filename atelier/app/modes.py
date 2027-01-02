@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from atelier.ui.i18n import ja_name
 from atelier.ui.tour import Step
 
 # どのモードでも出すメニュー
@@ -79,8 +80,9 @@ def apply(w, key: str):
     show = set(visible_menus(key))
     managed = all_menus()
     for a in w.menuBar().actions():
-        if a.menu() is not None and a.text().replace("&", "") in managed:
-            a.setVisible(a.text().replace("&", "") in show)
+        name = ja_name(a)   # 英語の画面でも、メニューの名前は日本語で照らす
+        if a.menu() is not None and name in managed:
+            a.setVisible(name in show)
     hidden = set(m["hide_panels"])
     before = getattr(w, "_mode_hidden", set())
     for k, (dock, _area) in getattr(w, "panels", {}).items():

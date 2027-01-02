@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6.QtGui import QAction
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import QFileDialog
+from atelier.ui.i18n import t as tr
 from atelier.ai.engine import Painter
 from atelier.ai.engine import Studio
 from atelier.app.window.image_convert import gray_to_pil
@@ -18,7 +19,7 @@ class ImageEditingMixin:
         self.layer_panel.refresh()
 
     def import_layer(self):
-        path, _ = QFileDialog.getOpenFileName(self, "画像をレイヤーとして読み込む", "", "画像 (*.png *.jpg *.jpeg *.webp)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("画像をレイヤーとして読み込む"), "", tr("画像 (*.png *.jpg *.jpeg *.webp)"))
         if path:
             self.layer_from_file(path, Path(path).stem)
 
@@ -75,13 +76,13 @@ class ImageEditingMixin:
         if self.tour_first("open", self.open_image):
             return
         from atelier.files import project_file as project
-        path, _ = QFileDialog.getOpenFileName(self, "開く", "", "作業ファイルと画像 (" + " ".join(f"*{x}" for x in project.READABLE) + " *.png *.jpg *.jpeg *.webp)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("開く"), "", tr("作業ファイルと画像 (") + " ".join(f"*{x}" for x in project.READABLE) + " *.png *.jpg *.jpeg *.webp)")
         if path:
             self.open_path(path)
 
     # ---- 既存の絵をあとから直す ----
     def open_to_edit(self):
-        path, _ = QFileDialog.getOpenFileName(self, "直す絵を開く", "", "画像 (*.png *.jpg *.jpeg *.webp)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("直す絵を開く"), "", tr("画像 (*.png *.jpg *.jpeg *.webp)"))
         if path:
             self.edit_image(path)
 
@@ -481,7 +482,7 @@ class ImageEditingMixin:
         state = {"csv": None}
 
         def load():
-            path, _ = QFileDialog.getOpenFileName(d, "頼みの一覧を読む", str(Path.home()), "頼みの一覧 (*.txt *.csv)")
+            path, _ = QFileDialog.getOpenFileName(d, tr("頼みの一覧を読む"), str(Path.home()), tr("頼みの一覧 (*.txt *.csv)"))
             if not path:
                 return
             # Excel が書く CSV は Shift_JIS（cp932）なので、UTF-8 で読めなければそちらで読む。どちらでも読めなければ知らせる

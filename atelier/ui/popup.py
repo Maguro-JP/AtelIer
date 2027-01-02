@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QToolButton, QVBoxLayout
 
@@ -313,5 +315,5 @@ class ProgressPopup(QFrame):
         if act.started is not None and hasattr(act, "eta"):
             self.eta.setText(act.eta())
         # 経過時間と最後に進んだ時刻は小さく下に出す（残りの見込みは上に先に出している）
-        took = act.time.text().split("　")[0] if act.time.text() else ""
+        took = re.split("　| · ", act.time.text())[0]   # 英語の画面では、全角の空白ではなく「·」で並べる
         self.alive.setText("\n".join(t for t in (act.detail.text() if getattr(act, "behind", None) else "", took, act.alive.text()) if t))

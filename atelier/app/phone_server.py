@@ -22,7 +22,9 @@ import time
 
 from atelier.app.phone_link import phone_label as phone_label_of
 from atelier.app.phone_link import private_client
+from atelier.app import phone_words
 from atelier.app.phone_page import PAGE
+from atelier.ui import i18n
 
 ICON_DIR = Path(__file__).resolve().parents[1] / "assets" / "phone"
 ICONS = {"/icon-180.png", "/icon-192.png", "/icon-512.png"}   # ホーム画面のアイコン。合言葉が無くても渡す（iPhone はアイコンを合言葉なしで取りに来る）
@@ -112,8 +114,9 @@ class PhoneServer:
     """start で裏の糸に立て、stop で止めて糸の終わりを待つ。合言葉の合わない頼みは 403 で断る"""
 
     def __init__(self, on_ask, token: str, port: int = DEFAULT_PORT, host: str = "0.0.0.0", on_stop=None, name: str = "",
-                 on_pair=None, on_command=None):
+                 on_pair=None, on_command=None, lang: str = ""):
         self.on_ask = on_ask
+        self.lang = lang or i18n.current()   # 画面の言語。受け口を作る画面の糸で 1 回だけ決め、裏の糸では Qt の設定を読まない
         # スマホアプリの「つなぐ」（合言葉を知らないスマホ）を、画面の糸へ渡す橋。PC で利用者が「つなぐ」を押したときだけ
         # approve_pair(id, True) が呼ばれ、スマホに合言葉を渡す。無ければ /pair は閉じる
         self.on_pair = on_pair
@@ -303,6 +306,8 @@ class PhoneServer:
                 return False
 
             def _send(self, code: int, ctype: str, body: bytes, headers: dict | None = None):
+                if ctype.startswith("text/plain"):   # 1 行の返事は、PC の画面の言語で返す
+                    body = phone_words.say(body.decode(), server.lang).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
@@ -334,7 +339,7 @@ class PhoneServer:
                     return
                 if path == "/" and not self._token_ok():
                     # ページだけは、なぜ使えないかを説明する画面を返す（頼みや状態の口は今までどおり 403 の 1 行）
-                    self._send(403, "text/html; charset=utf-8", NO_TOKEN_PAGE.encode())
+                    self._send(403, "text/html; charset=utf-8", phone_words.page(NO_TOKEN_PAGE, server.lang).encode())
                     return
                 if not self._allowed():
                     return
@@ -343,7 +348,7 @@ class PhoneServer:
                     with server._lock:
                         server.seen.append(self.headers.get("User-Agent", ""))
                     host = f"{server.name}.local:{server.port}" if server.name else ""
-                    self._send(200, "text/html; charset=utf-8", PAGE.replace("{{K}}", k).replace("{{HOST}}", host).encode())
+                    self._send(200, "text/html; charset=utf-8", phone_words.page(PAGE, server.lang).replace("{{K}}", k).replace("{{HOST}}", host).encode())
                 elif path == "/now":
                     p = server._now_path()
                     if p is None:
@@ -354,7 +359,7 @@ class PhoneServer:
                     # 始めの URL に合言葉を入れ、ホーム画面から開いたときも合言葉付きで開く
                     self._send(200, "application/manifest+json; charset=utf-8", json.dumps(manifest(k), ensure_ascii=False).encode())
                 elif path == "/status":
-                    self._send(200, "application/json; charset=utf-8", json.dumps(server._snapshot(), ensure_ascii=False).encode())
+                    self._send(200, "application/json; charset=utf-8", json.dumps(phone_words.state(server._snapshot(), server.lang), ensure_ascii=False).encode())
                 elif path.startswith("/image/") and path[7:].isdigit():
                     pid = parse_qs(parsed.query).get("id", [""])[0]
                     p = server._image_path(int(path[7:]), pid)
@@ -443,7 +448,7 @@ class PhoneServer:
                     return
                 got = dict(got or {})
                 self._send(200 if got.get("ok") else 409, "application/json; charset=utf-8",
-                           json.dumps(got, ensure_ascii=False).encode())
+                           json.dumps(phone_words.state(got, server.lang), ensure_ascii=False).encode())
 
             def _stop(self):
                 """スマホの「止める」。描いている物を止め、並べた頼みも取り消す（止めたのに次が始まると、止めたことにならない）"""

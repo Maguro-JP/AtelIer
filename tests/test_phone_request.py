@@ -108,6 +108,28 @@ class PhoneServerTest(unittest.TestCase):
             self.assertEqual(get(self.base + "image/1?k=secret-token")[0], 404)   # 絵でないファイルは渡さない
             self.assertEqual(get(self.base + "image/9?k=secret-token")[0], 404)
 
+    def test_english_page_and_replies(self):
+        """PC の画面が英語なら、スマホのページ・返事・進み具合も英語にする（前はスマホの画面だけ日本語のままだった）。
+        利用者の頼みの言葉と、送り返す描き方の名前（value）は換えない"""
+        import re
+
+        from atelier.app import phone_words
+        from atelier.ui import i18n
+        server = PhoneServer(self.asked.append, "secret-token", port=0, lang="English")
+        url = local(server.start())
+        self.addCleanup(server.stop)
+        for address in (url, url.split("?")[0]):   # 合言葉のあるページと、無いときの説明のページ
+            html = get(address)[1].decode("utf-8")
+            html = re.sub(r"/\*.*?\*/|<!--.*?-->", "", html, flags=re.S)
+            shown = "\n".join(re.sub(r"(^|\s)//\s.*", "", line) for line in html.split("\n"))
+            self.assertEqual([x for x in shown.split("\n") if i18n._JAPANESE.search(x)], [])
+        self.assertEqual(post(url.replace("/?", "/ask?"), "")[1].decode("utf-8"), "The request is empty or too long")
+        got = phone_words.state({"title": "工程 3/11 線画　累計 5 工程", "current": "影", "queue": ["手"],
+                                 "ways": [{"value": "Pro モード", "label": "Pro モード", "tip": ""}]}, "English")
+        self.assertEqual(got["title"], "Stage 3/11 Line Art · 5 stages so far")
+        self.assertEqual((got["current"], got["queue"]), ("影", ["手"]))
+        self.assertEqual((got["ways"][0]["value"], got["ways"][0]["label"]), ("Pro モード", "Pro Mode"))
+
     def test_home_screen_icon_and_manifest(self):
         code, body = get(self.base + "?k=secret-token")
         page = body.decode()

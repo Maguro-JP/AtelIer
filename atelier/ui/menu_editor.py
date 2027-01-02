@@ -13,7 +13,7 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QListWidget, QListWidgetItem, QMenu,
                                QPushButton, QToolBar, QVBoxLayout)
 
-from atelier.ui.i18n import ja
+from atelier.ui.i18n import ja_name
 
 MENU_KEY = "menus/prefs"
 BAR_PREFIX = "bars/"
@@ -24,16 +24,21 @@ CTX = "右クリック: "   # 右クリックのメニューの名前の頭。�
 
 
 def _text(a: QAction) -> str:
-    return ja(a.text().replace("&", "").strip())   # 英語の画面でも、並びは日本語の名前で残す
+    return ja_name(a)   # 英語の画面でも、並びは日本語の名前で残す
 
 
 def _key(a: QAction, i: int) -> str:
     return f"――{i}" if a.isSeparator() else _text(a)
 
 
+def new_names(saved: str) -> str:
+    """0.2.39 までの操作の名前で残した並びを、今の名前に直す（直さないと、隠した項目が戻り、帯に足した操作が消える）"""
+    return saved.replace("ディレクトリ", "フォルダー")
+
+
 def _load(store, key: str, empty):
     try:
-        v = json.loads(store.value(key) or "null")
+        v = json.loads(new_names(str(store.value(key) or "null")))
         return v if isinstance(v, type(empty)) else empty
     except (TypeError, ValueError):
         return empty
@@ -152,7 +157,7 @@ class Menus:
             shown, hidden = self._arrange(raw, pref)
             idx = {id(a): i for i, a in enumerate(raw)}
             return [(_key(a, idx[id(a)]), "―― 区切り ――" if a.isSeparator() else _text(a), a in shown)
-                    for a in shown + hidden if not (a.text().endswith("消す…"))]
+                    for a in shown + hidden if not _text(a).endswith("消す…")]
         if name == TOP:
             acts, pref = list(self.default_top), self.prefs.get("top") or {}
         else:

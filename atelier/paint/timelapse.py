@@ -21,6 +21,7 @@ from PIL import Image
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout)
+from atelier.ui.i18n import t as tr
 
 MAX_SIDE, MAX_FRAMES = 640, 1200
 
@@ -230,7 +231,7 @@ class PlayerDialog(QDialog):
 
 def open_player(parent, start: Path | None = None):
     """GIF・動画を選んで、アプリの中で見る"""
-    src, _ = QFileDialog.getOpenFileName(parent, "GIF・動画を開く", str(start or Path.home()), "GIF・動画 (*.gif *.mp4)")
+    src, _ = QFileDialog.getOpenFileName(parent, tr("GIF・動画を開く"), str(start or Path.home()), tr("GIF・動画 (*.gif *.mp4)"))
     if src:
         PlayerDialog(src, parent).show()
 
@@ -319,7 +320,7 @@ class TimelapseDialog(QDialog):
         if not self.rec.frames:
             return
         start = str((self.out_dir or Path.home()) / "timelapse.gif")
-        dst, _ = QFileDialog.getSaveFileName(self, "タイムラプスを書き出す", start, "GIF (*.gif)")
+        dst, _ = QFileDialog.getSaveFileName(self, tr("タイムラプスを書き出す"), start, "GIF (*.gif)")
         if dst:
             n = self.rec.export(dst)
             self.count.setText(f"{n} 枚を書き出しました")
@@ -328,7 +329,7 @@ class TimelapseDialog(QDialog):
         if not self.rec.frames:
             return
         start = str((self.out_dir or Path.home()) / "timelapse.mp4")
-        dst, _ = QFileDialog.getSaveFileName(self, "タイムラプスを動画に書き出す", start, "MP4 (*.mp4)")
+        dst, _ = QFileDialog.getSaveFileName(self, tr("タイムラプスを動画に書き出す"), start, "MP4 (*.mp4)")
         if dst:
             n, out = self.rec.export_video(dst)
             self.count.setText(f"{n} 枚を {out.name} に書き出しました")

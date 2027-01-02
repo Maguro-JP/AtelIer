@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QLabel
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QToolBar
+from atelier.ui.i18n import t as tr
 from atelier.app.window.constants import PANEL
 from atelier.app.window.constants import PANEL_ORDER
 from atelier.app.window.widgets import PanelTitle
@@ -159,7 +160,7 @@ class LayoutMixin:
             menu.addSeparator()
 
             def export():
-                path, _ = QFileDialog.getSaveFileName(self, "配置を書き出す", "layout.cdlayout.json", "配置 (*.json)")
+                path, _ = QFileDialog.getSaveFileName(self, tr("配置を書き出す"), "layout.cdlayout.json", tr("配置 (*.json)"))
                 if path:
                     try:
                         L.export(self, path)
@@ -171,7 +172,7 @@ class LayoutMixin:
                     self.notify("配置を書き出しました", "ok", Path(path).name)
 
             def import_():
-                path, _ = QFileDialog.getOpenFileName(self, "配置を読み込む", "", "配置 (*.json)")
+                path, _ = QFileDialog.getOpenFileName(self, tr("配置を読み込む"), "", tr("配置 (*.json)"))
                 if path:
                     name = L.import_(self, path)
                     self.notify(f"「{name}」の配置にしました" if name else "読み込めませんでした", "ok" if name else "error")
@@ -542,7 +543,7 @@ class LayoutMixin:
                     r.tabBar().moveTab(j, i)
         r.tabBar().tabMoved.connect(lambda *_: self.layout_store.setValue(
             "ribbon/order", "\t".join(i18n.ja(r.tabText(k)) for k in range(r.count()))))   # 英語の画面でも日本語の名前で残す
-        r.setCurrentIndex(next((k for k in range(r.count()) if r.tabText(k) == "描く"), 0))   # 初めは「描く」を開いておく
+        r.setCurrentIndex(next((k for k in range(r.count()) if i18n.ja(r.tabText(k)) == "描く"), 0))   # 初めは「描く」を開いておく
         # タブを右クリックすると、並びを変える窓を出す（ドラッグのほかに、上へ・下へでも並べ替えられる）
         r.tabBar().setContextMenuPolicy(Qt.CustomContextMenu)
         r.tabBar().customContextMenuRequested.connect(

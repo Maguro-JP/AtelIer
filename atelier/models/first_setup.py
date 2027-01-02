@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QRadioButton,
                                QStackedWidget, QVBoxLayout, QWidget)
 
+from atelier.ui.i18n import t as tr
 from atelier.ai.engine import SKETCH, Painter
 from atelier.models.catalog import (IMAGES, PASS, WORDS, ImageModel, WordsModel, offered_images, offered_words, verified_images)
 from atelier.files.paths import HUB, OWN_LLM, ensure_shared, find_gguf, llm_target
@@ -476,7 +477,7 @@ class SetupDialog(QDialog):
 
         # 回線を使わずに、手元の模型を使う道。置き方は手順書の 3 章
         hand = QHBoxLayout()
-        note = QLabel("手元に模型（.safetensors か diffusers のディレクトリ）があるときは、取らずにそれを使えます。")
+        note = QLabel("手元に模型（.safetensors か diffusers のフォルダー）があるときは、取らずにそれを使えます。")
         note.setObjectName("cardMeta")
         note.setWordWrap(True)
         use_local = QPushButton("手元の模型を使う…")
@@ -509,19 +510,19 @@ class SetupDialog(QDialog):
         from PySide6.QtWidgets import QFileDialog, QMessageBox
         from atelier.models.catalog import is_local, local_model
         if not isinstance(path, (str, Path)):   # ボタンからは clicked の真偽（False）が来る。前はそれを道として読み、押すたびに落ちた
-            path, _ = QFileDialog.getOpenFileName(self, "絵の模型を選ぶ", "", "絵の模型 (*.safetensors);;model_index.json (model_index.json)")
+            path, _ = QFileDialog.getOpenFileName(self, tr("絵の模型を選ぶ"), "", tr("絵の模型 (*.safetensors);;model_index.json (model_index.json)"))
             if not path:
                 return
             if Path(path).name == "model_index.json":
                 path = str(Path(path).parent)   # diffusers のフォルダーは、中の model_index.json を選んでもらう
         path = str(Path(path).resolve())
         if not is_local(path):
-            QMessageBox.information(self, "使えない形です", ".safetensors のファイルか、model_index.json のあるディレクトリを選んでください。")
+            QMessageBox.information(self, "使えない形です", ".safetensors のファイルか、model_index.json のあるフォルダーを選んでください。")
             return
         m = local_model(path)
         if m.family == "unknown":
             QMessageBox.information(self, "見分けられない形です", "SDXL・SD1.5・FLUX.1 の .safetensors か、"
-                                    "model_index.json のある diffusers のディレクトリを選んでください。")
+                                    "model_index.json のある diffusers のフォルダーを選んでください。")
             return
         self.local = m
         self.start(update=False)   # 絵の模型は取らず、描く部品と言葉の模型だけを用意する

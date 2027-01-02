@@ -4,6 +4,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton
 
+from atelier.ui import i18n
+
 
 class PromptsMixin:
     """描く言葉と禁止の言葉の履歴・お気に入り・候補（Window が継承する）"""
@@ -12,6 +14,7 @@ class PromptsMixin:
     # 描くワードの欄の例は、描画の模型へ渡す絵の言葉だけにする。操作の頼みはチャットで受ける物で、
     # 例に操作の言葉を並べると、押して「描く」を押しても絵は描かれずに操作が行われた（tests/test_draw_word_examples.py）
     EXAMPLES = ("赤いマフラーの女の子", "鎧の騎士 全身", "猫耳の少女 笑顔", "夕暮れの街")
+    EXAMPLES_EN = ("girl with a red scarf", "knight in armor, full body", "cat-eared girl, smiling", "city at dusk")
 
     def _list(self, key: str) -> list[str]:
         saved = self.settings.store.value(key, []) or []
@@ -32,12 +35,13 @@ class PromptsMixin:
         favs = self.favorite_prompts()
         recent = [t for t in self.recent_prompts() if t not in favs]
         self.chip_texts = favs + recent   # ↑↓ で呼び出す順
-        rows = [(t, True) for t in favs] + [(t, False) for t in recent] or [(t, None) for t in self.EXAMPLES]
+        rows = [(t, True) for t in favs] + [(t, False) for t in recent] or [(t, None) for t in (self.EXAMPLES_EN if i18n.current() == "English" else self.EXAMPLES)]
         for text, fav in rows:
             chip = QPushButton(("★ " if fav else "") + (text if len(text) <= 24 else text[:23] + "…"))
             chip.setObjectName("suggest")
             chip.setCursor(Qt.PointingHandCursor)
             chip.setProperty("prompt", text)
+            chip.setProperty(i18n.USER_TEXT, True)   # 利用者の書いた言葉なので、英語の画面でもそのまま見せる
             chip.setToolTip(text + ("\n押すと書く欄に入り、ダブルクリックでもう一度描きます。右クリックで登録・外す・消す" if fav is not None else ""))
             chip.clicked.connect(lambda _=False, t=text: (self.entry.setText(t), self.entry.setFocus()))
             if fav is not None:
