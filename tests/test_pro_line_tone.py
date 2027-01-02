@@ -80,6 +80,23 @@ class Shade(unittest.TestCase):
         self.assertEqual(int(dense[:30].max()), 0)
         self.assertEqual(int(kind[:30].max()), 0)
 
+    def test_hair_is_one_tone_skin_is_paper_and_a_white_shirt_stays_in_a_dark_coat(self):
+        """光で半分が明るい黒い髪は 1 つの濃さ、暗い部屋の肌は紙の白。黒い上着の中の白いシャツは、上着の濃さに塗りつぶさない"""
+        from atelier.paint import tone_shade
+        base, parts = np.full((300, 240, 3), 235.0), np.zeros((300, 240), np.uint8)
+        parts[20:100, 40:200], parts[100:160, 80:160], parts[160:290, 30:210] = 2, 11, 4
+        base[20:100, 40:200], base[20:100, 40:90] = 25, 190          # 髪と、左から当たる光
+        base[100:160, 80:160] = 140                                  # 影の中の顔
+        base[160:290, 30:210], base[170:280, 95:145] = 20, 225       # 上着と、中のシャツ
+        ink = np.zeros((300, 240), bool)
+        for y0, y1, x0, x1 in ((20, 100, 40, 200), (100, 160, 80, 160), (160, 290, 30, 210)):
+            ink[y0 - 2:y0 + 2, x0:x1] = ink[y1 - 2:y1 + 2, x0:x1] = ink[y0:y1, x0 - 2:x0 + 2] = ink[y0:y1, x1 - 2:x1 + 2] = True
+        dense, _kind = tone_shade.shade(Image.fromarray(np.uint8(base)), ink, parts)
+        self.assertEqual(np.unique(dense[26:94, 46:194]).tolist(), [255])
+        self.assertEqual(int(dense[106:154, 86:154].max()), 0)
+        self.assertEqual(int(dense[180:270, 105:135].max()), 0)
+        self.assertEqual(int(dense[180:270, 40:85].min()), 255)
+
     def test_dots_share_one_grid_over_the_whole_picture(self):
         """面の境でも点の並びはずれない。濃さが変わっても点の真ん中は同じ所にあり、濃さの割合だけ紙を覆う"""
         from atelier.paint import tone_layer
@@ -188,7 +205,7 @@ class Order(unittest.TestCase):
         from tests import test_front_back_together as together
         with TemporaryDirectory() as d:
             got = together.run(d)
-        layers = [tag["layer"] for tag, _img in got["front"].tags]
+        layers = [tag["layer"] for tag, _img in got["front"].tags if tag.get("held") is None]   # 直しの間に先に貼る回は数えない
         self.assertEqual(layers.count(UNDER_LINES), 1)
         at = layers.index(UNDER_LINES)
         self.assertLess(max(i for i, x in enumerate(layers) if x == "清書"), at)

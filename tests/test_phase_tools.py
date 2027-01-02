@@ -207,7 +207,10 @@ class ToolTagTest(unittest.TestCase):
         for im in shown:
             info = im.info[phases.PHASE_TAG]
             # 構図ラフ・アタリ・描き込みラフの絵には、その絵を描いたストロークの並び（strokes）も付く（F97）。ほかの工程には付かない
-            want_keys = {"phase", "no", "need", "total", "layer", "tool"}
+            # later は、このあと筆が描く線の工程と色の工程の数（裏を待つ間の筆の速さを決める）。色の工程に入ったら線は残っていない
+            want_keys = {"phase", "no", "need", "total", "layer", "tool", "later"}
+            if info["layer"] in pro_layers.COLOR_KINDS:
+                self.assertEqual(info["later"][0], 0, info["phase"])
             if info["layer"] in ("構図ラフ", "アタリ", "描き込みラフ"):
                 want_keys.add("strokes")
             self.assertEqual(set(info), want_keys | ({"keep_ink"} if info["layer"] == "塗り" else set()))

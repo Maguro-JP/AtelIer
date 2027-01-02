@@ -32,7 +32,7 @@ class ToolQueue:
 
         def guarded_step(dt):
             with pro_guard.drawing(canvas):
-                got = player_step(dt)
+                got = player_step(dt * self._unhurried(dt))
             # 筆が進んだコマを知らせる（ナビゲーターは間引いて作り直す）。canvas.changed だけだと、ナビゲーターの待ち（400ms）が
             # 筆の 1 コマごとに延び、道具で描いている間ずっと描く前の縮小図のままだった
             frame = getattr(canvas, "replay_frame_changed", None)
@@ -45,6 +45,9 @@ class ToolQueue:
         self.items: deque = deque()
         self.current = None        # いま描いている工程の名前
         self.paused = False
+        self.back_left = None      # 裏の計算が終わるまでの秒と、その間は色の工程へ進めないかを答える口（分からないときは None）
+        self.later = (0, 0)        # 順番待ちの後ろに、まだ届いていない線の工程と色の工程がいくつ続くか
+        self.slow = 1.0            # 裏の計算を待つ間に落としている速さ（1 は落としていない）
         self.on_change = None      # 工程を描き始めた・描き終えたときに呼ぶ口（窓が進みを出す）
         self.on_idle = None        # 全部描き終えた・止めたときに呼ぶ口
         self.on_fail = None        # 工程を用意できなかったときに理由を受け取る口
@@ -84,6 +87,30 @@ class ToolQueue:
     def rate(self, v: float):
         """全体の速さの倍率。全部の操作を同じ倍率で速める・遅くするだけで、操作は捨てない"""
         self.player.rate = float(v)
+
+    # 裏の計算を待つ間は、残りの線と塗りをその間に配って、ゆっくり描き続ける。急いで描き終えて止まると、利用者は止まった
+    # 画面を何分も見ることになる（本物の模型の回で、原画の直しに 890 秒、高画質の描き込みに 636 秒かかった）
+    EACH_S = 30.0      # 順番待ちの 1 工程を描く秒の見込み
+    LATER_S = 40.0     # まだ届いていない 1 工程の、計算と描く秒の見込み（私の推測）
+    SLOW_LEAST = 0.12  # これより遅くしない（線が伸びているのが見て分かる速さ。私の推測）
+
+    def _front_left(self, lines_only: bool) -> float:
+        """筆に残っている仕事を、いつもの速さで描く秒。lines_only なら、まだ始められない色の工程は数えない"""
+        p = self.player
+        whole = p.phase_seconds()
+        read = getattr(p.job, "progress", None)
+        at = read() if callable(read) else None
+        now = whole * (1.0 - at[1]) if at else whole - p.spent
+        waiting = sum(not name.endswith(("の確かめ", "を隠す")) for name, _prepare in self.items)
+        return max(1.0, now) + self.EACH_S * waiting + self.LATER_S * (self.later[0] if lines_only else sum(self.later))
+
+    def _unhurried(self, dt: float) -> float:
+        """このコマの速さの倍率。裏の計算が筆より長く続く間だけ 1 より小さい"""
+        left = self.back_left() if callable(self.back_left) else None
+        want = 1.0 if not left or not left[0] or self.current is None else \
+            min(1.0, max(self.SLOW_LEAST, self._front_left(left[1]) / left[0]))
+        self.slow += (want - self.slow) * min(1.0, dt * 2.0)   # 急に速さを変えない
+        return self.slow
 
     def step(self, dt: float):
         """dt 秒だけ進める（試験と、タイマーを使わないとき）"""

@@ -80,7 +80,7 @@ class ProPartsInStageTest(unittest.TestCase):
                             for s in said), [s for s in said if ("線画" in s or "清書" in s) and "手" in s])
         self.assertFalse([f for f in got.get("left") or [] if "指" in str(f)], got.get("left"))
 
-    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=(), change=0.0, lighter=False, join_breaks=False):
+    def blind_line_hand(self, base_bad, stubborn=0, bad=("指が 6 本",), mended=(), change=0.6, lighter=False, join_breaks=False):
         """線の手は読めず、土台の手は読める検品で最後まで描く。stubborn は、手が直るまでに空振りする色の絵の描き直しの数。
         bad は土台の手の指摘、mended は描き直した手に残る指摘。change は元の手と見比べた判定の答え（None なら、本物の検品に聞く）。
         lighter は、描き直すたびに指摘が 1 つずつ減り、アタリの描き直しが毎回採られる筋。
@@ -247,6 +247,12 @@ class ProPartsInStageTest(unittest.TestCase):
     def test_hand_that_looks_worse_than_the_source_is_not_taken_even_if_its_points_read_better(self):
         _state, _got, said = self.blind_line_hand(base_bad=True, change=-1.5)
         self.assertFalse([s for s in said if s.startswith("アタリ: 元の絵を") and "か所直しました" in s])
+
+    def test_hand_that_is_not_better_than_the_source_is_not_taken_though_its_points_read_clean(self):
+        """指の点が崩れなしと読んでも、元の手より良いと言えない手は採らない。本物の回で、読める手が溶けた指に替わった（B-903）"""
+        _state, _got, said = self.blind_line_hand(base_bad=True, change=-0.04)
+        self.assertFalse([s for s in said if s.startswith("アタリ: 元の絵を") and "か所直しました" in s])
+        self.assertTrue([s for s in said if "良くなったと言えない" in s], [s for s in said if "手" in s])
 
     def test_a_hand_broken_by_the_join_is_taken_as_it_was_before_the_join(self):
         """外の線へ描き足してつないだ手を検品が崩れと読んだら、描き足す前の手でも同じ基準で確かめて採る（B-889）。

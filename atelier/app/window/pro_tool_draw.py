@@ -22,6 +22,8 @@ class ProToolDrawMixin(ProAtariLinesMixin, pro_line_tone.ProLineToneMixin):
         if queue is None:
             from atelier.paint.tool_queue import ToolQueue
             queue = self._pro_tool_queue = ToolQueue(self.canvas, threaded=self.PRO_TOOL_THREADED)
+            from atelier.ai.source_polish import back_left
+            queue.back_left = back_left
             queue.on_fail = self._tool_failed
             queue.on_change = self._tool_phase_changed
             queue.on_idle = self._tool_idle
@@ -192,6 +194,7 @@ class ProToolDrawMixin(ProAtariLinesMixin, pro_line_tone.ProLineToneMixin):
         speeds = {k: tool_motion.stage_speed(k, n if k == kind else rounds.get(k, 1)) for k in over}
         where = {}   # 捨てた工程の上に塗ったときの、確かめる工程のレイヤー（分けたレイヤーの上に塗った回は、分けたレイヤー）
         failed = len(self._tool_queue().failures)
+        self._tool_queue().later = tag.get("later", (0, 0))
         self._tool_queue().add(kind, (lambda: self._tool_over(kind, speeds, sample, draw, where)) if over else draw)
         if atari:
             self._tool_queue().add("アタリの前の線を隠す", lambda: self._atari_hide_old(sample, tag, failed))

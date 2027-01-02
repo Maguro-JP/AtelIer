@@ -26,6 +26,15 @@ FADE_AREA = 1 / 60 # グラデーションのトーンにする広さの下限�
 FADE_MOST = 0.62   # グラデーションの一番濃い所（ベタにしない）
 FADE_LEAST = 0.05  # グラデーションで、これより薄い所は紙のまま（消えかけた点を残さない）
 
+SKIN = (11, 12, 13, 14, 15)                # 部位の番号（部位分けの模型の番号）: 顔・脚・腕
+HAIR = (2,)
+WORN = (1, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17)   # 帽子・眼鏡・服・靴・かばん・マフラー
+SURE = 1 / 160     # 部位の境からこれ（絵の短い辺の割合）より離れた所だけを、部位が確かな所とみる
+ALIKE = 0.06       # 線で囲まれた物どうしの明るさの差がこれより小さければ、同じ布とみて同じ段にする
+OTHER = 0.22       # まわりとの明るさの差がこれより大きければ、別の物とみる
+RIM = 1 / 150      # これ（絵の短い辺の割合）より細い明るい所は、縁に当たった光とみる
+GLOSS = 0.10       # 髪の中で、これより狭い明るいまとまりは、つやとして白く残す（髪の広さの割合）
+
 
 def _even_light(light):
     """明るさ（0〜255）を、絵の幅に合わせて 0〜1 にそろえた値"""
@@ -76,15 +85,84 @@ def _thin(ink):
     return some[lab]
 
 
-def shade(picture, ink) -> tuple:
+def _in_lines(parts, ink):
+    """部位の番号 parts の境を、清書の線に合わせた物。部位分けの境は線から数画素ずれ、そのまま使うとトーンが線からはみ出す"""
+    from scipy import ndimage
+    from skimage.segmentation import watershed
+    parts = np.asarray(parts, np.int32)
+    sure = max(2, round(min(parts.shape) * SURE))
+    marks = np.zeros_like(parts)
+    for k in np.unique(parts):
+        marks[ndimage.binary_erosion(parts == k, iterations=sure, border_value=1)] = k + 1
+    far = ndimage.distance_transform_edt(~ink)
+    return watershed(-np.minimum(far, sure * 2.0), marks) - 1   # 線から離れた所から広げ、線の上で出会わせる
+
+
+def _by_parts(level, parts, faces, even, label):
+    """部位ごとに段をそろえる。肌は紙の白、髪は 1 つの段とつや、服は線で囲まれた物ごとに、明るさの近い物どうしを同じ段にする。
+    明るさが大きく違う所（黒い上着の中の白いシャツ、肌と読まれた黒い靴下）は、別の物なので段を変えない"""
+    from scipy import ndimage
+    level = level.copy()
+    skin = np.isin(parts, SKIN)
+    if skin.any():
+        usual = float(np.median(even[skin]))
+        level[skin & (even > usual - OTHER)] = 0
+    rim = max(3.0, min(level.shape) * RIM)
+    for k in np.unique(parts[np.isin(parts, HAIR + WORN)]):
+        whole = parts == k
+        if k in HAIR:
+            dark, usual = np.percentile(even[whole], (25, 50))
+            # 光の当たった側が広いと、黒い髪の半分が白い紙のまま残る。黒い髪は、暗い側の段を髪の段にする
+            main = _level_of(dark if dark < CUTS[2] else usual)
+            spots = label(np.where(whole, level + 1, 0), connectivity=1, background=0)
+            size = np.bincount(spots.ravel())
+            edge = np.zeros(len(size), bool)
+            edge[np.unique(spots[whole & ~ndimage.binary_erosion(whole, iterations=3)])] = True
+            gloss = np.zeros(len(size), bool)
+            first = ndimage.minimum(level, spots, np.arange(len(size)))
+            gloss[(first <= 1) & ~edge & (size < GLOSS * whole.sum())] = main >= 2
+            level = np.where(whole, np.where(gloss[spots], 0, main), level)
+            continue
+        own = np.where(whole, faces, 0)
+        ids = np.unique(own[own > 0])
+        ids = ids[np.bincount(own.ravel())[ids] >= TINY]
+        if not len(ids):
+            continue
+        usual = np.asarray(ndimage.median(even, own, ids))
+        order = np.argsort(usual)
+        groups = np.split(order, np.flatnonzero(np.diff(usual[order]) > ALIKE) + 1)
+        for group in groups:
+            mine = np.isin(own, ids[group])
+            light = float(np.median(even[mine]))
+            apart = mine & (np.abs(even - light) > OTHER)
+            # 物の縁の細い光と、線のにじみは別の物ではない。太さのある所だけを残す
+            core = ndimage.distance_transform_edt(apart) > rim
+            kept = ndimage.binary_propagation(core, mask=apart)
+            level[mine & ~kept] = _level_of(light)
+    return level
+
+
+def _level_of(light):
+    return int(len(CUTS) - np.digitize(light, CUTS[::-1]))
+
+
+def shade(picture, ink, parts=None) -> tuple:
     """picture（塗り終わりの絵）と ink（線の画素。bool）から、(濃さ uint8、貼る 1 枚ごとの番号 int32) を返す。
-    番号は 0 が紙のまま。同じ番号の所は、同じトーンの 1 枚で貼る"""
+    番号は 0 が紙のまま。同じ番号の所は、同じトーンの 1 枚で貼る。parts は体と服の部位の番号（読めない絵では None）"""
     from scipy import ndimage
     from skimage.measure import label
     rgb = np.asarray(picture.convert("RGB"), np.float32)
     ink = np.asarray(ink, bool)
     h, w = ink.shape
     faces, n = ndimage.label(~ink)
+    if parts is not None and np.isin(parts, SKIN + HAIR + WORN).any():
+        parts = _in_lines(parts, ink)
+        body = parts > 0   # 線が開いていて、体と背景が同じ面につながる所を、部位の境で分ける
+        faces, n = ndimage.label(~ink & body)
+        behind, more = ndimage.label(~ink & ~body)
+        faces, n = np.where(behind > 0, behind + n, faces), n + more
+    else:
+        parts = None
     light = _clear_of_lines(rgb @ W8, ink, faces)
     light = np.asarray(Image.fromarray(np.uint8(np.clip(light, 0, 255))).filter(ImageFilter.MedianFilter(7)), np.float32)
     light = ndimage.gaussian_filter(light, 1.0)
@@ -92,6 +170,9 @@ def shade(picture, ink) -> tuple:
     level = np.digitize(even, CUTS[::-1])          # 0 が一番暗い
     level = len(CUTS) - level                      # 0 が紙の白、4 がベタ
     level = _tidy(level, faces, n, even, max(TINY, SMALL * h * w), label)
+    if parts is not None:
+        level = _by_parts(level, parts, faces, even, label)
+        faces = np.where(parts > 0, 0, faces)   # グラデーションのトーンは背景だけ
     fade = _fading(level, np.where(_thin(ink), 0, faces), light, h * w, label)   # ならした細い所の境は、縁の無い境に数えない
     dense = np.asarray(DENSE, np.float32)[level]
     kind = level.astype(np.int32)

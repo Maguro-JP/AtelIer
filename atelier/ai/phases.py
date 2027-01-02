@@ -303,6 +303,8 @@ FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
 SMALL_HAND = 192      # 標準の画質の元の絵で、崩れた手の枠の長い辺がこれ以下なら、広げずに描くのは初めの強さの 1 回だけにして、次は広げて描く（WIDE_FIX）。
                       # 本物の模型の 7 回の記録で、広げない 2〜4 回目の描き直しは 22 回のうち 1 回しか採れなかった。測った手は 151〜172。境目は私の推測
+HAND_GAIN = 0.45       # 手の描き直しを採るのに要る、元の手との見比べの点（Checks.hand_change）。本物の模型の回の 30 組で、読める手を溶かした直しは
+#                        0.44 以下に集まり、指の間の欠けを直した手は 0.48 以上だった（溶けた手 10 組のうち 2 組は 0.85 以上で、まだ通る）
 LIFT = 0.3            # 小さい顔の描き込み: 顔と髪の囲みの中を、頼みの言葉で描き直す強さ。本物の模型の 3 枚で、0.3 は同じ顔のまま瞳とまぶたが整い、
                       # 0.4 は 1 枚で目と鼻が両目の間の 0.28 動き、0.5 は顔の向きがずれた
 POLISH = 0.2          # 仕上げの前の高画質の描き込みの強さ。線を保つ拡大で広げてから掛ける。本物の模型で、普通の引き伸ばしに 0.3〜0.5 で掛けた 9 枚は
@@ -395,6 +397,8 @@ def fix_words(regions, asked=""):
             seen.append(w)
     return ", ".join(seen)
 COMPLEMENT_NOTE = "AI の補完の指示: "   # 思考の模型が足した言葉。利用者の頼みの言葉とは別に、詳細にだけ出す
+AHEAD = ("アタリ", "描き込みラフ", "線画", "清書")   # 原画の直しが済む前に、筆が先へ進める工程（このあとにトーンが続く）
+COLOURS = ("下塗り", "細部", "影", "明暗", "ハイライト")   # 直しが済んでから始まる工程
 QUEUE_MOST = 6   # 窓の筆へ渡して、描き終わりをまだ確かめていない絵の数の上限。着いたら裏が待つ（私の推測）
 BEHIND_NOTE = "裏で描き直しています: "   # 筆が止まっている間も、裏の模型がどの部位の何回目・何段目かを見せる知らせ。欄と状態の帯がこの頭で見分ける
 COUNT_NOTE = "工程の数: "   # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」の数だけを渡す知らせ。欄が読んで行を書き換え、文としては出さない
@@ -4999,6 +5003,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = line_drop(i)
         return got is None or got[1] >= got[0] - LINE_KEPT_DROP
 
+    toned: list = []      # この回でトーンを貼らせたか
     ahead: dict = {}      # 裏が原画を直している間に、筆へ先に渡した工程の絵（レイヤー → (絵の見分け, 絵)）
     foreseeing = [False]  # 筆の先の仕事をしているか
     atari_key = [None]    # 最後に渡したアタリの線の見分け
@@ -5024,6 +5029,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.paint.stroke_marks import dilate
         return was.size == now.size and not (target_ink(was) & ~dilate(target_ink(now), 1)).any()
 
+    def still_to_draw(i, lay=None):
+        """このあと筆が描く工程の数（原画の直しが済む前に進める物、済んでから始まる物）。もう見せた工程は数えない"""
+        from atelier.paint import tone_layer
+        lines = sum(n in AHEAD and n != lay and n not in shown_layers for n in names[i:])
+        tone = apart and "清書" in names and not toned and lay != tone_layer.UNDER_LINES   # トーンを貼る回だけ（lay_tone と同じ条件）
+        return lines + int(tone), sum(n in COLOURS for n in names[i + 1:])
+
     def show_phase(img, i, layer=None, strokes=None, *, pending_save=False, back=False, split_next=False, go_on=False, line_mend=None, added=None):
         """構図ラフ・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（構図ラフ・アタリ・線画・清書・塗り）、
         tool は窓の筆の画材（tool_of）。渡すのは工程の絵そのもの（線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵は渡さない。
@@ -5034,8 +5046,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない"""
         if names[i] == "アタリ" and (layer != "アタリ" or not strokes):
             return  # 内部で使う鉛筆の下描きをアタリの色鉛筆の線として渡さない
-        if layer == "アタリ" and shown_layers.intersection(("線画", "清書", "塗り")) and not (line_mend and "線画" in ahead):
+        if layer == "アタリ" and shown_layers.intersection(("線画", "清書", "塗り")) and not (line_mend and "線画" in ahead and "清書" not in ahead):
             return  # 先の工程が見えている間は、構図の補助線を描き直さない（線画を先に引き始めた回の、直した所の線だけは替える）
+        if "清書" in ahead and names[i] in ("構図ラフ", "描き込みラフ") and not foreseeing[0]:
+            return  # 清書を先に引いた回は、もう隠れている下描きを描き直さない
         if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
             try:
                 lay = layer or own_layer(i)
@@ -5082,6 +5096,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     strokes = [dict(line, tool=tool_medium) for line in strokes] if strokes else strokes
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total + int(pending_save), "layer": lay, "tool": tool,
                                          **({"draw_on_layer": True} if prefer_quality else {}),
+                                         "later": still_to_draw(i, lay),   # このあと筆が描く線の工程と色の工程の数（筆の速さを決める）
                                          **({"keep_ink": strong_lines} if lay == "塗り" else {}),
                                          # 見張りが捨てた工程の出力の代わりの、工程の入り口の絵。窓は描いた所を塗り戻さず、次に届く絵と
                                          # 違う所だけを上から塗る（B-532）
@@ -5972,6 +5987,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         直した所を測り、崩れが軽くなり、ほかの手・足・顔が重くならず、汚れも増えないときだけ返す。だめなら None（元の絵のまま）。
         手は、指の点の測りだけで決めない。指の点は、軽く曲げた手や奥へ向いた手を読み違え、自然な手に直った描き直しも捨てた。
         元の手と見比べた判定（Checks.hand_change）がはっきり良ければ、指の点で軽くならなくても採り、はっきり悪ければ、軽くなっても採らない。
+        軽くなった手も、見比べの点が HAND_GAIN に届かなければ採らず、元の手を残す。
         判定で採った手を後の段で替えるのは、判定がもう一度はっきり良いと言うときだけにする（指の点の読み違いで、良い手を失わない）。
         first は 1 つも直していない元の絵。前の強さの段で、指の点が軽いだけの崩れた手を採っていると、次の段の良い手との差が小さくなって
         選べない。元の手よりはっきり良く、今の手よりも良ければ、その段の手を選ぶ（強さの段の中で一番良い手が残る）。
@@ -6011,6 +6027,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 weights = "" if before is None else f"（崩れの重さ {_severity(before):g} → {'読めない' if after is None else format(_severity(after), 'g')}）"
                 say(f"裏で描き直した{name}は、崩れが軽くならなかったので採りません{weights}")
                 return None
+            if not chosen and any(g is not None and g < HAND_GAIN for g in gains):
+                # 指の点が軽くなっただけでは採らない。小さい手では、読める元の手を、溶けた指に替えても崩れなしと読む
+                whole = hand_change(first, fixed, spots) if first is not None and first is not raw and min(g for g in gains if g is not None) > -HAND_GAIN / 2 else []
+                if not whole or any(g is not None and g < HAND_GAIN for g in whole):
+                    say(f"裏で描き直した{name}は、元の{name}より良くなったと言えないので採りません")
+                    return None
             if any(kind == "hand" for _box, kind in spots) and hand_lost_skin(raw, fixed, spots):
                 say(f"裏で描き直した{name}は、頼んでいない手袋のように肌の色が消えたので採りません")
                 return None
@@ -8233,11 +8255,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     drawer[LATE_FROM] = d_traced
 
-    toned = []   # この回でトーンを貼らせたか
 
-    def lay_tone(i):
+    def lay_tone(i, held=None):
         """清書の済んだ絵に、下塗りの前のトーンを貼らせる。渡すのは濃さを読む元の絵だけで、貼る所と直す線は、窓が描いた線から決める
-        （atelier/app/window/pro_line_tone.py）。筆が貼っている間に、こちらは下塗りを計算する"""
+        （atelier/app/window/pro_line_tone.py）。筆が貼っている間に、こちらは下塗りを計算する。
+        held は、原画の直しが済む前に先に貼る回の、まだ線の無い所（bool）。そこは空けておき、直しが済んだあとの回で貼る"""
         raw = (st.get("base") or {}).get("image")
         if not apart or raw is None or "清書" not in names or toned:
             return
@@ -8245,9 +8267,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         shown = raw.convert("RGB")
         j, nn = plan.number()
         shown.info[PHASE_TAG] = {"phase": tone_layer.NAME, "layer": tone_layer.UNDER_LINES, "no": j, "need": nn, "total": total,
-                                 "tool": "brush", "draw_on_layer": True, "go_on": True}
+                                 "tool": "brush", "draw_on_layer": True, "go_on": True,
+                                 **({} if held is None else {"held": held}), "later": still_to_draw(i, tone_layer.UNDER_LINES),
+                                 "parts": pt.parts_known(raw) if _is_person() else None}   # 髪・肌・服ごとに、同じ段のトーンをそろえる
         on_preview(shown)
-        toned.append(True)
+        if held is None:
+            toned.append(True)
 
     def front_work(call_args):
         """裏の模型が原画の囲み（call_args の 4 つ目）を直している間に、筆の先の仕事をする。直しに掛からない線だけを先に渡すので、
@@ -8270,23 +8295,64 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if got.get("shown") is not None:
                 show(3, got["shown"], got.get("strokes"))
 
-        def clean_lines_first():
-            got = trace_ahead() if "線画" not in shown_layers else None
-            if got is None or not got[0].get("strokes"):
-                return
+        def held_back():
+            """いま直している所と、このあと直す手（原画の大きさの bool）"""
             import numpy as np
-            raw, size = st["base"]["image"], got[0]["image"].size
+            raw = st["base"]["image"]
             wrong = [(tuple(b), k) for b, k in handcheck.bad_regions(hands_of(raw, st.get("base_tags")))]
             held = np.asarray(call_args[3].convert("L").resize(raw.size)) > 0
             if wrong:
                 held = held | (np.asarray(_mask(raw.size, wrong)) > 0)
+            return held
+
+        def untouched(strokes, size):
+            """直している所に掛からない線"""
+            raw, held = st["base"]["image"], held_back()
             sx, sy = raw.width / size[0], raw.height / size[1]
-            lines = [x for x in got[0]["strokes"]
-                     if not any(held[min(raw.height - 1, max(0, int(p[1] * sy))), min(raw.width - 1, max(0, int(p[0] * sx)))] for p in x["points"])]
-            pic = pencil_picture(lines, size) if lines else None
+            return [x for x in strokes
+                    if not any(held[min(raw.height - 1, max(0, int(p[1] * sy))), min(raw.width - 1, max(0, int(p[0] * sx)))] for p in x["points"])]
+
+        def show_lines(i, got):
+            lines = untouched(got["strokes"], got["image"].size)
+            pic = pencil_picture(lines, got["image"].size) if lines else None
             if pic is not None:
-                show(LATE_FROM, pic, lines)
-        return [rough_detail, clean_lines_first]
+                show(i, pic, lines)
+
+        def clean_lines_first():
+            got = trace_ahead() if "線画" not in shown_layers else None
+            if got is not None and got[0].get("strokes"):
+                show_lines(LATE_FROM, got[0])
+
+        def ink_first():
+            """清書も、直しに掛からない線を先に引く。線画で決めた道の太さだけを変えるので、線画が同じなら同じ線になる"""
+            if "線画" not in ahead or "清書" in shown_layers or not pro_cleanup_follows:
+                return
+            drawn = trace_ahead()
+            if drawn is None:
+                return
+            got, new, gone = drawn
+
+            def clean():
+                st.update(new)
+                for k in gone:
+                    st.pop(k, None)
+                st["image"] = got["image"]   # 門の外: aside_state が済んだら戻す仮の絵。窓へ渡すのは線だけで、次の工程の絵は清書の工程が門を通して決める
+                st["layers"] = {**st["layers"], "線画": got["image"]}
+                return drawer[LATE_FROM + 1](visits[LATE_FROM + 1])
+            try:
+                made = aside_state(clean, tones)[0]
+            except Stopped:
+                raise
+            except Exception:   # noqa: BLE001  先回りで引けない清書は、清書の工程がもう一度決め、訳もそこで出す
+                return
+            if made.get("strokes"):
+                show_lines(LATE_FROM + 1, made)
+
+        def tone_first():
+            """トーンも、直している所を空けて先に貼る。直しを待つ間に筆を止めず、線の切れと段差も早く見つかる"""
+            if "清書" in ahead:
+                lay_tone(LATE_FROM + 1, held_back())
+        return [rough_detail, clean_lines_first, ink_first, tone_first]
 
     def brush_time(i):
         """筆が工程 i を描いている間に、裏の仕事を進める。終わったら筆の描き終わりを待つ"""

@@ -148,18 +148,20 @@ class TogetherTest(unittest.TestCase):
                 self.assertLessEqual(got["front"].most, phases.QUEUE_MOST)
 
     def test_back_mends_while_the_front_draws(self):
-        """筆が構図ラフを描いている間に原画の直しが始まり、原画を直している間に、筆が描き込みラフと線画を引く"""
-        got = self.one("run", front_s={"構図ラフ": 15.0}, step_s=10.0)
+        """筆が構図ラフを描いている間に原画の直しが始まり、原画を直している間に、筆が描き込みラフ・線画・清書を引き、トーンを貼る"""
+        got = self.one("run", front_s={"構図ラフ": 15.0}, step_s=25.0)
         rough = got["front"].rows[0]
         self.assertEqual("構図ラフ", rough["layer"])
         self.assertLess(got["calls"][0]["start"], rough["end"], "筆が描き終わるまで原画の直しを始めていない")
-        # 直した手のアタリの線は、描き込みラフと、直しに掛からない線画を渡したあとに届く
-        self.assertEqual(["構図ラフ", "アタリ", "描き込みラフ", "線画", "アタリ"], layers(got)[:5])
+        # 清書を先に引いたあとは、隠れているアタリを引き直さない
+        self.assertEqual(["構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "線の下のトーン", "線画"], layers(got)[:7])
         self.assertEqual(1, layers(got).count("描き込みラフ"), "先に描いた工程をもう一度描いた")
-        # 先に渡した線画は、直している手の線を引かない
-        first = next(tag for tag, _img in got["front"].tags if tag["layer"] == "線画")
         x0, y0, x1, y1 = HAND
-        self.assertFalse([p for s in first["strokes"] for p in s["points"] if x0 <= p[0] <= x1 and y0 <= p[1] <= y1])
+        for layer in ("線画", "清書"):
+            tags = [tag for tag, _img in got["front"].tags if tag["layer"] == layer]
+            # 先に渡した線は、直している手に触らず、直したあとは足りない線だけを足す
+            self.assertFalse([p for s in tags[0]["strokes"] for p in s["points"] if x0 <= p[0] <= x1 and y0 <= p[1] <= y1], layer)
+            self.assertTrue(len(tags) > 1 and all("added" in tag for tag in tags[1:]), layer)
 
     def test_stop_in_the_middle_and_go_on(self):
         """途中で模型が落ちて止まった回も、続きから同じ絵になる"""

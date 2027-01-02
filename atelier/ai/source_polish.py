@@ -13,8 +13,20 @@ SAME_LEAST = 0.6     # 輪郭の重なり（相関）がこれに届かなけれ
 SOFT = 1.5           # 採る所と残す所の境のぼかし（画素。私の推測）
 
 
+running: list = []   # いま別の糸で動いている計算（Behind）。筆の速さが残りの秒を読む
+
+
+def back_left():
+    """別の糸の計算が終わるまでの秒の見積もりと、その間は筆が色の工程へ進めないか。動いていない・まだ 1 歩も済んでいないときは None"""
+    got = [(left, b.holds_colour) for b in list(running) if (left := b.left()) is not None]
+    return max(got, key=lambda x: (x[1], x[0]), default=None)
+
+
 class Behind:
     """描き手の計算を 1 つだけ、別の糸で動かす。工程の流れを止めたら、次の 1 歩で計算もやめる"""
+
+    again = 0.0           # 終わったあとに続く、同じ計算の見込みの回数
+    holds_colour = False  # 終わるまで、筆が色の工程へ進めない計算か（原画の形の直し）
 
     def __init__(self, painter):
         self.painter = painter
@@ -23,11 +35,24 @@ class Behind:
         self.image = self.error = None
         self.seconds = 0.0
         self.on_step = None   # 計算の歩を知らせる先（呼び側があとから付けてよい）
+        self.at = None        # 初めの 1 歩の時刻、済んだ歩、全部の歩、今の歩の時刻
+
+    def left(self):
+        """今の計算の残りの秒（続く計算の見込みも足す）。歩の速さが分からないうちは None"""
+        at = self.at
+        if at is None or at[1] <= at[4]:
+            return None
+        first, i, n, now, i0 = at
+        each = (now - first) / (i - i0)
+        return max(0.0, each * (n - i) - (time.time() - now)) + self.again * each * n
 
     def _step(self, *at):
         from atelier.ai.engine import Stopped
         if self.cancelled.is_set() or getattr(self.painter, "stop", False) is True:
             raise Stopped("止めました")
+        if len(at) >= 2:
+            now, was = time.time(), self.at
+            self.at = (now, at[0], at[1], now, at[0]) if was is None or at[0] <= was[1] else (was[0], at[0], at[1], now, was[4])
         if self.on_step is not None and at:
             self.on_step(*at)
 
@@ -35,15 +60,18 @@ class Behind:
         """call(on_step) を別の糸で始める。前の計算が残っていれば、終わるのを待ってから始める"""
         if self.thread is not None:
             self.thread.join()
-        self.image = self.error = None
+        self.image = self.error = self.at = None
 
         def run():
             t0 = time.time()
+            running.append(self)
             try:
                 self._step()
                 self.image = call(self._step)
             except BaseException as e:   # noqa: BLE001  別の糸の例外は、受け取る側（工程の流れ）が読む
                 self.error = e
+            finally:
+                running.remove(self)
             self.seconds = round(time.time() - t0, 1)
         self.thread = threading.Thread(target=run, name="source-polish", daemon=True)
         self.thread.start()
@@ -81,6 +109,8 @@ def joined(draw):
     @functools.wraps(draw)
     def run(painter, *args, **kw):
         behind, aside = Behind(painter), Behind(painter)
+        aside.again = 0.5      # 直しは 1 回で済まないことがある（私の推測。多く見込むほど筆がゆっくり進む）
+        aside.holds_colour = True
         behind.aside = aside   # 工程の中の描き直しを動かす糸。高画質の計算とは別に始めて、別に待つ
         try:
             return draw(painter, *args, behind=behind, **kw)

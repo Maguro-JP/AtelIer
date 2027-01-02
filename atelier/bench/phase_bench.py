@@ -14,6 +14,7 @@ BENCH_WAYS=pixels は、それに画素を数える検品とその直し（線�
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -401,6 +402,28 @@ def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
     return {"way": "handgen", "prompt": prompt, "rows": rows}
 
 
+def keep_steps(painter, folder: Path):
+    """元の絵を描く 1 歩ごとの小さな絵（1/8 の大きさ）を folder に残す描き手。何歩目で構図が決まるかを、あとから目で見る"""
+    call = getattr(painter, "paint", None)
+    if call is None:   # 絵を描かない描き手（記録の形だけを見る台）
+        return painter
+
+    @functools.wraps(call)
+    def paint(*args, on_preview=None, **kw):
+        folder.mkdir(parents=True, exist_ok=True)
+        first = len(list(folder.glob("*.png")))
+
+        def keep(img):
+            nonlocal first
+            first += 1
+            img.save(folder / f"{first:02d}.png")
+            if on_preview is not None:
+                on_preview(img)
+        return call(*args, on_preview=keep, **kw)
+    painter.paint = paint
+    return painter
+
+
 def shown_log(t0: float):
     """窓（atelier/app/window/results_and_progress.py の show_preview）へ渡る絵を、届いた時刻と工程の名前で残す。
     土台の絵（BASE_TAG）と、線画より前の工程の絵（NO_PREVIEW）は窓が出さないので、出た物とは数えない"""
@@ -489,6 +512,8 @@ def run(out: Path):
         if way == "phases":
             continued.keep_here(out)
             paused = continued.key(was)
+        if way == "phases":
+            keep_steps(painter, out / "steps")
         studio = Studio(Words(), continued.Timed(painter) if way == "phases" else painter, out / way)
         studio.way = way
         t = time.perf_counter()
