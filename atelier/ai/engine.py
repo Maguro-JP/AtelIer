@@ -2052,7 +2052,8 @@ class Painter:
         # 1 歩が約 540 秒かかった。普通の SDXL では学んだ大きさ ≒ キャンバスなので、今までどおり 1.5 倍になる
         nw, nh = native_size(image.size, info.family, trained_area_of(self.model, pipe))
         fit = ((nw * nh) / (image.size[0] * image.size[1])) ** 0.5
-        scale = self.redraw_scale(image.size) * min(1.0, fit)
+        # 予算は、実際に描く大きさで見る。画素を増やした絵を直すとき、絵の大きさのまま見積もると、描けるのに止めた
+        scale = self.redraw_scale((nw, nh) if fit < 1.0 else image.size) * min(1.0, fit)
         if max_scale is not None:
             # 広げる倍率の上限の指定（呼ぶ側が指定したときだけ）
             scale = min(scale, max_scale)
@@ -2200,7 +2201,7 @@ def hires_inpaint(image, mask, run, scale: float = 1.5, widen=None):
     base.paste(big, (0, 0))
     mask_in = Image.new("L", base.size, 0)
     mask_in.paste(mask.resize((sw, sh), Image.NEAREST) if scale != 1 else mask, (0, 0))
-    out = run(base, mask_in).crop((0, 0, sw, sh))
+    out = large = run(base, mask_in).crop((0, 0, sw, sh))
     if scale != 1:
         out = out.resize((w, h), Image.LANCZOS)
     # 直す所の外は元の画素のまま残す。境目は直す所の内側でだけなじませる（外へはにじませない）
@@ -2211,6 +2212,7 @@ def hires_inpaint(image, mask, run, scale: float = 1.5, widen=None):
     # 実際に広げた倍率と、線を保つ拡大を使えたか。倍率はメモリの予算で黙って下がり、拡大の部品が無ければ普通の引き伸ばしになる。
     # どちらも絵の細かさを変えるのに、描いたあとからは分からなかった（高画質の描き込みが記録に残す。帳簿 B-888）
     pasted.scale, pasted.widened = float(scale), sharp is not None
+    pasted.large = large if scale > 1 else None   # 縮める前の絵。描き終えた絵の画素を増やすときに使う（atelier/ai/finer_picture.py）
     return pasted
 
 

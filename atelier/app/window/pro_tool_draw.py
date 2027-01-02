@@ -106,22 +106,12 @@ class ProToolDrawMixin(ProAtariLinesMixin):
         queue = getattr(self, "_pro_tool_queue", None)
         return queue is not None and queue.active()
 
-    def _tool_behind(self, text: str):
-        """裏の描き直しの進みを状態の帯に出す。筆が動いている間は、筆の知らせを残す（動いているのは見れば分かる）"""
-        if self.thread is not None and not self._tool_drawing():
-            self.statusBar().showMessage(text, 0)
-
     def _tool_idle(self):
         self._drop_empty_mends()   # 確かめの途中で止めた回に、立てただけの直しのレイヤーを残さない
         self.sync_library_picture()   # 描き終えた絵をライブラリーに入れた絵にそろえる（待っている絵があれば）
         if self.thread is None:
             self.stop_button.setEnabled(False)
         queue = getattr(self, "_pro_tool_queue", None)
-        behind = getattr(self.activity, "behind", None)
-        if self.thread is not None and behind:
-            from atelier.ui.phase_display import plain
-            self.statusBar().showMessage(plain(behind), 0)
-            return
         if queue is not None and queue.log and self.thread is not None:
             # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は動かないので、していることを出す
             self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程を描いています", 0)

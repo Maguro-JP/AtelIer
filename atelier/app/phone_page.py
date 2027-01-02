@@ -87,7 +87,6 @@ button:disabled { opacity:.5; }
 #bar { height:8px; margin-top:8px; border-radius:4px; background:var(--line); overflow:hidden; }
 #bar[hidden] { display:none; }
 #barFill { height:100%; width:0; background:var(--accent); transition:width .3s; }
-#eta { font-size:12px; color:var(--sub); margin-top:4px; }
 #hist { list-style:none; margin:0; padding:0; }
 #hist li { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); }
 #hist li:first-child { border-top:0; }
@@ -107,7 +106,7 @@ button:disabled { opacity:.5; }
 <p id="msg" aria-live="polite"></p>
 <p id="got" hidden></p>
 <p id="home" hidden>ホーム画面に入れると、アプリのように開けます（iPhone は Safari の共有から「ホーム画面に追加」、Android はメニューから「ホーム画面に追加」）。</p>
-<div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div><div id="bar" hidden><div id="barFill"></div></div><div id="eta"></div><div id="updated"></div>
+<div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div><div id="bar" hidden><div id="barFill"></div></div><div id="updated"></div>
 <div id="current" hidden>今の頼み: <span id="currentText"></span></div>
 <div id="queueBox" hidden><h3>待ちの頼み（終わると順に描きます）</h3><ol id="queue"></ol></div>
 <img id="now" alt="今描いている絵" hidden><div id="nowCap" hidden>今描いている絵（描きかけ）</div></div>
@@ -364,7 +363,6 @@ function showControls(s) {
     const pc = (busy && typeof s.percent === "number") ? s.percent : null;
     bar.hidden = pc === null;
     if (pc !== null) document.getElementById("barFill").style.width = Math.max(0, Math.min(100, pc)) + "%";
-    document.getElementById("eta").textContent = busy ? (s.eta || "") : "";
     const hist = s.history || [], list = document.getElementById("hist");
     document.getElementById("histCard").hidden = !hist.length;
     const hkey = hist.map(h => (h.fav ? "*" : "") + h.text).join("|");

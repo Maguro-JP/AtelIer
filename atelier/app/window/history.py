@@ -251,12 +251,14 @@ class HistoryMixin:
             return
         self._work_keep(str(key), workkeep.capture(self.canvas))
 
-    def library_follow_canvas(self, target: str, placed: str | None = None):
+    def library_follow_canvas(self, target: str, placed: str | None = None, finer: str = ""):
         """ライブラリーに入れた絵（target）を、描き終えた時点でキャンバスに見えている絵（見えているレイヤーの合成）にそろえる。
         Pro は模型の絵を手本にして道具で工程のレイヤーに描くので、模型の絵そのもの（target）はキャンバスと画素が違い、
         ライブラリーにはキャンバスと違う絵が並んだ。筆が描き終えるのは結果が届いたあとなので、ここでは待つ印だけを置き、
-        描き終えたとき（sync_library_picture）に書く。placed はキャンバスに置いた絵の鍵（既定は target）"""
+        描き終えたとき（sync_library_picture）に書く。placed はキャンバスに置いた絵の鍵（既定は target）。
+        finer は Pro で描いた回の途中の置き場。渡すと、書いたあとに画素を増やす（finer_result.py）"""
         self._library_follow = (str(target), str(placed or target), False)
+        self._library_finer = finer
         self.sync_library_picture()
 
     def sync_library_picture(self):
@@ -287,6 +289,9 @@ class HistoryMixin:
                 QTimer.singleShot(250, self, again)
             return
         self._library_follow = None
+        finer, self._library_finer = getattr(self, "_library_finer", ""), ""
+        if finer:
+            self.finer_later(target, finer)
         write = self._canvas_picture_writer(target)
         if write is None:
             return
@@ -305,8 +310,8 @@ class HistoryMixin:
         # 0.5〜3.5 秒、画面と次の筆が止まった（#426）
         self.run_io(write, done, "ライブラリーの絵")
 
-    def _canvas_picture_writer(self, target: str):
-        """キャンバスの見えている合成を target の PNG に書く仕事を返す（頼み・種の欄は残す）。同じ画素なら書かない。
+    def _canvas_picture_writer(self, target: str, picture=None):
+        """キャンバスの見えている合成（picture を渡せばその絵）を target の PNG に書く仕事を返す（頼み・種の欄は残す）。同じ画素なら書かない。
         合成を写すのは画面の糸（ここ）、ファイルを読む・書くのは返した仕事（裏の糸）。仕事は書いたかどうかを返す。
         書き替える前の模型の絵は、絵ごとの記録の置き場（finishers.record_dir）に 1 度だけ控える"""
         import json
@@ -318,7 +323,7 @@ class HistoryMixin:
         path = Path(target)
         if path.suffix.lower() != ".png" or not self.canvas.layers:
             return None
-        flat = self.canvas.flatten()   # 新しい QImage。画面の糸はもう触らないので、裏の糸で PIL に写してよい
+        flat = picture if picture is not None else self.canvas.flatten()   # 新しい QImage。画面の糸はもう触らないので、裏の糸で PIL に写してよい
 
         def write() -> bool:
             if not path.is_file():

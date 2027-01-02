@@ -151,7 +151,7 @@ class AtariNoWaitTest(unittest.TestCase):
 
 
 class TellTest(unittest.TestCase):
-    """筆が止まっている間も、進み具合の欄が 5 秒より短い間に変わる（B-563）"""
+    """元の絵の直しの間の、進み具合の欄"""
     setUp = T.ProWindowDrawsWithToolsTest.setUp
     _close = T.ProWindowDrawsWithToolsTest._close
     begin_run = T.ProWindowDrawsWithToolsTest.begin_run
@@ -163,34 +163,24 @@ class TellTest(unittest.TestCase):
             for tail in ("", "（1/2）", "（2/2）"):
                 self.assertIn(f"{phases.BEHIND_NOTE}元の絵の手 1 か所の {k}/{len(phases.FIXES)} 回目、強さ {strength}{tail}", said)
 
-    def test_the_window_changes_while_one_step_runs(self):
+    def test_the_window_stays_quiet_and_alive_while_one_step_runs(self):
+        """元の絵の直しの間、画面の文は変えず、経過だけが進む。1 段が長い模型でも「長く進んでいません」と早く言わない"""
         self.begin_run()
         w = self.w
         act = w.activity
         act.begin("描いています", "新規")
         act.quiet = True
         note = phases.BEHIND_NOTE + "元の絵の手 1 か所の 2/4 回目、強さ 0.5"
-        for title in ("アタリ", "線画／直す 手"):   # 描く工程でも、直す工程でも隠さない
+        for title in ("アタリ", "線画／直す 手"):
             w.on_status(f"工程 5/60「{title}」")
-            self.assertEqual(title, act.phase[2])
+            shown = (act.detail.text(), act.state.text(), w.statusBar().currentMessage())
             w.on_status(note + "（3/20）")
-            seen = []
-            for ago in (0, 4, 80):
-                act.behind_at = time.time() - ago
-                act.last_step = time.time() - ago
-                act._show_time()
-                seen.append((act.detail.text(), w.statusBar().currentMessage()))
-            for detail, bar in seen:
-                self.assertEqual("手を描いています（3/20）", detail)   # 裏で描き直していることは言わない（B-757）
-                self.assertEqual(detail, bar)
-            w.statusBar().clearMessage()
-            with patch.object(w, "thread", object()), patch.object(w, "_drop_empty_mends"), patch.object(w, "sync_library_picture"):
-                w._tool_idle()   # 筆の順番待ちが空いたときの状態の帯も、同じ文にする
-            self.assertEqual("手を描いています（3/20）", w.statusBar().currentMessage())
             times = []
-            for took in (10, 14, 90):   # 動いていることは、1 秒ごとに変わる経過で分かる
+            for ago, took in ((0, 10), (4, 14), (80, 90)):
+                act.behind_at = act.last_step = time.time() - ago
                 act.started = time.time() - took
                 act._show_time()
+                self.assertEqual(shown, (act.detail.text(), act.state.text(), w.statusBar().currentMessage()))
                 times.append(act.time.text())
             self.assertEqual(3, len(set(times)), times)
             self.assertNotIn("長く進んでいません", act.alive.text(), "1 段が 80 秒の模型で、進んでいるのに止まったと言った")
@@ -203,7 +193,7 @@ class TellTest(unittest.TestCase):
         act.last_step = time.time() - 300
         act._show_time()
         self.assertIn("長く進んでいません", act.alive.text())
-        # 裏の描き直しが終わったら、秒を足し続けない
+        # 直しが終わったら、秒を足し続けない
         w.on_status("アタリ: 元の絵を 1 か所直しました")
         self.assertIsNone(act.behind)
 
