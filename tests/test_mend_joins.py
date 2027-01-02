@@ -5,6 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("ATELIER_CHECK", "off")
@@ -129,6 +130,21 @@ class Connect(unittest.TestCase):
         self.assertTrue(140 <= ys.min() and ys.max() <= 260 and asked[1].sum() < asked[0].sum() * 0.6, (ys.min(), ys.max()))
         self.assertEqual(len(got["spots"]) == 0, got["left"] == 0)
 
+    def test_drawing_on_stops_when_it_does_not_help(self):
+        """描き足しても切れが減らない模型では、worse 回で終える（本物の回で、効かない描き足しの 2 回目に 37 分使った）"""
+        im, mask, asked, real = room(), ring(), [], edge_joins.connect
+
+        def draw(image, where, turn):
+            asked.append(turn)
+            return Image.composite(im, image, where)
+
+        def cut(*args, **kw):   # 何度描いても、同じ所の線がつながらない
+            return {**real(*args, **kw), "left": 1, "spots": [(190, 200)]}
+        with patch.object(edge_joins, "connect", cut):
+            for worse in (1, edge_joins.WORSE):
+                asked.clear()
+                got = edge_joins.settle(im, mask, draw, worse=worse)
+                self.assertEqual(([0] + [1] * worse, 1), (asked, got["left"]))
 
     def test_a_slip_that_goes_on_outside_is_followed_to_its_end(self):
         """囲みの外まで続く食い違い。外の線を曲げて寄せると縁の外で波打ったので、続きを先へたどって描き足し、どの線もまっすぐにする"""

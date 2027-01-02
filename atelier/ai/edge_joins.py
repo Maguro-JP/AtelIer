@@ -71,13 +71,15 @@ def raw(drawn):
     return getattr(drawn, "unpasted", None) or drawn
 
 
-def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, still: bool = False, room=None, fit=None) -> dict:
+def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, still: bool = False, room=None, fit=None,
+           worse: int = WORSE) -> dict:
     """描いてつなぎ、つながらなければ手を替えて描き直す。返すのは connect と同じ形で、一番残りの少ない物。
     draw(絵, 囲み, 回) は、その囲みの中を描いた絵を返す。回が替われば、種を替えて描く。
     1 回ごとに、(1) 囲みを描いてつなぐ (2) 残った切れから、囲みの外の線の続きを少しずつ先へたどり、その線のまわりだけを描き足す（onward）。
     食い違いが囲みの外まで続いているとき、同じ縁で何回つないでも、つながる相手の線のほうがずれている。続きの正しい所まで描き足せば止まる。
     room は、模型に描かせてよい所（mask より広い）。fit(描いた絵, 描かせた所) は、(描けた形に合わせた直す所, 地を戻した絵) を返す（mend_target.fit）。
     渡したときは、囲みそのものは広げず、描かせる所だけを広げる（対象でない所を直す所に入れない）。
+    worse は、描き足しても切れが減らない回が何回続いたらその回をやめるか。
     それでも残れば、次の回は囲みを広げて描き直す。left が 0 にならなかった物は、呼ぶ側が絵に入れない"""
     from PIL import Image, ImageChops
     best, flat = None, mask.convert("L").point(lambda v: 255 if v > 127 else 0)
@@ -104,7 +106,7 @@ def settle(before, mask, draw, recolor: bool = False, turns: int = 1, say=None, 
             least = min(got["left"] or 0, got["left"] or 0 if least is None else least)
             if not got["left"]:
                 return got
-            if step == ONWARD or since >= WORSE:
+            if step == ONWARD or since >= worse:
                 break
             spots = onward(got["image"], got["seam"], got["spots"], step)
             if still:
