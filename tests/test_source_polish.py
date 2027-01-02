@@ -24,6 +24,7 @@ SKIN = (240, 200, 180)
 FACE = {"nose": (128, 90), "left_eye": (148, 75), "right_eye": (108, 75), "left_ear": (165, 80), "right_ear": (91, 80)}
 HAND, FACE_BOX, BODY = (190, 60, 230, 100), (90, 40, 166, 140), (128, 300)
 FOOT = (100, 272, 156, 328)   # 胴の印を囲む枠。崩れを 1 つずつ見つける検品の回だけ、足として返す
+SLOW = (202, 72, 218, 88)     # 少しずつ直る手の、描き直しで変わる所（手の枠の中）
 OUTSIDE = (210, 130)          # 手の枠の外に足した物の印。手の囲みを 2 段広げて戻すと消える所に置く
 FAINT = [(30, 170 + 20 * k) for k in range(10)]   # 元の絵の薄い点（瞳の点やまつ毛の先の代わり）。平らな背景に置く
 DOTS = [(50, 160 + 18 * k) for k in range(12)]    # 描き込みが平らな背景に足した点（汚れ）
@@ -36,7 +37,12 @@ def marked(image, at):
     return abs(here - beside) > 60
 
 
-def run(spoil=None, before_polish=None, stop_at=None):
+def slow_left(image):
+    """あと何回、描き直しで軽くなるか。手の中の色（1 回ごとに 8 ずつ暗くなる）で数える"""
+    return min(2, max(0, 2 - round((SKIN[0] - image.convert("RGB").getpixel(SLOW[:2])[0]) / 8)))
+
+
+def run(spoil=None, before_polish=None, stop_at=None, cannot=False):
     """Pro を流す。返すのは（広げる倍率の上限と強さの一覧, 元の絵の一覧, 工程の知らせ, 記録）"""
     calls, bases, said, new, repaired = [], [], [], threading.Event(), threading.Event()
 
@@ -59,7 +65,10 @@ def run(spoil=None, before_polish=None, stop_at=None):
             calls.append((max_scale, strength, threading.current_thread().name, sharp))
             if strength != phases.POLISH:
                 repaired.set()
-                return image.copy()
+                out = image.copy()
+                if spoil == "slow" and slow_left(image):   # 描き直すたびに、手の中が少し変わる描き手
+                    ImageDraw.Draw(out).rectangle(SLOW, fill=tuple(v - 8 for v in image.convert("RGB").getpixel(SLOW[:2])))
+                return out
             if before_polish is not None:
                 before_polish(on_step, said)
             out = image.convert("RGB")
@@ -97,13 +106,15 @@ def run(spoil=None, before_polish=None, stop_at=None):
                      or spoil == "outside" and (marked(image, (210, 80)) or marked(image, OUTSIDE))   # 枠の外に足された指を数える検品
                      or spoil == "nervous" and marked(image, (128, 90))   # 離れた顔が変わっただけで、手の読みが変わる検品
                      or spoil == "source" and not repaired.is_set() or spoil == "stubborn" else [])
+            if spoil == "slow":   # 2 回目までの描き直しで指摘が 1 つずつ減り、あとは何度描いても同じ指摘が残る手
+                worse = ["左手: 指が 6 本ある", "左手: 親指が無い", "左手: 爪が無い"][:1 + slow_left(image)]
             face, foot = (["顔: 目の形が崩れている"] if first == "face" else []), (["右足: 指が 6 本ある"] if first == "foot" else [])
             return {**CLEAN_HAND, "readable": True, "bad": worse + face + foot, "hands": [{"box": HAND, "seen": True, "bad": worse}],
                     "faces": [{"box": FACE_BOX, "seen": True, "bad": face}],
                     **({"feet": [{"box": FOOT, "seen": True, "bad": foot}]} if spoil == "one_by_one" else {})}
 
     painter = Painter()
-    if spoil == "cannot":   # メモリの予算で、絵を広げて描けないと見積もる描き手
+    if cannot or spoil == "cannot":   # メモリの予算で、絵を広げて描けないと見積もる描き手
         painter.redraw_enlarges = lambda size: False
 
     def say(message):
@@ -141,12 +152,31 @@ class SourcePolishTest(unittest.TestCase):
         self.assertTrue(polish_of(out)["taken"])
 
     def test_a_hand_the_standard_size_cannot_mend_gets_one_enlarged_try(self):
-        """標準の画質の強さを使い切っても崩れた手だけを、最後に 1 回だけ広げて描き直す。直った手には掛けない"""
+        """標準の画質で崩れが残った手だけを、1 回だけ広げて描き直す。直った手には掛けない。小さい手は、広げない描き直しを強さを替えて
+        繰り返さない（本物の回で 22 回のうち 1 回しか採れなかった）。大きい手は、今まで通り強さを少しずつ上げてから広げる"""
         strength, wide = phases.WIDE_FIX
-        calls = run("stubborn")[0]
-        self.assertEqual([(1.0, v) for v in phases.FIXES] + [(wide, strength)], [c[:2] for c in calls][:len(phases.FIXES) + 1])
-        self.assertEqual(1, len([c for c in calls if c[0] == wide]), calls)
+        for most, plain in ((phases.SMALL_HAND, phases.FIXES[:1]), (1, phases.FIXES)):
+            with patch.object(phases, "SMALL_HAND", most):
+                calls = run("stubborn")[0]
+            self.assertEqual([(1.0, v) for v in plain] + [(wide, strength)], [c[:2] for c in calls][:len(plain) + 1])
+            self.assertEqual(1, len([c for c in calls if c[0] == wide]), calls)
         self.assertEqual([], [c for c in run("source")[0] if c[0] == wide])
+
+    def test_a_small_hand_keeps_the_strength_that_works(self):
+        """採れた強さは、軽くなるあいだアタリの中で種を替えて続ける。線画の工程に回すと、引き直した線の段差で、良くなった手ごと捨てられた"""
+        strength, wide = phases.WIDE_FIX
+        calls, _bases, said, _out = run("slow")
+        first = phases.FIXES[0]
+        told = [s for s in said if s.startswith("アタリ: 元の絵") or "元の絵の手を" in s]
+        self.assertEqual([(1.0, first)] * 3 + [(wide, strength)], [c[:2] for c in calls][:4], told)
+        self.assertIn("アタリ: 元の絵を 2 か所直しました", said)
+        self.assertEqual([], [s for s in said if s.startswith("線画の元の絵の手を")])
+
+    def test_a_machine_that_cannot_enlarge_does_not_draw_the_same_size_twice(self):
+        """メモリが足りず広げられない機械では、広げる番を同じ大きさで描かない。小さい手は、初めと一番強い描き直しだけにする"""
+        calls = run("stubborn", cannot=True)[0]
+        self.assertEqual([(1.0, phases.FIXES[0]), (1.0, phases.FIXES[-1])], [c[:2] for c in calls][:2])
+        self.assertEqual([], [c for c in calls if c[0] == phases.WIDE_FIX[1]])
 
     def test_the_timed_painter_of_the_bench_gets_the_standard_size_too(self):
         """本物の模型の台が包んだ描き手にも、標準の画質の指定が届く（届かないと、アプリと違う時間を測る）"""

@@ -300,6 +300,8 @@ WIDE_FIX = (0.6, 1.5)   # 標準の画質の直し（FIXES）で直らなかっ�
 FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる。同じ強さでは崩れた指の形をなぞって同じ崩れが残った（昔の記録）が、
                       # 一気に強くすると囲みの中を丸ごと描き直す形になり、変化が大きくて崩れる。小さい変化を繰り返すと
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
+SMALL_HAND = 192      # 標準の画質の元の絵で、崩れた手の枠の長い辺がこれ以下なら、広げずに描くのは初めの強さの 1 回だけにして、次は広げて描く（WIDE_FIX）。
+                      # 本物の模型の 7 回の記録で、広げない 2〜4 回目の描き直しは 22 回のうち 1 回しか採れなかった。測った手は 151〜172。境目は私の推測
 LIFT = 0.3            # 小さい顔の描き込み: 顔と髪の囲みの中を、頼みの言葉で描き直す強さ。本物の模型の 3 枚で、0.3 は同じ顔のまま瞳とまぶたが整い、
                       # 0.4 は 1 枚で目と鼻が両目の間の 0.28 動き、0.5 は顔の向きがずれた
 POLISH = 0.2          # 仕上げの前の高画質の描き込みの強さ。線を保つ拡大で広げてから掛ける。本物の模型で、普通の引き伸ばしに 0.3〜0.5 で掛けた 9 枚は
@@ -5715,13 +5717,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return [Image.fromarray(((lab == k) * 255).astype(np.uint8), "L") for k in range(1, count + 1)]
 
     def redraw_joined(words, seed, cur, mask, strength, on_step, name, clean=True, tone=None, first=None, still=False, target=None, strict=False,
-                      extend=True, drew=None):
+                      extend=True, drew=None, once=False):
         """囲みの中を描き直し、外の続きとつないだ絵を返す。つながらない所は、そこだけを描き足してからもう一度つなぐ。
         それでも残った食い違いは、縁を覚えて（note_seam）線画からの検品で見つけて直す。直しを捨てると、崩れた手や顔がそのまま残るため。
         strict（赤ペンの直し）のときだけは None を返し、呼ぶ側が強さと種を替えて描き直す。
         target は、mask の中から選んだ対象の形。渡すと、mask は模型に描かせてよい所になり、直すのは対象と、新しく出来た形だけになる。
         tone は描いた絵の色を合わせる関数、first はほかの囲みとまとめて描き直し済みの絵、still は囲みの外を 1 画素も変えないとき。
         drew（辞書）には、囲みを描いた絵（"first"）と、外の線へ描き足すために模型を呼んだ回数（"more"）を入れる。
+        once は、描き足しても切れが減らなければ、そこで描き足しを終えるとき（あとの工程が線の上でつなぎ直す、裏の直し）。
         extend が偽のときは、外の線へ描き足さない。模型が囲みの縁をぼかして元の絵に重ねた絵（first）を、そのままつなぐだけにする"""
         def draw(image, where, turn):
             stop()
@@ -5749,7 +5752,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             plain = plain if plain.size == cur.size else plain.resize(cur.size)
             got = edge_joins.connect(cur, tone(plain) if tone else plain, mask, still=still)
         else:
-            got = edge_joins.settle(cur, target if aim else mask, draw, say=lambda t: say(f"{name}: {t}"), still=still, **aim)
+            got = edge_joins.settle(cur, target if aim else mask, draw, say=lambda t: say(f"{name}: {t}"), still=still,
+                                    **({"worse": 1} if once else {}), **aim)
         if got["left"] and strict:
             say(f"{name}は、直した所と外の線が {got['left']} か所つながらないので、手を替えます")
             return None
@@ -5893,7 +5897,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
         # 手・足・顔の形には切り抜かない。模型は袖口や襟も手や顔とそろえて描くので、手だけを切り抜くと、元の袖口と合わずに欠片が残った
         drew = {}
-        fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drawn, drew=drew)
+        fixed = redraw_joined(words, seed, raw, mask, strength, on_step, f"裏で描き直した{name}", first=drawn, drew=drew, once=True)
         if fixed is None:
             return None
         chosen = weigh(fixed)
@@ -6166,9 +6170,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         for kind in ("hand", "foot", "face") if base["kind"] == "person" else ("face",):
             name = BASE_PARTS[kind]
             ways = [(v, None, v) for v in FIXES]   # （強さ, 広げる倍率, 試した印）
+            skip, is_small = (), lambda b: max(b[2] - b[0], b[3] - b[1]) <= SMALL_HAND   # 小さい手には試さない強さ
             if kind == "hand" and painter.scale_cap is not None:   # 標準の画質で直す回だけ。ほかの回は、初めから広げて描いている
-                ways.append((*WIDE_FIX, f"{WIDE_FIX[0]}x{WIDE_FIX[1]}"))
-            for turn, (strength, wide, mark) in enumerate((*ways, (None, None, None)), 1):
+                enlarges = getattr(painter, "redraw_enlarges", None)
+                if enlarges is None or enlarges(st["base"]["image"].size):
+                    ways.append((*WIDE_FIX, f"{WIDE_FIX[0]}x{WIDE_FIX[1]}"))
+                    skip = FIXES[1:]
+                else:   # メモリが足りず広げられない機械では、広げた番も同じ大きさで描くだけになる。同じ強さを 2 回描かず、一番強い 1 回を残す
+                    skip = FIXES[1:-1]
+                if min(st["base"]["image"].size) < mend_joins.SIDE_LEAST:   # 線 1 本が数画素の小さい絵では、大きさで手を見分けられない
+                    skip = ()
+            queue, turn = [*ways, (None, None, None)], 0
+            while queue:
+                strength, wide, mark = queue.pop(0)
                 stop()
                 raw = st["base"]["image"]
                 res = hands_of(raw, st.get("base_tags"))
@@ -6178,25 +6192,37 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if strength is None:
                     say(f"アタリ: 元の絵の{name}は、強さを替えて描き直しても {len(spots)} か所残りました。残った崩れとして数えます")
                     break
+                if mark in skip:
+                    # 小さい手を広げずに描くと、指が模型の升目に入りきらず、強さを替えても指は分かれない。広げて描く番まで飛ばす。
+                    # 試した数には入れる（線画からあとの工程で、飛ばした強さを 1 つずつ試し直さない）
+                    small = [(b, k) for b, k in spots if is_small(b)]
+                    note_part_try(raw.size, [x for x in small if mark not in tried_strengths(raw.size, *x)], mark)
                 spots = [(b, k) for b, k in spots if mark not in tried_strengths(raw.size, b, k)]
                 if not spots:
                     continue
-                tried += 1
+                tried, turn = tried + 1, turn + 1
+                most = turn + len([way for way in queue if way[0] is not None and not (way[2] in skip and all(is_small(b) for b, _k in spots))])
                 words = fix_words(spots, st["prompt"])
-                say(f"アタリ: 元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{len(ways)} 回目、強さ {strength}{'、絵を広げて' if wide else ''}）")
+                say(f"アタリ: 元の絵の{name} {len(spots)} か所をまとめて裏で描き直しています（{turn}/{most} 回目、強さ {strength}{'、絵を広げて' if wide else ''}）")
                 tell(words)
                 seed = st["seed"] + 733 * tried
                 drawn = painter.redraw(words, seed, raw, _mask(raw.size, spots), strength=strength, clean=True,
-                                       on_step=tell_steps(f"元の絵の{name} {len(spots)} か所の {turn}/{len(ways)} 回目、強さ {strength}"),
+                                       on_step=tell_steps(f"元の絵の{name} {len(spots)} か所の {turn}/{most} 回目、強さ {strength}"),
                                        **({"max_scale": wide} if wide else {}))
                 stop()
                 note_part_try(raw.size, spots, mark, counted=not wide)
+                better = False
                 for spot in spots:
                     fixed = redraw_on_base(st["base"]["image"], [spot], words, seed, strength, on_step, name, drawn=drawn, first=first)
                     if fixed is not None:
-                        took += 1
+                        took, better = took + 1, True
                         put_base(fixed)
                         forget_strengths(raw.size, [spot])
+                if better and skip and not wide and any(is_small(b) for b, _k in spots):
+                    # 弱い強さで軽くなった小さい手は、同じ強さを種だけ替えて続ける。強くすると指の形ごと変わってほとんど採れなかったが、同じ強さの 2 回目は
+                    # 崩れが軽くなった（本物の模型の記録にある 4 回の全部）。前は 2 回目が線画の工程に回り、引き直した線の段差で絵ごと捨てていた。
+                    # 採るたびに崩れが軽くなる（か、見比べてはっきり良い）ときだけ続くので、採れなくなった所で終わる
+                    queue.insert(0, (strength, wide, mark))
                 follow_atari()   # 採った手の線だけを、次の強さを試す前に画面で直す
         if took:
             raw = st["base"]["image"]
