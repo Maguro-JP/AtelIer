@@ -76,9 +76,9 @@ class FixWordsTest(unittest.TestCase):
         self.assertEqual(len(prompts), len(CASES))
 
     def test_untranslated_word_is_told(self):
-        _p, _s, said = self.passed("髪をふわふわにして")
+        _p, _s, said = self.passed("髪をさらさらにして")
         told = [s for s in said if s.startswith("赤ペンの指示のうち、訳せなかった語")]
-        self.assertTrue(told and "ふわふわ" in told[0] and "言葉の模型" in told[0], said)
+        self.assertTrue(told and "さらさら" in told[0] and "言葉の模型" in told[0], said)
         self.assertTrue(any(c[0] == "redraw" for c in self.painter.calls), "訳せない語があっても描く")
 
     def test_seed_changes_each_press_unless_locked(self):

@@ -4,11 +4,11 @@
 # 描いた絵と点は artifact に 30 日置く。点は claude/MODELSCORE-<日付> のブランチに積み、PR とマージは人が確かめてから行う。
 #
 # 起動のときに「前の版」を書くと、模型の検証の代わりに、改悪しない決まりの比べを流す（bench-plan・bench-draw・bench-score）。
-# 描く言葉・打ち消し・既定・検品に触る変更は、前の版と後の版を同じ頼み 30 本・同じ模型・同じ種・同じ描き方で描き、
+# 描く言葉・打ち消し・既定・検品に触る変更は、前の版と後の版を同じ頼み 40 本・同じ模型・同じ種・同じ描き方で描き、
 # 同じ読み方で数えて並べる（atelier/bench/adherence_bench.py）。前は別のワークフロー（adhere-bench.yml）だったが、
 # 同じ台（adherebench）で描いて数える物なので、このワークフローにまとめた。
-# 1 回の時間の目安（私の推測。SDXL を CPU で 1 枚 10 分ほどとして）: AI モードとおまかせは 3 枚ずつ 10 組を前と後で 20 ジョブ、
-# 1 ジョブ 40〜60 分、数える段 30〜60 分で、全体 2 時間ほど。Pro モードと 2 段は 1 枚ずつ 30 組を前と後で 60 ジョブ、
+# 1 回の時間の目安（私の推測。SDXL を CPU で 1 枚 10 分ほどとして）: AI モードとおまかせは 4 枚ずつ 10 組を前と後で 20 ジョブ、
+# 1 ジョブ 50〜80 分、数える段 30〜60 分で、全体 2 時間ほど。Pro モードと 2 段は 1 枚ずつ 40 組を前と後で 80 ジョブ、
 # 1 ジョブ数時間（Pro は工程の数に上限が無い）で、同時に流せるのは 20 ジョブなので全体 10〜18 時間ほど。
 # GitHub の機械は 1 ジョブ 6 時間で止まるので、それより長く描く 1 枚は描けずに終わり、表の「絵の数」が減る（数を見て分かる）。
 name: model-verify
@@ -182,8 +182,8 @@ jobs:
         env:
           WAY: ${{ inputs.way }}
         run: |
-          # AI モードとおまかせは 1 枚 10 分ほどなので 3 枚ずつ 10 組。Pro モードと 2 段は 1 枚に数時間かかるので 1 枚ずつ 30 組
-          case "$WAY" in ai|omakase) n=10 ;; *) n=30 ;; esac
+          # AI モードとおまかせは 1 枚 10 分ほどなので 4 枚ずつ 10 組。Pro モードと 2 段は 1 枚に数時間かかるので 1 枚ずつ 40 組
+          case "$WAY" in ai|omakase) n=10 ;; *) n=40 ;; esac
           echo "count=$n" >> "$GITHUB_OUTPUT"
           echo "shards=$(python3 -c "import json;print(json.dumps(list(range($n))))")" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
@@ -210,7 +210,7 @@ jobs:
           git rev-parse --verify -q "origin/$ref" >/dev/null && ref="origin/$ref"
           git worktree add "$RUNNER_TEMP/tree" "$ref"
           git -C "$RUNNER_TEMP/tree" log -1 --format='%h %s'
-          # 測る台と頼みの 30 本は、前と後で同じ物を使う（前の版の台は描き方を選べず、頼みの表が違うことがある）
+          # 測る台と頼みの 40 本は、前と後で同じ物を使う（前の版の台は描き方を選べず、頼みの表が違うことがある）
           cp atelier/bench/adherence_bench.py "$RUNNER_TEMP/tree/atelier/bench/adherence_bench.py"
           mkdir -p "$RUNNER_TEMP/tree/tests"
           cp tests/test_words.py "$RUNNER_TEMP/tree/tests/test_words.py"

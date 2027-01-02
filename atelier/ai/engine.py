@@ -949,7 +949,7 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
     次の回（同じ頼みの 2 枚目、描いたあとの赤ペン・加工）には禁止ワードから消えていて、知らせも last_lost も空になった。
     表で何も読めない区切りは、前の AI の欄と同じく書いたまま渡す（english_only が日本語を落とし、利用者が書いた英字だけが残る）"""
     import re
-    from atelier.words.japanese_terms import leftover, tags_from
+    from atelier.words.japanese_terms import avoid_tags
     ready = bool(getattr(words, "ready", lambda: False)()) and hasattr(words, "_word")
     out, lost = [], []
     for entry in (x.strip() for x in re.split(r"[,、，\n]", avoid or "")):
@@ -957,8 +957,8 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
             continue
         got = [entry]
         if has_japanese(entry):
-            got = tags_from(entry)
-            rest = leftover(entry) or ([] if got else [entry])   # 表の外の字（ハングルなど）は表が拾わないので、区切りごと読めなかった語にする
+            got, rest = avoid_tags(entry)
+            rest = rest or ([] if got else [entry])   # 表の外の字（ハングルなど）は表が拾わないので、区切りごと読めなかった語にする
             if rest:
                 said = words._word(entry, remember=False) if ready else None
                 if said:

@@ -71,6 +71,25 @@ def people(tags: str, got: dict) -> list[str]:
     return out
 
 
+# 身につける物。手に持つ物（鞄・傘・武器）と、上に羽織る布は入れない
+CLOTHES = ("shirt", "jacket", "coat", "hoodie", "sweater", "cardigan", "vest", "skirt", "pants", "shorts", "jeans", "dress", "kimono",
+           "apron", "cape", "robe", "hat", "cap", "gloves", "scarf", "necktie", "pantyhose", "thighhighs", "clothes")
+
+
+def own_clothes(tags: str, extra: str) -> bool:
+    """名前のあるキャラクターを頼み、服を書いていないときの、絵の服か。名前を頼むことは、その人の服を頼むことでもあるので、
+    「頼んでいない物」に数えない（数えると、正しく描けた制服やネクタイのたびに描き直しが始まる）。
+    頼みに服が書かれていれば、書かれていない服は今までどおり数える"""
+    from atelier.words import name_tags
+    asked = [t.strip().lower() for t in tags.split(",")]
+    known = [name_tags.knows(t) for t in asked]
+    if extra.split()[-1:] and extra.split()[-1] not in CLOTHES or not any(e and e.kind == "c" for e in known):
+        return False
+    worn = {w for e in known if e and e.kind == "c" for w in e.wear}
+    return not any(t not in worn and t.split()[-1:] and t.split()[-1] in CLOTHES + ("uniform", "swimsuit", "bikini", "suit", "costume")
+                   for t in asked)
+
+
 def judged_extras(tags: str, extra: list[str], model="auto") -> tuple[list[str], list[str]]:
     """頼んでいない物の候補から、思考の模型が「頼みの一部」と判断した物を外す。(残す候補, 一部と判断された物)。
     判断はその回の頼みの言葉でする。検品側に「制服にはスカートが含まれる」のような固定した定義は置かない
@@ -208,7 +227,9 @@ def fictional_of(tg, tags: str, path=None, model="auto") -> dict:
     if not callable(fn) or not path:
         return empty
     try:
-        words = list(fn(tags) or [])
+        from atelier.words import name_tags
+        # 名前（作品、キャラクター）は物ではない。検品の語彙に無い名前を、検出器で探して「見つからない物」と数えない
+        words = [w for w in fn(tags) or [] if not name_tags.knows(w)]
     except Exception:   # noqa: BLE001  語彙の読みが落ちても検品は止めない
         return empty
     if not words:
@@ -259,7 +280,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
             # 物の重複の候補は低い所までの読み（full）で決める。下限（tools/gen/tagger.py の MANY_COUNT、dual wielding は 0.2）が
             # 0.35 より低く、0.35 以上だけの読みでは、剣を両手に 1 本ずつ描いた絵の dual wielding（0.25〜0.3）を拾えない
             dup_cands = _dup_candidates(tg, tags, full)
-            extra_cands = [e for e in tg.extras(tags, got) if e not in dup_cands]
+            extra_cands = [e for e in tg.extras(tags, got) if e not in dup_cands and not own_clothes(tags, e)]
             extra, belong = judged_extras(tags, extra_cands, model=model)
             # judged: 頼みの一部かを思考の模型が判断できたか（記録のためだけに残す）。
             # 判断できなかった物も、突き合わせのまま extra に残して数える（2026-12-01 の決まり）。

@@ -22,7 +22,7 @@
 | `atelier/files/` | 置き場とファイル。作業ファイル、ごみ箱、ライブラリー、描いた絵の保存先（`storage.py`。保存・一覧・引っ越しの 1 か所）、取得、一時停止の記録 |
 | `atelier/ai/` | AI を使う。絵のモデルで描く・直す・加工する・拡大する・画風を替える・自動選択。`phase_dirt.py` は Pro モードの汚れの物差しと、前より汚い絵を次へ渡さない門。`flat_shapes.py` は Pro の下塗りの面を元の絵の縁のとおりに分けて塗る |
 | `atelier/models/` | モデルの一覧と管理。目録、初回の取得、お気に入り、評価 |
-| `atelier/words/` | 頼みの言葉。日本語の語の表、単語辞書、学び |
+| `atelier/words/` | 頼みの言葉。日本語の語の表、名前の辞書（`name_tags.py`）、単語辞書、学び |
 | `atelier/qc/` | 検品。手・体・左右・頼んだ物・数字の検品と、人物以外の題材の検品（subject_check）、その場で調べて検品する形（research_check）、絵の面の崩れ（透け・頼んでいない文字・左右の目の色・端の縦の筋、picture_flaws） |
 | `atelier/agent/` | AI が使う。チャット、言葉での操作、予約、音声 |
 | `atelier/dev/` | AtelIer Dev の試験の中身。設定のデバッグと「AtelIer Dev を使う」がオンで、入口（`atelier/app/window/dev_entry.py`。設定のメニューの「描画モデル（Dev）…」）を開いたときだけ読む。描画モデルの置き場を探す（`draw_model_find.py`。共通の置き場の `draw\`）、問い合わせる相手を選んで頼む（`draw_advisor.py`。描画モデル、無ければ言語モデルによる補助）、答えを一筆・保留・助言に読み分ける（`draw_proposal.py`）、見せた絵の状態の識別子（`draw_state.py`）、照らしてから一筆を足す（`stroke_apply.py`）、作画ログ（`draw_log.py`）、窓（`draw_model_dialog.py`）。通常の Pro・Plus・Select・AI はここを読まない |
@@ -33,7 +33,7 @@
 | `atelier/moved.py` | 置き場を移した部品を、前の名前でも読めるようにする |
 | `atelier/figure.py` | 何でも描く工程の中に残っている、人物と服の関数の口。拡張が渡した物があれば替える |
 | `atelier/extensions.py` | 拡張の登録口。外の部品が、窓にメニュー・モード・欄・ファイルの種類を足す入口 |
-| `atelier/assets/` | ロゴとアイコン（SVG）。`extensions.json` は確かめた拡張の版、`extension_files.json` はそのファイルの sha256 |
+| `atelier/assets/` | ロゴとアイコン（SVG）。`extensions.json` は確かめた拡張の版、`extension_files.json` はそのファイルの sha256、`name_tags.tsv.gz` は日本語の名前と絵の模型が学んだ名前の対応 |
 | `scripts/extensions.py` | 拡張の部品を取り、AtelIer と合わせて確かめる（部品が拡張から読まれているか、写しが戻っていないか、無い名前を読んでいないか、拡張の側の試験） |
 | `tools/gen/`、`tools/engine/` | アプリが読む道具の台本（仕上げ、検品の測り方、3D）。置き場を `sys.path` に足して読む |
 | `styles/`、`casts/`、`config/` | 道具が読む基準と設定 |
@@ -42,6 +42,7 @@
 | `tests/` | テスト。見本の絵は `tests/fixtures/`。モデルの部品（torch、diffusers）の無い機械で、部品の有無だけを埋める空の部品は `tests/stubs/`（使い方と、本物の部品との見分け方は `tests/model_parts.py`） |
 | `scripts/run_tests.py` | テストをファイルごとに別の処理で流す。Actions の 4 組（`--shard I/4`）は `tests/shard_seconds.json` の秒の合計が釣り合うように分ける |
 | `scripts/no_worse.py` | マージ先の版と今の版で、同じ絵を Pro の工程に最後まで流し、悪くなった所（消えた線、元の絵から離れた色、増えた点）の塊があれば止める（atelier-e2e の PR の段 no-worse が呼ぶ）。絵の一覧・出典と、わざと変えた所の記録は `tests/fixtures/no_worse/` |
+| `scripts/build_name_tags.py` | 名前の辞書 `atelier/assets/name_tags.tsv.gz` を、公開のデータから作り直す |
 | `scripts/ci_gate.sh` | Actions の作業ブランチの回で、中身が main に入っている commit の試験と組み立てを飛ばす（atelier-e2e が呼ぶ） |
 | `scripts/apk_signer.py` | APK の署名の証明書を前の Release の APK と比べる。違うとスマホで上から入れられない（atelier-e2e の apk の段が呼ぶ） |
 | `scripts/unmerged_fixes.py`、`scripts/validate.sh` | 作業ブランチで直した不具合のうち main に無い物を注意に出す（precheck と Actions の unmerged-fixes が呼ぶ） |

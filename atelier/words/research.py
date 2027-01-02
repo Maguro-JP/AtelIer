@@ -26,20 +26,24 @@ class Offline(Exception):
     """ネットで調べられなかった（つながらない・相手が応じない）"""
 
 
-_DOWN = {"at": 0.0, "why": ""}   # 最後につながらなかった時刻。少しの間は待ち直さない（描くたびに待たせない）
+# 相手ごとの、最後につながらなかった時刻と理由。少しの間は待ち直さない（描くたびに待たせない）。
+# 相手を分けるのは、ウィキペディアが混み合って断っても、名前の一覧は引けるようにするため
+_DOWN: dict[str, tuple[float, str]] = {}
 RETRY_AFTER = 300.0
 
 
 def _get(url: str, opener=None) -> bytes:
     import time
-    if opener is None and _DOWN["at"] and time.monotonic() - _DOWN["at"] < RETRY_AFTER:
-        raise Offline(f"少し前につながりませんでした（{_DOWN['why']}）")
+    host = urllib.parse.urlparse(url).hostname or ""
+    at, why = _DOWN.get(host, (0.0, ""))
+    if opener is None and at and time.monotonic() - at < RETRY_AFTER:
+        raise Offline(f"少し前につながりませんでした（{why}）")
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
         return _read(req, opener)
     except Offline as e:
         if opener is None:
-            _DOWN.update(at=time.monotonic(), why=str(e))
+            _DOWN[host] = (time.monotonic(), str(e))
         raise
 
 
@@ -84,6 +88,12 @@ def _search(lang: str, word: str, opener=None) -> str:
     return hits[0].get("title", "") if hits else ""
 
 
+def _same(word: str, title: str) -> bool:
+    """記事の題が、調べた名前のことを書いているか（括弧の注と区切りを外して比べる）"""
+    a, b = (re.sub(r"[・=＝\s]", "", re.sub(r"[(（].*?[)）]", "", x)).lower() for x in (word, title))
+    return bool(a and b) and (a in b or b in a)
+
+
 def lookup(word: str, opener=None) -> dict | None:
     """名前を調べる。返すのは {title: 英語の正式な名前, extract: 英語の説明の文, image_url, page}。見つからなければ None。
     日本語の名前は日本語の記事を引き、言語間リンクで英語の記事へ渡る。英語の記事が無ければ None（名前を英語にできない）"""
@@ -92,8 +102,10 @@ def lookup(word: str, opener=None) -> dict | None:
     page = _page(lang, word, opener)
     if page is None:
         hit = _search(lang, word, opener)
-        page = _page(lang, hit, opener) if hit else None
-    if page is None or not page.get("en"):
+        page = _page(lang, hit, opener) if hit and _same(word, hit) else None
+    # 転送の先や検索の結果が、名前そのものの記事でないとき（登場人物の一覧、関係の無い記事）は使わない。
+    # 一覧の記事の題を名前として渡すと、模型は全く別の絵を描く
+    if page is None or not page.get("en") or ja and not _same(word, page["title"]) or re.match(r"(List|Characters) of ", page["en"]):
         return None
     en = None
     if lang == "en":
@@ -107,6 +119,40 @@ def lookup(word: str, opener=None) -> dict | None:
     title = en.get("title") or page["en"]
     return {"title": title, "extract": en.get("extract", ""), "image_url": en.get("image_url") or page.get("image_url", ""),
             "page": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(title.replace(" ", "_"))}
+
+
+TAG_SITE = "https://safebooru.donmai.us"
+
+
+def trained_tag(word: str, opener=None) -> dict | None:
+    """名前を、絵の模型が学んだタグで調べる（Danbooru のタグの説明の別名。全年齢の入口 Safebooru を使う）。
+    返すのは {tag, work, count, page}。別名が名前とちょうど同じ物だけを使い、似た名前は使わない。
+    キャラクター（4）と作品（3）を先にし、無ければ物・場所（0）を使う。
+    アプリに入れた辞書（name_tags.py）より後に出た作品と、数の少ない名前のため"""
+    def ask(path: str, params: dict):
+        raw = _get(f"{TAG_SITE}/{path}.json?{urllib.parse.urlencode(params)}", opener)
+        try:
+            return json.loads(raw or b"[]")
+        except ValueError as e:
+            raise Offline("答えを読めません") from e
+    pages = ask("wiki_pages", {"search[other_names_match]": word, "only": "title,other_names,tag", "limit": "20"})
+    best = None
+    for p in pages if isinstance(pages, list) else []:
+        tag = p.get("tag") or {}
+        kind = tag.get("category")
+        if kind not in (0, 3, 4) or word not in [n.replace("_", " ") for n in p.get("other_names") or []] + (p.get("other_names") or []):
+            continue
+        row = {**tag, "title": p.get("title", ""), "rank": (kind != 0, int(tag.get("post_count") or 0))}
+        if row["rank"][1] >= (20 if kind else 1) and (best is None or row["rank"] > best["rank"]):
+            best = row
+    if best is None:
+        return None
+    name, work = best["title"].replace("_", " "), ""
+    if best["category"] == 4:
+        near = ask("related_tag", {"query": best["title"], "category": "Copyright", "limit": "1"})
+        rows = near.get("related_tags") if isinstance(near, dict) else None
+        work = str(((rows or [{}])[0].get("tag") or {}).get("name", "")).replace("_", " ")
+    return {"tag": name, "work": work, "count": int(best["post_count"]), "page": f"{TAG_SITE}/wiki_pages/" + urllib.parse.quote(best["title"])}
 
 
 def folder_for(word: str) -> Path:
