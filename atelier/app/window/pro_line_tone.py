@@ -39,16 +39,31 @@ def waiting(gaps, kind):
     return out
 
 
+def _labels_on(parts, size):
+    """部位の番号の配列を、絵と同じ置き方（縦横比を保って真ん中）でキャンバスに合わせた物。番号なので、間の値を作らない"""
+    if parts is None or parts.shape == (size[1], size[0]):
+        return parts
+    from PIL import Image
+    h, w = parts.shape
+    k = min(size[0] / w, size[1] / h)
+    small = Image.fromarray(np.uint8(parts)).resize((max(1, round(w * k)), max(1, round(h * k))), Image.NEAREST)
+    out = Image.new("L", size, 0)
+    out.paste(small, ((size[0] - small.width) // 2, (size[1] - small.height) // 2))
+    return np.asarray(out)
+
+
 class ProLineToneMixin:
     def line_tone_phase(self, img, tag: dict):
         """元の絵 img から、トーンの工程を順番待ちに足す。下塗りがもうある回（塗り直し）は貼らない"""
         if "塗り" in self._pro_live():
             return
-        picture, state = img.convert("RGB"), {"gaps": [], "target": None}
+        picture, state = img.convert("RGB"), {"gaps": [], "target": None, "parts": tag.get("parts"), "held": tag.get("held")}
         queue = self._tool_queue()
+        queue.later = tag.get("later", (0, 0))
         queue.add(NAME, lambda: self._tone_lay(picture, state))
-        queue.add(MEND, lambda: self._tone_mend(state))
-        queue.add(NAME, lambda: self._tone_rest(state))
+        if state["held"] is None:   # 線がまだそろっていない回は、切れを直さない（直している所の線は、あとから届く）
+            queue.add(MEND, lambda: self._tone_mend(state))
+            queue.add(NAME, lambda: self._tone_rest(state))
         self.stop_button.setEnabled(True)
 
     def _seen_lines(self, live: dict):
@@ -90,10 +105,15 @@ class ProLineToneMixin:
         paper.alpha_composite(pro.fit(picture.convert("RGBA"), size))
         lines = self._seen_lines(live)
         state["layer"] = layer
+        parts, held = _labels_on(state["parts"], size), _labels_on(state["held"], size)
 
         def work():
+            from scipy import ndimage
             gaps = line_gaps.find(lines)
-            dense, kind = tone_shade.shade(paper.convert("RGB"), line_gaps.with_mends(lines[..., 3], gaps))
+            dense, kind = tone_shade.shade(paper.convert("RGB"), line_gaps.with_mends(lines[..., 3], gaps), parts)
+            if held is not None:
+                empty = ndimage.binary_dilation(held > 0, iterations=max(2, min(size) // 90))
+                dense, kind = np.where(empty, 0, dense), np.where(empty, 0, kind)
             target = tone_layer.screen(dense)
             state.update(gaps=gaps, dense=dense, kind=kind, target=target)
             return target, np.where(waiting(gaps, kind), 0, kind), dense

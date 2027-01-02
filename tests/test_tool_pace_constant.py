@@ -110,5 +110,38 @@ class ConstantBrushPace(unittest.TestCase):
         q.current, q.player.phase = None, "idle"
 
 
+class BrushWaitsForTheBack(unittest.TestCase):
+    def draw_while(self, seconds):
+        """裏の計算が seconds 秒続く間に 1 工程を描かせ、描き終えた秒と、止まって見えた一番長い秒を返す"""
+        from tests.test_pro_draw_with_tools import make_canvas
+        from atelier.paint import tool_player as tp
+        from atelier.paint.tool_queue import ToolQueue
+        from atelier.paint.canvas import Layer, blank
+        canvas = make_canvas(256, 384)
+        q, t, last, still = ToolQueue(canvas, threaded=False), 0.0, None, [0.0, 0.0]
+
+        def prepare():
+            canvas.layers.append(Layer("線画", blank(256, 384)))
+            canvas.rebuild()
+            return len(canvas.layers) - 1, tp.ToolJob(rough(13, 256, 384), "line", "pen")
+        q.back_left = lambda: (seconds - t, True) if t < seconds else None
+        q.add("線画", prepare)
+        while q.active() and t < 2000:
+            q.step(DT)
+            t += DT
+            at = (q.player.pos, q.player.t, q.player.strokes_done, q.player.rest_t)
+            still[0] = still[0] + DT if at == last else 0.0
+            still[1], last = max(still), at
+        self.assertFalse(q.active(), "描き終えていない")
+        return t, still[1]
+
+    def test_brush_keeps_moving_until_the_back_is_done(self):
+        """裏の計算が長い間、筆は描き終えて止まらず、残りをその間に配って描き続ける。短ければ、いつもの速さで描く"""
+        plain, _ = self.draw_while(0.0)
+        long, still = self.draw_while(plain * 3)
+        self.assertGreater(long, plain * 2.4, "裏の計算が終わるずっと前に描き終えて止まった")
+        self.assertLess(long, plain * 3.8, "裏の計算が終わっても遅いままだった")
+        self.assertLess(still, 1.0, "描いている途中で筆が止まった")
+
 if __name__ == "__main__":
     unittest.main()
