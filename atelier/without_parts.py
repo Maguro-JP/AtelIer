@@ -84,8 +84,11 @@ ANSWERS = {
     "bangs_lines": {"place": lambda _reference, paths, major, *_a, **_k: (paths, major)},
     "body_check": {"from_tags": _nothing},
     "body_frame": {"measure": _mass, "with_guess": lambda _base, frame, *_a, **_k: frame},
-    "eye_fit": {"measure": _none},
+    "eye_fit": {"measure": _none, "_pair": _none, "_place": _none, "SHIFTS": (),   # 目の間の下限が無限なので、どの組も目とみない
+                "LEAST_GAP": float("inf"), "SOME_SEEN": 1.0, "SOME_RIM": 1.0, "SOME_SIDE": 1.0,
+                "SEEN_LEAST": 1.0, "RIM_LEAST": 1.0, "SIDE_LEAST": 1.0},
     "eye_strokes": {"find": _none, "for_ink": _none, "scale": _none, "iris_path": _nothing, "paint_roles": _none,
+                    "_lum_sat": _none, "_shines": _nothing,
                     "cut_paths": lambda paths, major, *_a, **_k: (paths, major),
                     "reorder_groups": lambda key, seeds, order, _roles: (key, seeds, order),
                     "replace": lambda _paths, strokes, *_a, **_k: strokes},

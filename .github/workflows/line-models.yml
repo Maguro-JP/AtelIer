@@ -1,0 +1,37 @@
+# 新しい Pro（Dev）の線の読みを、作者の置き場から重みを取る所から全工程の絵まで、本物の入口で通す（tools/line_models/check.py）。
+# 描く部品（torch）が開発の手元に無いため。線を読む所を変えたときだけ、線画の開発のブランチで動く
+name: line-models
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/DEV-line-art]
+    paths: [tools/line_models/check.py, .github/workflows/line-models.yml, atelier/dev/pro_flow/line_net.py, atelier/dev/pro_flow/read_lines.py, atelier/dev/pro_flow/model_lines.py]
+permissions:
+  contents: read
+concurrency:
+  group: line-models-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -e ".[finish]" huggingface_hub
+      - name: 重みを取り、線を読み、全工程の絵を作る
+        run: python -u tools/line_models/check.py line-check library/daily/2026-10-13/03-fox.png tests/fixtures/no_worse/hall.jpg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: line-check
+          path: line-check
+          retention-days: 14

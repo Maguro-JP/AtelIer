@@ -570,6 +570,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         """作業側は、今の工程の筆跡が画面に描き終わるまで次の仕事を待つ。"""
         from atelier.ai.phases import PHASE_TAG
         from PySide6.QtCore import QTimer
+        if (img.info.get(PHASE_TAG) or {}).get("route") == "dev":   # AtelIer Dev の新しい Pro の工程の絵（印の付いた絵だけ）
+            from atelier.dev.pro_flow import brush
+            brush.receive(self, job, img, drawn)
+            return
         mandatory = bool(getattr(drawn, "mandatory", False))
 
         def owned():
