@@ -565,7 +565,7 @@ class PhoneDialog(QDialog):
         self.current = url
         pix = qr_pixmap(url)
         if pix is None:
-            self.qr.setText("QR コードを作る部品（segno）が入っていません。下の URL をスマホのブラウザで開いてください")
+            self.qr.setText("QR コードを作る部品（segno）が入っていません。下の URL をスマホのブラウザーで開いてください")
         else:
             self.qr.setPixmap(pix)
         self.url.setText(f"<span style='font-size:13px'>{url}</span>")

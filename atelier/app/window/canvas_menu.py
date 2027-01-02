@@ -147,7 +147,7 @@ class CanvasMenuMixin:
             m.addAction("書く欄へ", self.entry.setFocus)
         elif key == "library":
             from atelier.files import folders
-            m.addAction("ディレクトリを開く", lambda: folders.open_folder(self.library.root)).setToolTip("ライブラリーの絵と資料の置き場を開きます")
+            m.addAction("フォルダーを開く", lambda: folders.open_folder(self.library.root)).setToolTip("ライブラリーの絵と資料の置き場を開きます")
         if m.actions():
             m.addSeparator()
         self.common_menu(m)

@@ -14,8 +14,17 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, Qt
 
+from atelier.ui.i18n import t as in_language
+
 L, R, T, B = Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea, Qt.TopDockWidgetArea, Qt.BottomDockWidgetArea
 VERSION = 1
+
+
+def same_name(title: str) -> str:
+    """欄の見出しとタブの文字を比べる形。英語の画面では、Qt が残した帯の文字だけが日本語のままになるので、英語にそろえる
+    （日本語にはそろえない。「カラー」と「色」は英語が同じで、元の名前を決められない）"""
+    return in_language(title, "English")
+
 
 
 def _reset(w):
@@ -87,11 +96,11 @@ def _tab_bar_height(w, d) -> int:
     """d をタブで重ねた組の、見出しの帯（QTabBar）の高さ。重ねていなければ 0。
     帯は窓の子で、タブの名前が組の欄の見出しと同じ物（前の配置の残りが出ていても、高さは同じ）"""
     from PySide6.QtWidgets import QTabBar
-    titles = {t.windowTitle() for t in _group(w, d)}
+    titles = {same_name(t.windowTitle()) for t in _group(w, d)}
     if len(titles) < 2:
         return 0
     for bar in w.findChildren(QTabBar, options=Qt.FindDirectChildrenOnly):
-        if bar.isVisible() and {bar.tabText(i) for i in range(bar.count())} == titles:
+        if bar.isVisible() and {same_name(bar.tabText(i)) for i in range(bar.count())} == titles:
             return bar.height()
     return 0
 
@@ -161,11 +170,11 @@ def drop_stale_tab_bars(w) -> int:
     出したまま残し、配置を当てるたびに同じ見出しが重なって（幅の違う物は少しずれて）、履歴の見出しが二重に見えた。
     同じ見出しの組が 2 つ以上出ていたら、今出ている欄の真上にぴったり付いている物だけを残す。隠した数を返す"""
     from PySide6.QtWidgets import QTabBar
-    titles = {d.windowTitle(): d for d, _ in w.panels.values()}
+    titles = {same_name(d.windowTitle()): d for d, _ in w.panels.values()}
     groups: dict = {}
     for bar in w.findChildren(QTabBar, options=Qt.FindDirectChildrenOnly):
         if bar.isVisible():
-            groups.setdefault(tuple(bar.tabText(i) for i in range(bar.count())), []).append(bar)
+            groups.setdefault(tuple(same_name(bar.tabText(i)) for i in range(bar.count())), []).append(bar)
     hidden = 0
     for texts, bars in groups.items():
         if not texts:
@@ -226,12 +235,14 @@ def settle(w):
 def hide_stale_tabbars(w):
     """今のタブの組に使われていないタブの帯を隠す。低い窓（1280×720）で AI を履歴の組に重ねたあと並べ直すと、
     Qt は前の組（履歴・表示・ライブラリー・AI）のタブの帯を見えたまま残し、AI の欄の見出しに重なった"""
-    from PySide6.QtWidgets import QTabBar
-    by_title = {d.windowTitle(): d for d, _ in w.panels.values()}
+    from PySide6.QtWidgets import QDockWidget, QTabBar
+    # 英語の画面では、残った帯の文字だけが日本語のままになる。名前をそろえて比べる（same_name）。
+    # 「記録」の欄は panels に入っていないので、窓の全部の欄から引く（「チャット・記録」の帯が判断できずに残っていた）
+    by_title = {same_name(d.windowTitle()): d for d in w.findChildren(QDockWidget)}
     for bar in w.findChildren(QTabBar):
         if bar.parent() is not w or bar.isHidden():
             continue
-        docks = [by_title.get(bar.tabText(i)) for i in range(bar.count())]
+        docks = [by_title.get(same_name(bar.tabText(i))) for i in range(bar.count())]
         if not docks or None in docks:
             continue   # 欄の名前と合わないタブは判断できないので触らない
         first = docks[0]

@@ -164,6 +164,7 @@ class EnglishTest(unittest.TestCase):
         self.store = Settings()
         self.old = self.store.store.value("language")
         self.store.set("language", "English")
+        i18n._ACTIVE.clear()   # アプリは開くたびに決め直す。前の試験の窓が決めた言語を引き継がない
         self.w = Window(Studio(FakeWords(), FakePainter(), self.d))
         self.w.show()
         self.qapp.processEvents()
@@ -204,6 +205,91 @@ class EnglishTest(unittest.TestCase):
         self.qapp.processEvents()
         self.assertEqual([a.text() for a in m.actions()], ["Add Layer", "Undo (Ctrl+Z)"])
         m.close()
+
+    def test_no_japanese_left_in_window(self):
+        """窓の言葉は、値として残す選ぶ欄・一覧の中身を除いて全部英語にする。言葉を足して英語を書き忘れると、ここで落ちる
+        （前は 944 個のうち 687 個が日本語のまま残り、1 行の中で混ざる物もあった）"""
+        from PySide6.QtGui import QAction
+        from PySide6.QtWidgets import (QAbstractButton, QGroupBox, QLabel, QLineEdit, QPlainTextEdit, QSpinBox, QTabWidget, QWidget)
+        left = set()
+
+        def see(*texts):
+            left.update(x for x in texts if self.i18n._JAPANESE.search(x))
+        self.i18n.translate_widgets(self.w, "English")   # まだ開いていない隅の部品は、見える直前に換わる
+        for x in self.w.findChildren(QWidget):
+            see(x.toolTip())
+            if isinstance(x, (QAbstractButton, QLabel)) and not x.property(self.i18n.USER_TEXT):
+                see(x.text())
+            elif isinstance(x, (QLineEdit, QPlainTextEdit)):
+                see(x.placeholderText())
+            elif isinstance(x, QGroupBox):
+                see(x.title())
+            elif isinstance(x, QSpinBox):
+                see(x.prefix(), x.suffix())
+            elif isinstance(x, QTabWidget):
+                see(*(x.tabText(i) for i in range(x.count())))
+        for a in self.w.findChildren(QAction):
+            see(a.text(), a.toolTip(), a.statusTip())
+        self.assertEqual(sorted(left), [])
+
+    def test_choices_keep_their_values(self):
+        """選ぶ欄とブラシの一覧は、見せる文字だけを英語にする（値まで換えると、設定の引き当てと保存が外れる）"""
+        from PySide6.QtCore import QLocale
+        from PySide6.QtWidgets import QComboBox
+        box = next(b for b in self.w.findChildren(QComboBox) if b.findText("単色") >= 0)
+        self.assertEqual(box.currentText(), "単色")
+        self.assertEqual(box.view().itemDelegate().displayText("単色", QLocale()), "Single Color")
+        names = self.w.brush_list
+        self.assertEqual(names.item(0).text(), "ペン")
+        self.assertEqual(names.itemDelegate().displayText("鉛筆", QLocale()), "Pencil")
+
+    def test_leftover_tabs_are_hidden(self):
+        """欄を並べ直したあとに Qt が残すタブの帯を、英語の画面でも隠す（残った帯だけが日本語の文字のままで、
+        欄の名前と合わず、キャンバスの左の端からのぞいていた）"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QDockWidget, QTabBar
+        from tests.test_uifix import app
+        a = app()
+        self.w.resize(1500, 950)
+        for _ in range(20):
+            a.processEvents()
+        docks = {self.i18n.t(d.windowTitle(), "English"): d for d in self.w.findChildren(QDockWidget)}
+        for bar in self.w.findChildren(QTabBar, options=Qt.FindDirectChildrenOnly):
+            names = [self.i18n.t(bar.tabText(i), "English") for i in range(bar.count())]
+            if bar.isVisible() and bar.geometry().intersects(self.w.rect()):
+                self.assertEqual([n for n in names if n not in docks or docks[n].isHidden()], [], f"使われていないタブが出ている: {names}")
+
+    def test_late_text_and_mixed_lines(self):
+        """出したあとに変わった言葉も英語になり、英語にしきれない行は日本語のまま残る（1 行の中で混ぜない）"""
+        t = self.i18n.t
+        label = self.w.layer_panel.active
+        label.setText("選んでいるレイヤー: レイヤー 3")
+        label.grab()
+        self.assertEqual(label.text(), "Selected layer: Layer 3")
+        self.assertEqual(t("工程 3/11 線画　累計 5 工程", "English"), "Stage 3/11 Line Art  5 stages so far")
+        self.assertEqual(t("経過 1分05秒　残り約 20秒", "English"), "Elapsed 1 min 05 s  about 20 s left")
+        self.assertEqual(t("編成: 自分の組", "English"), "Model set: 自分の組")   # 利用者の付けた名前はそのまま
+        self.assertEqual(t("元に戻す（表に無い補い）", "English"), "元に戻す（表に無い補い）")
+        self.assertEqual(t("崩れ 2 件。一番上のレイヤーに置きました。見て決めてください", "English"),
+                         "2 broken parts found. Placed on the top layer. Look and decide")
+
+    def test_menu_order_kept_after_rename(self):
+        """「ディレクトリを開く」を「フォルダーを開く」に直したあとも、前の名前で残したメニューの並びが効く"""
+        import json
+
+        from PySide6.QtCore import QSettings
+
+        from atelier.ui import menu_editor
+        store = QSettings(str(self.d / "old.ini"), QSettings.IniFormat)
+        store.setValue(menu_editor.MENU_KEY, json.dumps({"ファイル": ["ディレクトリを開く"]}, ensure_ascii=False))
+        self.assertEqual(menu_editor._load(store, menu_editor.MENU_KEY, {}), {"ファイル": ["フォルダーを開く"]})
+
+    def test_key_names_same_in_both_languages(self):
+        """キーの割り当ては日本語の名前で残す。英語で同じ名前になる操作（カラーと色）があり、英語の画面だけ別の名前で残っていた"""
+        from atelier.app import key_bindings
+        names = set(key_bindings.collect(self.w))
+        self.assertIn("ウィンドウ/欄の位置/カラー/左", names)
+        self.assertEqual([n for n in names if self.i18n._JAPANESE.search(n) is None and n in self.i18n.EN.values() and n not in self.i18n.EN], [])
 
 
 if __name__ == "__main__":

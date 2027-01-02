@@ -21,6 +21,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
+from atelier.ui.i18n import t as tr
 from atelier.models.catalog import FILTERS, HIDDEN, SORTS, WORDS, ImageModel, catalog_images, family, fits, listed, machine, pick, verified_words
 from atelier.files.paths import GGUF, HUB, OWN_LLM
 from atelier.models.first_setup import AUTO, Fetcher, folder_gb
@@ -216,7 +217,7 @@ class ModelManager(QDialog):
         row = QHBoxLayout()
         # ディレクトリは 1 つのドロップダウンにまとめる（模型の置き場と、手で置く模型の置き場）
         self.folder_button = QToolButton()
-        self.folder_button.setText("ディレクトリを開く")
+        self.folder_button.setText("フォルダーを開く")
         self.folder_button.setPopupMode(QToolButton.InstantPopup)
         self.folder_button.setToolTip("模型の置き場をエクスプローラーで開きます。無ければ作ってから開きます")
         folder_menu = QMenu(self.folder_button)
@@ -225,7 +226,7 @@ class ModelManager(QDialog):
         a = folder_menu.addAction("模型の置き場", lambda: self.open_dir(LLM_HOME))
         a.setToolTip("絵と言葉の模型を置く所。ほかの自作アプリと共有します")
         a = folder_menu.addAction("手で置く模型", self.open_manual_dir)
-        a.setToolTip("ここに .safetensors か、model_index.json のあるディレクトリを置くと、一覧に出ます")
+        a.setToolTip("ここに .safetensors か、model_index.json のあるフォルダーを置くと、一覧に出ます")
         a = folder_menu.addAction("模型の置き場を変える…", self.change_model_dir)
         a.setToolTip("絵と言葉の模型を置く所を変えます。次の起動から効きます。前の置き場の模型は動かしません")
         self.folder_button.setMenu(folder_menu)
@@ -625,7 +626,7 @@ class ModelManager(QDialog):
         from atelier.files.paths import chosen_model_dir, set_model_dir
         if path is None:
             from PySide6.QtWidgets import QFileDialog
-            path = QFileDialog.getExistingDirectory(self, "模型の置き場", chosen_model_dir())
+            path = QFileDialog.getExistingDirectory(self, tr("模型の置き場"), chosen_model_dir())
             if not path:
                 return
         if path == chosen_model_dir():
@@ -651,17 +652,17 @@ class ModelManager(QDialog):
         from PySide6.QtWidgets import QFileDialog
         from atelier.models.catalog import is_local, local_model
         if not isinstance(path, (str, Path)):   # ボタンからは clicked の真偽（False）が来る。前はそれを道として読み、毎回落ちた
-            path, _ = QFileDialog.getOpenFileName(self, "絵の模型を選ぶ", "", "絵の模型 (*.safetensors)")
+            path, _ = QFileDialog.getOpenFileName(self, tr("絵の模型を選ぶ"), "", tr("絵の模型 (*.safetensors)"))
             if not path:
                 return
         path = str(Path(path).resolve())
         if not is_local(path):
-            self.status.setText("使えない形です。.safetensors のファイルか、model_index.json のあるディレクトリを選んでください")
+            self.status.setText("使えない形です。.safetensors のファイルか、model_index.json のあるフォルダーを選んでください")
             return
         m = local_model(path)
         from atelier.models.catalog import family as fam
         if m.family == "unknown":
-            self.status.setText("形を見分けられませんでした。SDXL・SD1.5・FLUX.1 の .safetensors か、diffusers のディレクトリを選んでください")
+            self.status.setText("形を見分けられませんでした。SDXL・SD1.5・FLUX.1 の .safetensors か、diffusers のフォルダーを選んでください")
             return
         self.settings.set("image_model", m.repo)
         self.settings.set("steps", m.steps)

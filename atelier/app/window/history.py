@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtCore import QTimer
+from atelier.ui.i18n import t as tr
 from atelier.app.window.image_convert import qimage_to_pil
 from atelier.app.window.widgets import exec_once
 from pathlib import Path
@@ -520,12 +521,12 @@ class HistoryMixin:
         from PySide6.QtWidgets import QFileDialog
         base = Path(self.settings.get("output_dir"))
         if video:
-            dst, _ = QFileDialog.getSaveFileName(self, "タイムラプスを動画に書き出す", str(base / "timelapse.mp4"), "MP4 (*.mp4)")
+            dst, _ = QFileDialog.getSaveFileName(self, tr("タイムラプスを動画に書き出す"), str(base / "timelapse.mp4"), "MP4 (*.mp4)")
             if dst:
                 n, out = self.recorder.export_video(dst)
                 self.notify(f"タイムラプスを {out.name} に書き出しました（{n} 枚）", "ok", str(out))
         else:
-            dst, _ = QFileDialog.getSaveFileName(self, "タイムラプスを GIF に書き出す", str(base / "timelapse.gif"), "GIF (*.gif)")
+            dst, _ = QFileDialog.getSaveFileName(self, tr("タイムラプスを GIF に書き出す"), str(base / "timelapse.gif"), "GIF (*.gif)")
             if dst:
                 n = self.recorder.export(dst)
                 self.notify(f"タイムラプスを GIF に書き出しました（{n} 枚）", "ok", dst)
@@ -553,7 +554,7 @@ class HistoryMixin:
         書き出し先を聞き、できなければ理由を出す。動画そのものは MovieMaker で作る"""
         from PySide6.QtWidgets import QFileDialog, QMessageBox
         from atelier.ai.to_movie import export_keyframes
-        folder = QFileDialog.getExistingDirectory(self, "キーフレーム一式の書き出し先", str(Path(path).parent))
+        folder = QFileDialog.getExistingDirectory(self, tr("キーフレーム一式の書き出し先"), str(Path(path).parent))
         if not folder:
             return
         try:
@@ -562,7 +563,7 @@ class HistoryMixin:
             QMessageBox.warning(self, "動画用に書き出せません", str(e))
             return
         QMessageBox.information(self, "動画用に書き出しました",
-                                f"キーフレーム一式を書き出しました:\n{out}\n\nMovieMaker でこのフォルダを指定すると、描く過程の動画が作れます")
+                                f"キーフレーム一式を書き出しました:\n{out}\n\nMovieMaker でこのフォルダーを指定すると、描く過程の動画が作れます")
 
     def export_gif_animation(self, path: str):
         """描く過程をアニメーション GIF に書き出す（atelier/ai/to_movie.py の export_gif）。
@@ -570,7 +571,7 @@ class HistoryMixin:
         工程の絵をそのままつなぐ簡易版になり、その旨を結果に出す"""
         from PySide6.QtWidgets import QFileDialog, QMessageBox
         from atelier.ai.to_movie import export_gif
-        dst, _ = QFileDialog.getSaveFileName(self, "描く過程を GIF に書き出す",
+        dst, _ = QFileDialog.getSaveFileName(self, tr("描く過程を GIF に書き出す"),
                                              str(Path(path).parent / f"{Path(path).stem}-process.gif"), "GIF (*.gif)")
         if not dst:
             return
@@ -595,6 +596,6 @@ class HistoryMixin:
             self.open_3d(str(out))
             return
         from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "3D にする絵（三面図か 1 枚絵）", "", "画像 (*.png *.jpg *.jpeg *.webp)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("3D にする絵（三面図か 1 枚絵）"), "", tr("画像 (*.png *.jpg *.jpeg *.webp)"))
         if path:
             self.open_3d(path)

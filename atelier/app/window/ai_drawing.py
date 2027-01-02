@@ -4,6 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QThread
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog
+from atelier.ui.i18n import t as tr
 from atelier.ai.engine import Studio
 from atelier.ai.engine import check
 from atelier.app.window.image_convert import fit_size
@@ -70,7 +71,7 @@ class AiDrawingMixin:
 
         def done(got):
             if isinstance(got, BaseException) or not got:
-                self.chat.add("ai", f"「{query}」に合う参考画像は見つかりませんでした（ライブラリーと保存先のディレクトリを探しました）")
+                self.chat.add("ai", f"「{query}」に合う参考画像は見つかりませんでした（ライブラリーと保存先のフォルダーを探しました）")
                 return
             self.reference.load(got[0][1])
             self.ai_panel.use_ref.setChecked(True)
@@ -463,7 +464,7 @@ class AiDrawingMixin:
             return ""
         layer = c.layers[c.current]
         if not isinstance(path, (str, Path)):   # メニューからは triggered の真偽（False）が来る。前はそれを道として読み、押すたびに落ちた
-            path, _ = QFileDialog.getSaveFileName(self, "レイヤーを PNG で保存", str(Path(self.settings.get("output_dir")) / f"{layer.name}.png"), "PNG (*.png)")
+            path, _ = QFileDialog.getSaveFileName(self, tr("レイヤーを PNG で保存"), str(Path(self.settings.get("output_dir")) / f"{layer.name}.png"), "PNG (*.png)")
             if not path:
                 return ""
         from atelier.paint import layer_mask
@@ -480,7 +481,7 @@ class AiDrawingMixin:
         if not c.layers:
             return []
         if not isinstance(folder, (str, Path)):   # 同じく triggered の真偽が来る
-            folder = QFileDialog.getExistingDirectory(self, "レイヤーを書き出すディレクトリ", str(self.settings.get("output_dir")))
+            folder = QFileDialog.getExistingDirectory(self, tr("レイヤーを書き出すフォルダー"), str(self.settings.get("output_dir")))
             if not folder:
                 return []
         out = []

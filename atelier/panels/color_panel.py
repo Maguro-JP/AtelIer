@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox,
                                QTabWidget, QVBoxLayout, QWidget)
 
+from atelier.ui.i18n import t as tr
 from atelier.paint.canvas import COLOR_MODES
 
 SWATCHES = ("#000000", "#3a3a3c", "#7a7a7e", "#c7c7cc", "#ffffff", "#f6d7c3", "#e8b79a", "#b97a56",
@@ -365,13 +366,13 @@ class ColorPanel(QWidget):
 
     def _save_dialog(self):
         from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getSaveFileName(self, "パレットを保存", "palette.json", "パレット (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("パレットを保存"), "palette.json", tr("パレット (*.json)"))
         if path:
             self.save_palette(path)
 
     def _load_dialog(self):
         from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(self, "パレットを読み込む", "", "パレット (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("パレットを読み込む"), "", tr("パレット (*.json)"))
         if path:
             try:
                 self.load_palette(path)

@@ -519,7 +519,7 @@ class AiResultsMixin:
 
         stream = QSaveFile(str(keep / "stopped-preview.png"))
         if not stream.open(QIODevice.WriteOnly) or not visible.save(stream, "PNG") or not stream.commit():
-            self.say(f"止めた所までの表示を作業フォルダに残せませんでした（{stream.errorString()}）")
+            self.say(f"止めた所までの表示を作業フォルダーに残せませんでした（{stream.errorString()}）")
 
     def _on_fixed(self, path: str):
         """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置いて選ぶ。描いた絵の履歴・ライブラリーには載せない

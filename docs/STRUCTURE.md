@@ -158,6 +158,7 @@
 | `themeedit.py` | `ui/theme_editor.py` |
 | `icons.py` | `ui/icons.py` |
 | `i18n.py` | `ui/i18n.py` |
+| （AtelIer で足した。英語の表だけを置く） | `ui/i18n_english.py` |
 | `fit.py` | `ui/window_fit.py` |
 | `wheelguard.py` | `ui/wheel_guard.py` |
 | `typeguard.py` | `ui/type_guard.py` |

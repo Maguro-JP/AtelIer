@@ -16,6 +16,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QVBoxLayout)
+from atelier.ui.i18n import t as tr
 
 KEY = "favorite_styles"
 IMAGES = (".png", ".jpg", ".jpeg", ".webp")
@@ -411,7 +412,7 @@ class RefSetDialog(QDialog):
     def add_images(self, paths=None):
         if not isinstance(paths, (list, tuple)):
             from PySide6.QtWidgets import QFileDialog
-            paths, _ = QFileDialog.getOpenFileNames(self, "絵を足す", "", "画像 (*.png *.jpg *.jpeg *.webp)")
+            paths, _ = QFileDialog.getOpenFileNames(self, tr("絵を足す"), "", tr("画像 (*.png *.jpg *.jpeg *.webp)"))
         if paths:
             self.save(paths)
 
