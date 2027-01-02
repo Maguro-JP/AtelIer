@@ -81,6 +81,8 @@ def run(spoil=None, before_polish=None, stop_at=None, cannot=False):
             done = Image.composite(out, image, mask)
             if spoil == "narrow":   # メモリの予算で、広げる倍率が下がった描き手
                 done.scale, done.widened = 1.25, False
+            if (spoil or "").startswith("waver"):   # 縮める前の絵も返す描き手
+                done.large = done.resize((SIZE[0] * 2, SIZE[1] * 2))
             if spoil == "flat":     # 描いてみたら、広げられずに同じ大きさで描いた描き手
                 done.scale, done.widened = 1.0, False
             return done
@@ -108,6 +110,12 @@ def run(spoil=None, before_polish=None, stop_at=None, cannot=False):
                      or spoil == "source" and not repaired.is_set() or spoil == "stubborn" else [])
             if spoil == "slow":   # 2 回目までの描き直しで指摘が 1 つずつ減り、あとは何度描いても同じ指摘が残る手
                 worse = ["左手: 指が 6 本ある", "左手: 親指が無い", "左手: 爪が無い"][:1 + slow_left(image)]
+            if (spoil or "").startswith("waver") and marked(image, (210, 80)):   # 縮めた絵では、描き込んだ手の指を数え切れない検品
+                worse = ["指を数えられない（切った線ごとに数が揺れる（3 本と同じ線が 1 本））"]
+            if image.size != SIZE and spoil != "stubborn":   # 描いた大きさの絵の読み
+                wide = ["指が足りない（3 本。4 本のはず）"] if spoil == "waver_short" else []
+                return {**CLEAN_HAND, "readable": True, "bad": wide, "faces": [],
+                        "hands": [{"box": tuple(2 * v for v in HAND), "seen": True, "bad": wide}]}
             face, foot = (["顔: 目の形が崩れている"] if first == "face" else []), (["右足: 指が 6 本ある"] if first == "foot" else [])
             return {**CLEAN_HAND, "readable": True, "bad": worse + face + foot, "hands": [{"box": HAND, "seen": True, "bad": worse}],
                     "faces": [{"box": FACE_BOX, "seen": True, "bad": face}],
@@ -226,6 +234,15 @@ class SourcePolishTest(unittest.TestCase):
         self.assertFalse(marked(bases[-1], (210, 80)), "崩れた手を採った")
         self.assertTrue(marked(bases[-1], (128, 90)), polish_of(out))
         self.assertEqual(bases[-1].getpixel((210, 80)), SKIN, "残すと決めた手を変えた")
+
+    def test_a_hand_is_counted_at_the_size_it_was_drawn(self):
+        """縮めた絵で指の数が揺れた高画質の手は、描いた大きさの読みで採否を決める。採った手は、筆で描いたあとも崩れに戻さない（B-905）"""
+        _calls, bases, said, out = run("waver")
+        self.assertTrue(marked(bases[-1], (210, 80)), polish_of(out))
+        self.assertEqual([m for m in said if "数が揺れる" in m], [], "採った手を、あとの検品で崩れに戻した")
+        _calls, bases, _said, out = run("waver_short")
+        self.assertFalse(marked(bases[-1], (210, 80)), "描いた大きさでも指の足りない手を採った")
+        self.assertEqual(bases[-1].getpixel((210, 80)), SKIN)
 
     def test_every_broken_part_is_put_back_and_read_again_before_deciding(self):
         """崩れた手・顔・足を 1 つずつ見つける検品でも、全部を元の絵に戻して測り直してから採否を決める。前は 3 回で打ち切り、
