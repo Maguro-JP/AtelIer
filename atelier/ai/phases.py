@@ -303,6 +303,8 @@ FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
 SMALL_HAND = 192      # 標準の画質の元の絵で、崩れた手の枠の長い辺がこれ以下なら、広げずに描くのは初めの強さの 1 回だけにして、次は広げて描く（WIDE_FIX）。
                       # 本物の模型の 7 回の記録で、広げない 2〜4 回目の描き直しは 22 回のうち 1 回しか採れなかった。測った手は 151〜172。境目は私の推測
+HAND_GAIN = 0.45       # 手の描き直しを採るのに要る、元の手との見比べの点（Checks.hand_change）。本物の模型の回の 30 組で、読める手を溶かした直しは
+#                        0.44 以下に集まり、指の間の欠けを直した手は 0.48 以上だった（溶けた手 10 組のうち 2 組は 0.85 以上で、まだ通る）
 LIFT = 0.3            # 小さい顔の描き込み: 顔と髪の囲みの中を、頼みの言葉で描き直す強さ。本物の模型の 3 枚で、0.3 は同じ顔のまま瞳とまぶたが整い、
                       # 0.4 は 1 枚で目と鼻が両目の間の 0.28 動き、0.5 は顔の向きがずれた
 POLISH = 0.2          # 仕上げの前の高画質の描き込みの強さ。線を保つ拡大で広げてから掛ける。本物の模型で、普通の引き伸ばしに 0.3〜0.5 で掛けた 9 枚は
@@ -5984,6 +5986,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         直した所を測り、崩れが軽くなり、ほかの手・足・顔が重くならず、汚れも増えないときだけ返す。だめなら None（元の絵のまま）。
         手は、指の点の測りだけで決めない。指の点は、軽く曲げた手や奥へ向いた手を読み違え、自然な手に直った描き直しも捨てた。
         元の手と見比べた判定（Checks.hand_change）がはっきり良ければ、指の点で軽くならなくても採り、はっきり悪ければ、軽くなっても採らない。
+        軽くなった手も、見比べの点が HAND_GAIN に届かなければ採らず、元の手を残す。
         判定で採った手を後の段で替えるのは、判定がもう一度はっきり良いと言うときだけにする（指の点の読み違いで、良い手を失わない）。
         first は 1 つも直していない元の絵。前の強さの段で、指の点が軽いだけの崩れた手を採っていると、次の段の良い手との差が小さくなって
         選べない。元の手よりはっきり良く、今の手よりも良ければ、その段の手を選ぶ（強さの段の中で一番良い手が残る）。
@@ -6023,6 +6026,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 weights = "" if before is None else f"（崩れの重さ {_severity(before):g} → {'読めない' if after is None else format(_severity(after), 'g')}）"
                 say(f"裏で描き直した{name}は、崩れが軽くならなかったので採りません{weights}")
                 return None
+            if not chosen and any(g is not None and g < HAND_GAIN for g in gains):
+                # 指の点が軽くなっただけでは採らない。小さい手では、読める元の手を、溶けた指に替えても崩れなしと読む
+                whole = hand_change(first, fixed, spots) if first is not None and first is not raw and min(g for g in gains if g is not None) > -HAND_GAIN / 2 else []
+                if not whole or any(g is not None and g < HAND_GAIN for g in whole):
+                    say(f"裏で描き直した{name}は、元の{name}より良くなったと言えないので採りません")
+                    return None
             if any(kind == "hand" for _box, kind in spots) and hand_lost_skin(raw, fixed, spots):
                 say(f"裏で描き直した{name}は、頼んでいない手袋のように肌の色が消えたので採りません")
                 return None
