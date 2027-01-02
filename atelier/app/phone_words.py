@@ -1,5 +1,7 @@
 """スマホで開くページの英語。PC の画面の言語（設定の「言語」）に合わせて、渡す直前に引き換える。
-ページ（phone_page.py）には日本語を書き、ここには英語だけを置く。利用者の書いた頼みの言葉は換えない"""
+ページ（phone_page.py）には日本語を書き、ここには英語だけを置く。利用者の書いた頼みの言葉は換えない。
+言語は呼ぶ側が渡す。ここは受け口の裏の糸で動くので、Qt の設定を読まない（画面の糸より先に読むと、Qt が裏の糸を
+画面の糸と取り違え、窓のボタンで止まる）"""
 from __future__ import annotations
 
 import re
@@ -116,9 +118,8 @@ _BETWEEN = re.compile(r'(?<=>)[^<>{}]+(?=<)|(?<=")[^"<>{}]+(?=")')
 STATE_WORDS = ("title", "text", "eta", "message")   # 進み具合のうち、アプリが作った文。頼みの言葉（current、queue など）は利用者の物
 
 
-def say(text: str, lang: str | None = None) -> str:
+def say(text: str, lang: str) -> str:
     """受け口の返事と進み具合の文を、画面の言語にする。英語の無い文は日本語のまま返す"""
-    lang = lang or i18n.current()
     if lang == "日本語" or not text:
         return text
     if text in WORDS:
@@ -130,9 +131,8 @@ def say(text: str, lang: str | None = None) -> str:
     return i18n.t(text, lang)
 
 
-def page(html: str, lang: str | None = None) -> str:
+def page(html: str, lang: str) -> str:
     """ページの中の日本語を、画面の言語にする"""
-    lang = lang or i18n.current()
     if lang == "日本語":
         return html
     def put(m):
@@ -141,9 +141,8 @@ def page(html: str, lang: str | None = None) -> str:
     return _BETWEEN.sub(put, html).replace('<html lang="ja">', '<html lang="en">')
 
 
-def state(got: dict, lang: str | None = None) -> dict:
+def state(got: dict, lang: str) -> dict:
     """進み具合の中の、アプリが作った文だけを画面の言語にする"""
-    lang = lang or i18n.current()
     if lang == "日本語":
         return got
     out = {k: say(v, lang) if k in STATE_WORDS and isinstance(v, str) else v for k, v in got.items()}
