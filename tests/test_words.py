@@ -1,6 +1,6 @@
 """頼みの読み取り（語ごとの対応表、読めなかった語）、単語辞書、単語のお気に入り、訳、描き続けて学ぶ仕組みの試験。
 
-語の読み取りは、頼みの文 30 本（SENTENCES）と、表を直すときに見ていない文 30 本（HELD_OUT）で、読めなかった語を数える。
+語の読み取りは、頼みの文 40 本（SENTENCES）と、表を直すときに見ていない文 30 本（HELD_OUT）で、読めなかった語を数える。
 画面は本物と同じ経路で、欄に書き、ボタンとメニューを押して最後まで流す。
 """
 import os
@@ -32,6 +32,10 @@ SENTENCES = [
     "侍が刀を構えて夕焼けの川辺に立つ", "白衣の看護師が病院の廊下で微笑む", "ショートヘアの女性がパーカーを着てスマホを見ている",
     "魔女がほうきに乗って星空を飛ぶ", "浴衣の少女が夏祭りで金魚すくいをする", "鎧の女騎士が盾を持ってひざまずく",
     "ロボットが砂漠で夕日を見上げる", "着物の女性が花を持って座っている", "海賊の少女が船の上で笑う",
+    # 固有名詞と、前は色が落ちたり別の物になったりした語。描いた絵でも前の版と比べる（adherence_bench）
+    "初音ミクが渋谷で歌っている", "五条悟が街を歩いている", "鬼滅の刃の炭治郎が刀を構える", "ワンピースのナミが海辺で笑っている",
+    "まどか☆マギカのほむらが夜の街に立つ", "セーラームーンが月の前に立つ", "青い車の横に立つ少女", "鳥居の前で箒を持つ巫女",
+    "赤い風船を持つ男の子", "ピカチュウを抱く少女",
 ]
 # 表を直すときに見ていない文。ここで読めなかった語は、言葉の模型か、利用者の直し（読めなかった語の段）で埋める
 HELD_OUT = [
@@ -46,7 +50,7 @@ HELD_OUT = [
     "ポニーテールの女の子がバスケットボールをする", "侍が桜の下で刀を抜く", "白いワンピースの少女がひまわり畑に立つ",
     "騎士が馬に乗って城へ向かう", "メイドがトレイに紅茶を乗せて運ぶ", "アイドルがステージでマイクを持って踊る",
 ]
-HELD_OUT_LIMIT = 24   # 表だけで読めなかった語の数（直す前は 60）。増えたら表の読み方が後戻りした
+HELD_OUT_LIMIT = 12   # 表だけで読めなかった語の数（直す前は 60、名前の辞書を入れる前は 24）。増えたら表の読み方が後戻りした
 
 
 def setUpModule():
@@ -87,10 +91,10 @@ class ReadEveryWordTest(unittest.TestCase):
 
     def test_align_shows_every_word_in_order(self):
         with Home():
-            rows = jaterms.align("赤い帽子なしで紅茶を運ぶメイドがブランコに座る")
+            rows = jaterms.align("赤い帽子なしで紅茶を運ぶメイドが回覧板に座る")
             self.assertEqual([(r["word"], r["kind"]) for r in rows],
-                             [("赤い帽子なし", "neg"), ("紅茶", "draw"), ("運ぶ", "draw"), ("メイド", "draw"), ("ブランコ", "lost"), ("座る", "draw")])
-            self.assertEqual(jaterms.coverage("紅茶を運ぶメイドがブランコに座る"), (5, 1))
+                             [("赤い帽子なし", "neg"), ("紅茶", "draw"), ("運ぶ", "draw"), ("メイド", "draw"), ("回覧板", "lost"), ("座る", "draw")])
+            self.assertEqual(jaterms.coverage("紅茶を運ぶメイドが回覧板に座る"), (5, 1))
 
     def test_mixed_english_tags_kept(self):
         with Home():   # 単語のお気に入りから足した英語のタグが、日本語の頼みの中で落ちない
@@ -105,12 +109,12 @@ class ReadEveryWordTest(unittest.TestCase):
     def test_user_fix_reads_lost_word(self):
         from atelier.words import dictionary as worddict
         with Home():
-            self.assertIn("ブランコ", jaterms.leftover("ブランコに座る少女"))
-            worddict.set_term("ブランコ", "swing")
-            self.assertNotIn("ブランコ", jaterms.leftover("ブランコに座る少女"))
-            self.assertIn("swing", jaterms.tags_from("ブランコに座る少女"))
-            worddict.set_term("ブランコ", "ブランコ")   # 日本語のタグは絵の模型に渡さない
-            self.assertNotIn("ブランコ", jaterms.tags_from("ブランコに座る少女"))
+            self.assertIn("回覧板", jaterms.leftover("回覧板に座る少女"))
+            worddict.set_term("回覧板", "clipboard notice")
+            self.assertNotIn("回覧板", jaterms.leftover("回覧板に座る少女"))
+            self.assertIn("clipboard notice", jaterms.tags_from("回覧板に座る少女"))
+            worddict.set_term("回覧板", "回覧板")   # 日本語のタグは絵の模型に渡さない
+            self.assertNotIn("回覧板", jaterms.tags_from("回覧板に座る少女"))
 
     def test_language_model_reads_word_by_word(self):
         """言葉の模型があるときは、表で読めなかった語を 1 語ずつ訳させ、辞書に覚える。訳せない語は読めなかった語に出す"""
@@ -127,22 +131,22 @@ class ReadEveryWordTest(unittest.TestCase):
             def ask(self, system, text, max_tokens=64, one_line=True):
                 self.asked.append((system, text))
                 if system == ASK_WORD:
-                    return {"ベンチ": "bench", "新聞": "newspaper"}.get(text, "わからない")
+                    return {"ベンチ": "bench", "回覧板": "newspaper"}.get(text, "わからない")
                 return "old man, reading"
         with Home():
             w = Fake()
-            out = w.to_prompt("白髪の老人がベンチで新聞を読むカルテ")
+            out = w.to_prompt("白髪の老人がベンチで回覧板を読むカルテ")
             for t in ("bench", "newspaper", "old man", "reading"):
                 self.assertIn(t, out)
             self.assertEqual(w.untranslated, ["カルテ"])
-            self.assertEqual(worddict.terms()["新聞"], "newspaper")
-            worddict.set_term("新聞", "news paper")              # 利用者の直しを、模型の訳で上書きしない
-            worddict.set_term("新聞", "paper", source="llm")
-            self.assertEqual(worddict.terms()["新聞"], "news paper")
+            self.assertEqual(worddict.terms()["回覧板"], "newspaper")
+            worddict.set_term("回覧板", "news paper")              # 利用者の直しを、模型の訳で上書きしない
+            worddict.set_term("回覧板", "paper", source="llm")
+            self.assertEqual(worddict.terms()["回覧板"], "news paper")
 
 
 class SentenceFirstTest(unittest.TestCase):
-    """言葉の模型があるときは、頼み全体を英語の文に訳してから、その文をタグにする（直にタグにすると語が抜けた）"""
+    """1 語ずつでも訳せない語が残ったときは、頼み全体を英語の文に訳してから、その文をタグにする（直にタグにすると語が抜けた）"""
 
     def fake(self, sentence):
         from atelier.ai.engine import ASK, ASK_EN_TAGS, ASK_SENTENCE, Words
@@ -162,14 +166,15 @@ class SentenceFirstTest(unittest.TestCase):
                     return "1girl, standing, school building, evening, no hat"
                 if system == ASK:
                     return "1girl, standing"
-                return "none"
+                return text   # 1 語の訳は、日本語のまま返す（訳せない語が残る）
         return Fake(), ASK, ASK_EN_TAGS, ASK_SENTENCE
 
     def test_sentence_then_tags(self):
         with Home():
             w, ASK, ASK_EN_TAGS, ASK_SENTENCE = self.fake("A girl without a hat standing in front of a school in the evening.")
-            out = w.to_prompt("夕暮れに学校の前に立つ帽子なしの少女")
-            self.assertEqual(w.asked[:2], [ASK_SENTENCE, ASK_EN_TAGS])
+            out = w.to_prompt("夕暮れに学校の前に立つ帽子なしの少女と回覧板")
+            self.assertEqual(w.asked[-2:], [ASK_SENTENCE, ASK_EN_TAGS])
+            self.assertEqual(w.untranslated, ["回覧板"])
             self.assertTrue(w.english.startswith("A girl"))
             for t in ("school", "evening", "standing", "1girl"):
                 self.assertIn(t, out)
@@ -179,7 +184,7 @@ class SentenceFirstTest(unittest.TestCase):
     def test_japanese_sentence_falls_back_to_tags(self):
         with Home():
             w, ASK, _e, _s = self.fake("学校の前に立つ少女")
-            out = w.to_prompt("学校の前に立つ少女")
+            out = w.to_prompt("学校の前に立つ少女と回覧板")
             self.assertIn(ASK, w.asked)
             self.assertIn("school", out)   # 表で拾った語は落とさない
             self.assertEqual(w.english, "")
@@ -388,18 +393,18 @@ class WindowTest(unittest.TestCase):
             self.assertLess(order.index(w.entry), order.index(w.tips_scroll))
             self.assertLess(order.index(w.tips_scroll), order.index(w.word_row))
             self.assertLess(order.index(w.word_row), order.index(w.neg_tips_box))
-            w.entry.setText("紅茶を運ぶメイドがブランコに座る")
+            w.entry.setText("紅茶を運ぶメイドが回覧板に座る")
             w.ai_panel.preview_timer.timeout.emit()
             app().processEvents()
             self.assertTrue(w.lost_row.isVisible())
-            self.assertEqual(w.lost_row.words, ["ブランコ"])
+            self.assertEqual(w.lost_row.words, ["回覧板"])
             chip = w.lost_row.flow.itemAt(0).widget()
             self.assertIn("タグ", chip.toolTip())
-            with mock.patch("atelier.panels.word_panel.QInputDialog.getText", return_value=("swing", True)):
+            with mock.patch("atelier.panels.word_panel.QInputDialog.getText", return_value=("clipboard notice", True)):
                 chip.click()
             app().processEvents()
             self.assertFalse(w.lost_row.isVisible())
-            self.assertIn("swing", w.ai_panel.preview.text())
+            self.assertIn("clipboard notice", w.ai_panel.preview.text())
             # ★ で語を登録（欄で選んだ語）。登録した語のボタンを押すと欄に足す。訳はツールチップ
             cur = w.entry.textCursor()
             cur.setPosition(0)
@@ -430,14 +435,14 @@ class WindowTest(unittest.TestCase):
             wait_bg(app(), w)
             self.assertTrue(w.images, [m for m in getattr(w, 'said', [])][-5:] or w.activity.detail.text())
             sent = painter.calls[0][0]
-            # 読めなかった「ブランコ」は上で swing に直した語（0.1.31 で頼みの文をベンチからブランコに替えたとき、ここだけ bench のまま残っていた）
-            for t in ("tea", "carrying", "maid", "swing", "sitting", "red scarf"):
+            # 読めなかった「回覧板」は上で swing に直した語（0.1.31 で頼みの文をベンチから回覧板に替えたとき、ここだけ bench のまま残っていた）
+            for t in ("tea", "carrying", "maid", "clipboard notice", "sitting", "red scarf"):
                 self.assertIn(t, sent)
             self.assertNotRegex(sent, r"[぀-ヿ一-鿿]")
             log = wordlearn.rows()
             self.assertEqual(len(log), 1)
-            self.assertIn("swing", log[0]["tags"])
-            self.assertEqual(worddict._load()["words"]["swing"]["used"], 1)
+            self.assertIn("clipboard notice", log[0]["tags"])
+            self.assertEqual(worddict._load()["words"]["clipboard notice"]["used"], 1)
             # 履歴の右クリック → 判定 → 良い
             w.history.setCurrentRow(0)
             pos = w.history.visualItemRect(w.history.item(0)).center()
@@ -456,8 +461,8 @@ class WindowTest(unittest.TestCase):
             from atelier.panels.word_panel import WordDialog
             dlg = next(x for x in app().topLevelWidgets() if isinstance(x, WordDialog) and x.isVisible())
             words = [dlg.map.item(i, 0).text() for i in range(dlg.map.rowCount())]
-            self.assertIn("ブランコ", words)
-            self.assertEqual(dlg.map.item(words.index("ブランコ"), 1).text(), "swing")
+            self.assertIn("回覧板", words)
+            self.assertEqual(dlg.map.item(words.index("回覧板"), 1).text(), "clipboard notice")
             tags = [dlg.table.item(i, 1).text() for i in range(dlg.table.rowCount())]
             self.assertIn("bench", tags)
             i = tags.index("bench")

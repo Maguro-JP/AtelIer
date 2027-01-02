@@ -115,6 +115,10 @@ ORDINARY = {"甘ロリ": "sweet lolita", "姫ロリ": "princess lolita fashion",
 for _k, _v in ORDINARY.items():
     TERMS.setdefault(_k, _v)
 
+# 合成語で、かけらに割ると別の物になる語（風船 → wind, ship）
+for _k, _v in {"風船": "balloon", "雪山": "snowy mountain", "夜空": "night, sky", "浮世絵": "ukiyo-e", "和風": "japanese style", "洋風": "western style"}.items():
+    TERMS.setdefault(_k, _v)
+
 # 描く物を変えない言い回し。拾ったことにして、伝わらない言葉の欄に出さない（タグは付けない）
 QUIET = ("かけた", "かけて", "着た", "着て", "着てい", "身につけ", "付けた", "している", "いる", "下で", "の下", "前で", "中で", "姿", "人物", "描いて", "描く",
          "キャラクター", "イラスト", "感じ", "雰囲気", "かぶっ", "かぶる", "かぶり", "被っ", "被る", "締め", "さし", "さす",
@@ -152,7 +156,15 @@ def user_terms() -> dict[str, str]:
         from atelier.words.proper_names import table
         # 広く知られた名前の表を下に敷き、利用者の辞書を上に重ねる（利用者が直した読みを正にする）。
         # 前は表に無い名前が読めなかった語になり、東京タワーの夜景が night だけになった
-        return {**table(), **worddict.terms()}
+        from atelier.words import name_tags
+        known = {}
+        for word, tags in worddict.terms().items():
+            # 前の版が調べて覚えた読みのうち、名前の辞書で読める名前は辞書を正にする（作品の一覧の記事の題や、音の当て字を覚えていた）。
+            # 利用者が自分で付けた読みは変えない
+            if worddict.term_source(word) != "user" and any(f.start == 0 and f.end == len(word) for f in name_tags.find(word)):
+                continue
+            known[word] = tags
+        return {**table(), **known}
     except Exception:   # 置き場が読めなくても表だけで読む
         try:
             from atelier.words.proper_names import table
@@ -201,13 +213,48 @@ def _standing(text: str) -> list[tuple[int, int, str]]:
     return [(a, b, k) for a, b, k in occ if left[a] and right[b]]
 
 
-def _spans(text: str, extra: dict[str, str] | None = None, around: str | None = None
+def _neg_end(rest: str) -> int:
+    """すぐ後ろの打ち消し（なし、を持たない）の長さ"""
+    m = re.match(_NEG, rest) or re.match(_NEG_VERB, rest)
+    return m.end() if m else 0
+
+
+def _by_table(text: str, around: str, used: list[bool]) -> list[tuple[int, int, str]]:
+    """描く言葉の表で拾える所を (始め, 終わり, タグ) で返し、used に印を付ける"""
+    out: list[tuple[int, int, str]] = []
+    for ja, en in sorted(TERMS.items(), key=lambda kv: -len(kv[0])):
+        # 動きの言葉は終わりの形を変えて書かれる（振る・振っている・振って、寝る・寝ている）。終わりの 1 字を除いた語幹でも拾う。
+        # 語幹が仮名だけで 1 字になるもの（「いる」の「い」）は、ほかの語の字を取ってしまうので拾わない
+        if ja in LISTED:
+            continue   # 上で 1 語として立つときだけ訳した
+        keys = [ja]
+        if ja[-1] in _STEM_END and len(ja) >= 2 and (len(ja) >= 3 or re.match(r"[一-鿿]", ja[0])):
+            keys.append(ja[:-1])
+        for key in keys:
+            if key not in text:
+                continue    # 表の語ごとに式を作り直すと、1 回の読み取りの時間のほとんどがそれになる
+            for m in re.finditer(re.escape(key), text):
+                if ja in ORDINARY and not _alone(around, m.start(), m.end()):
+                    continue
+                if ja == "風" and not _cut(around, m.start()) or ja == "風" and re.search(r"[ァ-ヺーぁ-ゖ][一-鿿]$", around[:m.end()]) \
+                        and not re.search(r"[のがをにはもと]風$", around[:m.end()]):
+                    en = ""     # 浮世絵風、ジブリ風 の 風 は、吹く風ではない
+                if not any(used[m.start():m.end()]):
+                    end = m.end() + _neg_end(text[m.end():])
+                    used[m.start():end] = [True] * (end - m.start())
+                    out.append((m.start(), m.end(), en))
+    return out
+
+
+def _spans(text: str, extra: dict[str, str] | None = None, around: str | None = None, things: bool = True
            ) -> tuple[list[tuple[int, int, str, bool]], list[bool]]:
     """頼みを左から読み、拾った語の (始め, 終わり, タグ, 打ち消しか) と、拾った字の印を返す。
     around は語の切れ目を見る元の文（直しの指示で、直しの表が拾った字を空白にした文を読むとき、元の字で切れ目を見る）"""
+    # things を外すと、物と場所の名前の辞書を引かない（描く言葉の表とキャラクター・作品の名前だけで読む）
     spans: list[tuple[int, int, str, bool]] = []
-    taken = [False] * len(text)
     around = around if around is not None and len(around) == len(text) else text
+    taken = [False] * len(text)
+    gone = [a != b for a, b in zip(text, around)]      # 直しの表が先に拾って空白にした字
     user = extra if extra is not None else user_terms()
 
     def take(start: int, end: int, tag: str):
@@ -235,34 +282,88 @@ def _spans(text: str, extra: dict[str, str] | None = None, around: str | None = 
             if ja.isascii() and not _alone(around, m.start(), m.end()):
                 continue   # 英数字の語の中の字は割らない（辞書の 1 字の語が、頼みに混ぜた英語の語を割って別の語にしていた）
             take(m.start(), m.end(), en)
+    # 固有名詞（初音ミク、ワンピースのナミ）を、絵の模型が学んだ名前にする。表の語より先に読む
+    # （前は名前の中のかけらを訳し、ドラゴンボールの悟空が dragon, sky になった）
+    from atelier.words import name_tags
+    def unread() -> list[bool]:
+        return [a or b for a, b in zip(taken, gone)]
+    named = name_tags.find(around, unread())
+    for f in named:
+        take(f.start, f.end, f.entry.say())
     # 色と物の組（赤い髪、青い目、白いビキニ）を先に拾う
     for cj, ce in sorted(COLORS.items(), key=lambda kv: -len(kv[0])):
+        if cj not in text:
+            continue
         for wj, we in sorted(_COLOR_WORDS.items(), key=lambda kv: -len(kv[0])):
             for m in re.finditer(f"{cj}(?:色)?(?:い|の)?{wj}", text):
                 take(m.start(), m.end(), f"{ce} {we}")
     for lj, le in _LENGTH.items():
         for m in re.finditer(f"{lj}(?=[^、。 ]{{0,3}}髪)", text):
             take(m.start(), m.end(), le)
-    for ja, en in sorted(TERMS.items(), key=lambda kv: -len(kv[0])):
-        # 動きの言葉は終わりの形を変えて書かれる（振る・振っている・振って、寝る・寝ている）。終わりの 1 字を除いた語幹でも拾う。
-        # 語幹が仮名だけで 1 字になるもの（「いる」の「い」）は、ほかの語の字を取ってしまうので拾わない
-        if ja in LISTED:
-            continue   # 上で 1 語として立つときだけ訳した
-        keys = [ja]
-        if ja[-1] in _STEM_END and len(ja) >= 2 and (len(ja) >= 3 or re.match(r"[一-鿿]", ja[0])):
-            keys.append(ja[:-1])
-        for key in keys:
-            for m in re.finditer(re.escape(key), text):
-                if ja in ORDINARY and not _alone(around, m.start(), m.end()):
-                    continue
-                take(m.start(), m.end(), en)
+    # 表の語が合成語のかけらだけを拾い、残りの字が読めないとき（鳥居の鳥）は、辞書にある合成語の全体で読む
+    # （前は 鳥居 が bird になった）。表だけで読み切れる語は、今までの訳のまま
+    # 漢字の合成語がかけら 2 つに割れるとき（風船 → wind, ship）も同じ
+    left = list(taken)
+    bits = _by_table(text, around, left)
+    for f in name_tags.find(around, unread(), loose=True) if things else ():
+        inside = [b for b in bits if f.start <= b[0] and b[1] <= f.end]
+        word = text[f.start:f.end]
+        if inside and (_gaps(word, left[f.start:f.end]) or len(inside) > 1 and re.fullmatch(r"[一-鿿々]+", word)):
+            take(f.start, f.end, f.entry.say())
+    for a, b, en in _by_table(text, around, list(taken)):
+        take(a, b, en)
     # 日本語の頼みに混ぜた英語のタグ（単語のお気に入りから足した語、「猫耳の少女、red scarf」）はそのまま描く物にする（表の語の後に拾い、Tシャツの T を取らない）。
     # 前は日本語の語だけを表で拾い、混ぜた英語は黙って落ちていた
     for m in re.finditer(r"[A-Za-z][A-Za-z0-9 ()'_.:-]*", text):
         word = m.group().strip(" .:-")
         if word:
+            known = name_tags.knows(word) if " " in word else None      # 英語で書いた名前（Hatsune Miku）も、学んだ書き方と作品を渡す
+            if known and known.kind != "t" and not any(taken[m.start():m.start() + len(word)]):
+                named.append(name_tags.Found(m.start(), m.start() + len(word), known))
             take(m.start(), m.start() + len(word), word)
+    # どの表でも読めなかった所に、物と場所の名前（通天閣、ロードスター、肩章）を当てる
+    for f in name_tags.find(around, unread(), loose=True) if things else ():
+        take(f.start, f.end, f.entry.say())
+    for ja, en in (("男", "1boy"), ("女", "1girl")) if things else ():      # 1 語として立つときだけ（男装、彼女 の中の字は読まない）
+        for m in re.finditer(ja, text):
+            if _alone(around, m.start(), m.end()):
+                take(m.start(), m.end(), en)
+    spans = _colored(text, spans, taken, {f.start for f in named})
+    if named:
+        at = {f.start for f in named}
+        says = name_tags.words_for(named, [tag for a, _b, tag, neg in spans if a not in at and tag and not neg])
+        spans = [(a, b, tag if neg else says.get(a, tag), neg) for a, b, tag, neg in spans]   # 描かない名前に、見た目まで付けない
     return sorted(spans), taken
+
+
+_PERSON = re.compile(r"\d(girl|boy)s?|solo|woman|man|girl|boy|hair|eyes|skin", re.I)
+
+
+def _colored(text: str, spans: list, taken: list[bool], names: set[int]) -> list:
+    """すぐ前の色（青い車、赤いスカーフ）を、その物の色にする。色の付く物の表（_COLOR_WORDS）に無い物では、色だけが黙って落ちていた"""
+    out = []
+    for a, b, tag, neg in spans:
+        if tag and not neg and a not in names and ", " not in tag and not _PERSON.search(tag):
+            for ja, en in sorted(COLORS.items(), key=lambda kv: -len(kv[0])):
+                m = re.search(f"{ja}(?:色)?(?:い|の)?$", text[:a])
+                if m and _cut(text, m.start()) and not any(taken[m.start():a]) and not tag.startswith(en):
+                    for i in range(m.start(), a):
+                        taken[i] = True
+                    a, tag = m.start(), f"{en} {tag}"
+                    break
+        out.append((a, b, tag, neg))
+    return out
+
+
+def names_read(spans: list[tuple[int, int, str, bool]]) -> list:
+    """拾った語のうち、名前の辞書で読んだキャラクターと作品（打ち消した物は入れない）"""
+    from atelier.words import name_tags
+    out = []
+    for a, b, tag, neg in spans:
+        e = name_tags.knows(tag.split(", ")[0]) if tag and not neg else None
+        if e and e.kind != "t":
+            out.append(name_tags.Found(a, b, e))
+    return out
 
 
 def _found(text: str, key: str) -> list[int]:
@@ -310,11 +411,41 @@ def _count(text: str, tags: list[str]) -> list[str]:
     return head + rest
 
 
-def tags_from(text: str) -> list[str]:
-    """日本語の頼みから拾った描く物のタグ（順は頼みの中の順）。打ち消した物は入れない"""
-    found, negs, _ = _scan(text)
-    neg = set(_flat(negs))
-    return _count(text, [t for t in _flat(found) if t not in neg])
+def _count_named(text: str, tags: list[str], named: list) -> list[str]:
+    """名前の付いた人と、そうでない人（初音ミクと少年）を合わせた人数のタグにし、名前を人数のすぐ後ろに置く。
+    名前を後ろに置くと、場所や動きの言葉に埋もれて別の人が描かれる"""
+    from atelier.words import name_tags
+    girls, boys = name_tags.people(named)
+    masked = list(text)
+    for f in named:         # 名前の中の字（魔法少女まどか☆マギカ の 少女）を、人の言葉として数えない
+        masked[f.start:f.end] = "＊" * (f.end - f.start)
+    rest = "".join(masked)
+    people = [f for f in named if f.entry.kind == "c"]
+    said = next((v for k, v in _COUNT.items() if k in rest), 0)
+    if not said:
+        joined = re.search(r"＊[^、。]{0,12}?と|と[^、。]{0,12}?＊", rest)     # 「と」で並べた人だけを、名前の人とは別に数える
+        if joined or not girls + boys:
+            girls += any(w in rest for w in _FEMALE)
+            boys += any(w in rest for w in _MALE)
+    elif girls and not boys:
+        girls = max(said, girls)
+    elif boys and not girls:
+        boys = max(said, boys)
+    head = ([f"{girls}girl" + "s" * (girls > 1)] if girls else []) + ([f"{boys}boy" + "s" * (boys > 1)] if boys else [])
+    names = [f.entry.say() for f in people]     # 絵の模型が学んだ並び（人数、名前、作品）にそろえる
+    names += [f.entry.work.replace("_", " ") for f in people if f.entry.work] + [f.entry.say() for f in named if f.entry.kind == "w"]
+    names = [t for t in dict.fromkeys(names) if t in tags]
+    counted = re.compile(r"\d+(girl|boy)s?|solo|multiple people")
+    return head + names + [t for t in tags if t not in names and not counted.fullmatch(t)]
+
+
+def tags_from(text: str, things: bool = True) -> list[str]:
+    """日本語の頼みから拾った描く物のタグ（順は頼みの中の順。名前があれば人数と名前を先頭に置く）。打ち消した物は入れない"""
+    spans, _taken = _spans(text, things=things)
+    neg = set(_flat([(a, tag) for a, _b, tag, no in spans if tag and no]))
+    tags = [t for t in _flat([(a, tag) for a, _b, tag, no in spans if tag and not no]) if t not in neg]
+    named = names_read(spans)
+    return _count_named(text, tags, named) if named else _count(text, tags)
 
 
 def negatives(text: str) -> list[str]:
@@ -340,6 +471,20 @@ def _gaps(text: str, taken: list[bool]) -> list[tuple[int, str]]:
     if len(cur) >= 2 or re.search(r"[一-鿿]", cur):
         out.append((at, cur))
     return out
+
+
+def avoid_tags(entry: str) -> tuple[list[str], list[str]]:
+    """禁止ワードの区切り 1 つを (描かない物のタグ, 読めなかった語) にする。
+    描かない物は、区切りの全体で 1 つの物なので、物の名前の辞書は全体が 1 語で読めるときだけ使う
+    （ウサギのぬいぐるみ を rabbit と stuffed toy に分けると、ウサギまで描かれなくなる）"""
+    spans, taken = _spans(entry)
+    if len(spans) == 1 and not _gaps(entry, taken) and entry not in ("男", "女"):   # 「眼鏡の男」の残りかもしれない 1 字で、人を全部消さない
+        from atelier.words import name_tags
+        tag = spans[0][2]
+        name = name_tags.knows(tag.split(", ")[0]) if tag else None
+        return ([name.say()] if name and name.kind != "t" else _flat([(0, tag)])), []
+    spans, taken = _spans(entry, things=False)
+    return tags_from(entry, things=False), [w for _a, w in _gaps(entry, taken)]
 
 
 def leftover(text: str) -> list[str]:

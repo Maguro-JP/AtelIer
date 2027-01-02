@@ -98,7 +98,7 @@ def candidates(text: str) -> list[str]:
         if w and not w.isascii() and not _taken_by_user(w, user):
             out.append(w)
     for m in _RUN.finditer(text):
-        w = m.group().strip("・ー")
+        w = m.group().strip("・").lstrip("ー")       # 後ろの長音は名前の一部（ズーマー、ロードスター）
         if len(w) < 3 or _taken_by_user(w, user) or any(w in o for o in out):
             continue
         # 表で全部拾えた語（図書館、ワンピース など）は名前として調べない（前に伝わっていた訳を変えない）
@@ -117,6 +117,12 @@ def names_in(text: str) -> list[tuple[str, str]]:
         if word in text and tags and (word in TABLE or worddict.is_name(word)):
             if word not in (w for w, _t in found):
                 found.append((word, tags if word in user else TABLE[word]))
+    from atelier.words.japanese_terms import _spans, names_read
+    spans, _taken = _spans(text)
+    said = {a: tag for a, _b, tag, _neg in spans}
+    for f in names_read(spans):     # 名前の辞書で読んだ名前。言葉の模型の訳で、名前が一般の語に変わらないようにする
+        if said.get(f.start) and text[f.start:f.end] not in (w for w, _t in found):
+            found.append((text[f.start:f.end], said[f.start]))
     return found
 
 
@@ -150,7 +156,18 @@ def resolve(text: str, words=None, say=None, web: bool | None = None) -> list[di
             rec["source"] = "言葉の模型"
         found = None
         if web:
-            say(f"調べています: {word}（ウィキペディア）")
+            say(f"調べています: {word}")
+            try:
+                # 先に、絵の模型が学んだ名前を調べる。あればその書き方がいちばん伝わるので、ウィキペディアは引かない
+                known = research.trained_tag(word)
+                if known:
+                    rec.update(name=known["tag"], looks=[known["work"]] if known["work"] else [], source="名前の一覧", page=known["page"])
+                    worddict.set_term(word, ", ".join([rec["name"]] + rec["looks"]), source="name")
+                    say(f"資料: 「{word}」を名前の一覧で調べました")
+                    out.append(rec)
+                    continue
+            except research.Offline:
+                pass    # 名前の一覧につながらなければ、ウィキペディアで調べる
             try:
                 found = research.lookup(word)
             except research.Offline as e:
@@ -159,8 +176,8 @@ def resolve(text: str, words=None, say=None, web: bool | None = None) -> list[di
                 web = False   # 同じ回の次の名前で、つながらないネットを待ち直さない
             if found:
                 rec.update(name=found.get("title") or rec["name"], source="ウィキペディア", page=found.get("page", ""))
-            elif not ready:
-                say(f"「{word}」はウィキペディアに見つかりませんでした")
+            elif not ready and web:
+                say(f"「{word}」は見つかりませんでした")
         if not rec["name"]:
             continue
         if ready:

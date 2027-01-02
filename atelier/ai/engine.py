@@ -708,6 +708,15 @@ def _clean_tags(out: str) -> tuple[list[str], list[str], list[str]]:
     return keep, neg, ja
 
 
+def _already(tag: str, have: list[str]) -> bool:
+    """言葉の模型が足したタグが、頼みから読んだ語と同じ所（人数、髪、目）を別の形で決めているか。同じ語もここで外す"""
+    import re
+    def place(t: str) -> str:
+        t = t.lower()
+        return "count" if re.fullmatch(r"(?:\d+\+?|multiple )(?:girl|boy|other)s?", t) else t.split()[-1] if t.endswith((" hair", " eyes")) else t
+    return place(tag) in {place(t) for t in have}
+
+
 class Words:
     """日本語の頼みを描く言葉に直す。言葉の模型が無ければ、頼みをそのまま渡す"""
 
@@ -831,7 +840,7 @@ class Words:
         self.negative, self.untranslated = [], []
         if not has_japanese(text):
             return text
-        from atelier.words.japanese_terms import keep_listed, leftover, merge, negatives, tags_from
+        from atelier.words.japanese_terms import keep_listed, leftover, negatives, tags_from
         picked = tags_from(text)
         self.negative = negatives(text)
         if not self.ready():
@@ -858,40 +867,40 @@ class Words:
             # 一覧の語の訳は、模型の訳に無ければ足す（類語で訳されると判定に当たらなかった）
             out = keep_listed(out, picked) if out else (sentence(picked) if picked else english_only(text))
             return keep_names(out, names)
-        # 先に頼み全体を英語の文に訳し、その文をタグにする。文に訳せなければ（日本語が残れば）前と同じく直にタグにする
-        self.english = ""
-        try:
-            sent = self.ask(ASK_SENTENCE, asked, max_tokens=96).strip()
-        except Exception:
-            sent = ""
-        if sent and not has_japanese(sent):
-            self.english = sent
-            try:
-                raw = self.ask(ASK_EN_TAGS, sent)
-            except Exception:
-                raw = ""   # タグ化で落ちても、表で拾った語だけで描く（下の _clean_tags と語ごとの訳で埋める）
-        else:
-            try:
-                raw = self.ask(ASK, asked)
-            except Exception:
-                raw = ""
-        keep, neg, ja = _clean_tags(raw)
-        # 表で読めなかった語は、1 語ずつ言葉の模型に訳させて確かめる（文ごとの訳では、語が黙って抜けることがあった）。
+        # 表と名前の辞書で読めた語は、そのまま渡す。読めなかった語だけを、1 語ずつ言葉の模型に訳させて足す。
+        # 頼み全体を訳させたタグは、頼みに無い物（髪の色、場所、服）が混ざり、頼みの語や名前の見た目と食い違った
+        # （初音ミク → blonde hair、ワンピースのナミ → dress）ので、1 語でも訳せない語が残ったときだけ使う。
         # 訳せた語は利用者の辞書に覚え、次からは表と同じに引く。訳せなかった語は読めなかった語として画面に出す
-        lost = []
+        self.english = ""
+        keep, neg, ja, lost = list(picked), [], [], []
         for word in leftover(text):
             got = self._word(word)
             if got is None:
                 lost.append(word)
             elif got:
                 keep += [t for t in got.split(", ") if t and t.lower() not in (k.lower() for k in keep)]
+        if lost or not keep:
+            more, neg, ja = self._whole(asked)
+            keep = [t for t in keep] + [t for t in more if not _already(t, keep)]
         self.untranslated = list(dict.fromkeys(ja + lost))
         for n in neg:
             if n not in self.negative:
                 self.negative.append(n)
         bad = {n.lower() for n in self.negative}
         keep = [t for t in keep if t.lower() not in bad]   # 打ち消した物を、模型が描く言葉に入れていても外す
-        return keep_names(merge(", ".join(keep), [t for t in picked if t.lower() not in bad]), names)
+        return keep_names(", ".join(keep), names)
+
+    def _whole(self, asked: str) -> tuple[list[str], list[str], list[str]]:
+        """頼み全体を英語の文に訳し、その文をタグにする。文に訳せなければ（日本語が残れば）直にタグにする"""
+        try:
+            sent = self.ask(ASK_SENTENCE, asked, max_tokens=96).strip()
+        except Exception:
+            sent = ""
+        self.english = "" if has_japanese(sent) else sent
+        try:
+            return _clean_tags(self.ask(ASK_EN_TAGS, self.english) if self.english else self.ask(ASK, asked))
+        except Exception:
+            return [], [], []   # タグ化で落ちても、表で拾った語だけで描く
 
 
     def fix_prompt(self, note: str) -> tuple[list[str], list[str]]:
@@ -949,7 +958,7 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
     次の回（同じ頼みの 2 枚目、描いたあとの赤ペン・加工）には禁止ワードから消えていて、知らせも last_lost も空になった。
     表で何も読めない区切りは、前の AI の欄と同じく書いたまま渡す（english_only が日本語を落とし、利用者が書いた英字だけが残る）"""
     import re
-    from atelier.words.japanese_terms import leftover, tags_from
+    from atelier.words.japanese_terms import avoid_tags
     ready = bool(getattr(words, "ready", lambda: False)()) and hasattr(words, "_word")
     out, lost = [], []
     for entry in (x.strip() for x in re.split(r"[,、，\n]", avoid or "")):
@@ -957,8 +966,8 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
             continue
         got = [entry]
         if has_japanese(entry):
-            got = tags_from(entry)
-            rest = leftover(entry) or ([] if got else [entry])   # 表の外の字（ハングルなど）は表が拾わないので、区切りごと読めなかった語にする
+            got, rest = avoid_tags(entry)
+            rest = rest or ([] if got else [entry])   # 表の外の字（ハングルなど）は表が拾わないので、区切りごと読めなかった語にする
             if rest:
                 said = words._word(entry, remember=False) if ready else None
                 if said:

@@ -272,3 +272,11 @@ CodeFormer（S-Lab License 1.0、商用不可）は配布に合わないので�
 
 - RapidOCR（rapidocr_onnxruntime、Apache-2.0）: 文字とロゴの絵で、頼んだ文字が読めるかを見る。入っていなければ読めないと返す
 - pytesseract（Apache-2.0）と Tesseract OCR（Apache-2.0）: RapidOCR が無いときの文字の読み
+
+## 名前の辞書（`atelier/assets/name_tags.tsv.gz`、2027-01-02 に取得）
+
+- 日本語名とタグの対: p1atdev/danbooru-ja-tag-pair-20241015（CC0-1.0）https://huggingface.co/datasets/p1atdev/danbooru-ja-tag-pair-20241015
+- キャラクターの作品と見た目: Laxhar/noob-wiki の danbooru_character.csv（Apache-2.0）https://huggingface.co/datasets/Laxhar/noob-wiki
+- タグの種類と枚数: Danbooru Tag Taxonomy（Mexes、CC-BY-4.0）https://huggingface.co/datasets/Mexes/danbooru-tag-taxonomy 。種類と枚数を使い、体つきと下着のタグを除き、枚数の少ない物を落とした
+- 上に日本語名の無い名前の別名: Safebooru のタグの説明 https://safebooru.donmai.us/wiki_pages
+- 絵は 1 枚も入れていない。名前と見た目の語だけを使う

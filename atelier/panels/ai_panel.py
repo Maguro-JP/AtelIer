@@ -325,12 +325,13 @@ class AiPanel(QWidget):
         書いたままの言葉は、描くときに engine が言葉の模型で訳し、訳せなければ「模型に伝わらない言葉」として知らせる（engine.avoid_english）。
         一部だけ読めた言葉（眼帯の帽子 → hat）を表の訳に置き換えると、読めなかった所が黙って消えるので置き換えない"""
         import re
-        from atelier.words.japanese_terms import leftover, tags_from
+        from atelier.words.japanese_terms import avoid_tags
         out = []
         for word in (x.strip() for x in re.split(r"[,、，\n]", self.negative.text())):
             if not word:
                 continue
-            got = tags_from(word) if re.search(r"[぀-ヿ一-鿿]", word) and not leftover(word) else []
+            got, rest = avoid_tags(word) if re.search(r"[぀-ヿ一-鿿]", word) else ([], [])
+            got = [] if rest else got
             out += [t for t in (got or [word]) if t not in out]
         return out
 
