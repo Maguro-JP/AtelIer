@@ -26,7 +26,7 @@ SAMPLE = ROOT / "tests" / "fixtures" / "swordswoman-front.png"   # 模型が描�
 
 class ProColorStallTest(unittest.TestCase):
     def test_lifted_travel_does_not_crawl_by_brush_radius(self):
-        """塗りの工程を最後まで流し、筆を上げて運ぶだけのコマ（画素を置かない）の割合を数える。
+        """塗りの工程を最後まで流し、筆を上げて運ぶだけのコマ（画素を置かない）を数える。
         塗ったコマとの合計に対して、前（筆の半径で刻む運び）は頭から胸までの絵で 73%（7,091 コマ）、B-374 で 44%（2,096 コマ）。離れるたびに残りの時間を捨てるのをやめて（B-513）30%"""
         from atelier.paint.replay_job import ReplayJob
         with Image.open(SAMPLE) as im:
@@ -58,7 +58,9 @@ class ProColorStallTest(unittest.TestCase):
         share = lifted / max(1, lifted + painted)
         print(f"\n筆を上げて運ぶだけのコマ {lifted}、塗ったコマ {painted}（運ぶだけ {share:.0%}）", file=sys.stderr)
         self.assertGreater(painted, 1000, "塗ったコマが少ない（試せていない）")
-        self.assertLess(share, 0.35, f"筆を上げて運ぶだけのコマが多い（画面が止まって見える）: {lifted}/{lifted + painted}")
+        # 割合では見ない。塗る筆を速くすると塗ったコマだけが減り、止まりが増えていないのに割合が上がる（0.2.43 で、運ぶコマは
+        # 2,100 から 2,063、割合は 30% から 39%）。上限は、前の割合の上限 35% が許していた 2,673 コマより少ない
+        self.assertLess(lifted, 2300, f"筆を上げて運ぶだけのコマが多い（画面が止まって見える）: {lifted}、塗ったコマ {painted}")
 
     def test_starts_painting_before_the_whole_plan_is_made(self):
         """塗る順の運びが START_AHEAD 秒ぶん出来ていれば、全部を作り終える前（_planned が立つ前）でも塗り始める。

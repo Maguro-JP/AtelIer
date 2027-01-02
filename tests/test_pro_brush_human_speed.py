@@ -80,6 +80,9 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
         self.assertGreater(len(moves), 600 / tool_motion.PRO_SPEED, "塗っているコマが少ない（実寸の道のりで試せていない）")
         # 角をたどった道のりは、直線の移り以上になる。その道のりが 1 コマの道のりを超えれば人より速い
         self.assertLessEqual(float(moves.max()), human * 1.001, "人の筆の PRO_SPEED 倍か、筆の半径の STEP_R 倍より速く動いた")
+        # 同じ速さの表で、細い塗り筆が線の工程のペンより遅くならない（遅いと、下塗り 1 つに 30 分近くかかる。B-904）
+        pen = tool_motion.TOOLS["gpen"].speed_px(tool_motion.px_per_mm(figure.size)) / 60.0 * tool_motion.PRO_SPEED
+        self.assertGreaterEqual(job.speed * job._fine(1.0), pen * 0.99, "細い塗り筆が、線を引くペンより遅い")
         # 角をたどって測るので、角の分の余裕（前は直線の距離で 0.9）は要らない。決めた速さで進めば 1 になる
         self.assertGreaterEqual(float(np.median(moves)), human * 0.99, "筆が人の速さより遅い（一定の速さで進んでいない）")
 

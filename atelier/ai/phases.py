@@ -65,6 +65,7 @@ from atelier import without_parts
 from atelier.figure import part as figure_part
 from atelier.ai import pro_design as _design   # 工程・順番・画材・レイヤーの設計の表（ここに書き写さない）
 from atelier.ai import edge_level
+from atelier.ai import hand_recount
 from atelier.ai import source_polish
 from atelier.ai import phase_items as _items   # 線画で直す形・数の項目（LINE_SHAPE_ITEMS）を決める表
 
@@ -1827,7 +1828,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         raw = shade_reference()
         got = memo.get("base_hands")
         if got is None or got[0] is not raw:
-            got = memo["base_hands"] = (raw, hands_of(raw, st.get("base_tags")))
+            read, counted = hands_of(raw, st.get("base_tags")), polished.get("counted") or []
+            if counted:   # 高画質の絵が手本になった。描いた大きさで数えられた手のうち、あとから変わっていない手を、数えられたとする
+                from atelier.ai import base_paint
+                on = polished.get("counted_on")
+                read = hand_recount.settled(read, [b for b in counted if on is not None and on.size == raw.size
+                                                   and base_paint.same_place(raw, on, [round(v) for v in b])])
+            got = memo["base_hands"] = (raw, read)
         return got[1]
 
     def through_base(img, hr):
@@ -6554,10 +6561,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tags, log = st.get("base_tags"), polished["log"]
         was, was_request, was_points = hands_of(old, tags), checks.request(old, st["prompt"]), points(old)
         solo = bool(re.search(r"\b(?:1girl|1boy|1other|solo)\b", st["prompt"]))
+        large, counted = getattr(drawn, "large", None), None   # 縮める前の絵と、その大きさで崩れの無かった手の囲み
 
         def worse_parts(pic):
             """元の絵より崩れた手・足・顔の（囲み, 種類, 訳）。読めなければ None"""
+            nonlocal counted
             now = hands_of(pic, tags)
+            if large is not None and hand_recount.wavering(now):
+                if counted is None:
+                    counted = hand_recount.clean_boxes(hands_of(large, tags), large.width / old.width)
+                now = hand_recount.settled(now, counted)
             blind = not was.get("readable") and without_parts.CD in str(was.get("reason") or "")   # 人物の拡張が無く、比べる物が無い
             if not blind and was.get("readable") and not now.get("readable"):
                 return None
@@ -6652,6 +6665,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             log["kept"].append(why)
         else:
             polished["best"], log["taken"] = pic, True
+            whole_hand = [b for b in counted or [] if take[round(b[1]):round(b[3]), round(b[0]):round(b[2])].mean() > 0.9]
+            polished["counted"] = (polished.get("counted") or []) + whole_hand
+            log["counted_large"] = [[round(v) for v in b] for b in polished["counted"]]
         from atelier.ai import finer_picture
         finer_picture.keep_reference(keep, level_edges(polished["best"]), broad)
         log["finer"] = round(float(broad.mean()), 3)   # 縮める前の絵を使ってよい所の割合
@@ -6675,7 +6691,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return
             moved = (np.asarray(now.convert("RGB")) != np.asarray(src.convert("RGB"))).any(axis=2)
             fine = source_polish.compose(fine, now, moved)
+            polished["counted"] = [b for b in polished.get("counted") or []
+                                   if not moved[round(b[1]):round(b[3]), round(b[0]):round(b[2])].any()]
         fine = level_edges(fine)   # 広げて描き込むと、縁の段がくっきり戻る
+        polished["counted_on"] = fine
         put_base(fine)
         if on_base is not None:
             on_base(fine.copy())
