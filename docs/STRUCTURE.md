@@ -29,6 +29,7 @@
 | `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る。`hires_bench.py` は窓の Pro を既定の大きさで描き切り、黒い斑点・白い線・段差・塗り残しを数える。`undercoat_bench.py` は下塗りの縁のずれ・髪の色の抜け・元に無い境目を、モデルを使わずに数える。`continued.py` は 1 ジョブで描き終わらない回を、途中を残して止め、次のジョブで続ける。`face_bench.py` は小さい顔か崩れた手の描き直しだけを、強さと言葉を変えて比べる。`with_without.py` は拡張の有無で、同じ絵のアタリと線画、秒を並べて比べる |
 | `atelier/person/`、`garment/`、`logo/`、`solid/`、`machine/`、`interior/` | 各 Designer の拡張の部品を読む差し込み口（人物・服・ロゴ・立体・機械と乗り物・室内）。中身は持たない。部品は拡張の `atelier_parts/` にある |
 | `atelier/specialties.py`、`atelier/without_parts.py` | どの拡張のどの部品を読むかを決める所と、拡張が無いときの答え（測れない・していない）。工程は止めない |
+| `atelier/pillow_crop.py` | numpy の数の囲みのまま、絵を切り出せるようにする（Pillow の版の違いを吸収する） |
 | `atelier/moved.py` | 置き場を移した部品を、前の名前でも読めるようにする |
 | `atelier/figure.py` | 何でも描く工程の中に残っている、人物と服の関数の口。拡張が渡した物があれば替える |
 | `atelier/extensions.py` | 拡張の登録口。外の部品が、窓にメニュー・モード・欄・ファイルの種類を足す入口 |
