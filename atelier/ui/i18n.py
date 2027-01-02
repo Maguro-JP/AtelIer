@@ -206,7 +206,7 @@ def _phrase(body: str) -> str | None:
     if "　" in body:   # 「工程 3/11 線画　累計 5 工程」のように全角の空白で並べた行は、1 つずつ引く
         parts = [x if not _JAPANESE.search(x) else _phrase(x) for x in body.split("　")]
         if None not in parts:
-            return "  ".join(parts)
+            return " · ".join(parts)
     return None
 
 
