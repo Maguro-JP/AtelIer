@@ -227,6 +227,17 @@ class ProperNames(unittest.TestCase):
             self.assertIsNone(research.trained_tag("大観覧車"))
         self.assertTrue(read.called)
 
+    def test_the_language_model_adds_nothing_to_a_request_that_was_read(self):
+        """読めた頼みに、言葉の模型が思いついた髪の色・場所・服を足さない。訳せない語が残ったときも、名前の見た目と食い違う語は足さない"""
+        plain = self.prompt("初音ミクが渋谷で歌っている")
+        w = FakeWords(sentence="1girl, blonde hair, city, dress")
+        self.assertEqual(w.to_prompt("初音ミクが渋谷で歌っている").split(", "), plain)
+        w = FakeWords(sentence="2girls, blonde hair, clipboard")
+        with mock.patch.object(w, "_word", return_value=None):
+            got = w.to_prompt("初音ミクが回覧板を持つ").split(", ")
+        self.assertIn("clipboard", got)
+        self.assertFalse({"blonde hair", "2girls"} & set(got), got)
+
     def test_a_named_character_keeps_their_own_clothes(self):
         """名前を頼んだ人の服は「頼んでいない物」に数えない。持ち物と、頼みに服があるときの別の服は数える"""
         from atelier.qc.request_check import own_clothes

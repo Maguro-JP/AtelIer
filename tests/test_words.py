@@ -146,7 +146,7 @@ class ReadEveryWordTest(unittest.TestCase):
 
 
 class SentenceFirstTest(unittest.TestCase):
-    """言葉の模型があるときは、頼み全体を英語の文に訳してから、その文をタグにする（直にタグにすると語が抜けた）"""
+    """1 語ずつでも訳せない語が残ったときは、頼み全体を英語の文に訳してから、その文をタグにする（直にタグにすると語が抜けた）"""
 
     def fake(self, sentence):
         from atelier.ai.engine import ASK, ASK_EN_TAGS, ASK_SENTENCE, Words
@@ -166,14 +166,15 @@ class SentenceFirstTest(unittest.TestCase):
                     return "1girl, standing, school building, evening, no hat"
                 if system == ASK:
                     return "1girl, standing"
-                return "none"
+                return text   # 1 語の訳は、日本語のまま返す（訳せない語が残る）
         return Fake(), ASK, ASK_EN_TAGS, ASK_SENTENCE
 
     def test_sentence_then_tags(self):
         with Home():
             w, ASK, ASK_EN_TAGS, ASK_SENTENCE = self.fake("A girl without a hat standing in front of a school in the evening.")
-            out = w.to_prompt("夕暮れに学校の前に立つ帽子なしの少女")
-            self.assertEqual(w.asked[:2], [ASK_SENTENCE, ASK_EN_TAGS])
+            out = w.to_prompt("夕暮れに学校の前に立つ帽子なしの少女と回覧板")
+            self.assertEqual(w.asked[-2:], [ASK_SENTENCE, ASK_EN_TAGS])
+            self.assertEqual(w.untranslated, ["回覧板"])
             self.assertTrue(w.english.startswith("A girl"))
             for t in ("school", "evening", "standing", "1girl"):
                 self.assertIn(t, out)
@@ -183,7 +184,7 @@ class SentenceFirstTest(unittest.TestCase):
     def test_japanese_sentence_falls_back_to_tags(self):
         with Home():
             w, ASK, _e, _s = self.fake("学校の前に立つ少女")
-            out = w.to_prompt("学校の前に立つ少女")
+            out = w.to_prompt("学校の前に立つ少女と回覧板")
             self.assertIn(ASK, w.asked)
             self.assertIn("school", out)   # 表で拾った語は落とさない
             self.assertEqual(w.english, "")

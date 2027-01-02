@@ -478,7 +478,7 @@ def avoid_tags(entry: str) -> tuple[list[str], list[str]]:
     描かない物は、区切りの全体で 1 つの物なので、物の名前の辞書は全体が 1 語で読めるときだけ使う
     （ウサギのぬいぐるみ を rabbit と stuffed toy に分けると、ウサギまで描かれなくなる）"""
     spans, taken = _spans(entry)
-    if len(spans) == 1 and not _gaps(entry, taken):
+    if len(spans) == 1 and not _gaps(entry, taken) and entry not in ("男", "女"):   # 「眼鏡の男」の残りかもしれない 1 字で、人を全部消さない
         from atelier.words import name_tags
         tag = spans[0][2]
         name = name_tags.knows(tag.split(", ")[0]) if tag else None
