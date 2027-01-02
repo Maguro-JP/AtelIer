@@ -5033,7 +5033,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """このあと筆が描く工程の数（原画の直しが済む前に進める物、済んでから始まる物）。もう見せた工程は数えない"""
         from atelier.paint import tone_layer
         lines = sum(n in AHEAD and n != lay and n not in shown_layers for n in names[i:])
-        return lines + int("清書" in names and not toned and lay != tone_layer.UNDER_LINES), sum(n in COLOURS for n in names[i + 1:])
+        tone = apart and "清書" in names and not toned and lay != tone_layer.UNDER_LINES   # トーンを貼る回だけ（lay_tone と同じ条件）
+        return lines + int(tone), sum(n in COLOURS for n in names[i + 1:])
 
     def show_phase(img, i, layer=None, strokes=None, *, pending_save=False, back=False, split_next=False, go_on=False, line_mend=None, added=None):
         """構図ラフ・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（構図ラフ・アタリ・線画・清書・塗り）、
