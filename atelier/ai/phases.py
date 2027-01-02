@@ -64,6 +64,7 @@ from pathlib import Path
 from atelier import without_parts
 from atelier.figure import part as figure_part
 from atelier.ai import pro_design as _design   # 工程・順番・画材・レイヤーの設計の表（ここに書き写さない）
+from atelier.ai import edge_level
 from atelier.ai import source_polish
 from atelier.ai import phase_items as _items   # 線画で直す形・数の項目（LINE_SHAPE_ITEMS）を決める表
 
@@ -2369,7 +2370,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 今の元の絵から測った線を先に画面へ渡し、筆が引いている間に、裏で元の絵を直す。直した所の線は follow_atari が引き直す。
             # 前は裏の直しが全部済むまで 1 本も引かず、手 1 か所と顔で画面の筆が 2 時間近く止まった（B-563）
             follow_atari(first=True)
-            for settle in (settle_background, settle_limbs, settle_things, settle_base, settle_face):   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ進み、最後に小さい顔を描き込む
+            for settle in (settle_background, settle_limbs, settle_things, settle_base, settle_face, settle_edges):   # 大きい所（背景、腕・脚、物）から細かい所（手・足・顔）へ進み、最後に小さい顔を描き込む
                 base_repairs += settle()
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
@@ -6233,6 +6234,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"アタリ: 元の絵を {took} か所直しました")
         return took
 
+    def level_edges(img):
+        """物と背景の境の、画素の段（ぎざぎざ）をならした絵。手と顔は 1 画素も変えない。手と顔を読めない絵は触らない"""
+        parts = hands_of(img, st.get("base_tags"))
+        if not parts.get("readable"):
+            return img
+        keep = [tuple(p["box"]) for key in ("hands", "faces") for p in parts.get(key) or [] if p.get("box")]
+        face = pt.face_box(points(img))
+        return edge_level.level(img, [*keep, *([tuple(face)] if face is not None else [])])[0]
+
+    def settle_edges():
+        """アタリの仕事の終わり: 形を直しきった元の絵の、縁のぎざぎざをならす。塗りと仕上げは元の絵の縁の色を手本にするので、
+        ここに残った段は完成の絵にそのまま出た（B-897）。形は変えないので、直した数には入れない"""
+        base = st.get("base") or {}
+        raw = base.get("image")
+        if base.get("kind") not in ("person", "face") or raw is None or base.get("edges_level") or min(raw.size) < LIFT_LEAST:
+            return 0
+        st["base"] = {**base, "edges_level": True}   # 1 枚の元の絵に 1 回だけ（止めて続けたときも重ねて掛けない）
+        new = level_edges(raw)
+        if new is not raw:
+            put_base(new)
+            if on_base is not None:
+                on_base(new.copy())
+        return 0
+
     def settle_face():
         """アタリの仕事: 全身の絵のように小さく写った顔の、溶けた瞳・二重のまぶた・途切れた髪を、裏で描き直す。返すのは採った数。
         小さい顔は模型の升目に目が入りきらず、検品が崩れと読まなくても形が決まっていない。前の Pro はそのまま写したので、うまく写せても
@@ -6471,6 +6496,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return
             moved = (np.asarray(now.convert("RGB")) != np.asarray(src.convert("RGB"))).any(axis=2)
             fine = source_polish.compose(fine, now, moved)
+        fine = level_edges(fine)   # 広げて描き込むと、縁の段がくっきり戻る
         put_base(fine)
         if on_base is not None:
             on_base(fine.copy())
