@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import gzip
 import re
+import threading
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
@@ -42,6 +43,9 @@ ALONE_LEAST = 500       # 作品を書かずに名前の一部だけで読んで
 SHORT_LEAST = 5000       # 漢字 2 字の名前（霊夢）を、作品を書かずに読んでよい枚数
 SAME_LEAST = 3000        # タグに作品の注が付く名前（dot (pokemon)）は、普通の語と同じ書き方が多いので、これより少なければ作品と一緒のときだけ
 ALONE_TIMES = 3.0        # 同じ書き方の 2 番目の名前より、これだけ多いときだけ 1 つに決める
+
+
+_DROP = {ord(c): None for c in _SKIP}
 
 
 class Entry(NamedTuple):
@@ -78,7 +82,8 @@ def squeeze(text: str) -> tuple[str, list[int]]:
 
 
 def key(text: str) -> str:
-    return squeeze(text)[0]
+    """squeeze の字だけ（位置は要らないとき）。辞書の 7 万の名前に使うので、1 字ずつ回さない"""
+    return unicodedata.normalize("NFKC", text).lower().translate(_DROP)
 
 
 class Book:
@@ -138,14 +143,28 @@ class Book:
             got.append(e)
 
 
+_LOCK = threading.Lock()
+
+
 @lru_cache(maxsize=1)
-def book() -> Book:
-    """辞書を 1 回だけ読む。ファイルが無い・壊れているときは空の辞書（名前が読めないだけで、描く流れは止めない）"""
+def _load() -> Book:
     try:
         with gzip.open(FILE, "rt", encoding="utf-8") as f:
             return Book(f)
     except (OSError, ValueError, EOFError):
         return Book([])
+
+
+def book() -> Book:
+    """辞書を 1 回だけ読む。ファイルが無い・壊れているときは空の辞書（名前が読めないだけで、描く流れは止めない）。
+    画面の糸と描く糸が同時に初めて引いても、2 つで別々に読まない（同時に読むと、画面が 1 秒より長く止まった）"""
+    with _LOCK:
+        return _load()
+
+
+def warm_up():
+    """窓を開いたときに裏で読んでおく（頼みを打ち始めた画面を、辞書を読む間だけ止めない）"""
+    threading.Thread(target=book, name="name-tags", daemon=True).start()
 
 
 def _edge(text: str, i: int) -> bool:

@@ -100,6 +100,7 @@ from PySide6.QtWidgets import (QTabWidget, QApplication, QDockWidget, QFileDialo
 
 from atelier.panels.activity_panel import ActivityPanel, show_ops  # noqa: E402
 from atelier.paint.canvas import Canvas  # noqa: E402
+from atelier.words import name_tags  # noqa: E402
 from atelier.panels.color_panel import ColorPanel  # noqa: E402
 from atelier.ui.icons import icon  # noqa: E402
 from atelier.ai.engine import Studio  # noqa: E402
@@ -1149,6 +1150,7 @@ class Window(FilesMixin, FinerResultMixin, AiDrawingMixin, PhoneMixin, CompanyMi
         from atelier import extensions
         extensions.attach_all(self)
         QTimer.singleShot(0, self, self.tell_extension_troubles)   # 窓が開いてから出す
+        name_tags.warm_up()
         self._fill_logo_menu()   # 拡張が表情差分の出どころ（expression_sources）を足すと項目が増えるので、付けたあとに作り直す
         lang = self.settings.get("language")
         i18n.translate_menus(self.menuBar(), lang)   # 英語を選んだときだけ換える（表に無い言葉は日本語のまま）

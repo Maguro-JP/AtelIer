@@ -238,6 +238,27 @@ class ProperNames(unittest.TestCase):
         self.assertIn("clipboard", got)
         self.assertFalse({"blonde hair", "2girls"} & set(got), got)
 
+    def test_the_book_is_read_once_even_when_two_threads_ask(self):
+        """画面の糸と描く糸が同時に初めて引いても、辞書を読むのは 1 回（2 つで読むと画面が止まった）"""
+        import threading
+        import time
+        from atelier.words import name_tags
+        made = []
+
+        def slow(lines):
+            made.append(1)
+            time.sleep(0.2)
+            return mock.Mock()
+        name_tags._load.cache_clear()
+        self.addCleanup(name_tags._load.cache_clear)
+        with mock.patch.object(name_tags, "Book", side_effect=slow):
+            both = [threading.Thread(target=name_tags.book) for _ in range(2)]
+            for t in both:
+                t.start()
+            for t in both:
+                t.join()
+        self.assertEqual(len(made), 1)
+
     def test_a_named_character_keeps_their_own_clothes(self):
         """名前を頼んだ人の服は「頼んでいない物」に数えない。持ち物と、頼みに服があるときの別の服は数える"""
         from atelier.qc.request_check import own_clothes
